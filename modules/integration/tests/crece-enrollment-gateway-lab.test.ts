@@ -115,6 +115,8 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    fetch(httpBase+'/v1/integration/crece/'+path,{method:'POST',
     headers:{'content-type':'application/json',...(session?{authorization:'Bearer '+session}:{}),...extra},
     body:JSON.stringify(data)});
+  const httpServiceOp=uid();
+  let httpService:{requestId:string;status:string;replayed:boolean}|undefined;
   try{
    assert.equal((await call('assistance/list',undefined,{storeId:firstStore})).status,401);
    assert.equal((await call('assistance/list',two.session,{storeId:firstStore})).status,403);
@@ -131,6 +133,19 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    assert.equal(payload.result.status,'not_requested');
    assert.equal((await call('assistance/admin/list',one.session,{})).status,403);
    assert.equal((await call('assistance/admin/list',admin.session,{})).status,200);
+   const serviceInput={storeId:firstStore,operationId:httpServiceOp,benefitId:'alta'};
+   const requested=await call('assistance/request',one.session,serviceInput);
+   assert.equal(requested.status,200);
+   httpService=(await requested.json() as {result:{requestId:string;status:string;replayed:boolean}}).result;
+   assert.equal(httpService.status,'requested');
+   assert.equal(httpService.replayed,false);
+   const timeline=await call('assistance/timeline',one.session,{
+    storeId:firstStore,requestId:httpService.requestId});
+   assert.equal(timeline.status,200);
+   const serviceHistory=await timeline.json() as {result:{events:{status:string}[]}};
+   assert.deepEqual(serviceHistory.result.events.map(event=>event.status),['requested']);
+   assert.equal((await call('assistance/timeline',two.session,{
+    storeId:firstStore,requestId:httpService.requestId})).status,403);
    // Write and retry using a separate shop so the existing quota fixture remains unchanged.
    const httpStore=await newStore(restaurantsPool,two);
    const draftInput={storeId:httpStore,operationId:uid(),featureId:'programados',
@@ -241,9 +256,9 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   const serviceRequests:string[]=[];
   const serviceOperations:string[]=[];
   for(const benefitId of assisted){
-   const operationId=uid();
+   const operationId=benefitId==='alta'?httpServiceOp:uid();
    serviceOperations.push(operationId);
-   const requested=await gate.requestAssistance({
+   const requested=benefitId==='alta'?httpService!:await gate.requestAssistance({
     sessionToken:one.session,storeId:storeIds[0]!,operationId,benefitId
    });
    assert.equal(requested.status,'requested');

@@ -199,3 +199,5 @@ A partir de la migración M11 `012` previamente incorporada para siete servicios
 ## RC12 — transporte HTTP privado de laboratorio (29/nov/2026)
 
 Doce rutas POST JSON bajo `/v1/integration/crece/` conectan Fundadores, consentimiento, siete servicios asistidos y ocho propuestas con el adaptador M4/M6/M9/M11 existente. Solo se montan en la misma shell M11 si el host inyecta el adaptador y activa `CORE_V2_CRECE_PRIVATE_HTTP_ENABLED=true`. Por defecto no existen. Loopback, sin Origin ni cabeceras de proxy, Bearer de M4, cuerpo máximo 16 KiB, claves permitidas estrictamente, errores tipados y `commercialReady:false`. No se admiten actorId ni sessionToken por JSON. Pruebas integradas de autenticación, aislamiento, permisos ADMIN, escritura y replay de un borrador real en PostgreSQL. **No está conectado a PM2 LIVE ni a la PWA comercial. No crea un segundo proceso ni permite activar descuentos, plazas LIVE, pagos o entregas.**
+
+La cobertura RC12 incluye además una solicitud `alta` a través de HTTP, su cronología persistida y la denegación al propietario de otra tienda; el mismo registro se reutiliza en las pruebas de los siete servicios sin crear duplicados.

@@ -1,5 +1,6 @@
-/** M11 read-only composition shell. Never mount domain LAB write routes here.
- * Production gateway must be separately security-reviewed and E2E-approved.
+/** M11 composition shell: read-only by default. Only the explicitly injected
+ * Crece LAB transport may mount private loopback operations. Never expose
+ * domain commerce routes; production requires separate security/E2E approval.
  */
 import {createServer} from 'node:http';
 import {checkIntegrationAdmission,type DbKey} from './admission.js';
