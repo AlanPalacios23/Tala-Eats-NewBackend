@@ -201,3 +201,11 @@ A partir de la migración M11 `012` previamente incorporada para siete servicios
 Doce rutas POST JSON bajo `/v1/integration/crece/` conectan Fundadores, consentimiento, siete servicios asistidos y ocho propuestas con el adaptador M4/M6/M9/M11 existente. Solo se montan en la misma shell M11 si el host inyecta el adaptador y activa `CORE_V2_CRECE_PRIVATE_HTTP_ENABLED=true`. Por defecto no existen. Loopback, sin Origin ni cabeceras de proxy, Bearer de M4, cuerpo máximo 16 KiB, claves permitidas estrictamente, errores tipados y `commercialReady:false`. No se admiten actorId ni sessionToken por JSON. Pruebas integradas de autenticación, aislamiento, permisos ADMIN, escritura y replay de un borrador real en PostgreSQL. **No está conectado a PM2 LIVE ni a la PWA comercial. No crea un segundo proceso ni permite activar descuentos, plazas LIVE, pagos o entregas.**
 
 La cobertura RC12 incluye además una solicitud `alta` a través de HTTP, su cronología persistida y la denegación al propietario de otra tienda; el mismo registro se reutiliza en las pruebas de los siete servicios sin crear duplicados.
+
+
+## RC13 — contrato cliente privado y corrección de CI (29/nov/2026)
+
+- Corrige TS7022 detectado en la prueba integrada RC12 mediante un tipo explícito para la solicitud compartida.
+- Cliente Node `createCreceLabClient` con 12 operaciones tipadas a partir del adaptador real, origen fijo `127.0.0.1` con puerto, sin redirecciones, timeout, Bearer y errores tipados. Rechaza producción y respuestas sin el sobre `isolated-lab / commercialReady:false`.
+- Pruebas de URL, bloqueo de producción, rutas desactivadas por defecto y lectura de un borrador real a través del cliente en la CI PostgreSQL.
+- **No es SDK para navegador ni API comercial.** La PWA y ADMIN todavía requieren un gateway de identidad comercial; los borradores no publican cupones, recompensas ni pedidos. No se modifica PM2/Kali LIVE.

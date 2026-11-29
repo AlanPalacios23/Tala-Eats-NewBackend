@@ -5,6 +5,7 @@ import pg from 'pg';
 import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab.js';
 import {IntegrationError} from '../src/events.js';
 import {createIntegrationLabHttpServer} from '../src/http-lab.js';
+import {createCreceLabClient} from '../src/crece-client-lab.js';
 import {DATABASES,type DbKey} from '../src/admission.js';
 import type {AddressInfo} from 'node:net';
 import {createStore} from '../../restaurants/src/stores.js';
@@ -158,9 +159,13 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    const replay=await call('drafts/save',two.session,draftInput);
    assert.equal(replay.status,200);
    assert.equal((await replay.json() as {result:{replayed:boolean}}).result.replayed,true);
-   const listed=await call('drafts/list',two.session,{storeId:httpStore});
-   assert.equal(listed.status,200);
-   assert.equal((await listed.json() as {result:unknown[]}).result.length,1);
+   const client=createCreceLabClient(httpBase);
+   const listed=await client.call('listMyFutureDrafts',two.session,{storeId:httpStore});
+   assert.equal(listed.length,1);
+   assert.equal(listed[0]?.published,false);
+   assert.equal(listed[0]?.featureId,'programados');
+   await assert.rejects(client.call('listMyFutureDrafts',one.session,{storeId:httpStore}),
+    isErr('M11_CRECE_OWNER_REQUIRED'));
    assert.equal((await call('drafts/list',one.session,{storeId:httpStore})).status,403);
   }finally{
    await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));
@@ -258,7 +263,8 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   for(const benefitId of assisted){
    const operationId=benefitId==='alta'?httpServiceOp:uid();
    serviceOperations.push(operationId);
-   const requested=benefitId==='alta'?httpService!:await gate.requestAssistance({
+   const requested:{requestId:string;status:string;replayed:boolean}=
+    benefitId==='alta'?httpService!:await gate.requestAssistance({
     sessionToken:one.session,storeId:storeIds[0]!,operationId,benefitId
    });
    assert.equal(requested.status,'requested');
