@@ -399,6 +399,10 @@ export function createCreceEnrollmentLab(config:Config){
     throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
    await grant(config,actor,'crece.benefit.request',storeId);
    return tx(config.integrationPool,async c=>{
+    // Serialize by operation before locking the resource. Different benefits
+    // and ADMIN reviews share the assisted-event operation namespace.
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+     ['crece.assisted.operation|'+op]);
     await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
      ['crece.assisted|'+storeId+'|'+input.benefitId]);
     const old=await c.query<{
@@ -411,9 +415,19 @@ export function createCreceEnrollmentLab(config:Config){
      if(old.rows[0].operation_id!==op||
         old.rows[0].requested_by!==actor)
       throw new IntegrationError('M11_CRECE_BENEFIT_ALREADY_REQUESTED');
+     const current=await c.query<{status:AssistedStatus}>(
+      'SELECT status FROM tala_integration_v2.crece_assisted_events '+
+      'WHERE request_id=$1::uuid ORDER BY id DESC LIMIT 1',[old.rows[0].id]);
+     if(!current.rows[0])
+      throw new IntegrationError('M11_CRECE_BENEFIT_WRITE_FAILED');
      return Object.freeze({requestId:old.rows[0].id,
-      status:'requested' as const,replayed:true});
+      status:current.rows[0].status,replayed:true});
     }
+    const reused=await c.query(
+     'SELECT operation_id FROM tala_integration_v2.crece_assisted_events '+
+     'WHERE operation_id=$1::uuid',[op]);
+    if(reused.rows.length)
+     throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
     const res=await c.query<{id:string}>(
      'INSERT INTO tala_integration_v2.crece_assisted_requests '+
      '(store_id,requested_by,benefit_id,operation_id) '+
@@ -576,6 +590,8 @@ export function createCreceEnrollmentLab(config:Config){
    const admin=await authenticated(config,input.sessionToken,['staff','owner']);
    await grant(config,admin,'crece.benefit.review',requestId);
    return tx(config.integrationPool,async c=>{
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+     ['crece.assisted.operation|'+op]);
     const row=await c.query<{id:string}>(
      'SELECT id FROM tala_integration_v2.crece_assisted_requests '+
      'WHERE id=$1::uuid FOR UPDATE',[requestId]);
@@ -634,6 +650,10 @@ export function createCreceEnrollmentLab(config:Config){
     throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
    await grant(config,actor,'crece.draft.write',storeId);
    return tx(config.integrationPool,async c=>{
+    // A single operation ID cannot race across different stores/features.
+    await c.query(
+     'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+     ['crece.draft.operation|'+op]);
     await c.query(
      'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
      ['crece.draft|'+storeId+'|'+input.featureId]);
@@ -649,7 +669,8 @@ export function createCreceEnrollmentLab(config:Config){
     const prev=previousOperation.rows[0];
     if(prev){
      if(prev.store_id!==storeId||prev.feature_id!==input.featureId||
-       prev.actor_id!==actor||!isDeepStrictEqual(prev.proposal,proposal))
+       prev.actor_id!==actor||prev.revision!==input.expectedRevision+1||
+       !isDeepStrictEqual(prev.proposal,proposal))
       throw new IntegrationError('M11_CRECE_DRAFT_OPERATION_CONFLICT');
      return Object.freeze({draftId:prev.id,revision:prev.revision,
       replayed:true,published:false as const});

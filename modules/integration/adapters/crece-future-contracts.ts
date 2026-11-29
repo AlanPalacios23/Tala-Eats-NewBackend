@@ -39,9 +39,9 @@ const date=(s:unknown):string=>{
  return s;
 };
 const city=(s:unknown)=>{
- if(!['Tala','Ameca','Ahualulco de Mercado','Tequila','Cuisillos',
-  'Amatitán'].includes(String(s)))reject();
- return s as string;
+ if(typeof s!=='string'||!['Tala','Ameca','Ahualulco de Mercado','Tequila','Cuisillos',
+  'Amatitán'].includes(s))return reject();
+ return s;
 };
 export function normalizeCreceDraft(id:unknown,proposal:unknown):Shape{
  if(!CRECE_FUTURE_IDS.includes(id as CreceFutureId))

@@ -185,3 +185,12 @@ A partir de la migración M11 `012` previamente incorporada para siete servicios
 **Regla contractual:** `reported_completed` sigue siendo una declaración auditada del equipo, no prueba automática de servicio prestado. Sin fotos reales, entregables, responsable y aprobación comercial, no anunciar el beneficio como efectivamente satisfecho.
 
 **Producción pendiente:** crear gateway comercial M4/M6/M9, revisar identidad de dueño entre backend actual y Core v2, integrar ADMIN y PWA, ejecutar QA en Kali PM2/PostgreSQL18 sin migrar tablas de laboratorio a LIVE. Estas consultas no alteran el procesamiento real de pedidos, los porcentajes de comisión, pagos Stripe o la entrega con PIN.
+
+
+## RC11 — reintentos seguros de servicios y propuestas (29/nov/2026)
+
+- Los siete servicios asistidos devuelven el estado vigente al repetir la misma solicitud, incluso después de ser atendida. La operación original y el historial permanecen intactos.
+- Los servicios y revisiones ADMIN serializan el identificador de operación antes de bloquear el recurso. Reutilizar la misma clave en otra solicitud devuelve conflicto tipado en lugar de un error SQL.
+- Los ocho borradores serializan también la clave de operación entre comercios y funciones; un reintento debe conservar la revisión esperada original. La ciudad de sucursales debe ser una cadena válida, no un valor coercible.
+- Se añaden pruebas de regresión de reintentos tardíos, reutilización entre servicios y revisiones, colisión concurrente entre borradores y tipos inválidos. La CI debe pasar antes de cualquier promoción.
+- **LAB ONLY / NO-GO LIVE**: sin nueva migración, sin HTTP comercial, sin publicación automática, sin cambios financieros, sin despliegue Kali.

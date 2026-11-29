@@ -188,8 +188,10 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   // None of these requests changes payment pricing or client-facing offers.
   const assisted=['alta','fotos','kit','destacado','redes','comisiones','soporte'] as const;
   const serviceRequests:string[]=[];
+  const serviceOperations:string[]=[];
   for(const benefitId of assisted){
    const operationId=uid();
+   serviceOperations.push(operationId);
    const requested=await gate.requestAssistance({
     sessionToken:one.session,storeId:storeIds[0]!,operationId,benefitId
    });
@@ -297,6 +299,23 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   });
   assert.equal(completed.status,'reported_completed');
   assert.equal(completed.commerceActivated,false);
+  // A delayed client retry must show the actual service state.
+  const completedReplay=await gate.requestAssistance({
+   sessionToken:one.session,storeId:storeIds[0]!,
+   operationId:serviceOperations[1]!,benefitId:'fotos'
+  });
+  assert.equal(completedReplay.replayed,true);
+  assert.equal(completedReplay.requestId,photos);
+  assert.equal(completedReplay.status,'reported_completed');
+  // Reusing an operation in a different shop or review is a typed conflict.
+  await assert.rejects(gate.requestAssistance({
+   sessionToken:one.session,storeId:storeIds[1]!,
+   operationId:serviceOperations[1]!,benefitId:'fotos'
+  }),isErr('M11_CRECE_BENEFIT_OPERATION_CONFLICT'));
+  await assert.rejects(gate.requestAssistance({
+   sessionToken:one.session,storeId:storeIds[1]!,
+   operationId:startedOp,benefitId:'kit'
+  }),isErr('M11_CRECE_BENEFIT_OPERATION_CONFLICT'));
   const afterPhoto=await gate.listMyAssistance({
    sessionToken:one.session,storeId:storeIds[0]!
   });
@@ -381,6 +400,13 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    });
    assert.equal(replay.replayed,true);
    assert.equal(replay.draftId,inserted.draftId);
+   if(draft.featureId==='cupones'){
+    await assert.rejects(gate.saveFutureDraft({
+     sessionToken:one.session,storeId:storeIds[0]!,
+     operationId:op,featureId:draft.featureId,
+     expectedRevision:1,proposal:draft.proposal
+    }),isErr('M11_CRECE_DRAFT_OPERATION_CONFLICT'));
+   }
   }
   const myDrafts=await gate.listMyFutureDrafts({
    sessionToken:one.session,storeId:storeIds[0]!
@@ -422,6 +448,22 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   });
   assert.equal(finalDraft.find(x=>x.featureId==='cupones')?.revision,2);
   assert.ok(finalDraft.every(x=>x.published===false));
+  // Same idempotency key across two features: one draft revision wins.
+  const sharedDraftOp=uid();
+  const crossFeature=await Promise.allSettled([drafts[6]!,drafts[7]!].map(draft=>
+   gate.saveFutureDraft({
+    sessionToken:one.session,storeId:storeIds[0]!,operationId:sharedDraftOp,
+    featureId:draft.featureId,expectedRevision:1,proposal:draft.proposal
+   })));
+  assert.equal(crossFeature.filter(x=>x.status==='fulfilled').length,1);
+  const crossFailure=crossFeature.find(x=>x.status==='rejected');
+  assert.ok(crossFailure?.status==='rejected'&&
+   isErr('M11_CRECE_DRAFT_OPERATION_CONFLICT')(crossFailure.reason));
+  await assert.rejects(gate.saveFutureDraft({
+   sessionToken:one.session,storeId:storeIds[0]!,operationId:uid(),
+   featureId:'sucursales',expectedRevision:1,
+   proposal:{name:'Sucursal de prueba',city:['Tala'],district:'Centro'}
+  }),isErr('M11_CRECE_PROPOSAL_INVALID'));
   await assert.rejects(integrationPool.query(
    'DELETE FROM tala_integration_v2.crece_feature_draft_versions '+
    'WHERE draft_id=$1::uuid',
