@@ -4,6 +4,9 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
 import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab.js';
 import {IntegrationError} from '../src/events.js';
+import {createIntegrationLabHttpServer} from '../src/http-lab.js';
+import {DATABASES,type DbKey} from '../src/admission.js';
+import type {AddressInfo} from 'node:net';
 import {createStore} from '../../restaurants/src/stores.js';
 import {registerCredentialedPendingUser,loginLabUser,
  beginLabTotpEnrollment,confirmLabTotpEnrollment,
@@ -99,6 +102,54 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   await assert.rejects(gate.listForAdmin({sessionToken:stranger.session}),
    isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
   const firstStore=await newStore(restaurantsPool,one);
+  // Exercise the existing M11 HTTP shell using the actual M4/M6/M9/M11 gate.
+  const dbUrls=Object.fromEntries(Object.entries(DATABASES).map(([key,db])=>
+   [key,'postgresql://integration_ci:only_ci@127.0.0.1:5432/'+db])) as Record<DbKey,string>;
+  const http=createIntegrationLabHttpServer({
+   env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',
+    CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:gate
+  });
+  await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
+  const httpBase='http://127.0.0.1:'+(http.address() as AddressInfo).port;
+  const call=(path:string,session:string|undefined,data:unknown,extra:Record<string,string>={})=>
+   fetch(httpBase+'/v1/integration/crece/'+path,{method:'POST',
+    headers:{'content-type':'application/json',...(session?{authorization:'Bearer '+session}:{}),...extra},
+    body:JSON.stringify(data)});
+  try{
+   assert.equal((await call('assistance/list',undefined,{storeId:firstStore})).status,401);
+   assert.equal((await call('assistance/list',two.session,{storeId:firstStore})).status,403);
+   assert.equal((await call('assistance/list',one.session,{storeId:firstStore,actorId:one.id})).status,400);
+   assert.equal((await call('assistance/list',one.session,{storeId:firstStore},{origin:'https://example.com'})).status,403);
+   assert.equal((await call('assistance/list',one.session,{storeId:firstStore},{'x-forwarded-for':'127.0.0.1'})).status,403);
+   assert.equal((await call('assistance/list?storeId=x',one.session,{storeId:firstStore})).status,404);
+   assert.equal((await call('drafts/save',one.session,{payload:'x'.repeat(17000)})).status,413);
+   const status=await call('founders/status',one.session,{storeId:firstStore});
+   assert.equal(status.status,200);
+   assert.equal(status.headers.get('cache-control'),'private, no-store');
+   const payload=await status.json() as {commercialReady:boolean;result:{status:string}};
+   assert.equal(payload.commercialReady,false);
+   assert.equal(payload.result.status,'not_requested');
+   assert.equal((await call('assistance/admin/list',one.session,{})).status,403);
+   assert.equal((await call('assistance/admin/list',admin.session,{})).status,200);
+   // Write and retry using a separate shop so the existing quota fixture remains unchanged.
+   const httpStore=await newStore(restaurantsPool,two);
+   const draftInput={storeId:httpStore,operationId:uid(),featureId:'programados',
+    expectedRevision:0,proposal:{prepMinutes:35,leadHours:4,maxConcurrent:5}};
+   const saved=await call('drafts/save',two.session,draftInput);
+   assert.equal(saved.status,200);
+   const draft=await saved.json() as {result:{revision:number;published:boolean}};
+   assert.equal(draft.result.revision,1);
+   assert.equal(draft.result.published,false);
+   const replay=await call('drafts/save',two.session,draftInput);
+   assert.equal(replay.status,200);
+   assert.equal((await replay.json() as {result:{replayed:boolean}}).result.replayed,true);
+   const listed=await call('drafts/list',two.session,{storeId:httpStore});
+   assert.equal(listed.status,200);
+   assert.equal((await listed.json() as {result:unknown[]}).result.length,1);
+   assert.equal((await call('drafts/list',one.session,{storeId:httpStore})).status,403);
+  }finally{
+   await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));
+  }
   await assert.rejects(gate.submit({
    sessionToken:stranger.session,storeId:firstStore,operationId:uid(),
    ...agreement,marketingOptIn:false

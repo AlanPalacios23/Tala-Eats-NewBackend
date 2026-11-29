@@ -4,12 +4,15 @@
 import {createServer} from 'node:http';
 import {checkIntegrationAdmission,type DbKey} from './admission.js';
 import {IntegrationError} from './events.js';
+import {handleCreceLab} from './crece-http-lab.js';
+import type {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab.js';
 
 const LOOPBACK=['127.0.0.1','::1','::ffff:127.0.0.1'];
 const MODULES=['orders','logistics','finance','users','notifications',
  'restaurants','locations','payments','security','analytics'] as const;
 export function createIntegrationLabHttpServer(input:{
- env:Record<string,string|undefined>,dbUrls:Record<DbKey,string>
+ env:Record<string,string|undefined>,dbUrls:Record<DbKey,string>,
+ crece?:ReturnType<typeof createCreceEnrollmentLab>
 }){
  const allowed=checkIntegrationAdmission(input.env,input.dbUrls);
  if(process.env.NODE_ENV==='production')
@@ -35,6 +38,11 @@ export function createIntegrationLabHttpServer(input:{
    response(200,{...allowed,
     modules:MODULES.map((name,i)=>({id:'M'+(i+1),name,
      sourceCopied:true,productionIntegrated:false}))});return;
+  }
+  // Explicit host injection only; default shell remains read-only.
+  if(input.crece&&input.env.CORE_V2_CRECE_PRIVATE_HTTP_ENABLED==='true'&&
+    req.url?.startsWith('/v1/integration/crece/')){
+   void handleCreceLab(req,res,input.crece);return;
   }
   response(404,{error:'M11_ROUTE_NOT_FOUND'});
  });
