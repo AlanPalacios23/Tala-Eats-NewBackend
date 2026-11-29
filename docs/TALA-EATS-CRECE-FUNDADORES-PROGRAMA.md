@@ -209,3 +209,8 @@ La cobertura RC12 incluye además una solicitud `alta` a través de HTTP, su cro
 - Cliente Node `createCreceLabClient` con 12 operaciones tipadas a partir del adaptador real, origen fijo `127.0.0.1` con puerto, sin redirecciones, timeout, Bearer y errores tipados. Rechaza producción y respuestas sin el sobre `isolated-lab / commercialReady:false`.
 - Pruebas de URL, bloqueo de producción, rutas desactivadas por defecto y lectura de un borrador real a través del cliente en la CI PostgreSQL.
 - **No es SDK para navegador ni API comercial.** La PWA y ADMIN todavía requieren un gateway de identidad comercial; los borradores no publican cupones, recompensas ni pedidos. No se modifica PM2/Kali LIVE.
+
+
+## RC14 — simulación económica de cupones (29/nov/2026)
+
+`previewCreceCoupon` valida el contrato de propuesta y la cotización M1 con el verificador independiente M11. Calcula descuentos en centavos, rechaza cupón vencido/agotado o descuento redondeado a cero, preserva envío y propina íntegros y verifica igualdad de las asignaciones. Escenario **propuesto**: el comercio financia el descuento, manteniendo las comisiones 17%/7% sobre los productos originales. El usuario debe aprobar esa base antes de cambiar checkout. La fecha comercial y uso se suministran solo para simulación, no son contador ni reloj autoritativos. No publica ni reserva cupones, no modifica snapshots v3, no afecta M3/M8. Pruebas de redondeo, límites, manipulación y conciliación aritmética. Pendientes: política comercial de financiación/base, cupón persistente autorizado, reserva transaccional por comprador/pedido, expiración, liberación y reembolso, snapshot nuevo y conciliación Stripe TEST. NO-GO LIVE.
