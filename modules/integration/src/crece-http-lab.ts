@@ -19,6 +19,11 @@ const routes:Readonly<Record<string,Route>>=Object.freeze({
  '/v1/integration/crece/assistance/timeline':{method:'readMyAssistanceTimeline',required:['storeId','requestId']},
  '/v1/integration/crece/assistance/admin/list':{method:'listAdminAssistance',required:[],optional:['limit','status','cursor']},
  '/v1/integration/crece/assistance/admin/review':{method:'reviewAssistance',required:['requestId','operationId','status'],optional:['note','evidenceSha256']},
+ '/v1/integration/crece/assistance/respond':{method:'respondToAssistance',required:['storeId','requestId','operationId','decision'],optional:['note']},
+ '/v1/integration/crece/advanced/combo':{method:'previewCombo',required:['storeId','branchId','draftId','revision','quantity']},
+ '/v1/integration/crece/advanced/scheduled':{method:'previewScheduledPickup',required:['storeId','branchId','draftId','revision','pickupAt']},
+ '/v1/integration/crece/advanced/branches':{method:'readBranchOverview',required:['storeId'],optional:['limit','afterBranchId']},
+ '/v1/integration/crece/advanced/quality':{method:'previewQuality',required:['storeId','branchId','draftId','revision']},
  '/v1/integration/crece/drafts/save':{method:'saveFutureDraft',required:['storeId','operationId','featureId','expectedRevision','proposal']},
  '/v1/integration/crece/drafts/list':{method:'listMyFutureDrafts',required:['storeId']}
 });
@@ -50,7 +55,7 @@ async function body(req:IncomingMessage):Promise<Record<string,unknown>>{
 }
 function errorStatus(code:string){
  if(code==='M11_CRECE_SESSION_OR_ROLE_DENIED')return 403;
- if(code==='M11_CRECE_OWNER_REQUIRED'||code==='M11_CRECE_M9_DENIED')return 403;
+ if(code==='M11_CRECE_OWNER_REQUIRED'||code==='M11_CRECE_M9_DENIED'||code==='M11_CRECE_BRANCH_ACCESS_DENIED')return 403;
  if(code.endsWith('_NOT_FOUND'))return 404;
  if(code==='M11_CRECE_HTTP_BODY_TOO_LARGE')return 413;
  if(code.includes('CONFLICT')||code.includes('ALREADY_')||

@@ -852,3 +852,45 @@ test('RC22 quality reads signed immutable M10 evidence; no badge without timing 
   await assert.rejects(previewCreceQualityLab(config,{...input,revision:2}),isErr('M11_CRECE_DRAFT_VERSION_CONFLICT'));
  }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),analyticsPool.end()]);}
 });
+
+test('RC23 all seven assisted benefits require owner acceptance or dispute through private HTTP',
+ {skip:!enabled,timeout:120000},async()=>{
+ const usersPool=new pg.Pool({connectionString:URLs.users}),restaurantsPool=new pg.Pool({connectionString:URLs.restaurants}),
+ integrationPool=new pg.Pool({connectionString:URLs.integration}),securityPool=new pg.Pool({connectionString:URLs.security});
+ try{
+  const [owner,admin,stranger]=await Promise.all([account(usersPool,'merchant'),account(usersPool,'staff'),account(usersPool,'merchant')]);
+  const storeId=await newStore(restaurantsPool,owner);
+  const config={usersPool,restaurantsPool,integrationPool,usersPasswordPepper:pepper,
+   security:{pool:securityPool,keyring:{crece01:randomBytes(32)},pseudonymKey:randomBytes(32)} satisfies SecurityConfig,grantKeyId:'crece01'};
+  const gate=createCreceEnrollmentLab(config);
+  const dbUrls=Object.fromEntries(Object.entries(DATABASES).map(([key,db])=>[key,'postgresql://integration_ci:only_ci@127.0.0.1:5432/'+db])) as Record<DbKey,string>;
+  const http=createIntegrationLabHttpServer({env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:gate});
+  await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
+  try{
+   const client=createCreceLabClient('http://127.0.0.1:'+(http.address() as AddressInfo).port);
+   const benefits=['alta','fotos','kit','destacado','redes','comisiones','soporte'] as const;
+   for(const benefitId of benefits){
+    const req=await client.call('requestAssistance',owner.session,{storeId,operationId:uid(),benefitId});
+    await client.call('reviewAssistance',admin.session,{requestId:req.requestId,operationId:uid(),status:'in_progress'});
+    await client.call('reviewAssistance',admin.session,{requestId:req.requestId,operationId:uid(),status:'reported_completed',note:'Entrega reportada en LAB',evidenceSha256:'b'.repeat(64)});
+    const response={storeId,requestId:req.requestId,operationId:uid(),decision:benefitId==='soporte'?'disputed' as const:'accepted' as const,
+     note:benefitId==='soporte'?'Falta resolver incidencia':undefined};
+    const result=await client.call('respondToAssistance',owner.session,response);
+    assert.equal(result.decision,response.decision);assert.equal(result.commerceActivated,false);
+    if(benefitId==='alta'){
+     assert.equal((await client.call('respondToAssistance',owner.session,response)).replayed,true);
+     await assert.rejects(client.call('respondToAssistance',stranger.session,response),isErr('M11_CRECE_OWNER_REQUIRED'));
+    }
+   }
+   const list=await client.call('listMyAssistance',owner.session,{storeId});
+   assert.equal(list.filter(x=>x.ownerDecision==='accepted').length,6);
+   assert.equal(list.filter(x=>x.ownerDecision==='disputed').length,1);
+   const support=list.find(x=>x.benefitId==='soporte')!;
+   assert.equal((await client.call('readMyAssistanceTimeline',owner.session,{storeId,requestId:support.requestId})).ownerResponse?.decision,'disputed');
+   const overview=await client.call('readBranchOverview',owner.session,{storeId});
+   assert.equal(overview.commercialReady,false);
+   await assert.rejects(client.call('readBranchOverview',stranger.session,{storeId}),isErr('M11_CRECE_BRANCH_ACCESS_DENIED'));
+   await assert.rejects(client.call('previewCombo',stranger.session,{storeId,branchId:uid(),draftId:uid(),revision:1,quantity:1}),isErr('M11_CRECE_OWNER_REQUIRED'));
+  }finally{await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
+ }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),securityPool.end()]);}
+});

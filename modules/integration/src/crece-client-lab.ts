@@ -16,6 +16,8 @@ const PATHS={
  requestAssistance:'assistance/request',listMyAssistance:'assistance/list',
  readMyAssistanceTimeline:'assistance/timeline',
  listAdminAssistance:'assistance/admin/list',reviewAssistance:'assistance/admin/review',
+ respondToAssistance:'assistance/respond',previewCombo:'advanced/combo',
+ previewScheduledPickup:'advanced/scheduled',readBranchOverview:'advanced/branches',previewQuality:'advanced/quality',
  saveFutureDraft:'drafts/save',listMyFutureDrafts:'drafts/list'
 } as const satisfies Record<Method,string>;
 const MAX_BODY=16*1024;

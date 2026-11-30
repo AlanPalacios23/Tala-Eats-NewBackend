@@ -20,6 +20,10 @@ import {signHostGrant,type HostGrant,type SecurityAction} from
  '../../security/src/grants.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 import {recordCreceInterestLab} from './crece-founders-lab.js';
+import {previewCreceComboLab} from './crece-combo-preview-lab.js';
+import {previewCreceScheduledPickupLab} from './crece-scheduled-preview-lab.js';
+import {readCreceBranchOverviewLab} from './crece-branch-overview-lab.js';
+import {previewCreceQualityLab} from './crece-quality-preview-lab.js';
 
 const PILOT='crece-founder-pilot-2026-11-v1';
 const ASSISTED_IDS=[
@@ -48,7 +52,7 @@ const REASONS=new Set<Reason>([
 type Config={
  usersPool:Pool;usersPasswordPepper:Buffer;
  restaurantsPool:Pool;integrationPool:Pool;
- security:SecurityConfig;grantKeyId:string
+ security:SecurityConfig;grantKeyId:string;analyticsPool?:Pool
 };
 type ReviewRow={
  application_id:string;operation_id:string;reviewer_id:string;
@@ -424,8 +428,7 @@ export function createCreceEnrollmentLab(config:Config){
       status:current.rows[0].status,replayed:true});
     }
     const reused=await c.query(
-     'SELECT operation_id FROM tala_integration_v2.crece_assisted_events '+
-     'WHERE operation_id=$1::uuid',[op]);
+     'SELECT operation_id FROM tala_integration_v2.crece_assisted_events WHERE operation_id=$1::uuid UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_owner_responses WHERE operation_id=$1::uuid',[op]);
     if(reused.rows.length)
      throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
     const res=await c.query<{id:string}>(
@@ -444,6 +447,35 @@ export function createCreceEnrollmentLab(config:Config){
      status:'requested' as const,replayed:false});
    });
   },
+  /** Owner confirms or disputes the exact reported deliverable; no automatic service activation. */
+  respondToAssistance:async(input:{sessionToken:string;storeId:string;requestId:string;operationId:string;decision:'accepted'|'disputed';note?:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),requestId=validUuid(input.requestId),op=validUuid(input.operationId);
+   if(input.decision!=='accepted'&&input.decision!=='disputed')throw new IntegrationError('M11_CRECE_BENEFIT_RESPONSE_INVALID');
+   const note=safeNote(input.note,input.decision==='disputed');
+   const actor=await authenticated(config,input.sessionToken,['merchant']);
+   const store=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(store?.store?.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.benefit.request',storeId);
+   return tx(config.integrationPool,async c=>{
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['crece.assisted.operation|'+op]);
+    const owned=await c.query('SELECT id FROM tala_integration_v2.crece_assisted_requests WHERE id=$1 AND store_id=$2 FOR UPDATE',[requestId,storeId]);
+    if(!owned.rowCount)throw new IntegrationError('M11_CRECE_BENEFIT_NOT_FOUND');
+    const old=await c.query<{request_id:string;operation_id:string;actor_id:string;decision:string;note:string}>('SELECT * FROM tala_integration_v2.crece_assisted_owner_responses WHERE request_id=$1 OR operation_id=$2',[requestId,op]);
+    if(old.rows.length){
+     const row=old.rows[0]!;
+     if(old.rows.length!==1||row.request_id!==requestId||row.operation_id!==op||row.actor_id!==actor||row.decision!==input.decision||row.note!==note)throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
+     return {requestId,decision:input.decision,replayed:true,commerceActivated:false as const};
+    }
+    const reused=await c.query('SELECT 1 FROM tala_integration_v2.crece_assisted_events WHERE operation_id=$1',[op]);
+    if(reused.rowCount)throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
+    const current=await c.query<{status:AssistedStatus;evidence_sha256:string|null}>('SELECT status,evidence_sha256 FROM tala_integration_v2.crece_assisted_events WHERE request_id=$1 ORDER BY id DESC LIMIT 1',[requestId]);
+    const row=current.rows[0];
+    if(row?.status!=='reported_completed'||!row.evidence_sha256)throw new IntegrationError('M11_CRECE_BENEFIT_TRANSITION_INVALID');
+    await c.query('INSERT INTO tala_integration_v2.crece_assisted_owner_responses (request_id,operation_id,actor_id,decision,note,evidence_sha256) VALUES($1,$2,$3,$4,$5,$6)',[requestId,op,actor,input.decision,note,row.evidence_sha256]);
+    return {requestId,decision:input.decision,replayed:false,commerceActivated:false as const};
+   });
+  },
   listMyAssistance:async(input:{sessionToken:string;storeId:string})=>{
    configCheck(config);
    const storeId=validUuid(input.storeId);
@@ -456,17 +488,18 @@ export function createCreceEnrollmentLab(config:Config){
    return tx(config.integrationPool,async c=>{
     const data=await c.query<{
      id:string;benefit_id:AssistedId;status:AssistedStatus;
-     created_at:Date
+     created_at:Date;owner_decision:'accepted'|'disputed'|null
     }>(
-     'SELECT r.id,r.benefit_id,e.status,r.created_at '+
+     'SELECT r.id,r.benefit_id,e.status,r.created_at,o.decision AS owner_decision '+
      'FROM tala_integration_v2.crece_assisted_requests r '+
      'JOIN LATERAL (SELECT status FROM '+
      'tala_integration_v2.crece_assisted_events '+
      'WHERE request_id=r.id ORDER BY id DESC LIMIT 1) e ON true '+
+     'LEFT JOIN tala_integration_v2.crece_assisted_owner_responses o ON o.request_id=r.id '+
      'WHERE r.store_id=$1::uuid ORDER BY r.created_at,r.id',
      [storeId]);
     return data.rows.map(row=>({
-     requestId:row.id,benefitId:row.benefit_id,status:row.status,
+     requestId:row.id,benefitId:row.benefit_id,status:row.status,ownerDecision:row.owner_decision,
      createdAt:new Date(row.created_at).toISOString()
     }));
    },true);
@@ -498,8 +531,11 @@ export function createCreceEnrollmentLab(config:Config){
      'SELECT status,note,created_at,evidence_sha256 '+
      'FROM tala_integration_v2.crece_assisted_events '+
      'WHERE request_id=$1::uuid ORDER BY id ASC',[requestId]);
+    const response=await c.query<{decision:'accepted'|'disputed';note:string;created_at:Date}>('SELECT decision,note,created_at FROM tala_integration_v2.crece_assisted_owner_responses WHERE request_id=$1',[requestId]);
+    const ownerResponse=response.rows[0];
     return Object.freeze({
      requestId,benefitId:owned.rows[0].benefit_id,
+     ownerResponse:ownerResponse?{decision:ownerResponse.decision,note:ownerResponse.note,occurredAt:new Date(ownerResponse.created_at).toISOString()}:null,
      events:data.rows.map(row=>Object.freeze({
       status:row.status,note:row.note,
       occurredAt:new Date(row.created_at).toISOString(),
@@ -538,13 +574,14 @@ export function createCreceEnrollmentLab(config:Config){
    return tx(config.integrationPool,async c=>{
     const results=await c.query<{
      id:string;store_id:string;benefit_id:AssistedId;
-     status:AssistedStatus;created_at:Date
+     status:AssistedStatus;created_at:Date;owner_decision:'accepted'|'disputed'|null
     }>(
-     'SELECT r.id,r.store_id,r.benefit_id,e.status,r.created_at '+
+     'SELECT r.id,r.store_id,r.benefit_id,e.status,r.created_at,o.decision AS owner_decision '+
      'FROM tala_integration_v2.crece_assisted_requests r '+
      'JOIN LATERAL (SELECT status FROM '+
      'tala_integration_v2.crece_assisted_events '+
      'WHERE request_id=r.id ORDER BY id DESC LIMIT 1) e ON true '+
+     'LEFT JOIN tala_integration_v2.crece_assisted_owner_responses o ON o.request_id=r.id '+
      'WHERE ($1::timestamptz IS NULL OR '+
      '(date_trunc(\'milliseconds\',r.created_at),r.id) > '+
      '($1::timestamptz,$2::uuid)) '+
@@ -560,7 +597,7 @@ export function createCreceEnrollmentLab(config:Config){
     return Object.freeze({
      requests:page.map(row=>Object.freeze({
       requestId:row.id,storeId:row.store_id,
-      benefitId:row.benefit_id,status:row.status,
+      benefitId:row.benefit_id,status:row.status,ownerDecision:row.owner_decision,
       createdAt:new Date(row.created_at).toISOString()
      })),
      nextCursor
@@ -612,6 +649,8 @@ export function createCreceEnrollmentLab(config:Config){
       throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
      return {status:prev.status,replayed:true,commerceActivated:false};
     }
+    const usedResponse=await c.query('SELECT 1 FROM tala_integration_v2.crece_assisted_owner_responses WHERE operation_id=$1',[op]);
+    if(usedResponse.rowCount)throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
     const previous=await c.query<{status:AssistedStatus}>(
      'SELECT status FROM tala_integration_v2.crece_assisted_events '+
      'WHERE request_id=$1::uuid ORDER BY id DESC LIMIT 1',[requestId]);
@@ -628,6 +667,38 @@ export function createCreceEnrollmentLab(config:Config){
      [requestId,op,admin,input.status,note,hash]);
     return {status:input.status,replayed:false,commerceActivated:false};
    });
+  },
+  /** Private previews authenticate M4, verify the current owner and scoped M9 grant. */
+  previewCombo:async(input:{sessionToken:string;storeId:string;branchId:string;draftId:string;revision:number;quantity:number})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.draft.read',storeId);
+   return previewCreceComboLab(config,input);
+  },
+  previewScheduledPickup:async(input:{sessionToken:string;storeId:string;branchId:string;draftId:string;revision:number;pickupAt:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.draft.read',storeId);
+   return previewCreceScheduledPickupLab(config,input);
+  },
+  readBranchOverview:async(input:{sessionToken:string;storeId:string;limit?:number;afterBranchId?:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   await grant(config,actor,'crece.draft.read',storeId);
+   return readCreceBranchOverviewLab(config,input);
+  },
+  previewQuality:async(input:{sessionToken:string;storeId:string;branchId:string;draftId:string;revision:number})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.draft.read',storeId);
+   if(!config.analyticsPool)throw new IntegrationError('M11_CRECE_QUALITY_EVIDENCE_UNAVAILABLE');
+   return previewCreceQualityLab({...config,analyticsPool:config.analyticsPool},input);
   },
   /** All eight previously planned features can persist STRICTLY VALIDATED
    * merchant-owned LAB proposals, never issue a public coupon, order, badge,
