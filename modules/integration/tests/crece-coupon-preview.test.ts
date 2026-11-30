@@ -14,11 +14,14 @@ const make=(amount:bigint,fulfillment:'pickup'|'delivery'='pickup',tip=0n)=>{
   businessDate:'2026-11-29',usedCount:0};
 };
 const denied=(code:string)=>(e:unknown)=>e instanceof IntegrationError&&e.code===code;
-test('Crece coupon simulates actual v3 quote with merchant-funded discount and unchanged fees',()=>{
+test('Crece coupon simulates actual v3 quote with platform-funded discount and unchanged fees',()=>{
  const result=previewCreceCoupon(make(50000n));
  assert.equal(result.discountMinor,'5000');
  assert.equal(result.illustrativeTotalMinor,'48500');
- assert.equal(result.illustrativeMerchantPayableMinor,'36500');
+ assert.equal(result.illustrativeMerchantPayableMinor,'41500');
+ assert.equal(result.platformSubsidyMinor,'5000');
+ assert.equal(result.illustrativePlatformNetMinor,'7000');
+ assert.equal(result.additionalPlatformFundingMinor,'0');
  assert.equal(result.merchantCommissionMinor,'8500');
  assert.equal(result.serviceFeeMinor,'3500');
  assert.equal(result.platformGrossMinor,'12000');
@@ -36,7 +39,8 @@ test('Crece coupon does not discount shipping or tips and all allocations balanc
    assert.equal(result.tipMinor,'1500');
    assert.equal(result.driverPayableMinor,'4700');
    assert.equal(BigInt(result.illustrativeTotalMinor),
-    BigInt(result.illustrativeMerchantPayableMinor)+BigInt(result.driverPayableMinor)+BigInt(result.platformGrossMinor));
+    BigInt(result.illustrativeMerchantPayableMinor)+BigInt(result.driverPayableMinor)+BigInt(result.illustrativePlatformNetMinor));
+   assert.equal(BigInt(result.illustrativeMerchantPayableMinor),amount-(amount*1700n+5000n)/10000n);
    assert.equal(BigInt(result.discountMinor),(amount*BigInt(percentBps)+5000n)/10000n);
   }
  }
@@ -58,4 +62,12 @@ test('Crece coupon cannot bypass the independent M11 snapshot validation',()=>{
  assert.throws(()=>previewCreceCoupon({...input,orderTotal:'1'}),denied('M11_PRICING_POLICY_MISMATCH'));
  assert.throws(()=>previewCreceCoupon({...input,orderSnapshot:{...input.orderSnapshot,lines:[]}}),
   denied('M11_PRICING_POLICY_MISMATCH'));
+});
+
+test('Crece platform-funded promotion may exceed margin without reducing merchant payable',()=>{
+ const q=previewCreceCoupon({...make(50000n),proposal:{...proposal,percentBps:5000}});
+ assert.equal(q.illustrativeMerchantPayableMinor,'41500');
+ assert.equal(q.illustrativePlatformNetMinor,'-13000');
+ assert.equal(q.additionalPlatformFundingMinor,'13000');
+ assert.equal(q.illustrativeTotalMinor,'28500');
 });

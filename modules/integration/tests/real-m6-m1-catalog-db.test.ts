@@ -4,6 +4,7 @@ import {randomUUID,randomBytes} from 'node:crypto';
 import pg from 'pg';
 import {IntegrationError} from '../src/events.js';
 import {previewCreceComboLab} from '../adapters/crece-combo-preview-lab.js';
+import {previewCreceScheduledPickupLab} from '../adapters/crece-scheduled-preview-lab.js';
 import {linkM6VariantToM1Catalog,previewLinkedM6M1Pickup,
  createLinkedLabCashPickup,type CatalogLabConfig,
  type LinkedPickupCart} from '../adapters/catalog-checkout-lab.js';
@@ -311,11 +312,13 @@ test('Crece combo LAB reads real branch catalog, calculates bottleneck stock and
   assert.equal(q.availableCombos,3);
   assert.equal(q.individualUnitMinor,'8500');
   assert.equal(q.savingsMinor,'2000');
-  assert.equal(q.itemsMinor,'15000');
-  assert.equal(q.merchantCommissionMinor,'2550');
-  assert.equal(q.merchantPayableMinor,'12450');
-  assert.equal(q.serviceFeeMinor,'1050');
-  assert.equal(q.illustrativeTotalMinor,'16050');
+  assert.equal(q.itemsMinor,'17000');
+  assert.equal(q.merchantCommissionMinor,'2890');
+  assert.equal(q.merchantPayableMinor,'14110');
+  assert.equal(q.serviceFeeMinor,'1190');
+  assert.equal(q.platformSubsidyMinor,'2000');
+  assert.equal(q.illustrativePlatformNetMinor,'2080');
+  assert.equal(q.illustrativeTotalMinor,'16190');
   assert.equal(q.stockReserved,false);
   assert.equal(q.published,false);
   await fail(previewCreceComboLab(f.config,{...input,quantity:4}),'M11_CRECE_COMBO_STOCK_INSUFFICIENT');
@@ -327,5 +330,31 @@ test('Crece combo LAB reads real branch catalog, calculates bottleneck stock and
   await setBranchActive(f.config.restaurantsPool,row.actor,{
    storeId:row.storeId,branchId:row.branchId,expectedVersion:2,active:false});
   await fail(previewCreceComboLab(f.config,input),'M11_CRECE_COMBO_BRANCH_UNAVAILABLE');
+ }finally{await f.close();}
+});
+
+test('Crece scheduled pickup LAB checks persisted prep policy and actual M6 opening hours',
+ {skip:!enabled,timeout:90000},async()=>{
+ const f=fixture();try{
+  const row=await setupCatalog(f.config);
+  const draftId=id();
+  await f.config.integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_drafts '+
+   "(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'programados')",[draftId,row.storeId,row.actor.actorId]);
+  await f.config.integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions '+
+   '(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',
+   [draftId,id(),row.actor.actorId,JSON.stringify({prepMinutes:35,leadHours:4,maxConcurrent:5})]);
+  const pickupAt=new Date(Math.ceil((Date.now()+5*3600000)/60000)*60000).toISOString();
+  const input={storeId:row.storeId,branchId:row.branchId,draftId,revision:1,pickupAt};
+  const result=await previewCreceScheduledPickupLab(f.config,input);
+  assert.equal(Date.parse(result.pickupAt)-Date.parse(result.prepStartsAt),35*60000);
+  assert.equal(result.configuredMaxConcurrent,5);
+  assert.equal(result.capacityConfirmed,false);
+  assert.equal(result.bookingCreated,false);
+  await fail(previewCreceScheduledPickupLab(f.config,{...input,pickupAt:new Date(Math.ceil(Date.now()/60000)*60000).toISOString()}),
+   'M11_CRECE_SCHEDULE_NOTICE_INVALID');
+  await fail(previewCreceScheduledPickupLab(f.config,{...input,revision:2}),'M11_CRECE_DRAFT_VERSION_CONFLICT');
+  await setBranchActive(f.config.restaurantsPool,row.actor,{
+   storeId:row.storeId,branchId:row.branchId,expectedVersion:2,active:false});
+  await fail(previewCreceScheduledPickupLab(f.config,input),'M11_CRECE_SCHEDULE_BRANCH_UNAVAILABLE');
  }finally{await f.close();}
 });

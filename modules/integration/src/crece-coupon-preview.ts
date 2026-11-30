@@ -1,7 +1,7 @@
 /** Crece LAB coupon economic simulation. Not a coupon redemption engine.
- * Preserve the approved historical v3 quote. The simulated merchant funds
- * the entire discount from its own payable; fees remain on original items.
- * This proposed financing rule requires commercial approval before checkout.
+ * Preserve the approved historical v3 quote. Tala Eats funds the entire
+ * discount; the merchant and driver keep the original payable amounts.
+ * Signed platform margin is a LAB calculation, not a posted journal.
  */
 import {IntegrationError} from './events.js';
 import {requireApprovedV3Snapshot} from './policy-v3.js';
@@ -27,10 +27,10 @@ export function previewCreceCoupon(input:{
  const items=BigInt(q.itemsMinor);
  const discount=(items*BigInt(proposal.percentBps as number)+5000n)/10000n;
  if(discount===0n)return fail('M11_CRECE_COUPON_ZERO_DISCOUNT');
- const merchant=BigInt(q.merchantPayableMinor)-discount;
+ const merchant=BigInt(q.merchantPayableMinor);
  const total=BigInt(q.totalMinor)-discount;
  const driver=BigInt(q.driverPayableMinor);
- const platform=BigInt(q.platformGrossMinor);
+ const platform=BigInt(q.platformGrossMinor)-discount;
  if(merchant<0n||total<=0n||total!==merchant+driver+platform)
   return fail('M11_CRECE_COUPON_ALLOCATION_INVALID');
  return Object.freeze({
@@ -38,12 +38,14 @@ export function previewCreceCoupon(input:{
   expiresOn:proposal.expiresOn as string,
   remainingUsesIllustrative:(proposal.maxUses as number)-input.usedCount,
   currency:'MXN' as const,basePolicy:q.policyVersion,
-  financing:'merchant_funded_original_fee_base_proposal' as const,
+  financing:'platform_funded_original_fee_base' as const,
   itemsMinor:q.itemsMinor,discountMinor:String(discount),
   discountedItemsMinor:String(items-discount),
   merchantCommissionMinor:q.merchantCommissionMinor,serviceFeeMinor:q.serviceFeeMinor,
   deliveryFeeMinor:q.deliveryFeeMinor,tipMinor:q.tipMinor,
   driverPayableMinor:q.driverPayableMinor,platformGrossMinor:q.platformGrossMinor,
+  platformSubsidyMinor:String(discount),illustrativePlatformNetMinor:String(platform),
+  additionalPlatformFundingMinor:String(platform<0n?-platform:0n),
   originalTotalMinor:q.totalMinor,illustrativeTotalMinor:String(total),
   illustrativeMerchantPayableMinor:String(merchant),
   commercialReady:false as const,redeemed:false as const,published:false as const,

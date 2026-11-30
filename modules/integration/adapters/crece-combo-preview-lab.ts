@@ -60,15 +60,23 @@ export async function previewCreceComboLab(config:{integrationPool:Pool;restaura
  const individual=lines.reduce((sum,line)=>sum+BigInt(line.unitMinor)*BigInt(line.quantityPerCombo),0n);
  const price=BigInt(proposal.priceMinor as number);
  if(price>individual)return fail('M11_CRECE_COMBO_PRICE_ABOVE_INDIVIDUAL');
- // Hypothetical package price, not a persisted M1 price snapshot.
- const q=quoteOrder({lines:[{unitMinor:price,quantity:input.quantity}],fulfillment:'pickup',
+ // Company-funded promotion: price is the customer product amount, not
+ // the merchant's base. Keep original item fees and restaurant payable.
+ const q=quoteOrder({lines:[{unitMinor:individual,quantity:input.quantity}],fulfillment:'pickup',
   deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+ const subsidy=(individual-price)*BigInt(input.quantity);
+ const platform=q.platformGrossMinor-subsidy;
+ const total=q.totalMinor-subsidy;
+ if(total!==q.merchantPayableMinor+platform)return fail('M11_CRECE_COMBO_ALLOCATION_INVALID');
  return Object.freeze({storeId,branchId,draftId,revision:row.revision,title:proposal.title as string,
   quantity:input.quantity,availableCombos,lines,individualUnitMinor:String(individual),
   comboUnitMinor:String(price),savingsMinor:String((individual-price)*BigInt(input.quantity)),
   currency:'MXN' as const,itemsMinor:String(q.itemsMinor),
   merchantCommissionMinor:String(q.merchantCommissionMinor),
   merchantPayableMinor:String(q.merchantPayableMinor),serviceFeeMinor:String(q.serviceFeeMinor),
-  illustrativeTotalMinor:String(q.totalMinor),checkedAt:at.toISOString(),
+  financing:'platform_funded_original_fee_base' as const,
+  platformSubsidyMinor:String(subsidy),illustrativePlatformNetMinor:String(platform),
+  additionalPlatformFundingMinor:String(platform<0n?-platform:0n),
+  illustrativeTotalMinor:String(total),checkedAt:at.toISOString(),
   published:false as const,stockReserved:false as const,commercialReady:false as const});
 }
