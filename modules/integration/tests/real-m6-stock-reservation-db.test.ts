@@ -48,6 +48,7 @@ import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.
 import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
 import {advanceDelivery,issueBuyerHandoffPin,finishCashOrder,finishVerifiedStripeTestDelivery,attestCash} from '../../../src/modules/orders/handoff.ts';
 import {dispatchVerifiedStripeTestOrder,issueLinkedStripeTestDeliveryPin} from '../adapters/stripe-test-dispatch-lab.js';
+import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery} from '../adapters/completed-delivery-consumers-lab.js';
 
 const urls={
  integration:process.env.INTEGRATION_CI_URL??'',
@@ -875,6 +876,7 @@ test('RC25K Stripe TEST delivery: frozen fees, shared stock reservation, verifie
 test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collection and default deny',
  {skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
+ const notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL??'',max:10}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL??'',max:10}),financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL??'',max:10});
  const previous=process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED;
  try{
   const s=await setup(f.config,3,true),u=await customer(f.config),provider=await offlineStripeTest();
@@ -914,6 +916,10 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   await assert.rejects(attestCash(config.ordersPool,first.orderId,driver,'driver'),(e:unknown)=>e instanceof OrderServiceError&&e.code==='CASH_HANDOFF_NOT_READY');
   const outsider=await customer(config);
   await assert.rejects(issueLinkedStripeTestDeliveryPin(config,{sessionToken:outsider.sessionToken,orderId:first.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
+  const downstream={...config,notificationPool,analyticsPool,financePool,kid:'stripe01',
+    keys:{orders:{stripe01:randomBytes(32)},logistics:{stripe01:randomBytes(32)},payments:{stripe01:randomBytes(32)}} satisfies IssuerKeys};
+  const authority={authenticated:true,canRelayM1Outbox:true,canRecordHeldFinance:true};
+  await assert.rejects(connectCompletedStripeTestDelivery(downstream,authority,first.orderId),isError('M11_STRIPE_HANDOFF_NOT_PROVEN'));
   const issued=await issueLinkedStripeTestDeliveryPin(config,{sessionToken:u.sessionToken,orderId:first.orderId});
   const command={orderId:first.orderId,actorId:driver,commandKey:id(),expectedVersion:transit.version};
   await assert.rejects(finishCashOrder(config.ordersPool,command,'driver',issued.pin),(e:unknown)=>e instanceof OrderServiceError&&e.code==='HANDOFF_NOT_READY');
@@ -925,11 +931,30 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const proof=await config.ordersPool.query<{status:string;payment_status:string;consumed:boolean;cash_ack:boolean;events:number}>(
     "SELECT o.status,o.payment_status,h.pin_consumed_at IS NOT NULL AS consumed,(h.buyer_cash_ack_at IS NOT NULL OR h.custodian_cash_ack_at IS NOT NULL OR h.custody_settled_at IS NOT NULL) AS cash_ack,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=o.id AND event_type='order.delivered') AS events FROM tala_core_v2.orders o JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id WHERE o.id=$1",[first.orderId]);
   assert.deepEqual(proof.rows[0],{status:'delivered',payment_status:'paid',consumed:true,cash_ack:false,events:1});
+  await assert.rejects(connectCompletedCashDelivery(downstream,authority,first.orderId),isError('M11_CASH_HANDOFF_NOT_PROVEN'));
+  await assert.rejects(connectCompletedStripeTestDelivery(downstream,{...authority,canRecordHeldFinance:false},first.orderId),isError('M11_DELIVERY_HOST_FORBIDDEN'));
+  const posted=await connectCompletedStripeTestDelivery(downstream,authority,first.orderId);
+  assert.equal(posted.paymentMethod,'stripe');assert.equal(posted.journalReplayed,false);assert.equal(posted.driverClaimReplayed,false);
+  assert.equal(posted.merchantPendingMinor,'2905');assert.equal(posted.driverPendingMinor,'3200');
+  assert.equal(posted.withdrawable,false);assert.equal(posted.externalTransfersEnabled,false);
+  assert.equal('delivered' in posted.notification&&posted.notification.delivered,true);
+  assert.equal('delivered' in posted.analytics&&posted.analytics.delivered,true);
+  const replay=await connectCompletedStripeTestDelivery(downstream,authority,first.orderId);
+  assert.equal(replay.journalId,posted.journalId);assert.equal(replay.driverClaimId,posted.driverClaimId);
+  assert.equal(replay.duplicateEvent,true);assert.equal(replay.journalReplayed,true);assert.equal(replay.driverClaimReplayed,true);
+  const facts=await analyticsPool.query<{completed:number;deliveries:number}>("SELECT (SELECT count(*)::int FROM tala_analytics_v2.order_outcomes WHERE order_id=$1 AND kind='order.completed') AS completed,(SELECT count(*)::int FROM tala_analytics_v2.delivery_facts WHERE order_id=$1) AS deliveries",[first.orderId]);
+  assert.deepEqual(facts.rows[0],{completed:1,deliveries:1});
+  const inbox=await readInbox(notificationPool,{recipientId:u.m4Id,app:'customer'});
+  assert.equal(inbox.items.filter(x=>x.data.resourceId===first.orderId&&x.eventType==='order.delivered').length,1);
+  const journal=await financePool.query<{snapshot:{totalMinor:string};lines:{side:string;amountMinor:string}[]}>("SELECT snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1",[first.orderId]);
+  assert.equal(journal.rowCount,1);assert.equal(journal.rows[0]?.snapshot.totalMinor,'7645');
+  const sum=(side:string)=>journal.rows[0]!.lines.filter(x=>x.side===side).reduce((a,x)=>a+BigInt(x.amountMinor),0n);
+  assert.equal(sum('debit'),7645n);assert.equal(sum('credit'),7645n);
 
   assert.deepEqual(await physical(f.config,s),{m6:2,m1:2});
  }finally{
   if(previous===undefined)delete process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED;
   else process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED=previous;
-  await Promise.all([f.close(),paymentsPool.end()]);
+  await Promise.all([f.close(),paymentsPool.end(),notificationPool.end(),analyticsPool.end(),financePool.end()]);
  }
 });

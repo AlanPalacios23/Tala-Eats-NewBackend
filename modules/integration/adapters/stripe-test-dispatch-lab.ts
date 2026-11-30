@@ -23,7 +23,7 @@ export async function dispatchVerifiedStripeTestOrder(config:StripeTestLabConfig
  await verifyStripeDelivery(config,order,['ready']);
  return dispatchNext(config.ordersPool,{orderIds:[order],driverIds:cohort});
 }
-async function verifyStripeDelivery(config:StripeTestLabConfig,order:string,statuses:string[]){
+export async function verifyStripeDelivery(config:Pick<StripeTestLabConfig,'ordersPool'|'integrationPool'|'restaurantsPool'|'paymentsPool'>,order:string,statuses:string[]){
  if(process.env.NODE_ENV==='production'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true'||process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED!=='true')throw new IntegrationError('M11_STRIPE_DISPATCH_FORBIDDEN');
  for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.ordersPool,'tala_core_v2_test'],
   [config.restaurantsPool,'tala_restaurants_v2_test'],[config.paymentsPool,'tala_payments_v2_test']] as const){
