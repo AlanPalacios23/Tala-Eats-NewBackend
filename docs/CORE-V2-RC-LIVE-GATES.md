@@ -4,7 +4,7 @@ Fecha: 2026-11-06. Rama de trabajo: `feat/core-v2-integracion-monolito-m11`. Est
 
 ## Política comercial aprobada
 - Comisión del comercio: **17 %** de la base de productos, no de propinas.
-- Tarifa de servicio del cliente: **7 %** conforme al contrato de checkout y su base gravable explícita.
+- Tarifa de servicio del cliente: **7 % con máximo $25 MXN** sobre productos para nuevas órdenes v4 (decisión del 30-nov-2026).
 - Propinas: comisión **0 %**.
 - Importes enteros en centavos MXN; redondeo determinista por línea y total; sin floats para dinero.
 - La política anterior del 15 % queda sustituida **para Core v2** por aprobación expresa del usuario el 6-nov-2026. Los documentos LAB5–LAB8 que marcan 17 % como discrepancia quedan históricos, no son el criterio vigente.
@@ -48,3 +48,8 @@ No modificar Kali LIVE, no desplegar, no ejecutar migraciones de producción, no
 2. Añadir pruebas de pricing 17/7 en pedidos/finanzas, sin introducir tarifas a ciegas.
 3. Completar M1/M6/M8/M3 en staging, luego M2/M7 y M5/M10.
 4. Ejecutar gates G1–G9 y preparar release candidate, **sin despliegue automático**.
+
+
+### RC25O — política v4 (30-nov-2026)
+
+La política v3 sin tope descrita arriba es histórica. Nuevos pedidos v4: 17% comercio, 7% servicio redondeado en centavos con máximo 2500 centavos, 0% propinas. El verificador mantiene v3 únicamente para snapshots históricos; no se recalcula ni reetiqueta ningún pedido. NO-GO comercial hasta nueva evidencia.

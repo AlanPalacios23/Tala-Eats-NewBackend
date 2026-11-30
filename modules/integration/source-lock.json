@@ -9,8 +9,8 @@
       "domain": "orders",
       "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "src/modules/orders",
-      "tree": "dd4f40735b474a5ee8f1b430a0d82a2dbcf8f903",
-      "note": "RC25M intentional extension of M1 bf748011e6288f1d8c7b16afb0932fd8fb72dc9d; preserve 17/7 policy and cash routes, reuse canonical PIN for isolated Stripe TEST delivery only. PR #24."
+      "tree": "1decb413cc8df9fab3d9c074ed0680a3a70e6463",
+      "note": "RC25O owner-approved service fee cap 2500 centavos; preserves previous M1 tree dd4f40735b474a5ee8f1b430a0d82a2dbcf8f903 and original historical v3 snapshots. PR #24."
     },
     {
       "id": "M2",

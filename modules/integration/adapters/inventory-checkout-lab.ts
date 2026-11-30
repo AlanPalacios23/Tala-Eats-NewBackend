@@ -11,7 +11,6 @@ import type {PrivateLocationCipher} from '../../locations/src/crypto.js';
 import type {Pool,PoolClient} from 'pg';
 import {createCashOrder,type CreateInput,type OrderView} from
  '../../../src/modules/orders/checkout.ts';
-import {quoteOrder} from '../../../src/modules/orders/pricing.ts';
 import {requireApprovedV3Snapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {IntegrationError,validUuid} from '../src/events.js';
@@ -168,18 +167,10 @@ async function verifyOrder(pool:Pool,order:OrderView,hold:Held,mappedOrder:Mappe
    line.name===e.name&&line.unitMinor===e.unitMinor;
  }))
   throw new IntegrationError('M11_M1_ORDER_CONTRACT_DRIFT');
- if(mode.fulfillment==='delivery'){
-  const row=(await pool.query<{price_snapshot:unknown}>('SELECT price_snapshot FROM tala_core_v2.orders WHERE id=$1',[order.id])).rows[0];
-  requireApprovedV3Snapshot(row?.price_snapshot,'delivery',order.totalMinor);
-  await assertStoredM1OrderLines(pool,order.id,row?.price_snapshot);
-  return;
- }
- const quoted=quoteOrder({lines:expected.map(x=>({
-  unitMinor:BigInt(x.unitMinor),quantity:x.quantity
- })),fulfillment:'pickup',deliveryFeeMinor:0n,
-  driverBaseMinor:0n,tipMinor:0n});
- if(order.totalMinor!==quoted.totalMinor.toString())
-  throw new IntegrationError('M11_M1_ORDER_TOTAL_DRIFT');
+ // Validate the immutable order's own policy, not today's quote on replay.
+ const row=(await pool.query<{price_snapshot:unknown}>('SELECT price_snapshot FROM tala_core_v2.orders WHERE id=$1',[order.id])).rows[0];
+ requireApprovedV3Snapshot(row?.price_snapshot,mode.fulfillment,order.totalMinor);
+ await assertStoredM1OrderLines(pool,order.id,row?.price_snapshot);
 }
 function publicResult(order:OrderView,holdId:string,replayed:boolean){
  return Object.freeze({

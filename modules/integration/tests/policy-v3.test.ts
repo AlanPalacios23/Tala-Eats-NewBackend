@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {quoteOrder,PRICING_POLICY_VERSION}
  from '../../../src/modules/orders/pricing.js';
 import {IntegrationError} from '../src/events.js';
-import {APPROVED_POLICY_V3,requireApprovedV3Snapshot}
+import {APPROVED_POLICY_V3,APPROVED_POLICY_V4,requireApprovedV3Snapshot}
  from '../src/policy-v3.js';
 
 const money=['itemsMinor','merchantCommissionMinor','merchantPayableMinor',
@@ -29,13 +29,13 @@ const deny=(snapshot:unknown,fulfillment:Fulfillment,total:string)=>
   err=>err instanceof IntegrationError&&
   err.code==='M11_PRICING_POLICY_MISMATCH');
 
-test('new version explicit, no reuse of capped v2 historical policy',()=>{
- assert.equal(PRICING_POLICY_VERSION,APPROVED_POLICY_V3);
+test('new capped v4 version explicit, historical v2 still unsupported',()=>{
+ assert.equal(PRICING_POLICY_VERSION,APPROVED_POLICY_V4);
  const {q,source}=priced(50000n);
  assert.equal(q.merchantCommissionMinor,8500n);
- assert.equal(q.serviceFeeMinor,3500n);
+ assert.equal(q.serviceFeeMinor,2500n);
  const snapshot=requireApprovedV3Snapshot(source,'pickup',q.totalMinor.toString());
- assert.equal(snapshot.serviceFeeMinor,'3500');
+ assert.equal(snapshot.serviceFeeMinor,'2500');
  deny({...source,policyVersion:'pilot-2026-11-v2-17pct'},'pickup',
   q.totalMinor.toString());
 });
@@ -66,7 +66,7 @@ test('tampered commission, 7% service, merchant, driver, or platform fails close
  const total=q.totalMinor.toString();
  const tampered:Array<readonly [string,string]>=[
   ['merchantCommissionMinor','0'],['merchantCommissionMinor','7500'],
-  ['serviceFeeMinor','2500'],['serviceFeeMinor','0'],
+  ['serviceFeeMinor','3500'],['serviceFeeMinor','0'],
   ['merchantPayableMinor','50000'],['driverPayableMinor','500'],
   ['tipMinor','0'],['totalMinor','0'],['platformGrossMinor','1'],
   ['deliveryFeeMinor','0'],['itemsMinor','-1'],
@@ -127,4 +127,20 @@ test('M11 matches M1 multi-line cart with independent cents rounding',()=>{
  assert.equal(q.itemsMinor,535n);
  assert.equal(requireApprovedV3Snapshot(source,'pickup',
   q.totalMinor.toString()).itemsMinor,'535');
+});
+
+test('v4 cap boundary, pickup and delivery; v3 historical fees remain intact',()=>{
+ for(const mode of ['pickup','delivery'] as const){
+  for(const [amount,fee] of [[35692n,2498n],[35699n,2499n],[35707n,2499n],[35708n,2500n],[35715n,2500n],[500000n,2500n]]){
+   const {q,source}=priced(amount,mode);
+   assert.equal(q.serviceFeeMinor,fee);
+   assert.equal(requireApprovedV3Snapshot(source,mode,String(q.totalMinor)).serviceFeeMinor,String(fee));
+  }
+  const {q,source}=priced(50000n,mode);
+  const historic={...source,policyVersion:APPROVED_POLICY_V3,serviceFeeMinor:'3500',totalMinor:String(q.totalMinor+1000n),platformGrossMinor:String(q.platformGrossMinor+1000n)};
+  const accepted=requireApprovedV3Snapshot(historic,mode,historic.totalMinor);
+  assert.equal(accepted.policyVersion,APPROVED_POLICY_V3);assert.equal(accepted.serviceFeeMinor,'3500');
+  deny({...historic,policyVersion:APPROVED_POLICY_V4},mode,historic.totalMinor);
+  deny({...source,policyVersion:APPROVED_POLICY_V3},mode,String(q.totalMinor));
+ }
 });

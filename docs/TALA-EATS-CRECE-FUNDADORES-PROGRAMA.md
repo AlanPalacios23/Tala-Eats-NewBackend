@@ -19,7 +19,7 @@ La plataforma **no exige exclusividad**, no cobra alta ni mensualidad fija en el
 | Alta de negocio | $0 MXN |
 | Cuota mensual fija | $0 MXN |
 | Comisión estándar a comercio | **17 %** sobre productos según versión de política en el pedido |
-| Tarifa de servicio a cliente | **7 %** de productos, sin tope fijo, mostrada en checkout |
+| Tarifa de servicio a cliente | **7 %** de productos, máximo **$25 MXN** por pedido nuevo v4, mostrada en checkout |
 | Comisión sobre propinas | **0 %** |
 | Envío | Según tarifa real aprobada y cotización del backend |
 | Exclusividad | No obligatoria |
@@ -344,3 +344,8 @@ Refactor mínimo de M1: emisión y finalización comparten PIN scrypt, límites,
 ## RC25N — cierre de entrega Stripe TEST en M3/M5/M10
 
 Extiende el mismo coordinador de entrega existente, sin duplicar eventos ni ledger. Prueba M1 entregado con PIN, evento Stripe TEST sin declaraciones de efectivo, verificación M8 (importe/estado/fondos/sin refunds), intención y hold M6 confirmados, snapshot v3 y líneas originales. Usa M3 HELD y claim del repartidor, M5 inbox y M10 hechos de pedido completado/entrega con IDs deterministas. No genera hecho PSP adicional ni trata clearing pendiente como saldo bancario. Prueba offline de cierre, modo incorrecto, autoridad, antes de entrega, asientos balanceados y reintentos. No transacción distribuida: reembolso simultáneo, compensaciones, worker durable, wallets comerciales y Stripe real pendientes. M3 no distingue cuentas de clearing por medio de pago; se conserva su contrato, no se certifica liquidación. Sin nuevas tablas, migraciones, cambios M1–M10 ni LIVE.
+
+
+## RC25O — cambio de política aprobado 30-nov-2026
+
+M1 aplica tope 2500 centavos a tarifa de servicio 7% para pickup y delivery, efectivo y Stripe TEST, con versión `pilot-2026-11-v4-17pct-7pct-cap2500`. M11 verifica v3 histórica sin tope y v4 con tope según snapshot congelado; recuperación de checkout CASH valida snapshot original también en pickup. Crece conserva base original y subsidio de Tala Eats; venta $500 con descuento 10%: restaurante $415, cliente $475 sin envío, margen bruto plataforma $60. No se cambia comisión 17%, propina íntegra, envío $39 ni pago base $32. Pruebas de límite, importes grandes, manipulación, histórico y contabilidad. Manifest de preproducción mantiene NO-GO. No LIVE, no deploy. Pendiente sincronizar aplicaciones/PWA y revisar compensaciones/reembolsos.
