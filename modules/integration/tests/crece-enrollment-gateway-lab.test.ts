@@ -877,7 +877,7 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
     await client.call('reviewAssistance',admin.session,{requestId:req.requestId,operationId:uid(),status:'in_progress'});
     await client.call('reviewAssistance',admin.session,{requestId:req.requestId,operationId:uid(),status:'reported_completed',note:'Entrega reportada en LAB',evidenceSha256:'b'.repeat(64)});
     const response={storeId,requestId:req.requestId,operationId:uid(),decision:benefitId==='soporte'?'disputed' as const:'accepted' as const,
-     note:benefitId==='soporte'?'Falta resolver incidencia':undefined};
+     ...(benefitId==='soporte'?{note:'Falta resolver incidencia'}:{})};
     const result=await client.call('respondToAssistance',owner.session,response);
     assert.equal(result.decision,response.decision);assert.equal(result.commerceActivated,false);
     if(benefitId==='alta'){
