@@ -13,6 +13,7 @@ import {createProduct,createVariant} from '../../restaurants/src/catalog.js';
 import {enableBranchInventory,adjustBranchStock} from '../../restaurants/src/branch-stock.js';
 import {setBranchVariantEnabled} from '../../restaurants/src/branch-catalog.js';
 import {readCreceBranchOverviewLab} from '../adapters/crece-branch-overview-lab.js';
+import {createCreceCorporateLab} from '../adapters/crece-corporate-lab.js';
 import {registerCredentialedPendingUser,loginLabUser,
  beginLabTotpEnrollment,confirmLabTotpEnrollment,
  logoutLabSession} from '../../users/src/auth.js';
@@ -760,4 +761,45 @@ test('Crece RC20 authenticated branch dashboard isolates store staff and physica
   await assert.rejects(readCreceBranchOverviewLab(config,{...input,afterBranchId:uid()}),isErr('M11_CRECE_BRANCH_CURSOR_INVALID'));
   assert.equal(result.commercialReady,false);
  }finally{await Promise.all([usersPool.end(),restaurantsPool.end()]);}
+});
+
+test('RC21 corporate pickup inquiry and quote: real M4 buyer, M6 owner, immutable decision and no order',
+ {skip:!enabled,timeout:90000},async()=>{
+ const usersPool=new pg.Pool({connectionString:URLs.users}),restaurantsPool=new pg.Pool({connectionString:URLs.restaurants}),
+ integrationPool=new pg.Pool({connectionString:URLs.integration});
+ try{
+  const [owner,buyer,stranger]=await Promise.all([account(usersPool,'merchant'),account(usersPool,'customer'),account(usersPool,'customer')]);
+  const storeId=await newStore(restaurantsPool,owner),actor={actorId:owner.id},draftId=uid();
+  const branch=await createBranch(restaurantsPool,actor,{storeId,operationId:uid(),name:'Eventos',
+   address:'Calle Prueba 123, Tala',city:'tala',pickupEnabled:true,deliveryEnabled:false});
+  await setBranchHours(restaurantsPool,actor,{storeId,branchId:branch.id,expectedVersion:1,
+   days:Array.from({length:7},(_,weekday)=>({weekday,closed:false,openMinute:0,closeMinute:1440}))});
+  const product=await createProduct(restaurantsPool,actor,{storeId,operationId:uid(),name:'Menú eventos',category:'Comida'});
+  await createVariant(restaurantsPool,actor,{storeId,productId:product.id,operationId:uid(),label:'Menú',priceCents:15000,stockQuantity:100,trackStock:true});
+  await changeStoreStatus(restaurantsPool,actor,{storeId,expectedVersion:1,status:'ready'});
+  await integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_drafts (id,store_id,owner_id,feature_id) VALUES($1,$2,$3,$4)',[draftId,storeId,owner.id,'empresas']);
+  await integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions (draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',
+   [draftId,uid(),owner.id,JSON.stringify({minPeople:10,minimumNoticeHours:24,note:'Menú de eventos'})]);
+  const lab=createCreceCorporateLab({usersPool,restaurantsPool,integrationPool,usersPasswordPepper:pepper});
+  const input={sessionToken:buyer.session,operationId:uid(),storeId,branchId:branch.id,draftId,revision:1,people:20,pickupAt:new Date(Date.now()+72*3600000).toISOString()};
+  await assert.rejects(lab.submit({...input,people:5}),isErr('M11_CRECE_CORPORATE_MIN_PEOPLE'));
+  const r=await lab.submit(input);
+  assert.equal(r.status,'requested');
+  assert.equal((await lab.submit(input)).replayed,true);
+  await assert.rejects(lab.read({sessionToken:stranger.session,requestId:r.requestId,as:'customer'}),isErr('M11_CRECE_CORPORATE_ACCESS_DENIED'));
+  const offer={sessionToken:owner.session,requestId:r.requestId,operationId:uid(),unitMinor:15000};
+  const quoted=await lab.offer(offer);
+  assert.equal(quoted.quote?.itemsMinor,'300000');
+  assert.equal(quoted.quote?.merchantPayableMinor,'249000');
+  assert.equal(quoted.quote?.totalMinor,'321000');
+  assert.equal((await lab.offer(offer)).replayed,true);
+  const answer={sessionToken:buyer.session,requestId:r.requestId,operationId:uid(),decision:'accepted' as const};
+  const accepted=await lab.respond(answer);
+  assert.equal(accepted.status,'accepted');
+  assert.equal(accepted.orderCreated,false);
+  assert.equal(accepted.paymentConfirmed,false);
+  assert.equal((await lab.respond(answer)).replayed,true);
+  await assert.rejects(lab.respond({...answer,operationId:uid(),decision:'cancelled'}),isErr('M11_CRECE_CORPORATE_TERMINAL'));
+  await assert.rejects(integrationPool.query('DELETE FROM tala_integration_v2.crece_corporate_lab_quotes WHERE request_id=$1',[r.requestId]));
+ }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end()]);}
 });
