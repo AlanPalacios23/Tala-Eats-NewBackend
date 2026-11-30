@@ -8,7 +8,11 @@ import {createIntegrationLabHttpServer} from '../src/http-lab.js';
 import {createCreceLabClient} from '../src/crece-client-lab.js';
 import {DATABASES,type DbKey} from '../src/admission.js';
 import type {AddressInfo} from 'node:net';
-import {createStore} from '../../restaurants/src/stores.js';
+import {createStore,createBranch,setBranchHours,changeStoreStatus,setStaffRole} from '../../restaurants/src/stores.js';
+import {createProduct,createVariant} from '../../restaurants/src/catalog.js';
+import {enableBranchInventory,adjustBranchStock} from '../../restaurants/src/branch-stock.js';
+import {setBranchVariantEnabled} from '../../restaurants/src/branch-catalog.js';
+import {readCreceBranchOverviewLab} from '../adapters/crece-branch-overview-lab.js';
 import {registerCredentialedPendingUser,loginLabUser,
  beginLabTotpEnrollment,confirmLabTotpEnrollment,
  logoutLabSession} from '../../users/src/auth.js';
@@ -706,4 +710,54 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   await Promise.all([usersPool.end(),restaurantsPool.end(),
    securityPool.end(),integrationPool.end()]);
  }
+});
+
+test('Crece RC20 authenticated branch dashboard isolates store staff and physical vs shared stock',
+ {skip:!enabled,timeout:90000},async()=>{
+ const usersPool=new pg.Pool({connectionString:URLs.users}),restaurantsPool=new pg.Pool({connectionString:URLs.restaurants});
+ const config={usersPool,restaurantsPool,usersPasswordPepper:pepper};
+ try{
+  const [owner,manager,customer]=await Promise.all([account(usersPool,'merchant'),account(usersPool,'merchant'),account(usersPool,'customer')]);
+  const storeId=await newStore(restaurantsPool,owner),actor={actorId:owner.id};
+  const branch=async(name:string)=>{
+   const b=await createBranch(restaurantsPool,actor,{storeId,operationId:uid(),name,
+    address:'Calle Prueba 123, Tala',city:'tala',pickupEnabled:true,deliveryEnabled:false});
+   await setBranchHours(restaurantsPool,actor,{storeId,branchId:b.id,expectedVersion:1,
+    days:Array.from({length:7},(_,weekday)=>({weekday,closed:false,openMinute:0,closeMinute:1440}))});
+   return b.id;
+  };
+  const a=await branch('Centro'),b=await branch('Norte');
+  const p=await createProduct(restaurantsPool,actor,{storeId,operationId:uid(),name:'Menú de prueba',category:'Comida'});
+  const physical=await createVariant(restaurantsPool,actor,{storeId,productId:p.id,operationId:uid(),label:'Físico',priceCents:5000,stockQuantity:0,trackStock:true});
+  const shared=await createVariant(restaurantsPool,actor,{storeId,productId:p.id,operationId:uid(),label:'Compartido',priceCents:3000,stockQuantity:9,trackStock:true});
+  await enableBranchInventory(restaurantsPool,actor,{storeId,variantId:physical.id,expectedVersion:1});
+  await adjustBranchStock(restaurantsPool,actor,{storeId,branchId:a,variantId:physical.id,operationId:uid(),delta:3,reason:'restock'});
+  await setBranchVariantEnabled(restaurantsPool,actor,{storeId,branchId:b,variantId:shared.id,expectedVersion:0,enabled:false});
+  await changeStoreStatus(restaurantsPool,actor,{storeId,expectedVersion:1,status:'ready'});
+  const input={storeId,sessionToken:owner.session};
+  const result=await readCreceBranchOverviewLab(config,input);
+  assert.equal(result.branches.length,2);
+  const first=result.branches.find(x=>x.branchId===a)!,second=result.branches.find(x=>x.branchId===b)!;
+  assert.equal(first.catalog.physicalLowStock,1);
+  assert.equal(first.catalog.physicalInStock,1);
+  assert.equal(first.catalog.sharedTracked,1);
+  assert.equal(second.catalog.physicalSoldOut,1);
+  assert.equal(second.catalog.disabledVariants,1);
+  assert.equal(second.catalog.sharedTracked,0);
+  assert.equal(result.sharedStockIsNotAdditive,true);
+  const page=await readCreceBranchOverviewLab(config,{...input,limit:1});
+  assert.ok(page.nextCursor);
+  const last=await readCreceBranchOverviewLab(config,{...input,limit:1,afterBranchId:page.nextCursor!});
+  assert.equal(last.branches.length,1);
+  assert.notEqual(last.branches[0]!.branchId,page.branches[0]!.branchId);
+  assert.equal(last.nextCursor,null);
+  await assert.rejects(readCreceBranchOverviewLab(config,{...input,sessionToken:manager.session}),isErr('M11_CRECE_BRANCH_ACCESS_DENIED'));
+  await setStaffRole(restaurantsPool,actor,{storeId,memberId:manager.id,role:'manager'});
+  assert.equal((await readCreceBranchOverviewLab(config,{...input,sessionToken:manager.session})).role,'manager');
+  await setStaffRole(restaurantsPool,actor,{storeId,memberId:manager.id,role:'editor'});
+  await assert.rejects(readCreceBranchOverviewLab(config,{...input,sessionToken:manager.session}),isErr('M11_CRECE_BRANCH_ACCESS_DENIED'));
+  await assert.rejects(readCreceBranchOverviewLab(config,{...input,sessionToken:customer.session}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
+  await assert.rejects(readCreceBranchOverviewLab(config,{...input,afterBranchId:uid()}),isErr('M11_CRECE_BRANCH_CURSOR_INVALID'));
+  assert.equal(result.commercialReady,false);
+ }finally{await Promise.all([usersPool.end(),restaurantsPool.end()]);}
 });
