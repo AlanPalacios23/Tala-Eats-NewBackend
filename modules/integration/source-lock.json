@@ -15,9 +15,10 @@
     {
       "id": "M2",
       "domain": "logistics",
-      "source": "feat/core-v2-logistica-lab1",
+      "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "src/modules/logistics",
-      "tree": "e8b7895a06f8eee0a052c12be95d4d24fcdf8bb7"
+      "tree": "244fd043475d02bad82f6a407a0c5ce53bfb8f24",
+      "note": "RC25L intentional TEST-only Stripe eligibility extension of pinned M2 tree e8b7895a06f8eee0a052c12be95d4d24fcdf8bb7; existing cash engine remains default; PR #24, no LIVE."
     },
     {
       "id": "M3",

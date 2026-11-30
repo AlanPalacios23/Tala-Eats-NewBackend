@@ -92,8 +92,8 @@ export function createDriverIdentityBridgeLab(config:Config){
    const rows=await listDriverDispatchOffers(config.ordersPool,id);
    const offers=rows.map(row=>({offerId:validUuid(row.offerId),orderId:validUuid(row.orderId),
     restaurantName:String(row.restaurantName),expectedVersion:String(row.expectedVersion),
-    expiresAt:new Date(row.expiresAt).toISOString()}));
-   return {offers,assignmentMode:'cash_delivery_lab' as const,...flags};
+    expiresAt:new Date(row.expiresAt).toISOString(),paymentMethod:row.paymentMethod==='stripe'?'stripe' as const:'cash' as const}));
+   return {offers,assignmentMode:'delivery_lab' as const,...flags};
   }),
   acceptOffer:async(input:{sessionToken:string;offerId:string})=>{
    const offerId=validUuid(input.offerId);

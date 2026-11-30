@@ -44,6 +44,10 @@ import {startStripeTestLabPickup,reconcileStripeTestLabPickup,startStripeTestLab
 import {hashPassword,issueSession}
  from '../../../src/modules/orders/lab-auth.ts';
 import {OrderServiceError} from '../../../src/modules/orders/checkout.ts';
+import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.ts';
+import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
+import {advanceDelivery} from '../../../src/modules/orders/handoff.ts';
+import {dispatchVerifiedStripeTestOrder} from '../adapters/stripe-test-dispatch-lab.js';
 
 const urls={
  integration:process.env.INTEGRATION_CI_URL??'',
@@ -866,4 +870,50 @@ test('RC25K Stripe TEST delivery: frozen fees, shared stock reservation, verifie
   await assert.rejects(startStripeTestLabDelivery(config,provider.client,{...input,idempotencyKey:cashKey}),isError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT'));
   assert.deepEqual(await physical(f.config,s),{m6:2,m1:2});
  }finally{await Promise.all([f.close(),paymentsPool.end()]);}
+});
+
+test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collection and default deny',
+ {skip:!enabled,timeout:120000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
+ const previous=process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED;
+ try{
+  const s=await setup(f.config,3,true),u=await customer(f.config),provider=await offlineStripeTest();
+  const config={...f.config,paymentsPool},input={m4SessionToken:u.sessionToken,cart:s.cart,idempotencyKey:'rc25l-'+id(),deliveryAddress:'Calle Prueba 300, Tala'};
+  const first=await startStripeTestLabDelivery(config,provider.client,input);
+  const merchant=(await config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Merchant TEST',$2,'merchant') RETURNING id",['stripe-merchant-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
+  const driver=(await config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Driver TEST',$2,'driver') RETURNING id",['stripe-driver-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
+  await config.ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1,$2,true)',[s.restaurantId,merchant]);
+  await config.ordersPool.query("INSERT INTO tala_core_v2.driver_profiles(account_id,approved,is_online,dispatch_heartbeat_at) VALUES($1,true,true,clock_timestamp())",[driver]);
+  const scope={orderIds:[first.orderId],driverIds:[driver]},host={authenticated:true,canDispatchStripeTest:true};
+  process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED='true';
+  await assert.rejects(dispatchVerifiedStripeTestOrder(config,host,first.orderId,[driver]),isError('M11_STRIPE_DISPATCH_NOT_VERIFIED'));
+  assert.equal((await dispatchNext(config.ordersPool,scope)).state,'idle');
+  const signed=signedTestStripeWebhook(first.paymentId,provider.pi,provider.amount());
+  await ingestM8StripeTestWebhook(paymentsPool,signed.secret,signed.raw,signed.signature);
+  await reconcileStripeTestLabDelivery(config,{authenticated:true,canReconcileStripeTest:true},first.intentId);
+  let v=2n;
+  for(const target of ['confirmed','preparing','ready'] as const)
+   v=(await advanceMerchantOrder(config.ordersPool,{orderId:first.orderId,actorId:merchant,target,expectedVersion:v,commandKey:id()})).version;
+  delete process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED;
+  assert.equal((await dispatchNext(config.ordersPool,scope)).state,'idle');
+  process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED='true';
+  await assert.rejects(dispatchVerifiedStripeTestOrder(config,{authenticated:true},first.orderId,[driver]),isError('M11_STRIPE_DISPATCH_FORBIDDEN'));
+  const offer=await dispatchVerifiedStripeTestOrder(config,host,first.orderId,[driver]);
+  if(offer.state!=='offered')throw Error('expected Stripe TEST offer');
+  const rows=await listDriverDispatchOffers(config.ordersPool,driver);
+  assert.equal(rows[0]?.paymentMethod,'stripe');assert.ok(!JSON.stringify(rows).includes(input.deliveryAddress));
+  const results=await Promise.all([acceptDispatchOffer(config.ordersPool,driver,offer.offerId),acceptDispatchOffer(config.ordersPool,driver,offer.offerId)]);
+  assert.equal(results.filter(x=>!x.replayed).length,1);
+  const assigned=results[0]!;
+  assert.equal(assigned.status,'assigned');assert.ok(assigned.version);
+  const pickup=await advanceDelivery(config.ordersPool,{orderId:first.orderId,actorId:driver,commandKey:id(),expectedVersion:BigInt(assigned.version)},'picked_up');
+  const transit=await advanceDelivery(config.ordersPool,{orderId:first.orderId,actorId:driver,commandKey:id(),expectedVersion:pickup.version},'on_the_way');
+  assert.equal(transit.status,'on_the_way');
+  assert.equal((await config.ordersPool.query<{payment_status:string}>('SELECT payment_status FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0]?.payment_status,'paid');
+  assert.deepEqual(await physical(f.config,s),{m6:2,m1:2});
+ }finally{
+  if(previous===undefined)delete process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED;
+  else process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED=previous;
+  await Promise.all([f.close(),paymentsPool.end()]);
+ }
 });
