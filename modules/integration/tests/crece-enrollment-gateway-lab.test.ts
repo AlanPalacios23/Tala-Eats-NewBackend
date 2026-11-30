@@ -14,6 +14,9 @@ import {enableBranchInventory,adjustBranchStock} from '../../restaurants/src/bra
 import {setBranchVariantEnabled} from '../../restaurants/src/branch-catalog.js';
 import {readCreceBranchOverviewLab} from '../adapters/crece-branch-overview-lab.js';
 import {createCreceCorporateLab} from '../adapters/crece-corporate-lab.js';
+import {createCreceCouponReservationLab} from '../adapters/crece-coupon-reservation-lab.js';
+import {createCreceMarketingLab} from '../adapters/crece-marketing-budget-lab.js';
+import {createCreceLoyaltyLab} from '../adapters/crece-loyalty-lab.js';
 import {previewCreceQualityLab} from '../adapters/crece-quality-preview-lab.js';
 import {ingestAnalyticsEvent} from '../../analytics/src/analytics.js';
 import {signAnalyticsEvent,type IssuerKeys,type Issuer,type EventKind} from '../../analytics/src/contract.js';
@@ -891,6 +894,69 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
    assert.equal(overview.commercialReady,false);
    await assert.rejects(client.call('readBranchOverview',stranger.session,{storeId}),isErr('M11_CRECE_BRANCH_ACCESS_DENIED'));
    await assert.rejects(client.call('previewCombo',stranger.session,{storeId,branchId:uid(),draftId:uid(),revision:1,quantity:1}),isErr('M11_CRECE_OWNER_REQUIRED'));
+  }finally{await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
+ }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),securityPool.end()]);}
+});
+
+test('RC23B private transport: merchant-scoped summaries, session-bound loyalty and corporate authorization',
+ {skip:!enabled,timeout:120000},async()=>{
+ const usersPool=new pg.Pool({connectionString:URLs.users}),restaurantsPool=new pg.Pool({connectionString:URLs.restaurants}),
+ integrationPool=new pg.Pool({connectionString:URLs.integration}),securityPool=new pg.Pool({connectionString:URLs.security});
+ try{
+  const [owner,buyer,stranger,foreignMerchant]=await Promise.all([account(usersPool,'merchant'),account(usersPool,'customer'),account(usersPool,'customer'),account(usersPool,'merchant')]);
+  const storeId=await newStore(restaurantsPool,owner),actor={actorId:owner.id};
+  const branch=await createBranch(restaurantsPool,actor,{storeId,operationId:uid(),name:'Empresas y Crece',
+   address:'Calle Prueba 123, Tala',city:'tala',pickupEnabled:true,deliveryEnabled:false});
+  await setBranchHours(restaurantsPool,actor,{storeId,branchId:branch.id,expectedVersion:1,
+   days:Array.from({length:7},(_,weekday)=>({weekday,closed:false,openMinute:0,closeMinute:1440}))});
+  const product=await createProduct(restaurantsPool,actor,{storeId,operationId:uid(),name:'Menú de prueba',category:'Comida'});
+  await createVariant(restaurantsPool,actor,{storeId,productId:product.id,operationId:uid(),label:'Menú',priceCents:15000,stockQuantity:100,trackStock:true});
+  await changeStoreStatus(restaurantsPool,actor,{storeId,expectedVersion:1,status:'ready'});
+  async function draft(feature:string,proposal:unknown){
+   const id=uid();
+   await integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_drafts (id,store_id,owner_id,feature_id) VALUES($1,$2,$3,$4)',[id,storeId,owner.id,feature]);
+   await integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions (draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[id,uid(),owner.id,JSON.stringify(proposal)]);
+   return id;
+  }
+  const coupon=await draft('cupones',{code:'CRECE23',percentBps:1000,maxUses:20,expiresOn:'2099-01-01'});
+  await createCreceCouponReservationLab(integrationPool).registerRule({storeId,draftId:coupon,revision:1});
+  const day=(await integrationPool.query<{day:string}>("SELECT ((clock_timestamp() AT TIME ZONE 'America/Mexico_City')::date)::text AS day")).rows[0]!.day;
+  const campaign=await draft('temporadas',{title:'Campaña LAB',startsOn:day,endsOn:day,budgetMinor:10000});
+  const fundId=uid(),campaignId=uid(),marketing=createCreceMarketingLab(integrationPool);
+  await marketing.configureFund({fundId,budgetMinor:50000,storeCapMinor:30000,customerCapMinor:10000});
+  await marketing.configureCampaign({fundId,campaignId,storeId,draftId:campaign,revision:1});
+  const loyalty=await draft('fidelidad',{pointsPer100Pesos:10,maxPoints:100,expiresDays:30});
+  const points=createCreceLoyaltyLab(integrationPool),identity={storeId,customerRef:buyer.id};
+  await points.enroll({...identity,draftId:loyalty,revision:1});
+  await points.setConsent({...identity,operationId:uid(),optedIn:true});
+  await points.accrue({...identity,operationId:uid(),orderRef:uid(),paidProductsMinor:50000});
+  const corporate=await draft('empresas',{minPeople:10,minimumNoticeHours:24,note:'Menú para reuniones'});
+  const gate=createCreceEnrollmentLab({usersPool,restaurantsPool,integrationPool,usersPasswordPepper:pepper,
+   security:{pool:securityPool,keyring:{crece01:randomBytes(32)},pseudonymKey:randomBytes(32)} satisfies SecurityConfig,grantKeyId:'crece01'});
+  const dbUrls=Object.fromEntries(Object.entries(DATABASES).map(([key,db])=>[key,'postgresql://integration_ci:only_ci@127.0.0.1:5432/'+db])) as Record<DbKey,string>;
+  const http=createIntegrationLabHttpServer({env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:gate});
+  await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
+  try{
+   const client=createCreceLabClient('http://127.0.0.1:'+(http.address() as AddressInfo).port);
+   const coupons=await client.call('readCouponRules',owner.session,{storeId});
+   assert.equal(coupons.rules[0]?.code,'CRECE23');assert.equal(coupons.rules[0]?.published,false);
+   await assert.rejects(client.call('readCouponRules',foreignMerchant.session,{storeId}),isErr('M11_CRECE_OWNER_REQUIRED'));
+   const campaigns=await client.call('readCampaigns',owner.session,{storeId});
+   assert.equal(campaigns.campaigns[0]?.budgetMinor,'10000');assert.ok(!JSON.stringify(campaigns).includes(fundId));
+   assert.ok(!JSON.stringify(campaigns).includes('50000'));
+   assert.equal((await client.call('readMyLoyalty',buyer.session,{storeId})).points,50);
+   await assert.rejects(client.call('readMyLoyalty',stranger.session,{storeId}),isErr('M11_CRECE_LOYALTY_ACCOUNT_NOT_FOUND'));
+   await assert.rejects(client.call('readMyLoyalty',owner.session,{storeId}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
+   const request=await client.call('submitCorporate',buyer.session,{storeId,branchId:branch.id,draftId:corporate,revision:1,operationId:uid(),people:20,pickupAt:new Date(Date.now()+72*3600000).toISOString()});
+   const offer={requestId:request.requestId,operationId:uid(),unitMinor:15000};
+   await assert.rejects(client.call('offerCorporate',foreignMerchant.session,offer),isErr('M11_CRECE_OWNER_REQUIRED'));
+   const q=await client.call('offerCorporate',owner.session,offer);
+   assert.equal(q.quote?.merchantPayableMinor,'249000');
+   const reply={requestId:request.requestId,operationId:uid(),decision:'accepted' as const};
+   await assert.rejects(client.call('respondCorporate',stranger.session,reply),isErr('M11_CRECE_CORPORATE_ACCESS_DENIED'));
+   const accepted=await client.call('respondCorporate',buyer.session,reply);
+   assert.equal(accepted.status,'accepted');assert.equal(accepted.paymentConfirmed,false);
+   assert.equal((await client.call('readCorporate',owner.session,{requestId:request.requestId,as:'merchant'})).status,'accepted');
   }finally{await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
  }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),securityPool.end()]);}
 });

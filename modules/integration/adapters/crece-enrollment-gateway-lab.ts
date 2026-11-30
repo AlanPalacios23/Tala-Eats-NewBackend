@@ -24,6 +24,8 @@ import {previewCreceComboLab} from './crece-combo-preview-lab.js';
 import {previewCreceScheduledPickupLab} from './crece-scheduled-preview-lab.js';
 import {readCreceBranchOverviewLab} from './crece-branch-overview-lab.js';
 import {previewCreceQualityLab} from './crece-quality-preview-lab.js';
+import {createCreceCorporateLab} from './crece-corporate-lab.js';
+import {createCreceLoyaltyLab} from './crece-loyalty-lab.js';
 
 const PILOT='crece-founder-pilot-2026-11-v1';
 const ASSISTED_IDS=[
@@ -42,7 +44,7 @@ const safeNote=(value:unknown,required:boolean)=>{
 };
 
 const LIST_RESOURCE='f070d0a1-0000-4000-8000-000000000010';
-type Role='merchant'|'staff'|'owner';
+type Role='merchant'|'staff'|'owner'|'customer';
 type Decision='approved'|'declined';
 type Reason='information_incomplete'|'not_eligible'|'pilot_full'|
  'owner_request'|'other';
@@ -699,6 +701,83 @@ export function createCreceEnrollmentLab(config:Config){
    await grant(config,actor,'crece.draft.read',storeId);
    if(!config.analyticsPool)throw new IntegrationError('M11_CRECE_QUALITY_EVIDENCE_UNAVAILABLE');
    return previewCreceQualityLab({...config,analyticsPool:config.analyticsPool},input);
+  },
+  /** Store-scoped coupon/campaign summaries; never expose customer refs or central fund balances. */
+  readCouponRules:async(input:{sessionToken:string;storeId:string;limit?:number;afterRuleId?:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.draft.read',storeId);
+   const limit=input.limit??25,cursor=input.afterRuleId===undefined?null:validUuid(input.afterRuleId);
+   if(!Number.isSafeInteger(limit)||limit<1||limit>50)throw new IntegrationError('M11_CRECE_PAGE_LIMIT_INVALID');
+   return tx(config.integrationPool,async c=>{
+    const rows=await c.query<{id:string;code:string;percent_bps:number;max_uses:number;expires_on:string;held:number}>(
+     'SELECT r.id,r.code,r.percent_bps,r.max_uses,r.expires_on::text, '+
+     '(SELECT count(*)::int FROM tala_integration_v2.crece_coupon_lab_holds h '+
+     'WHERE h.rule_id=r.id AND h.expires_at>clock_timestamp() AND NOT EXISTS '+
+     '(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases e WHERE e.hold_id=h.id)) AS held '+
+     'FROM tala_integration_v2.crece_coupon_lab_rules r WHERE r.store_id=$1 AND ($2::uuid IS NULL OR r.id>$2) ORDER BY r.id LIMIT $3',
+     [storeId,cursor,limit+1]);
+    const page=rows.rows.slice(0,limit);
+    return {rules:page.map(r=>({ruleId:r.id,code:r.code,percentBps:r.percent_bps,maxUses:r.max_uses,
+     expiresOn:r.expires_on,held:r.held,published:false as const})),nextCursor:rows.rows.length>limit?page.at(-1)!.id:null,commercialReady:false as const};
+   },true);
+  },
+  readCampaigns:async(input:{sessionToken:string;storeId:string;limit?:number;afterCampaignId?:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.draft.read',storeId);
+   const limit=input.limit??25,cursor=input.afterCampaignId===undefined?null:validUuid(input.afterCampaignId);
+   if(!Number.isSafeInteger(limit)||limit<1||limit>50)throw new IntegrationError('M11_CRECE_PAGE_LIMIT_INVALID');
+   return tx(config.integrationPool,async c=>{
+    const rows=await c.query<{id:string;budget_minor:string;starts_on:string;ends_on:string;held:string;spent:string}>(
+     'SELECT p.id,p.budget_minor,p.starts_on::text,p.ends_on::text, amounts.* '+
+     'FROM tala_integration_v2.crece_marketing_lab_campaigns p CROSS JOIN LATERAL (SELECT '+
+     "coalesce(sum(h.subsidy_minor) FILTER(WHERE o.outcome IS NULL AND h.expires_at>clock_timestamp()),0)::text AS held,"+
+     "coalesce(sum(h.subsidy_minor) FILTER(WHERE o.outcome='simulated_spent'),0)::text AS spent "+
+     'FROM tala_integration_v2.crece_marketing_lab_holds h LEFT JOIN tala_integration_v2.crece_marketing_lab_outcomes o ON o.hold_id=h.id '+
+     'WHERE h.campaign_id=p.id) amounts WHERE p.store_id=$1 AND ($2::uuid IS NULL OR p.id>$2) ORDER BY p.id LIMIT $3',
+     [storeId,cursor,limit+1]);
+    const page=rows.rows.slice(0,limit);
+    return {campaigns:page.map(p=>({campaignId:p.id,budgetMinor:p.budget_minor,startsOn:p.starts_on,endsOn:p.ends_on,
+     heldMinor:p.held,simulatedSpentMinor:p.spent,financing:'tala_eats' as const,published:false as const})),
+     nextCursor:rows.rows.length>limit?page.at(-1)!.id:null,commercialReady:false as const};
+   },true);
+  },
+  readMyLoyalty:async(input:{sessionToken:string;storeId:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['customer']);
+   await grant(config,actor,'crece.loyalty.read',storeId);
+   // The account identity is always the verified M4 subject, never user input.
+   return createCreceLoyaltyLab(config.integrationPool).readBalance({storeId,customerRef:actor});
+  },
+  submitCorporate:async(input:{sessionToken:string;operationId:string;storeId:string;branchId:string;draftId:string;revision:number;people:number;pickupAt:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['customer']);
+   await grant(config,actor,'crece.corporate.submit',storeId);
+   return createCreceCorporateLab(config).submit(input);
+  },
+  offerCorporate:async(input:{sessionToken:string;requestId:string;operationId:string;unitMinor:number})=>{
+   configCheck(config);
+   const id=validUuid(input.requestId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   await grant(config,actor,'crece.corporate.offer',id);
+   return createCreceCorporateLab(config).offer(input);
+  },
+  respondCorporate:async(input:{sessionToken:string;requestId:string;operationId:string;decision:'accepted'|'declined'|'cancelled'})=>{
+   configCheck(config);
+   const id=validUuid(input.requestId),actor=await authenticated(config,input.sessionToken,['customer']);
+   await grant(config,actor,'crece.corporate.respond',id);
+   return createCreceCorporateLab(config).respond(input);
+  },
+  readCorporate:async(input:{sessionToken:string;requestId:string;as:'customer'|'merchant'})=>{
+   configCheck(config);
+   if(input.as!=='customer'&&input.as!=='merchant')throw new IntegrationError('M11_CRECE_CORPORATE_INPUT_INVALID');
+   const id=validUuid(input.requestId),actor=await authenticated(config,input.sessionToken,[input.as]);
+   await grant(config,actor,'crece.corporate.read',id);
+   return createCreceCorporateLab(config).read(input);
   },
   /** All eight previously planned features can persist STRICTLY VALIDATED
    * merchant-owned LAB proposals, never issue a public coupon, order, badge,
