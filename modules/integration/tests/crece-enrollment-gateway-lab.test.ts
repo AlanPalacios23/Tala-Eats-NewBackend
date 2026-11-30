@@ -5,6 +5,7 @@ import pg from 'pg';
 import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab.js';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
 import {createDriverIdentityBridgeLab} from '../adapters/driver-identity-bridge-lab.js';
+import {linkControlledCustomerAccounts} from '../adapters/order-ownership-lab.js';
 import {dispatchNext} from '../../../src/modules/logistics/tala-dispatch-engine.js';
 import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.js';
 import {createLabM1StripeAwaitingPayment} from '../m1-extension/stripe-test-orders.js';
@@ -1121,7 +1122,8 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    await bridge.link({m4SessionToken:other.session,m1SessionToken:await issueSession(ordersPool,otherId)});
    await client.call('changeLinkedDriverPresence',other.session,{online:true,operationId:uid(),expectedVersion:'1'});
    await client.call('heartbeatLinkedDriver',other.session,{});
-   const buyer=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Dispatch Buyer LAB',$2,'customer') RETURNING id",['dispatch-buyer-'+uid()+'@example.com',await hashPassword(password)])).rows[0]!.id;
+   const buyer=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Dispatch Buyer LAB',$2,'customer') RETURNING id",[customer.email,await hashPassword(password)])).rows[0]!.id;
+   await linkControlledCustomerAccounts(config,{m4SessionToken:customer.session,m1SessionToken:await issueSession(ordersPool,buyer)});
    const merchant=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Dispatch Merchant LAB',$2,'merchant') RETURNING id",['dispatch-merchant-'+uid()+'@example.com',await hashPassword(password)])).rows[0]!.id;
    const restaurant=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.restaurants(name,is_open) VALUES('Dispatch LAB',true) RETURNING id")).rows[0]!.id;
    await ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1,$2,true)',[restaurant,merchant]);
@@ -1177,6 +1179,34 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    assert.equal((await client.call('readLinkedDriverDelivery',other.session,{orderId:order.id})).status,'on_the_way');
    const gpsRows=await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.driver_latest_locations WHERE driver_id=$1',[otherId]);
    assert.equal(gpsRows.rows[0]?.n,1);
+   // The buyer uses the existing M4/M1 link; PIN never appears in driver detail.
+   const unrelated=await account(usersPool,'customer');
+   await assert.rejects(client.call('issueLinkedCustomerDeliveryPin',other.session,{orderId:order.id}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
+   await assert.rejects(client.call('issueLinkedCustomerDeliveryPin',unrelated.session,{orderId:order.id}),isErr('M11_IDENTITY_LINK_REQUIRED'));
+   const proofPin=await client.call('issueLinkedCustomerDeliveryPin',customer.session,{orderId:order.id});
+   assert.match(proofPin.pin,/^\d{8}$/);
+   const finish={orderId:order.id,operationId:uid(),expectedVersion:moving.version,pin:proofPin.pin};
+   await assert.rejects(client.call('completeLinkedDriverDelivery',courier.session,finish),isErr('M11_DRIVER_ORDER_NOT_FOUND'));
+   await assert.rejects(client.call('completeLinkedDriverDelivery',other.session,finish),isErr('M11_DRIVER_CASH_DUAL_ACK_REQUIRED'));
+   await client.call('attestLinkedCustomerDeliveryCash',customer.session,{orderId:order.id});
+   await assert.rejects(client.call('completeLinkedDriverDelivery',other.session,finish),isErr('M11_DRIVER_CASH_DUAL_ACK_REQUIRED'));
+   const cash=await client.call('attestLinkedDriverDeliveryCash',other.session,{orderId:order.id});
+   assert.equal(cash.cashAmountMinor,order.totalMinor);
+   assert.equal((await client.call('attestLinkedDriverDeliveryCash',other.session,{orderId:order.id})).replayed,true);
+   const wrong=proofPin.pin==='10000000'?'10000001':'10000000';
+   await assert.rejects(client.call('completeLinkedDriverDelivery',other.session,{...finish,pin:wrong}),isErr('M11_DRIVER_PIN_INVALID'));
+   const results=await Promise.all([client.call('completeLinkedDriverDelivery',other.session,finish),client.call('completeLinkedDriverDelivery',other.session,finish)]);
+   assert.equal(results.filter(x=>!x.replayed).length,1);
+   assert.equal(results[0]?.status,'delivered');assert.equal(results[0]?.custodySettled,false);
+   assert.equal(results[0]?.ledgerWritten,false);
+   await assert.rejects(client.call('completeLinkedDriverDelivery',other.session,{...finish,pin:wrong}),isErr('M11_DRIVER_IDEMPOTENCY_CONFLICT'));
+   const done=await ordersPool.query<{status:string;payment_status:string;consumed:boolean;settled:boolean;gps:number;events:number}>(
+    "SELECT o.status,o.payment_status,h.pin_consumed_at IS NOT NULL AS consumed,h.custody_settled_at IS NOT NULL AS settled,(SELECT count(*)::int FROM tala_core_v2.driver_latest_locations WHERE driver_id=$2) AS gps,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.delivered') AS events FROM tala_core_v2.orders o JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id WHERE o.id=$1",[order.id,otherId]);
+   assert.deepEqual(done.rows[0],{status:'delivered',payment_status:'paid',consumed:true,settled:false,gps:0,events:1});
+   assert.deepEqual((await client.call('listLinkedDriverAssignments',other.session,{})).orders,[]);
+   await assert.rejects(client.call('readLinkedDriverDelivery',other.session,{orderId:order.id}),isErr('M11_DRIVER_ORDER_NOT_FOUND'));
+   await client.call('changeLinkedDriverPresence',other.session,{online:false,operationId:uid(),expectedVersion:'2'});
+
 
 
    await ordersPool.query('UPDATE tala_core_v2.driver_profiles SET approved=false WHERE account_id=$1',[id]);

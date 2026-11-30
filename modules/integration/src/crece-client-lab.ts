@@ -24,6 +24,8 @@ const PATHS={
  advanceLinkedMerchantKitchenOrder:'merchant/orders/kitchen',
  listLinkedMerchantOrders:'merchant/orders/list',readLinkedMerchantOrder:'merchant/orders/detail',
  listLinkedDriverOffers:'driver/dispatch/list',acceptLinkedDriverOffer:'driver/dispatch/accept',declineLinkedDriverOffer:'driver/dispatch/decline',
+ issueLinkedCustomerDeliveryPin:'customer/delivery/pin',attestLinkedCustomerDeliveryCash:'customer/delivery/cash',
+ attestLinkedDriverDeliveryCash:'driver/delivery/cash',completeLinkedDriverDelivery:'driver/delivery/complete',
  readLinkedDriverDelivery:'driver/delivery/detail',advanceLinkedDriverDelivery:'driver/delivery/advance',recordLinkedDriverLocation:'driver/location',
  readLinkedDriverLogistics:'driver/logistics',listLinkedDriverAssignments:'driver/assignments',changeLinkedDriverPresence:'driver/presence',heartbeatLinkedDriver:'driver/heartbeat',
  saveFutureDraft:'drafts/save',listMyFutureDrafts:'drafts/list'

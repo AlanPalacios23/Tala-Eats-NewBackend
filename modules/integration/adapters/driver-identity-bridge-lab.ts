@@ -1,12 +1,12 @@
 /** M4 courier <-> M1 approved driver; LAB only. Existing logistics owns writes.
- * No driver ID accepted from clients, no token issuance, no delivery completion.
+ * No driver ID accepted from clients, no token issuance or commercial settlement.
  */
 import type {Pool,PoolClient} from 'pg';
 import {readAuthenticatedProfile,requireLabAccountRole} from '../../users/src/auth.js';
 import {resolveSession} from '../../../src/modules/orders/lab-auth.js';
 import {getDriverLogistics,changeDriverPresence,heartbeatDriver,recordDriverLocation,LogisticsError} from '../../../src/modules/logistics/driver-operations.js';
 import {IntegrationError,validUuid} from '../src/events.js';
-import {advanceDelivery} from '../../../src/modules/orders/handoff.js';
+import {advanceDelivery,attestCash,finishCashOrder} from '../../../src/modules/orders/handoff.js';
 import {OrderServiceError} from '../../../src/modules/orders/checkout.js';
 import {listDriverDispatchOffers,acceptDispatchOffer,declineDispatchOffer,DispatchError} from '../../../src/modules/logistics/tala-dispatch-engine.js';
 type Config={usersPool:Pool;ordersPool:Pool;integrationPool:Pool;usersPasswordPepper:Buffer};
@@ -137,6 +137,29 @@ export function createDriverIdentityBridgeLab(config:Config){
    return withDriver(config,input.sessionToken,async id=>({...await recordDriverLocation(config.ordersPool,id,{
     latitude:input.latitude,longitude:input.longitude,accuracyMeters:input.accuracyMeters,
     sequence:BigInt(input.sequence),observedAt:input.observedAt}),...flags}));
+  },
+  /** Delegate cash evidence and completion to the pinned M1 transaction.
+   * M1 locks the order, checks the actual driver assignment, dual attestations,
+   * PIN proof and version, and erases GPS on successful completion.
+   */
+  attestDeliveryCash:async(input:{sessionToken:string;orderId:string})=>{
+   const orderId=validUuid(input.orderId);
+   return withDriver(config,input.sessionToken,async id=>({
+    ...await attestCash(config.ordersPool,orderId,id,'driver'),...flags,custodySettled:false as const
+   }));
+  },
+  finishAssignedDelivery:async(input:{sessionToken:string;orderId:string;operationId:string;expectedVersion:string;pin:string})=>{
+   const orderId=validUuid(input.orderId),op=validUuid(input.operationId);
+   if(typeof input.expectedVersion!=='string'||!/^[1-9]\d{0,18}$/.test(input.expectedVersion)||
+      BigInt(input.expectedVersion)>9223372036854775806n||typeof input.pin!=='string'||!/^\d{8}$/.test(input.pin))
+    return fail('M11_DRIVER_COMMAND_INVALID');
+   return withDriver(config,input.sessionToken,async id=>{
+    const result=await finishCashOrder(config.ordersPool,{orderId,actorId:id,commandKey:op,
+     expectedVersion:BigInt(input.expectedVersion)},'driver',input.pin);
+    return {orderId:result.orderId,status:result.status,version:String(result.version),replayed:result.replayed,
+     commercialReady:false as const,sessionIssued:false as const,deliveryConfirmedInLab:true as const,
+     cashCollectedInLab:true as const,custodySettled:false as const,ledgerWritten:false as const};
+   });
   },
   revoke:async(input:{sessionToken:string;operationId:string})=>{
    await check(config);const actor=await identity(config,input.sessionToken),op=validUuid(input.operationId);
