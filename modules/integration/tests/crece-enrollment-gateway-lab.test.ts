@@ -14,6 +14,9 @@ import {enableBranchInventory,adjustBranchStock} from '../../restaurants/src/bra
 import {setBranchVariantEnabled} from '../../restaurants/src/branch-catalog.js';
 import {readCreceBranchOverviewLab} from '../adapters/crece-branch-overview-lab.js';
 import {createCreceCorporateLab} from '../adapters/crece-corporate-lab.js';
+import {previewCreceQualityLab} from '../adapters/crece-quality-preview-lab.js';
+import {ingestAnalyticsEvent} from '../../analytics/src/analytics.js';
+import {signAnalyticsEvent,type IssuerKeys,type Issuer,type EventKind} from '../../analytics/src/contract.js';
 import {registerCredentialedPendingUser,loginLabUser,
  beginLabTotpEnrollment,confirmLabTotpEnrollment,
  logoutLabSession} from '../../users/src/auth.js';
@@ -802,4 +805,50 @@ test('RC21 corporate pickup inquiry and quote: real M4 buyer, M6 owner, immutabl
   await assert.rejects(lab.respond({...answer,operationId:uid(),decision:'cancelled'}),isErr('M11_CRECE_CORPORATE_TERMINAL'));
   await assert.rejects(integrationPool.query('DELETE FROM tala_integration_v2.crece_corporate_lab_quotes WHERE request_id=$1',[r.requestId]));
  }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end()]);}
+});
+
+test('RC22 quality reads signed immutable M10 evidence; no badge without timing or sufficient sample',
+ {skip:!enabled||!(process.env.ANALYTICS_CI_URL??'').includes('/tala_analytics_v2_test'),timeout:90000},async()=>{
+ const usersPool=new pg.Pool({connectionString:URLs.users}),restaurantsPool=new pg.Pool({connectionString:URLs.restaurants}),
+ integrationPool=new pg.Pool({connectionString:URLs.integration}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL});
+ try{
+  const [owner,stranger]=await Promise.all([account(usersPool,'merchant'),account(usersPool,'merchant')]);
+  const storeId=await newStore(restaurantsPool,owner),draftId=uid(),merchantId=uid();
+  const b=await createBranch(restaurantsPool,{actorId:owner.id},{storeId,operationId:uid(),name:'Calidad',
+   address:'Calle Prueba 123, Tala',city:'tala',pickupEnabled:true,deliveryEnabled:true});
+  await integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_drafts (id,store_id,owner_id,feature_id) VALUES($1,$2,$3,$4)',[draftId,storeId,owner.id,'calidad']);
+  await integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions (draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',
+   [draftId,uid(),owner.id,JSON.stringify({minDelivered:10,maxCancellationBps:1000,maxLateBps:500})]);
+  const config={usersPool,restaurantsPool,integrationPool,analyticsPool,usersPasswordPepper:pepper};
+  const input={sessionToken:owner.session,storeId,branchId:b.id,draftId,revision:1};
+  await assert.rejects(previewCreceQualityLab(config,input),isErr('M11_CRECE_QUALITY_EVIDENCE_NOT_LINKED'));
+  await integrationPool.query("INSERT INTO tala_integration_v2.branch_catalog_links (m6_store_id,m6_branch_id,m1_restaurant_id,created_at) VALUES($1,$2,$3,clock_timestamp()-interval '2 days')",
+   [storeId,b.id,merchantId]);
+  const keys:IssuerKeys={orders:{quality01:randomBytes(32)},payments:{quality01:randomBytes(32)},logistics:{quality01:randomBytes(32)}};
+  const at=new Date(Date.now()-3600000).toISOString().replace('.000Z','Z').replace(/\.\d{3}Z$/,'Z');
+  async function emit(orderId:string,kind:EventKind,issuer:Issuer,m=merchantId){
+   const raw=Buffer.from(JSON.stringify({eventId:uid(),kind,merchantId:m,orderId,refundId:null,
+    amountCents:kind==='order.completed'?10000:0,occurredAt:at}));
+   const signed={issuer,kid:'quality01',raw,signature:signAnalyticsEvent(raw,issuer,'quality01',keys)};
+   await ingestAnalyticsEvent({pool:analyticsPool,keys},signed);
+   assert.equal((await ingestAnalyticsEvent({pool:analyticsPool,keys},signed)).duplicate,true);
+  }
+  assert.equal((await previewCreceQualityLab(config,input)).status,'insufficient_sample');
+  for(let i=0;i<10;i++){
+   const order=uid();await emit(order,'order.completed','orders');await emit(order,'delivery.completed','logistics');
+  }
+  await emit(uid(),'order.completed','orders'); // pickup or no delivery evidence: not delivered
+  await emit(uid(),'order.canceled','orders');
+  await emit(uid(),'order.canceled','orders',uid()); // unrelated merchant
+  const preview=await previewCreceQualityLab(config,input);
+  assert.equal(preview.completed,'11');assert.equal(preview.delivered,'10');assert.equal(preview.cancelled,'1');
+  assert.equal(preview.minimumSampleMet,true);assert.equal(preview.cancellationThresholdMet,true);
+  assert.equal(preview.cancellationBps,833);assert.equal(preview.status,'awaiting_verified_timing');
+  assert.equal(preview.lateBps,null);assert.equal(preview.badgeAwarded,false);
+  await emit(uid(),'order.canceled','orders');
+  const failed=await previewCreceQualityLab(config,input);
+  assert.equal(failed.status,'cancellation_threshold_failed');assert.equal(failed.badgeAwarded,false);
+  await assert.rejects(previewCreceQualityLab(config,{...input,sessionToken:stranger.session}),isErr('M11_CRECE_OWNER_REQUIRED'));
+  await assert.rejects(previewCreceQualityLab(config,{...input,revision:2}),isErr('M11_CRECE_DRAFT_VERSION_CONFLICT'));
+ }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),analyticsPool.end()]);}
 });
