@@ -4,6 +4,8 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
 import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab.js';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
+import {createDriverIdentityBridgeLab} from '../adapters/driver-identity-bridge-lab.js';
+import {createLabM1StripeAwaitingPayment} from '../m1-extension/stripe-test-orders.js';
 import {hashPassword,issueSession,tokenHash} from '../../../src/modules/orders/lab-auth.js';
 import {createCashOrder} from '../../../src/modules/orders/checkout.js';
 import {IntegrationError} from '../src/events.js';
@@ -47,7 +49,7 @@ const uid=()=>randomUUID();
 const isErr=(code:string)=>(e:unknown)=>e instanceof IntegrationError&&e.code===code;
 type Actor={id:string;session:string;email:string};
 
-async function account(db:pg.Pool,role:'merchant'|'staff'|'customer'){
+async function account(db:pg.Pool,role:'merchant'|'staff'|'customer'|'courier'){
  const email='crece-'+uid()+'@example.com';
  const created=await registerCredentialedPendingUser(db,{
   email,displayName:'Comercio Prueba',password,
@@ -79,6 +81,7 @@ async function account(db:pg.Pool,role:'merchant'|'staff'|'customer'){
  if(role==='merchant')await db.query(
   "UPDATE tala_users_v2.account_roles SET role='merchant' WHERE account_id=$1::uuid",
   [userId]);
+ if(role==='courier')await db.query("UPDATE tala_users_v2.account_roles SET role='courier' WHERE account_id=$1::uuid",[userId]);
  const login=await loginLabUser(db,{email,password,secret:pepper});
  return {id:userId,session:login.sessionToken,email};
 }
@@ -1050,10 +1053,12 @@ test('RC25A merchant bridge: dual session proof, M4-only read scope, active memb
    assert.equal((await client.call('readLinkedMerchantOrder',owner.session,{...scope,orderId:orderA})).order.status,'ready');
    const proof=await ordersPool.query<{events:number;outbox:number}>("SELECT (SELECT count(*)::int FROM tala_core_v2.order_events WHERE order_id=$1 AND new_status IN ('confirmed','preparing','ready')) AS events,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.status.changed' AND payload->>'to' IN ('confirmed','preparing','ready')) AS outbox",[orderA]);
    assert.deepEqual(proof.rows[0],{events:3,outbox:3});
-   // Synthetic unpaid Stripe fixture, no provider calls; cannot confirm.
-   await ordersPool.query("UPDATE tala_core_v2.orders SET payment_method='stripe',payment_status='pending' WHERE id=$1",[orderB]);
-   const unpaid=await client.call('readLinkedMerchantOrder',owner.session,{...scope,orderId:orderB});
-   await assert.rejects(client.call('advanceLinkedMerchantKitchenOrder',owner.session,{...cmd,orderId:orderB,operationId:uid(),expectedVersion:unpaid.order.version}),isErr('M11_MERCHANT_PAYMENT_NOT_VERIFIED'));
+   // Create a genuine pending TEST order from inception; never rewrite immutable payment method.
+   const stripeProduct=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.catalog_products (restaurant_id,name,price_minor,stock,is_available) VALUES($1,'Stripe LAB',7500,20,true) RETURNING id",[restaurantId])).rows[0]!.id;
+   const stripe=await createLabM1StripeAwaitingPayment(ordersPool,buyer,{restaurantId,lines:[{productId:stripeProduct,name:'Stripe LAB',unitMinor:'7500',quantity:1}],idempotencyKey:'rc25c-stripe-'+uid()});
+   const unpaid=await client.call('readLinkedMerchantOrder',owner.session,{...scope,orderId:stripe.orderId});
+   assert.equal(unpaid.order.paymentStatus,'pending');
+   await assert.rejects(client.call('advanceLinkedMerchantKitchenOrder',owner.session,{...cmd,orderId:stripe.orderId,operationId:uid(),expectedVersion:unpaid.order.version}),isErr('M11_MERCHANT_PAYMENT_NOT_VERIFIED'));
   }finally{await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
   await ordersPool.query("UPDATE tala_core_v2.sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE token_hash=$1",[tokenHash(m1SessionToken)]);
   assert.equal((await bridge.resolveReadScope(read)).authorizedReadScope,true);
@@ -1074,5 +1079,49 @@ test('RC25A merchant bridge: dual session proof, M4-only read scope, active memb
   const stored=await integrationPool.query('SELECT * FROM tala_integration_v2.merchant_identity_links WHERE m4_user_id=$1',[owner.id]);
   assert.ok(!JSON.stringify(stored.rows).includes(owner.email));assert.ok(!JSON.stringify(stored.rows).includes(m1SessionToken));
   await assert.rejects(integrationPool.query('DELETE FROM tala_integration_v2.merchant_identity_links WHERE m4_user_id=$1',[owner.id]));
+ }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),ordersPool.end(),securityPool.end()]);}
+});
+
+test('RC25D courier bridge: approved driver only, private presence, heartbeat, assignment isolation and revocation',
+ {skip:!enabled||!(process.env.CORE_CI_URL??'').includes('/tala_core_v2_test'),timeout:120000},async()=>{
+ const usersPool=new pg.Pool({connectionString:URLs.users}),restaurantsPool=new pg.Pool({connectionString:URLs.restaurants}),
+ integrationPool=new pg.Pool({connectionString:URLs.integration}),ordersPool=new pg.Pool({connectionString:process.env.CORE_CI_URL}),securityPool=new pg.Pool({connectionString:URLs.security});
+ try{
+  const [courier,other,customer]=await Promise.all([account(usersPool,'courier'),account(usersPool,'courier'),account(usersPool,'customer')]);
+  const id=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Driver LAB',$2,'driver') RETURNING id",[courier.email,await hashPassword(password)])).rows[0]!.id;
+  await ordersPool.query('INSERT INTO tala_core_v2.driver_profiles(account_id,approved) VALUES($1,false)',[id]);
+  const token=await issueSession(ordersPool,id),config={usersPool,restaurantsPool,integrationPool,ordersPool,usersPasswordPepper:pepper};
+  const bridge=createDriverIdentityBridgeLab(config),input={m4SessionToken:courier.session,m1SessionToken:token};
+  await assert.rejects(bridge.link(input),isErr('M11_DRIVER_NOT_APPROVED'));
+  await ordersPool.query('UPDATE tala_core_v2.driver_profiles SET approved=true WHERE account_id=$1',[id]);
+  await assert.rejects(bridge.link({...input,m4SessionToken:other.session}),isErr('M11_IDENTITY_EMAIL_MISMATCH'));
+  await assert.rejects(bridge.link({...input,m1SessionToken:'f'.repeat(64)}),isErr('M11_DRIVER_DUAL_SESSION_REQUIRED'));
+  const linked=await Promise.all(Array.from({length:3},()=>bridge.link(input)));
+  assert.equal(linked.filter(x=>!x.replayed).length,1);
+  const gate=createCreceEnrollmentLab({...config,security:{pool:securityPool,keyring:{crece01:randomBytes(32)},pseudonymKey:randomBytes(32)} satisfies SecurityConfig,grantKeyId:'crece01'});
+  const dbUrls=Object.fromEntries(Object.entries(DATABASES).map(([key,db])=>[key,'postgresql://integration_ci:only_ci@127.0.0.1:5432/'+db])) as Record<DbKey,string>;
+  const http=createIntegrationLabHttpServer({env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:gate});
+  await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
+  try{
+   const client=createCreceLabClient('http://127.0.0.1:'+(http.address() as AddressInfo).port);
+   const start=await client.call('readLinkedDriverLogistics',courier.session,{});
+   assert.equal(start.online,false);
+   await assert.rejects(client.call('readLinkedDriverLogistics',customer.session,{}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
+   await assert.rejects(client.call('listLinkedDriverAssignments',other.session,{}),isErr('M11_DRIVER_LINK_NOT_FOUND'));
+   const op={online:true,operationId:uid(),expectedVersion:start.presenceVersion};
+   const online=await client.call('changeLinkedDriverPresence',courier.session,op);
+   assert.equal(online.online,true);assert.equal((await client.call('changeLinkedDriverPresence',courier.session,op)).replayed,true);
+   assert.equal((await client.call('heartbeatLinkedDriver',courier.session,{})).online,true);
+   assert.deepEqual((await client.call('listLinkedDriverAssignments',courier.session,{})).orders,[]);
+   await ordersPool.query('UPDATE tala_core_v2.driver_profiles SET approved=false WHERE account_id=$1',[id]);
+   await assert.rejects(client.call('readLinkedDriverLogistics',courier.session,{}),isErr('M11_DRIVER_NOT_APPROVED'));
+   await ordersPool.query('UPDATE tala_core_v2.driver_profiles SET approved=true WHERE account_id=$1',[id]);
+   await client.call('changeLinkedDriverPresence',courier.session,{online:false,operationId:uid(),expectedVersion:online.presenceVersion});
+   const rev={sessionToken:courier.session,operationId:uid()};
+   assert.equal((await bridge.revoke(rev)).revoked,true);assert.equal((await bridge.revoke(rev)).replayed,true);
+   await assert.rejects(client.call('heartbeatLinkedDriver',courier.session,{}),isErr('M11_DRIVER_LINK_REVOKED'));
+   await assert.rejects(bridge.link(input),isErr('M11_DRIVER_LINK_REVOKED'));
+   await assert.rejects(integrationPool.query('DELETE FROM tala_integration_v2.driver_identity_links WHERE m4_user_id=$1',[courier.id]));
+  }finally{await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
  }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),ordersPool.end(),securityPool.end()]);}
 });

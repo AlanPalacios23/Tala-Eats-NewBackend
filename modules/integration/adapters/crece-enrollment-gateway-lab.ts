@@ -27,6 +27,7 @@ import {previewCreceQualityLab} from './crece-quality-preview-lab.js';
 import {createCreceCorporateLab} from './crece-corporate-lab.js';
 import {createCreceLoyaltyLab} from './crece-loyalty-lab.js';
 import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.js';
+import {createDriverIdentityBridgeLab} from './driver-identity-bridge-lab.js';
 
 const PILOT='crece-founder-pilot-2026-11-v1';
 const ASSISTED_IDS=[
@@ -45,7 +46,7 @@ const safeNote=(value:unknown,required:boolean)=>{
 };
 
 const LIST_RESOURCE='f070d0a1-0000-4000-8000-000000000010';
-type Role='merchant'|'staff'|'owner'|'customer';
+type Role='merchant'|'staff'|'owner'|'customer'|'courier';
 type Decision='approved'|'declined';
 type Reason='information_incomplete'|'not_eligible'|'pilot_full'|
  'owner_request'|'other';
@@ -752,6 +753,30 @@ export function createCreceEnrollmentLab(config:Config){
    // a dedicated kitchen permission requires a separately approved M9 pin.
    await grant(config,actor,'crece.benefit.request',order);
    return createMerchantIdentityBridgeLab({...config,ordersPool:config.ordersPool}).advanceKitchenOrder(input);
+  },
+  readLinkedDriverLogistics:async(input:{sessionToken:string})=>{
+   configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
+   if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
+   await grant(config,actor,'crece.benefit.list',actor);
+   return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).readLogistics(input);
+  },
+  listLinkedDriverAssignments:async(input:{sessionToken:string})=>{
+   configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
+   if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
+   await grant(config,actor,'crece.benefit.list',actor);
+   return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).listAssigned(input);
+  },
+  changeLinkedDriverPresence:async(input:{sessionToken:string;online:boolean;operationId:string;expectedVersion:string})=>{
+   configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
+   if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
+   await grant(config,actor,'crece.benefit.request',actor);
+   return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).changePresence(input);
+  },
+  heartbeatLinkedDriver:async(input:{sessionToken:string})=>{
+   configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
+   if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
+   await grant(config,actor,'crece.benefit.list',actor);
+   return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).heartbeat(input);
   },
   /** Private previews authenticate M4, verify the current owner and scoped M9 grant. */
   previewCombo:async(input:{sessionToken:string;storeId:string;branchId:string;draftId:string;revision:number;quantity:number})=>{

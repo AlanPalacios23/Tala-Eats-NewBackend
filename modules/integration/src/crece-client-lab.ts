@@ -23,6 +23,7 @@ const PATHS={
  submitCorporate:'corporate/submit',offerCorporate:'corporate/offer',respondCorporate:'corporate/respond',readCorporate:'corporate/read',
  advanceLinkedMerchantKitchenOrder:'merchant/orders/kitchen',
  listLinkedMerchantOrders:'merchant/orders/list',readLinkedMerchantOrder:'merchant/orders/detail',
+ readLinkedDriverLogistics:'driver/logistics',listLinkedDriverAssignments:'driver/assignments',changeLinkedDriverPresence:'driver/presence',heartbeatLinkedDriver:'driver/heartbeat',
  saveFutureDraft:'drafts/save',listMyFutureDrafts:'drafts/list'
 } as const satisfies Record<Method,string>;
 const MAX_BODY=16*1024;

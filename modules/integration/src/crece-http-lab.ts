@@ -36,6 +36,10 @@ const routes:Readonly<Record<string,Route>>=Object.freeze({
  '/v1/integration/crece/merchant/orders/list':{method:'listLinkedMerchantOrders',required:['storeId','branchId'],optional:['limit','cursor']},
  '/v1/integration/crece/merchant/orders/kitchen':{method:'advanceLinkedMerchantKitchenOrder',required:['storeId','branchId','orderId','operationId','expectedVersion','target']},
  '/v1/integration/crece/merchant/orders/detail':{method:'readLinkedMerchantOrder',required:['storeId','branchId','orderId']},
+ '/v1/integration/crece/driver/logistics':{method:'readLinkedDriverLogistics',required:[]},
+ '/v1/integration/crece/driver/assignments':{method:'listLinkedDriverAssignments',required:[]},
+ '/v1/integration/crece/driver/presence':{method:'changeLinkedDriverPresence',required:['online','operationId','expectedVersion']},
+ '/v1/integration/crece/driver/heartbeat':{method:'heartbeatLinkedDriver',required:[]},
  '/v1/integration/crece/drafts/save':{method:'saveFutureDraft',required:['storeId','operationId','featureId','expectedRevision','proposal']},
  '/v1/integration/crece/drafts/list':{method:'listMyFutureDrafts',required:['storeId']}
 });
@@ -66,6 +70,7 @@ async function body(req:IncomingMessage):Promise<Record<string,unknown>>{
  return value as Record<string,unknown>;
 }
 function errorStatus(code:string){
+ if(['M11_DRIVER_LINK_REVOKED','M11_DRIVER_LINK_NOT_FOUND','M11_DRIVER_SESSION_REQUIRED','M11_DRIVER_NOT_APPROVED','M11_DRIVER_DRIVER_NOT_AVAILABLE'].includes(code))return 403;
  if(code==='M11_MERCHANT_ORDER_NOT_FOUND_OR_FORBIDDEN')return 404;
  if(['M11_MERCHANT_TRANSITION_FORBIDDEN','M11_MERCHANT_PAYMENT_NOT_VERIFIED','M11_MERCHANT_PAYMENT_NOT_ALLOWED'].includes(code))return 409;
  if(['M11_MERCHANT_SESSION_REQUIRED','M11_MERCHANT_OWNER_REQUIRED','M11_MERCHANT_MEMBERSHIP_REQUIRED','M11_MERCHANT_BRANCH_NOT_LINKED','M11_IDENTITY_LINK_REVOKED','M11_IDENTITY_LINK_NOT_FOUND'].includes(code))return 403;
