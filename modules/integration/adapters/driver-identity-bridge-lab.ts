@@ -6,6 +6,7 @@ import {readAuthenticatedProfile,requireLabAccountRole} from '../../users/src/au
 import {resolveSession} from '../../../src/modules/orders/lab-auth.js';
 import {getDriverLogistics,changeDriverPresence,heartbeatDriver,recordDriverLocation,LogisticsError} from '../../../src/modules/logistics/driver-operations.js';
 import {IntegrationError,validUuid} from '../src/events.js';
+import {attestCashMerchantRemittance} from '../../../src/modules/orders/cash-remittance.js';
 import {advanceDelivery,attestCash,finishCashOrder} from '../../../src/modules/orders/handoff.js';
 import {OrderServiceError} from '../../../src/modules/orders/checkout.js';
 import {listDriverDispatchOffers,acceptDispatchOffer,declineDispatchOffer,DispatchError} from '../../../src/modules/logistics/tala-dispatch-engine.js';
@@ -160,6 +161,11 @@ export function createDriverIdentityBridgeLab(config:Config){
      commercialReady:false as const,sessionIssued:false as const,deliveryConfirmedInLab:true as const,
      cashCollectedInLab:true as const,custodySettled:false as const,ledgerWritten:false as const};
    });
+  },
+  attestMerchantCashRemittance:async(input:{sessionToken:string;orderId:string;operationId:string;amountMinor:string})=>{
+   const orderId=validUuid(input.orderId),op=validUuid(input.operationId);
+   return withDriver(config,input.sessionToken,async id=>({...await attestCashMerchantRemittance(config.ordersPool,{orderId,actorId:id,operationId:op,
+    amountMinor:input.amountMinor,role:'driver'}),commercialReady:false as const}));
   },
   revoke:async(input:{sessionToken:string;operationId:string})=>{
    await check(config);const actor=await identity(config,input.sessionToken),op=validUuid(input.operationId);

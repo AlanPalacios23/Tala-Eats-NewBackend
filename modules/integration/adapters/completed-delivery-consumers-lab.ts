@@ -8,6 +8,8 @@ import {publishEvent,deliverOnce} from '../src/bridge.js';
 import {requireApprovedV3Snapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
+import {readCashMerchantRemittance} from '../../../src/modules/orders/cash-remittance.js';
+import {OrderServiceError} from '../../../src/modules/orders/checkout.js';
 import {verifyStripeDelivery} from './stripe-test-dispatch-lab.js';
 import {m1OutboxEventUuid} from './pickup-lifecycle-lab.js';
 import {createM5NotificationLabConsumer} from './notifications-lab.js';
@@ -144,7 +146,8 @@ type AuditEntry={
  state:'held_source_matched'|'needs_review';
  reason:string|null;totalMinor:string|null;journalId:string|null;
  merchantHeldMinor:string|null;driverHeldMinor:string|null;platformHeldMinor:string|null;
- custodyState:'driver_cash_unsettled'|'stripe_test_bank_unsettled'|'unverified';
+ custodyState:'driver_cash_unsettled'|'merchant_cash_dual_attested'|'stripe_test_bank_unsettled'|'unverified';
+ merchantRemittedMinor:string|null;cashRemainingMinor:string|null;
 };
 export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
  authenticated?:boolean;canAuditHeldFinance?:boolean
@@ -168,7 +171,7 @@ export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
    "SELECT payment_method FROM tala_core_v2.orders WHERE id=$1 AND fulfillment='delivery'",[orderId])).rows[0];
   const method=local?.payment_method??null;
   const base={orderId,paymentMethod:method,state:'needs_review' as const,reason:null,totalMinor:null,journalId:null,
-   merchantHeldMinor:null,driverHeldMinor:null,platformHeldMinor:null,custodyState:'unverified' as const};
+   merchantHeldMinor:null,driverHeldMinor:null,platformHeldMinor:null,merchantRemittedMinor:null,cashRemainingMinor:null,custodyState:'unverified' as const};
   const issue=(reason:string)=>entries.push({...base,reason});
   if(method!=='cash'&&method!=='stripe'){issue('DELIVERY_NOT_FOUND');continue;}
   if(method==='stripe'&&!config.paymentsPool){issue('M8_PROOF_UNAVAILABLE');continue;}
@@ -194,16 +197,23 @@ export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
   }
   if(match.reversed){issue('M3_ALLOCATION_REVERSED');continue;}
   if(!match.driver_matches){issue('M3_DRIVER_CLAIM_MISMATCH');continue;}
+  let remittance:Awaited<ReturnType<typeof readCashMerchantRemittance>>|null=null;
+  if(method==='cash'){
+   try{remittance=await readCashMerchantRemittance(config.ordersPool,orderId);}
+   catch(e){if(!(e instanceof OrderServiceError))throw e;issue(e.code);continue;}
+  }
   entries.push({orderId,paymentMethod:method,state:'held_source_matched',reason:null,totalMinor:row.total_minor,
    journalId:match.journal_id,merchantHeldMinor:snapshot.merchantPayableMinor,driverHeldMinor:snapshot.driverPayableMinor,
-   platformHeldMinor:snapshot.platformGrossMinor,custodyState:method==='cash'?'driver_cash_unsettled':'stripe_test_bank_unsettled'});
+   platformHeldMinor:snapshot.platformGrossMinor,merchantRemittedMinor:remittance?.merchantRemittedMinor??'0',cashRemainingMinor:remittance?.cashRemainingMinor??'0',
+   custodyState:method==='cash'?(remittance?.merchantAttested?'merchant_cash_dual_attested':'driver_cash_unsettled'):'stripe_test_bank_unsettled'});
  }
  const matched=entries.filter(x=>x.state==='held_source_matched');
- const sum=(field:'totalMinor'|'merchantHeldMinor'|'driverHeldMinor'|'platformHeldMinor',method?:DeliveryMethod)=>
+ const sum=(field:'totalMinor'|'merchantHeldMinor'|'driverHeldMinor'|'platformHeldMinor'|'merchantRemittedMinor'|'cashRemainingMinor',method?:DeliveryMethod)=>
   matched.filter(x=>!method||x.paymentMethod===method).reduce((n,x)=>n+BigInt(x[field]!),0n).toString();
  return Object.freeze({currency:'MXN' as const,scope:'explicit_delivery_orders' as const,examined:ids.length,matched:matched.length,
   needsReview:ids.length-matched.length,entries:Object.freeze(entries.map(x=>Object.freeze(x))),
   cashCustodyUnsettledMinor:sum('totalMinor','cash'),stripeTestBankUnsettledMinor:sum('totalMinor','stripe'),
+  cashMerchantRemittedMinor:sum('merchantRemittedMinor','cash'),cashCustodyRemainingMinor:sum('cashRemainingMinor','cash'),
   merchantHeldMinor:sum('merchantHeldMinor'),driverHeldMinor:sum('driverHeldMinor'),platformHeldMinor:sum('platformHeldMinor'),
   availableMinor:'0' as const,withdrawalsAuthorized:false as const,externallyReconciled:false as const,
   crossDatabaseAtomic:false as const,commercialReady:false as const});

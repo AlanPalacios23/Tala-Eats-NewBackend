@@ -9,8 +9,8 @@
       "domain": "orders",
       "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "src/modules/orders",
-      "tree": "59eafe45d71921e77aec763e7113947add79ae11",
-      "note": "RC25R intentional internal Stripe TEST full refund fence, serialized with kitchen; prior M1 tree 63f821328c174c4fcdf45dd16f9a6170c7d22154; PR #24."
+      "tree": "d5107efa6cbf7c1f481d86b6d88b487e729cf842",
+      "note": "RC26B intentional LAB-only dual cash merchant remittance evidence; prior M1 tree 59eafe45d71921e77aec763e7113947add79ae11; no settlement or payout; PR #24."
     },
     {
       "id": "M2",

@@ -5,6 +5,8 @@
 import type {Pool,PoolClient} from 'pg';
 import {readAuthenticatedProfile,requireLabAccountRole} from '../../users/src/auth.js';
 import {resolveSession} from '../../../src/modules/orders/lab-auth.js';
+import {attestCashMerchantRemittance} from '../../../src/modules/orders/cash-remittance.js';
+import {OrderServiceError} from '../../../src/modules/orders/checkout.js';
 import {advanceMerchantOrder,MerchantOrderError,type MerchantOrderAction} from '../../../src/modules/orders/merchant-orders.js';
 import {readStore} from '../../restaurants/src/stores.js';
 import {IntegrationError,validUuid} from '../src/events.js';
@@ -182,6 +184,14 @@ export function createMerchantIdentityBridgeLab(config:Config){
     return {storeId:scope.storeId,branchId:scope.branchId,orderId:result.orderId,status:result.status,
      version:String(result.version),replayed:result.replayed,commercialReady:false as const,
      sessionIssued:false as const,financialWrites:false as const,dispatchConfirmed:false as const};
+   });
+  },
+  attestMerchantCashReceipt:async(input:Scope&{sessionToken:string;orderId:string;operationId:string;amountMinor:string})=>{
+   const orderId=validUuid(input.orderId),op=validUuid(input.operationId);
+   return withReadScope(config,input,async(scope,m1)=>{
+    try{return {...await attestCashMerchantRemittance(config.ordersPool,{orderId,actorId:m1,operationId:op,
+     amountMinor:input.amountMinor,role:'merchant',restaurantId:scope.m1RestaurantId}),commercialReady:false as const};}
+    catch(e){if(e instanceof OrderServiceError)throw new IntegrationError('M11_MERCHANT_'+e.code);throw e;}
    });
   },
   revoke:async(input:{sessionToken:string;operationId:string})=>{
