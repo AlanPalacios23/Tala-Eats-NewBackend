@@ -813,7 +813,7 @@ test('RC21 corporate pickup inquiry and quote: real M4 buyer, M6 owner, immutabl
   const quoted=await lab.offer(offer);
   assert.equal(quoted.quote?.itemsMinor,'300000');
   assert.equal(quoted.quote?.merchantPayableMinor,'249000');
-  assert.equal(quoted.quote?.totalMinor,'321000');
+  assert.equal(quoted.quote?.totalMinor,'302500');
   assert.equal((await lab.offer(offer)).replayed,true);
   const answer={sessionToken:buyer.session,requestId:r.requestId,operationId:uid(),decision:'accepted' as const};
   const accepted=await lab.respond(answer);

@@ -39,7 +39,7 @@ export async function verifyStripeDelivery(config:Pick<StripeTestLabConfig,'orde
     p.provider!=='stripe_test'||p.state!=='succeeded'||p.orderRef!==order||p.customerRef!==i.m4_customer_id||
     String(p.amountCents)!==o.total_minor||p.currency!=='MXN'||
     !p.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.refundId===null&&x.amountCents===p.amountCents)||
-    p.stripeTestFacts.some(x=>x.refundId!==null))
+    p.stripeTestFacts.some(x=>x.refundId!==null)||p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))
   throw new IntegrationError('M11_STRIPE_DISPATCH_NOT_VERIFIED');
  return {intent:i,order:o};
 }

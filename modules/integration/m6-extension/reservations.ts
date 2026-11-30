@@ -240,16 +240,25 @@ export async function releaseCancelledCashHold(pool:Pool,ordersPool:Pool,holdId:
  noLive();
  if(process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')
   throw new IntegrationError('M11_COMMERCIAL_DISABLED');
+ return releaseCancelledHold(pool,ordersPool,holdId,orderId,'cash');
+}
+export async function releaseCancelledStripeTestHold(pool:Pool,ordersPool:Pool,holdId:string,orderId:string){
+ return releaseCancelledHold(pool,ordersPool,holdId,orderId,'stripe');
+}
+async function releaseCancelledHold(pool:Pool,ordersPool:Pool,holdId:string,orderId:string,method:'cash'|'stripe'){
+ noLive();
+ if(process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')throw new IntegrationError('M11_COMMERCIAL_DISABLED');
  const id=validUuid(orderId);
  if((await ordersPool.query<{db:string}>('SELECT current_database() AS db')).rows[0]?.db!=='tala_core_v2_test')
   throw new IntegrationError('M11_LAB_ONLY');
  const proof=await ordersPool.query(
   "SELECT 1 FROM tala_core_v2.orders o JOIN tala_core_v2.order_events e ON e.order_id=o.id "+
   "JOIN tala_core_v2.outbox b ON b.aggregate_id=o.id AND b.event_key=e.event_key "+
-  "WHERE o.id=$1 AND o.status='cancelled' AND o.payment_method='cash' AND o.payment_status='pending' "+
+  "WHERE o.id=$1 AND o.status='cancelled' AND o.payment_method=$2 AND o.payment_status=CASE WHEN $2='cash' THEN 'pending' ELSE 'refunded' END "+
   "AND e.new_status='cancelled' AND e.previous_status IN ('received','confirmed') "+
   "AND e.actor_role IN ('customer','merchant') AND e.data @> '{\"restocked\":true}'::jsonb "+
-  "AND b.event_type='order.cancelled' AND b.payload->>'orderId'=o.id::text AND b.payload->>'to'='cancelled'",[id]);
+  "AND ($2='cash' OR (e.data @> '{\"refundVerified\":true,\"provider\":\"stripe_test\"}'::jsonb AND e.data->>'amountCents'=o.total_minor::text)) "+
+  "AND b.event_type='order.cancelled' AND b.payload->>'orderId'=o.id::text AND b.payload->>'to'='cancelled'",[id,method]);
  if(proof.rowCount!==1)throw new IntegrationError('M11_CANCEL_PROOF_REQUIRED');
  return releaseStock(pool,holdId,id);
 }

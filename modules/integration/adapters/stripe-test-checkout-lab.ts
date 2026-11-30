@@ -12,7 +12,8 @@ import {createM8TestPayment,readM8TestPayment,issueM8TestIntent,
 import {createLabM1StripeAwaitingPayment,
  commitVerifiedLabStripePayment,type FrozenOfferLine}
  from '../m1-extension/stripe-test-orders.js';
-import {reserveM6BranchStock,inspectM6StockHold,
+import {cancelFullyRefundedStripeTestOrder} from '../../../src/modules/orders/cancel.ts';
+import {reserveM6BranchStock,inspectM6StockHold,releaseCancelledStripeTestHold,
  confirmM6BranchStock,type ReserveLine}
  from '../m6-extension/reservations.js';
 import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Checkout,normalizeLinkedDeliveryAddress,
@@ -214,6 +215,7 @@ async function startStripeTestLabCheckout(config:StripeTestLabConfig,client:M8Te
    const order=await createLabM1StripeAwaitingPayment(
     config.ordersPool,buyerId,{restaurantId:mapped.restaurantId,
      lines:frozen,idempotencyKey:input.idempotencyKey,...mode});
+   if(order.status==='cancelled')throw new IntegrationError('M11_STRIPE_ORDER_CANCELLED');
    if(i.m1_order_id!==null&&i.m1_order_id!==order.orderId)
     throw new IntegrationError('M11_STRIPE_M1_ORDER_CONFLICT');
    if(i.state!=='verified')await update(c,i.intent_id,'order_created',order.orderId);
@@ -283,6 +285,7 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
    // M1's 17/7 immutable snapshot must agree with the verified M8 amount.
    requireApprovedV3Snapshot(row.price_snapshot,fulfillment,row.total_minor);
    await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
+   if(p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
    const proof=p.stripeTestFacts.some(x=>
     x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&
     x.refundId===null&&x.amountCents===p.amountCents);
@@ -311,4 +314,57 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
     [lock]);
   }
  }finally{c.release();}
+}
+
+/** Reconcile an already-confirmed, SINGLE full TEST refund before preparation.
+ * No refund initiation here: M8 owns provider operations and leases.
+ * Partial/multiple refunds and advanced orders require separate review.
+ * Use the checkout coordinator lock and original M1/M6 records on replay.
+ */
+export async function reconcileFullStripeTestCancellation(config:StripeTestLabConfig,host:{
+ authenticated?:boolean;canReconcileStripeTest?:boolean
+},intentId:string){
+ assertLab();
+ if(process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true'||
+    host?.authenticated!==true||host.canReconcileStripeTest!==true)
+  throw new IntegrationError('M11_STRIPE_RECONCILIATION_FORBIDDEN');
+ const id=validUuid(intentId);
+ await Promise.all([db(config.integrationPool,'tala_integration_v2_test'),db(config.ordersPool,'tala_core_v2_test'),
+  db(config.paymentsPool,'tala_payments_v2_test'),db(config.restaurantsPool,'tala_restaurants_v2_test')]);
+ const c=await config.integrationPool.connect();
+ let lock:string|null=null;
+ try{
+  const i=await byId(c,id);
+  if(!i||i.state!=='verified'||!i.m1_order_id||!i.m8_payment_id)throw new IntegrationError('M11_STRIPE_PAYMENT_NOT_LINKED');
+  lock=i.m1_buyer_id+'|'+i.idempotency_key;
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
+  const p=await readM8TestPayment(config.paymentsPool,{actorId:i.m4_customer_id,canReadPayments:true,canReadAllPayments:true},i.m8_payment_id);
+  const o=(await config.ordersPool.query<{id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:'pickup'|'delivery';total_minor:string;price_snapshot:unknown;version:string}>(
+   'SELECT id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot,version::text FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
+  if(!o||o.buyer_id!==i.m1_buyer_id||o.payment_method!=='stripe'||p.provider!=='stripe_test'||p.state!=='succeeded'||
+     p.orderRef!==o.id||p.customerRef!==i.m4_customer_id||p.currency!=='MXN'||String(p.amountCents)!==o.total_minor)
+   throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
+  const active=p.refunds.filter(x=>x.state==='requested'||x.state==='succeeded');
+  const refund=active[0];
+  if(active.length!==1||!refund||refund.state!=='succeeded'||refund.amountCents!==p.amountCents||
+     !p.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.currency==='MXN'&&x.refundId===null&&x.amountCents===p.amountCents)||
+     p.stripeTestFacts.filter(x=>x.type==='ProviderRefundConfirmed.v1'&&x.source==='stripe_test'&&x.currency==='MXN'&&x.refundId===refund.id&&x.amountCents===p.amountCents).length!==1)
+   throw new IntegrationError('M11_STRIPE_FULL_REFUND_PROOF_REQUIRED');
+  if(!((o.status==='received'&&o.payment_status==='paid')||(o.status==='cancelled'&&o.payment_status==='refunded')))
+   throw new IntegrationError('M11_STRIPE_REFUND_MANUAL_REVIEW');
+  requireApprovedV3Snapshot(o.price_snapshot,o.fulfillment,o.total_minor);
+  await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
+  const confirmation=await config.restaurantsPool.query<{order_id:string}>("SELECT order_id FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=$1 AND event_type='inventory.confirmed'",[id]);
+  if(confirmation.rows.length!==1||confirmation.rows[0]?.order_id!==o.id)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');
+  const version=BigInt(o.version)-(o.status==='cancelled'?1n:0n);
+  const result=await cancelFullyRefundedStripeTestOrder(config.ordersPool,{orderId:o.id,actorId:o.buyer_id,commandKey:'refund-'+refund.id,expectedVersion:version},
+   {paymentId:p.id,refundId:refund.id,amountCents:p.amountCents});
+  const stock=await releaseCancelledStripeTestHold(config.restaurantsPool,config.ordersPool,id,o.id);
+  return {orderId:o.id,refundId:refund.id,status:result.status,version:String(result.version),replayed:result.replayed,
+   paymentStatus:'refunded' as const,m6Restored:true as const,m6Replayed:stock.replayed,
+   commercialReady:false as const,livePayment:false as const};
+ }finally{
+  if(lock!==null)await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]).catch(()=>{});
+  c.release();
+ }
 }

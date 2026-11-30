@@ -9,8 +9,8 @@
       "domain": "orders",
       "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "src/modules/orders",
-      "tree": "1decb413cc8df9fab3d9c074ed0680a3a70e6463",
-      "note": "RC25O owner-approved service fee cap 2500 centavos; preserves previous M1 tree dd4f40735b474a5ee8f1b430a0d82a2dbcf8f903 and original historical v3 snapshots. PR #24."
+      "tree": "63f821328c174c4fcdf45dd16f9a6170c7d22154",
+      "note": "RC25Q internal full Stripe TEST refund cancellation extension; preserve original cash behavior and historical v4 pricing, previous tree 1decb413cc8df9fab3d9c074ed0680a3a70e6463; PR #24."
     },
     {
       "id": "M2",

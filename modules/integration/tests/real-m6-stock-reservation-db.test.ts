@@ -37,9 +37,9 @@ import {readInbox} from '../../notifications/src/store.js';
 import {setRecipientPreference} from '../../notifications/src/recipients.js';
 import {merchantAnalytics} from '../../analytics/src/analytics.js';
 import type {IssuerKeys} from '../../analytics/src/contract.js';
-import {createM8StripeTestClient,ingestM8StripeTestWebhook}
+import {requestM8TestRefund,sendM8TestRefund,createM8StripeTestClient,ingestM8StripeTestWebhook}
  from '../adapters/m8-test-boundary.js';
-import {startStripeTestLabPickup,reconcileStripeTestLabPickup,startStripeTestLabDelivery,reconcileStripeTestLabDelivery}
+import {startStripeTestLabPickup,reconcileStripeTestLabPickup,startStripeTestLabDelivery,reconcileStripeTestLabDelivery,reconcileFullStripeTestCancellation}
  from '../adapters/stripe-test-checkout-lab.js';
 import {hashPassword,issueSession}
  from '../../../src/modules/orders/lab-auth.ts';
@@ -673,6 +673,11 @@ async function offlineStripeTest(){
     value=Number(args.get('amount'));
    }else if(path.includes('/v1/payment_intents/')&&method==='GET'){
     gets++;
+   }else if(path.endsWith('/v1/refunds')&&method==='POST'){
+    const args=new URLSearchParams(String(init?.body??''));
+    return new Response(JSON.stringify({id:'re_'+randomBytes(14).toString('hex'),object:'refund',livemode:false,
+     payment_intent:pi,amount:Number(args.get('amount')),currency:'mxn',status:'pending',
+     metadata:{m8_refund_id:args.get('metadata[m8_refund_id]')}}),{status:200});
    }else{return new Response('{}',{status:404});}
    return new Response(JSON.stringify({
     id:pi,object:'payment_intent',livemode:false,
@@ -991,4 +996,37 @@ test('RC25P cancellation restores confirmed M6 hold exactly once after M1 commit
    await assert.rejects(create(),isError('M11_INTENT_RELEASED'));
   }
  }finally{await Promise.all([f.close(),securityPool.end()]);}
+});
+
+test('RC25Q full signed Stripe TEST refund before preparation restores both inventories once',
+ {skip:!enabled,timeout:150000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
+ try{
+  const config={...f.config,paymentsPool},s=await setup(config,3,true),u=await customer(config),provider=await offlineStripeTest();
+  const input={m4SessionToken:u.sessionToken,cart:s.cart,idempotencyKey:'rc25q-'+id(),deliveryAddress:'Calle Prueba 500, Tala'};
+  const first=await startStripeTestLabDelivery(config,provider.client,input);
+  const pay=signedTestStripeWebhook(first.paymentId,provider.pi,provider.amount());
+  await ingestM8StripeTestWebhook(paymentsPool,pay.secret,pay.raw,pay.signature);
+  const auth={authenticated:true,canReconcileStripeTest:true};
+  await reconcileStripeTestLabDelivery(config,auth,first.intentId);
+  await assert.rejects(reconcileFullStripeTestCancellation(config,auth,first.intentId),isError('M11_STRIPE_FULL_REFUND_PROOF_REQUIRED'));
+  const actor={actorId:u.m4Id,canRefundPayments:true};
+  const requested=await requestM8TestRefund(paymentsPool,actor,{operationId:id(),paymentId:first.paymentId,amountCents:provider.amount()});
+  const sent=await sendM8TestRefund(paymentsPool,provider.client,actor,requested.id,first.paymentId);
+  await assert.rejects(reconcileFullStripeTestCancellation(config,auth,first.intentId),isError('M11_STRIPE_FULL_REFUND_PROOF_REQUIRED'));
+  await assert.rejects(reconcileStripeTestLabDelivery(config,auth,first.intentId),isError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED'));
+  const raw=Buffer.from(JSON.stringify({id:'evt_'+randomBytes(13).toString('hex'),type:'refund.updated',livemode:false,
+   data:{object:{id:sent.stripeRefundId,object:'refund',livemode:false,payment_intent:provider.pi,
+    amount:provider.amount(),currency:'mxn',status:'succeeded',metadata:{m8_refund_id:requested.id}}}}));
+  const ts=String(Math.floor(Date.now()/1000)),signature='t='+ts+',v1='+createHmac('sha256',pay.secret).update(ts).update('.').update(raw).digest('hex');
+  await ingestM8StripeTestWebhook(paymentsPool,pay.secret,raw,signature);
+  const result=await reconcileFullStripeTestCancellation(config,auth,first.intentId);
+  assert.equal(result.paymentStatus,'refunded');assert.equal(result.replayed,false);
+  assert.deepEqual(await physical(config,s),{m6:3,m1:3});
+  const replay=await reconcileFullStripeTestCancellation(config,auth,first.intentId);
+  assert.equal(replay.replayed,true);assert.equal(replay.m6Replayed,true);
+  assert.deepEqual(await physical(config,s),{m6:3,m1:3});
+  assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'released');
+  await assert.rejects(startStripeTestLabDelivery(config,provider.client,input),isError('M11_STRIPE_HOLD_UNAVAILABLE'));
+ }finally{await Promise.all([f.close(),paymentsPool.end()]);}
 });
