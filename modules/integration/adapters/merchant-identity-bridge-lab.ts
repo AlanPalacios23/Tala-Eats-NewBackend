@@ -56,6 +56,25 @@ async function verifyScope(config:Config,c:PoolClient,m4:string,m1:string,input:
  if(membership.rows[0]?.ok!==true)return fail('M11_MERCHANT_MEMBERSHIP_REQUIRED');
  return {storeId,branchId,m1RestaurantId:link.m1_restaurant_id};
 }
+type OrderRow={id:string;status:string;version:string;fulfillment:string;payment_method:string;payment_status:string;currency:string;total_minor:string;created_at:Date};
+type OrderCursor={createdAt:string;orderId:string};
+const orderFields='o.id,o.status,o.version::text,o.fulfillment,o.payment_method,o.payment_status,o.currency,o.total_minor::text,o.created_at';
+const activeMembership="EXISTS(SELECT 1 FROM tala_core_v2.restaurant_memberships m JOIN tala_core_v2.accounts a ON a.id=m.member_id WHERE m.restaurant_id=o.restaurant_id AND m.member_id=$2 AND m.is_active AND a.is_active AND a.role='merchant')";
+function orderProjection(r:OrderRow){
+ return {orderId:r.id,status:r.status,version:r.version,fulfillment:r.fulfillment,paymentMethod:r.payment_method,
+  paymentStatus:r.payment_status,currency:r.currency,totalMinor:r.total_minor,createdAt:new Date(r.created_at).toISOString()};
+}
+async function withReadScope<T>(config:Config,input:Scope&{sessionToken:string},fn:(scope:Scope&{m1RestaurantId:string},m1:string)=>Promise<T>){
+ await verifyConfig(config);const m4=await merchant(config,input.sessionToken);
+ return tx(config,async c=>{
+  await lock(c,m4);
+  const binding=await linked(c,m4);
+  if(!binding)return fail('M11_IDENTITY_LINK_NOT_FOUND');
+  if(binding.revoked)return fail('M11_IDENTITY_LINK_REVOKED');
+  const scope=await verifyScope(config,c,m4,binding.m1_merchant_id,input);
+  return fn(scope,binding.m1_merchant_id);
+ });
+}
 export function createMerchantIdentityBridgeLab(config:Config){
  guard();
  return Object.freeze({
@@ -88,6 +107,53 @@ export function createMerchantIdentityBridgeLab(config:Config){
     if(binding.revoked)return fail('M11_IDENTITY_LINK_REVOKED');
     const scope=await verifyScope(config,c,m4,binding.m1_merchant_id,input);
     return {authorizedReadScope:true as const,...scope,...flags};
+   });
+  },
+  /** Exact branch, deterministic descending time/id cursor, never arbitrary actor IDs. */
+  listOrders:async(input:Scope&{sessionToken:string;limit?:number;cursor?:OrderCursor})=>{
+   const limit=input.limit??25;
+   if(!Number.isSafeInteger(limit)||limit<1||limit>50)return fail('M11_MERCHANT_PAGE_LIMIT_INVALID');
+   const cursor=input.cursor;
+   if(cursor!==undefined&&(!cursor||typeof cursor.createdAt!=='string'||!Number.isFinite(Date.parse(cursor.createdAt))||
+       new Date(cursor.createdAt).toISOString()!==cursor.createdAt))return fail('M11_MERCHANT_CURSOR_INVALID');
+   const cursorId=cursor?validUuid(cursor.orderId):null;
+   return withReadScope(config,input,async(scope,m1)=>{
+    const c=await config.ordersPool.connect();
+    try{
+     await c.query('BEGIN READ ONLY');await c.query("SET LOCAL statement_timeout='12000ms'");
+     if((await c.query<{db:string}>('SELECT current_database() AS db')).rows[0]?.db!=='tala_core_v2_test')return fail('M11_LAB_ONLY');
+     if(cursor){
+      const found=await c.query('SELECT 1 FROM tala_core_v2.orders o WHERE o.restaurant_id=$1 AND '+activeMembership+
+       " AND o.id=$3 AND date_trunc('milliseconds',o.created_at)=$4::timestamptz",[scope.m1RestaurantId,m1,cursorId,cursor.createdAt]);
+      if(!found.rowCount)return fail('M11_MERCHANT_CURSOR_INVALID');
+     }
+     const rows=await c.query<OrderRow>('SELECT '+orderFields+' FROM tala_core_v2.orders o WHERE o.restaurant_id=$1 AND '+activeMembership+
+      " AND ($3::timestamptz IS NULL OR (date_trunc('milliseconds',o.created_at),o.id)<($3::timestamptz,$4::uuid)) ORDER BY date_trunc('milliseconds',o.created_at) DESC,o.id DESC LIMIT $5",
+      [scope.m1RestaurantId,m1,cursor?.createdAt??null,cursorId,limit+1]);
+     await c.query('COMMIT');
+     const page=rows.rows.slice(0,limit),last=page.at(-1);
+     return {storeId:scope.storeId,branchId:scope.branchId,orders:page.map(orderProjection),
+      nextCursor:rows.rows.length>limit&&last?{createdAt:new Date(last.created_at).toISOString(),orderId:last.id}:null,
+      snapshotComplete:false as const,...flags};
+    }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+   });
+  },
+  readOrder:async(input:Scope&{sessionToken:string;orderId:string})=>{
+   const id=validUuid(input.orderId);
+   return withReadScope(config,input,async(scope,m1)=>{
+    const c=await config.ordersPool.connect();
+    try{
+     await c.query('BEGIN READ ONLY');await c.query("SET LOCAL statement_timeout='12000ms'");
+     if((await c.query<{db:string}>('SELECT current_database() AS db')).rows[0]?.db!=='tala_core_v2_test')return fail('M11_LAB_ONLY');
+     const r=(await c.query<OrderRow&{lines:{name:string;quantity:number;unitMinor:string}[];history:{from:string|null;to:string;occurredAt:string}[]}>(
+      'SELECT '+orderFields+',COALESCE((SELECT jsonb_agg(jsonb_build_object('+
+      "'name',l.product_name_snapshot,'quantity',l.quantity,'unitMinor',l.unit_minor::text) ORDER BY l.line_number) FROM tala_core_v2.order_lines l WHERE l.order_id=o.id),'[]'::jsonb) AS lines,"+
+      "COALESCE((SELECT jsonb_agg(jsonb_build_object('from',e.previous_status,'to',e.new_status,'occurredAt',e.occurred_at) ORDER BY e.id) FROM tala_core_v2.order_events e WHERE e.order_id=o.id AND e.previous_status IS DISTINCT FROM e.new_status),'[]'::jsonb) AS history "+
+      'FROM tala_core_v2.orders o WHERE o.restaurant_id=$1 AND '+activeMembership+' AND o.id=$3',[scope.m1RestaurantId,m1,id])).rows[0];
+     if(!r)return fail('M11_MERCHANT_ORDER_NOT_FOUND');
+     await c.query('COMMIT');
+     return {storeId:scope.storeId,branchId:scope.branchId,order:orderProjection(r),lines:r.lines,history:r.history,...flags};
+    }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
    });
   },
   revoke:async(input:{sessionToken:string;operationId:string})=>{

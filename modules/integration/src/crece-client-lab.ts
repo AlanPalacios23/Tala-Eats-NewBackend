@@ -21,6 +21,7 @@ const PATHS={
  previewScheduledPickup:'advanced/scheduled',readBranchOverview:'advanced/branches',previewQuality:'advanced/quality',
  readCouponRules:'advanced/coupons',readCampaigns:'advanced/campaigns',readMyLoyalty:'advanced/loyalty',
  submitCorporate:'corporate/submit',offerCorporate:'corporate/offer',respondCorporate:'corporate/respond',readCorporate:'corporate/read',
+ listLinkedMerchantOrders:'merchant/orders/list',readLinkedMerchantOrder:'merchant/orders/detail',
  saveFutureDraft:'drafts/save',listMyFutureDrafts:'drafts/list'
 } as const satisfies Record<Method,string>;
 const MAX_BODY=16*1024;

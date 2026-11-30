@@ -26,6 +26,7 @@ import {readCreceBranchOverviewLab} from './crece-branch-overview-lab.js';
 import {previewCreceQualityLab} from './crece-quality-preview-lab.js';
 import {createCreceCorporateLab} from './crece-corporate-lab.js';
 import {createCreceLoyaltyLab} from './crece-loyalty-lab.js';
+import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.js';
 
 const PILOT='crece-founder-pilot-2026-11-v1';
 const ASSISTED_IDS=[
@@ -54,7 +55,7 @@ const REASONS=new Set<Reason>([
 type Config={
  usersPool:Pool;usersPasswordPepper:Buffer;
  restaurantsPool:Pool;integrationPool:Pool;
- security:SecurityConfig;grantKeyId:string;analyticsPool?:Pool
+ security:SecurityConfig;grantKeyId:string;analyticsPool?:Pool;ordersPool?:Pool
 };
 type ReviewRow={
  application_id:string;operation_id:string;reviewer_id:string;
@@ -727,6 +728,21 @@ export function createCreceEnrollmentLab(config:Config){
      [requestId,op,admin,input.status,note,hash]);
     return {status:input.status,replayed:false,commerceActivated:false};
    });
+  },
+  /** Existing pinned M9 read grant, scoped to the requested branch. No writes. */
+  listLinkedMerchantOrders:async(input:{sessionToken:string;storeId:string;branchId:string;limit?:number;cursor?:{createdAt:string;orderId:string}})=>{
+   configCheck(config);
+   const branch=validUuid(input.branchId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   if(!config.ordersPool)throw new IntegrationError('M11_MERCHANT_ORDERS_UNAVAILABLE');
+   await grant(config,actor,'crece.draft.read',branch);
+   return createMerchantIdentityBridgeLab({...config,ordersPool:config.ordersPool}).listOrders(input);
+  },
+  readLinkedMerchantOrder:async(input:{sessionToken:string;storeId:string;branchId:string;orderId:string})=>{
+   configCheck(config);
+   const branch=validUuid(input.branchId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   if(!config.ordersPool)throw new IntegrationError('M11_MERCHANT_ORDERS_UNAVAILABLE');
+   await grant(config,actor,'crece.draft.read',branch);
+   return createMerchantIdentityBridgeLab({...config,ordersPool:config.ordersPool}).readOrder(input);
   },
   /** Private previews authenticate M4, verify the current owner and scoped M9 grant. */
   previewCombo:async(input:{sessionToken:string;storeId:string;branchId:string;draftId:string;revision:number;quantity:number})=>{
