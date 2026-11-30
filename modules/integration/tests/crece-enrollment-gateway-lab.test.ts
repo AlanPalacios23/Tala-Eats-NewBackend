@@ -5,6 +5,8 @@ import pg from 'pg';
 import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab.js';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
 import {createDriverIdentityBridgeLab} from '../adapters/driver-identity-bridge-lab.js';
+import {dispatchNext} from '../../../src/modules/logistics/tala-dispatch-engine.js';
+import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.js';
 import {createLabM1StripeAwaitingPayment} from '../m1-extension/stripe-test-orders.js';
 import {hashPassword,issueSession,tokenHash} from '../../../src/modules/orders/lab-auth.js';
 import {createCashOrder} from '../../../src/modules/orders/checkout.js';
@@ -1113,6 +1115,46 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    assert.equal(online.online,true);assert.equal((await client.call('changeLinkedDriverPresence',courier.session,op)).replayed,true);
    assert.equal((await client.call('heartbeatLinkedDriver',courier.session,{})).online,true);
    assert.deepEqual((await client.call('listLinkedDriverAssignments',courier.session,{})).orders,[]);
+   // Real M1 CASH delivery goes through the canonical kitchen and dispatch engine.
+   const otherId=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Driver B LAB',$2,'driver') RETURNING id",[other.email,await hashPassword(password)])).rows[0]!.id;
+   await ordersPool.query('INSERT INTO tala_core_v2.driver_profiles(account_id,approved) VALUES($1,true)',[otherId]);
+   await bridge.link({m4SessionToken:other.session,m1SessionToken:await issueSession(ordersPool,otherId)});
+   await client.call('changeLinkedDriverPresence',other.session,{online:true,operationId:uid(),expectedVersion:'1'});
+   await client.call('heartbeatLinkedDriver',other.session,{});
+   const buyer=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Dispatch Buyer LAB',$2,'customer') RETURNING id",['dispatch-buyer-'+uid()+'@example.com',await hashPassword(password)])).rows[0]!.id;
+   const merchant=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Dispatch Merchant LAB',$2,'merchant') RETURNING id",['dispatch-merchant-'+uid()+'@example.com',await hashPassword(password)])).rows[0]!.id;
+   const restaurant=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.restaurants(name,is_open) VALUES('Dispatch LAB',true) RETURNING id")).rows[0]!.id;
+   await ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1,$2,true)',[restaurant,merchant]);
+   const product=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.catalog_products(restaurant_id,name,price_minor,stock,is_available) VALUES($1,'Dispatch Menu',8000,10,true) RETURNING id",[restaurant])).rows[0]!.id;
+   const order=(await createCashOrder(ordersPool,buyer,{restaurantId:restaurant,fulfillment:'delivery',deliveryAddress:'Calle Prueba 100 Tala',paymentMethod:'cash',lines:[{productId:product,quantity:1}],idempotencyKey:'dispatch-'+uid()})).order;
+   let v=BigInt(order.version);
+   for(const target of ['confirmed','preparing','ready'] as const){
+    v=(await advanceMerchantOrder(ordersPool,{orderId:order.id,actorId:merchant,target,expectedVersion:v,commandKey:uid()})).version;
+   }
+   // Only the trusted host chooses a test cohort. No worker or driver scope is exposed in HTTP.
+   const first=await dispatchNext(ordersPool,{orderIds:[order.id],driverIds:[id]});
+   if(first.state!=='offered')throw Error('expected first offer');
+   const offers=await client.call('listLinkedDriverOffers',courier.session,{});
+   assert.equal(offers.offers[0]?.offerId,first.offerId);
+   assert.equal(offers.offers[0]?.orderId,order.id);
+   assert.ok(!JSON.stringify(offers).includes('Calle Prueba'));
+   assert.deepEqual((await client.call('listLinkedDriverOffers',other.session,{})).offers,[]);
+   await assert.rejects(client.call('acceptLinkedDriverOffer',other.session,{offerId:first.offerId}),isErr('M11_DISPATCH_OFFER_NOT_FOUND'));
+   const decline=await client.call('declineLinkedDriverOffer',courier.session,{offerId:first.offerId});
+   assert.equal(decline.declined,true);
+   assert.equal((await client.call('declineLinkedDriverOffer',courier.session,{offerId:first.offerId})).replayed,true);
+   await assert.rejects(client.call('acceptLinkedDriverOffer',courier.session,{offerId:first.offerId}),isErr('M11_DISPATCH_OFFER_ALREADY_CLOSED'));
+   const next=await dispatchNext(ordersPool,{orderIds:[order.id],driverIds:[id,otherId]});
+   if(next.state!=='offered')throw Error('expected second offer');
+   assert.equal(next.driverId,otherId);
+   const accepted=await Promise.all([client.call('acceptLinkedDriverOffer',other.session,{offerId:next.offerId}),client.call('acceptLinkedDriverOffer',other.session,{offerId:next.offerId})]);
+   assert.equal(accepted.filter(x=>!x.replayed).length,1);assert.equal(accepted[0]?.status,'assigned');
+   assert.deepEqual((await client.call('listLinkedDriverAssignments',other.session,{})).orders.map(x=>x.orderId),[order.id]);
+   assert.deepEqual((await client.call('listLinkedDriverAssignments',courier.session,{})).orders,[]);
+   await assert.rejects(client.call('changeLinkedDriverPresence',other.session,{online:false,operationId:uid(),expectedVersion:'2'}),isErr('M11_DRIVER_ACTIVE_DELIVERY_MUST_FINISH'));
+   const proof=await ordersPool.query<{assignments:number;events:number}>("SELECT (SELECT count(*)::int FROM tala_core_v2.order_driver_assignments WHERE order_id=$1) AS assignments,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='dispatch.offer.accepted') AS events",[order.id]);
+   assert.deepEqual(proof.rows[0],{assignments:1,events:1});
+
    await ordersPool.query('UPDATE tala_core_v2.driver_profiles SET approved=false WHERE account_id=$1',[id]);
    await assert.rejects(client.call('readLinkedDriverLogistics',courier.session,{}),isErr('M11_DRIVER_NOT_APPROVED'));
    await ordersPool.query('UPDATE tala_core_v2.driver_profiles SET approved=true WHERE account_id=$1',[id]);

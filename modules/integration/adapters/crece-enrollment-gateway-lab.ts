@@ -778,6 +778,24 @@ export function createCreceEnrollmentLab(config:Config){
    await grant(config,actor,'crece.benefit.list',actor);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).heartbeat(input);
   },
+  listLinkedDriverOffers:async(input:{sessionToken:string})=>{
+   configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
+   if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
+   await grant(config,actor,'crece.benefit.list',actor);
+   return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).listOffers(input);
+  },
+  acceptLinkedDriverOffer:async(input:{sessionToken:string;offerId:string})=>{
+   configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']),offerId=validUuid(input.offerId);
+   if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
+   await grant(config,actor,'crece.benefit.request',offerId);
+   return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).acceptOffer(input);
+  },
+  declineLinkedDriverOffer:async(input:{sessionToken:string;offerId:string})=>{
+   configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']),offerId=validUuid(input.offerId);
+   if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
+   await grant(config,actor,'crece.benefit.request',offerId);
+   return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).declineOffer(input);
+  },
   /** Private previews authenticate M4, verify the current owner and scoped M9 grant. */
   previewCombo:async(input:{sessionToken:string;storeId:string;branchId:string;draftId:string;revision:number;quantity:number})=>{
    configCheck(config);

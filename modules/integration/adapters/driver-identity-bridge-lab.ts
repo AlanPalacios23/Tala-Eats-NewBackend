@@ -6,6 +6,7 @@ import {readAuthenticatedProfile,requireLabAccountRole} from '../../users/src/au
 import {resolveSession} from '../../../src/modules/orders/lab-auth.js';
 import {getDriverLogistics,changeDriverPresence,heartbeatDriver,LogisticsError} from '../../../src/modules/logistics/driver-operations.js';
 import {IntegrationError,validUuid} from '../src/events.js';
+import {listDriverDispatchOffers,acceptDispatchOffer,declineDispatchOffer,DispatchError} from '../../../src/modules/logistics/tala-dispatch-engine.js';
 type Config={usersPool:Pool;ordersPool:Pool;integrationPool:Pool;usersPasswordPepper:Buffer};
 const fail=(code:string):never=>{throw new IntegrationError(code);};
 const flags={commercialReady:false as const,sessionIssued:false as const,financialWrites:false as const,deliveryConfirmed:false as const};
@@ -45,7 +46,7 @@ async function withDriver<T>(config:Config,token:string,fn:(id:string)=>Promise<
   if(!b)return fail('M11_DRIVER_LINK_NOT_FOUND');
   if(b.revoked)return fail('M11_DRIVER_LINK_REVOKED');
   await requireApproved(config,b.m1_driver_id);
-  try{return await fn(b.m1_driver_id);}catch(e){if(e instanceof LogisticsError)throw new IntegrationError('M11_DRIVER_'+e.code);throw e;}
+  try{return await fn(b.m1_driver_id);}catch(e){if(e instanceof LogisticsError)throw new IntegrationError('M11_DRIVER_'+e.code);if(e instanceof DispatchError)throw new IntegrationError('M11_DISPATCH_'+e.code);throw e;}
  });
 }
 export function createDriverIdentityBridgeLab(config:Config){
@@ -82,6 +83,24 @@ export function createDriverIdentityBridgeLab(config:Config){
    return withDriver(config,input.sessionToken,async id=>({...await changeDriverPresence(config.ordersPool,id,{online:input.online,expectedVersion:BigInt(input.expectedVersion),commandKey:op}),...flags}));
   },
   heartbeat:async(input:{sessionToken:string})=>withDriver(config,input.sessionToken,async id=>({...await heartbeatDriver(config.ordersPool,id),...flags})),
+  /** Offers belong to the resolved M1 driver; no caller-selected driver ID.
+   * Existing M2 engine owns expiry, assignment, locking and idempotency.
+   */
+  listOffers:async(input:{sessionToken:string})=>withDriver(config,input.sessionToken,async id=>{
+   const rows=await listDriverDispatchOffers(config.ordersPool,id);
+   const offers=rows.map(row=>({offerId:validUuid(row.offerId),orderId:validUuid(row.orderId),
+    restaurantName:String(row.restaurantName),expectedVersion:String(row.expectedVersion),
+    expiresAt:new Date(row.expiresAt).toISOString()}));
+   return {offers,assignmentMode:'cash_delivery_lab' as const,...flags};
+  }),
+  acceptOffer:async(input:{sessionToken:string;offerId:string})=>{
+   const offerId=validUuid(input.offerId);
+   return withDriver(config,input.sessionToken,async id=>({...await acceptDispatchOffer(config.ordersPool,id,offerId),...flags}));
+  },
+  declineOffer:async(input:{sessionToken:string;offerId:string})=>{
+   const offerId=validUuid(input.offerId);
+   return withDriver(config,input.sessionToken,async id=>({...await declineDispatchOffer(config.ordersPool,id,offerId),...flags}));
+  },
   revoke:async(input:{sessionToken:string;operationId:string})=>{
    await check(config);const actor=await identity(config,input.sessionToken),op=validUuid(input.operationId);
    return tx(config,actor,async c=>{
