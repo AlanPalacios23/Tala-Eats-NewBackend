@@ -269,3 +269,8 @@ Añade lecturas paginadas de reglas de cupón y campañas con aislamiento por pr
 ## RC23C — registro de certificación comercial 27/27 (29/nov/2026)
 
 Se restaura M9 al árbol fijado anterior a RC23B; se reutilizan temporalmente acciones M9 existentes de beneficios (lectura, solicitud y revisión) con recurso exacto, no se modifica el pin ni se elude la validación. La separación fina de permisos deberá aprobarse en el módulo fuente M9. `release/crece-commercial-certification.json` registra 27 criterios de aceptación y dependencias G1–G9. `scripts/verify-crece-certification.mjs` valida cobertura, categorías, dependencias y cierre NO_GO; `--require-commercial` falla explícitamente. CI verde del registro solo prueba que no se puede autoaprobar; 0/27 comercialmente certificados, sin evidencia comercial adjunta. No es verificador de evidencia LIVE ni libera producción; futura autoridad debe validar evidencias reales y aprobar artefacto exacto. Requiere pruebas reales de las cuatro aplicaciones, Stripe TEST, Kali y entrega humana. No despliegue.
+
+
+## RC24A — seguimiento de inconformidades y corrección de servicios
+
+Migración 019 añade corrección inmutable de una entrega disputada, evidencia distinta, confirmación/rechazo posterior del propietario y estado separado en listados. Una segunda inconformidad queda `escalation_required`, sin cierre automático ni nueva ronda automatizada. Permisos M4/M6/M9 existentes, espacio de operación idempotente compartido con las solicitudes y revisiones anteriores. Pruebas HTTP privadas de acceso, evidencia repetida, aceptación y preservación de la inconformidad original. No sustituye servicio humano, SLA, entrega de material ni certificación real. Sin cambios M1–M10, pagos ni LIVE.

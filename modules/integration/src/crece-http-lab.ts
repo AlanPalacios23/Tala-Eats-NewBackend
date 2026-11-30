@@ -19,6 +19,8 @@ const routes:Readonly<Record<string,Route>>=Object.freeze({
  '/v1/integration/crece/assistance/timeline':{method:'readMyAssistanceTimeline',required:['storeId','requestId']},
  '/v1/integration/crece/assistance/admin/list':{method:'listAdminAssistance',required:[],optional:['limit','status','cursor']},
  '/v1/integration/crece/assistance/admin/review':{method:'reviewAssistance',required:['requestId','operationId','status'],optional:['note','evidenceSha256']},
+ '/v1/integration/crece/assistance/admin/remediate':{method:'remediateAssistance',required:['requestId','operationId','note','evidenceSha256']},
+ '/v1/integration/crece/assistance/remediation/respond':{method:'respondToRemediation',required:['storeId','requestId','operationId','decision'],optional:['note']},
  '/v1/integration/crece/assistance/respond':{method:'respondToAssistance',required:['storeId','requestId','operationId','decision'],optional:['note']},
  '/v1/integration/crece/advanced/combo':{method:'previewCombo',required:['storeId','branchId','draftId','revision','quantity']},
  '/v1/integration/crece/advanced/scheduled':{method:'previewScheduledPickup',required:['storeId','branchId','draftId','revision','pickupAt']},

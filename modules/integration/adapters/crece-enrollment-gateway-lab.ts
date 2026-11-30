@@ -152,6 +152,10 @@ async function tx<T>(pool:Pool,run:(client:PoolClient)=>Promise<T>,
  }finally{c.release();}
 }
 
+async function assertAssistedOperationUnused(c:PoolClient,op:string){
+ const used=await c.query('SELECT operation_id FROM tala_integration_v2.crece_assisted_events WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_owner_responses WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_remediations WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_remediation_responses WHERE operation_id=$1',[op]);
+ if(used.rowCount)throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
+}
 export function createCreceEnrollmentLab(config:Config){
  configCheck(config);
  return Object.freeze({
@@ -429,10 +433,7 @@ export function createCreceEnrollmentLab(config:Config){
      return Object.freeze({requestId:old.rows[0].id,
       status:current.rows[0].status,replayed:true});
     }
-    const reused=await c.query(
-     'SELECT operation_id FROM tala_integration_v2.crece_assisted_events WHERE operation_id=$1::uuid UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_owner_responses WHERE operation_id=$1::uuid',[op]);
-    if(reused.rows.length)
-     throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
+    await assertAssistedOperationUnused(c,op);
     const res=await c.query<{id:string}>(
      'INSERT INTO tala_integration_v2.crece_assisted_requests '+
      '(store_id,requested_by,benefit_id,operation_id) '+
@@ -469,13 +470,65 @@ export function createCreceEnrollmentLab(config:Config){
      if(old.rows.length!==1||row.request_id!==requestId||row.operation_id!==op||row.actor_id!==actor||row.decision!==input.decision||row.note!==note)throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
      return {requestId,decision:input.decision,replayed:true,commerceActivated:false as const};
     }
-    const reused=await c.query('SELECT 1 FROM tala_integration_v2.crece_assisted_events WHERE operation_id=$1',[op]);
-    if(reused.rowCount)throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
+    await assertAssistedOperationUnused(c,op);
     const current=await c.query<{status:AssistedStatus;evidence_sha256:string|null}>('SELECT status,evidence_sha256 FROM tala_integration_v2.crece_assisted_events WHERE request_id=$1 ORDER BY id DESC LIMIT 1',[requestId]);
     const row=current.rows[0];
     if(row?.status!=='reported_completed'||!row.evidence_sha256)throw new IntegrationError('M11_CRECE_BENEFIT_TRANSITION_INVALID');
     await c.query('INSERT INTO tala_integration_v2.crece_assisted_owner_responses (request_id,operation_id,actor_id,decision,note,evidence_sha256) VALUES($1,$2,$3,$4,$5,$6)',[requestId,op,actor,input.decision,note,row.evidence_sha256]);
     return {requestId,decision:input.decision,replayed:false,commerceActivated:false as const};
+   });
+  },
+  /** A correction never erases the original dispute or automatically closes a case. */
+  remediateAssistance:async(input:{sessionToken:string;requestId:string;operationId:string;note:string;evidenceSha256:string})=>{
+   configCheck(config);
+   const id=validUuid(input.requestId),op=validUuid(input.operationId),note=safeNote(input.note,true);
+   if(typeof input.evidenceSha256!=='string'||!HASH.test(input.evidenceSha256))
+    throw new IntegrationError('M11_CRECE_EVIDENCE_INVALID');
+   const actor=await authenticated(config,input.sessionToken,['staff','owner']);
+   await grant(config,actor,'crece.benefit.review',id);
+   return tx(config.integrationPool,async c=>{
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['crece.assisted.operation|'+op]);
+    const locked=await c.query('SELECT id FROM tala_integration_v2.crece_assisted_requests WHERE id=$1 FOR UPDATE',[id]);
+    if(!locked.rowCount)throw new IntegrationError('M11_CRECE_BENEFIT_NOT_FOUND');
+    const old=await c.query<{request_id:string;operation_id:string;actor_id:string;note:string;evidence_sha256:string}>('SELECT * FROM tala_integration_v2.crece_assisted_remediations WHERE request_id=$1 OR operation_id=$2',[id,op]);
+    if(old.rows.length){
+     const r=old.rows[0]!;
+     if(old.rows.length!==1||r.request_id!==id||r.operation_id!==op||r.actor_id!==actor||r.note!==note||r.evidence_sha256!==input.evidenceSha256)
+      throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
+     return {requestId:id,replayed:true,commerceActivated:false as const};
+    }
+    await assertAssistedOperationUnused(c,op);
+    const response=(await c.query<{decision:string;evidence_sha256:string}>('SELECT decision,evidence_sha256 FROM tala_integration_v2.crece_assisted_owner_responses WHERE request_id=$1',[id])).rows[0];
+    if(response?.decision!=='disputed')throw new IntegrationError('M11_CRECE_BENEFIT_TRANSITION_INVALID');
+    if(response.evidence_sha256===input.evidenceSha256)throw new IntegrationError('M11_CRECE_EVIDENCE_INVALID');
+    await c.query('INSERT INTO tala_integration_v2.crece_assisted_remediations (request_id,operation_id,actor_id,note,evidence_sha256) VALUES($1,$2,$3,$4,$5)',[id,op,actor,note,input.evidenceSha256]);
+    return {requestId:id,replayed:false,commerceActivated:false as const};
+   });
+  },
+  respondToRemediation:async(input:{sessionToken:string;storeId:string;requestId:string;operationId:string;decision:'accepted'|'disputed';note?:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),id=validUuid(input.requestId),op=validUuid(input.operationId);
+   if(input.decision!=='accepted'&&input.decision!=='disputed')throw new IntegrationError('M11_CRECE_BENEFIT_RESPONSE_INVALID');
+   const note=safeNote(input.note,input.decision==='disputed'),actor=await authenticated(config,input.sessionToken,['merchant']);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.benefit.request',storeId);
+   return tx(config.integrationPool,async c=>{
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['crece.assisted.operation|'+op]);
+    const locked=await c.query('SELECT id FROM tala_integration_v2.crece_assisted_requests WHERE id=$1 AND store_id=$2 FOR UPDATE',[id,storeId]);
+    if(!locked.rowCount)throw new IntegrationError('M11_CRECE_BENEFIT_NOT_FOUND');
+    const old=await c.query<{request_id:string;operation_id:string;actor_id:string;note:string;decision:string}>('SELECT * FROM tala_integration_v2.crece_assisted_remediation_responses WHERE request_id=$1 OR operation_id=$2',[id,op]);
+    if(old.rows.length){
+     const r=old.rows[0]!;
+     if(old.rows.length!==1||r.request_id!==id||r.operation_id!==op||r.actor_id!==actor||r.note!==note||r.decision!==input.decision)
+      throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
+     return {requestId:id,decision:input.decision,replayed:true,commerceActivated:false as const};
+    }
+    await assertAssistedOperationUnused(c,op);
+    const correction=(await c.query<{evidence_sha256:string}>('SELECT evidence_sha256 FROM tala_integration_v2.crece_assisted_remediations WHERE request_id=$1',[id])).rows[0];
+    if(!correction)throw new IntegrationError('M11_CRECE_BENEFIT_TRANSITION_INVALID');
+    await c.query('INSERT INTO tala_integration_v2.crece_assisted_remediation_responses (request_id,operation_id,actor_id,decision,note,evidence_sha256) VALUES($1,$2,$3,$4,$5,$6)',[id,op,actor,input.decision,note,correction.evidence_sha256]);
+    return {requestId:id,decision:input.decision,replayed:false,commerceActivated:false as const};
    });
   },
   listMyAssistance:async(input:{sessionToken:string;storeId:string})=>{
@@ -490,18 +543,20 @@ export function createCreceEnrollmentLab(config:Config){
    return tx(config.integrationPool,async c=>{
     const data=await c.query<{
      id:string;benefit_id:AssistedId;status:AssistedStatus;
-     created_at:Date;owner_decision:'accepted'|'disputed'|null
+     created_at:Date;owner_decision:'accepted'|'disputed'|null;remediation_state:'awaiting_owner'|'accepted'|'escalation_required'|null
     }>(
-     'SELECT r.id,r.benefit_id,e.status,r.created_at,o.decision AS owner_decision '+
+     'SELECT r.id,r.benefit_id,e.status,r.created_at,o.decision AS owner_decision,CASE WHEN m.request_id IS NULL THEN NULL WHEN rr.decision IS NULL THEN \'awaiting_owner\' WHEN rr.decision=\'accepted\' THEN \'accepted\' ELSE \'escalation_required\' END AS remediation_state '+
      'FROM tala_integration_v2.crece_assisted_requests r '+
      'JOIN LATERAL (SELECT status FROM '+
      'tala_integration_v2.crece_assisted_events '+
      'WHERE request_id=r.id ORDER BY id DESC LIMIT 1) e ON true '+
      'LEFT JOIN tala_integration_v2.crece_assisted_owner_responses o ON o.request_id=r.id '+
+     'LEFT JOIN tala_integration_v2.crece_assisted_remediations m ON m.request_id=r.id '+
+     'LEFT JOIN tala_integration_v2.crece_assisted_remediation_responses rr ON rr.request_id=r.id '+
      'WHERE r.store_id=$1::uuid ORDER BY r.created_at,r.id',
      [storeId]);
     return data.rows.map(row=>({
-     requestId:row.id,benefitId:row.benefit_id,status:row.status,ownerDecision:row.owner_decision,
+     requestId:row.id,benefitId:row.benefit_id,status:row.status,ownerDecision:row.owner_decision,remediationState:row.remediation_state,
      createdAt:new Date(row.created_at).toISOString()
     }));
    },true);
@@ -535,8 +590,10 @@ export function createCreceEnrollmentLab(config:Config){
      'WHERE request_id=$1::uuid ORDER BY id ASC',[requestId]);
     const response=await c.query<{decision:'accepted'|'disputed';note:string;created_at:Date}>('SELECT decision,note,created_at FROM tala_integration_v2.crece_assisted_owner_responses WHERE request_id=$1',[requestId]);
     const ownerResponse=response.rows[0];
+    const correction=(await c.query<{note:string;created_at:Date;decision:'accepted'|'disputed'|null;response_note:string|null;responded_at:Date|null}>('SELECT m.note,m.created_at,r.decision,r.note AS response_note,r.created_at AS responded_at FROM tala_integration_v2.crece_assisted_remediations m LEFT JOIN tala_integration_v2.crece_assisted_remediation_responses r ON r.request_id=m.request_id WHERE m.request_id=$1',[requestId])).rows[0];
     return Object.freeze({
      requestId,benefitId:owned.rows[0].benefit_id,
+     remediation:correction?{note:correction.note,reportedAt:new Date(correction.created_at).toISOString(),decision:correction.decision,responseNote:correction.response_note,respondedAt:correction.responded_at?new Date(correction.responded_at).toISOString():null}:null,
      ownerResponse:ownerResponse?{decision:ownerResponse.decision,note:ownerResponse.note,occurredAt:new Date(ownerResponse.created_at).toISOString()}:null,
      events:data.rows.map(row=>Object.freeze({
       status:row.status,note:row.note,
@@ -576,14 +633,16 @@ export function createCreceEnrollmentLab(config:Config){
    return tx(config.integrationPool,async c=>{
     const results=await c.query<{
      id:string;store_id:string;benefit_id:AssistedId;
-     status:AssistedStatus;created_at:Date;owner_decision:'accepted'|'disputed'|null
+     status:AssistedStatus;created_at:Date;owner_decision:'accepted'|'disputed'|null;remediation_state:'awaiting_owner'|'accepted'|'escalation_required'|null
     }>(
-     'SELECT r.id,r.store_id,r.benefit_id,e.status,r.created_at,o.decision AS owner_decision '+
+     'SELECT r.id,r.store_id,r.benefit_id,e.status,r.created_at,o.decision AS owner_decision,CASE WHEN m.request_id IS NULL THEN NULL WHEN rr.decision IS NULL THEN \'awaiting_owner\' WHEN rr.decision=\'accepted\' THEN \'accepted\' ELSE \'escalation_required\' END AS remediation_state '+
      'FROM tala_integration_v2.crece_assisted_requests r '+
      'JOIN LATERAL (SELECT status FROM '+
      'tala_integration_v2.crece_assisted_events '+
      'WHERE request_id=r.id ORDER BY id DESC LIMIT 1) e ON true '+
      'LEFT JOIN tala_integration_v2.crece_assisted_owner_responses o ON o.request_id=r.id '+
+     'LEFT JOIN tala_integration_v2.crece_assisted_remediations m ON m.request_id=r.id '+
+     'LEFT JOIN tala_integration_v2.crece_assisted_remediation_responses rr ON rr.request_id=r.id '+
      'WHERE ($1::timestamptz IS NULL OR '+
      '(date_trunc(\'milliseconds\',r.created_at),r.id) > '+
      '($1::timestamptz,$2::uuid)) '+
@@ -599,7 +658,7 @@ export function createCreceEnrollmentLab(config:Config){
     return Object.freeze({
      requests:page.map(row=>Object.freeze({
       requestId:row.id,storeId:row.store_id,
-      benefitId:row.benefit_id,status:row.status,ownerDecision:row.owner_decision,
+      benefitId:row.benefit_id,status:row.status,ownerDecision:row.owner_decision,remediationState:row.remediation_state,
       createdAt:new Date(row.created_at).toISOString()
      })),
      nextCursor
@@ -651,8 +710,7 @@ export function createCreceEnrollmentLab(config:Config){
       throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
      return {status:prev.status,replayed:true,commerceActivated:false};
     }
-    const usedResponse=await c.query('SELECT 1 FROM tala_integration_v2.crece_assisted_owner_responses WHERE operation_id=$1',[op]);
-    if(usedResponse.rowCount)throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
+    await assertAssistedOperationUnused(c,op);
     const previous=await c.query<{status:AssistedStatus}>(
      'SELECT status FROM tala_integration_v2.crece_assisted_events '+
      'WHERE request_id=$1::uuid ORDER BY id DESC LIMIT 1',[requestId]);

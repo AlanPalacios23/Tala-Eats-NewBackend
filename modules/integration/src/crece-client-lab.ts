@@ -16,6 +16,7 @@ const PATHS={
  requestAssistance:'assistance/request',listMyAssistance:'assistance/list',
  readMyAssistanceTimeline:'assistance/timeline',
  listAdminAssistance:'assistance/admin/list',reviewAssistance:'assistance/admin/review',
+ remediateAssistance:'assistance/admin/remediate',respondToRemediation:'assistance/remediation/respond',
  respondToAssistance:'assistance/respond',previewCombo:'advanced/combo',
  previewScheduledPickup:'advanced/scheduled',readBranchOverview:'advanced/branches',previewQuality:'advanced/quality',
  readCouponRules:'advanced/coupons',readCampaigns:'advanced/campaigns',readMyLoyalty:'advanced/loyalty',
