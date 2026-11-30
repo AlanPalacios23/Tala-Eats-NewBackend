@@ -9,7 +9,12 @@ import {linkControlledCustomerAccounts} from '../adapters/order-ownership-lab.js
 import {connectCompletedCashDelivery} from '../adapters/completed-delivery-consumers-lab.js';
 import {readInbox} from '../../notifications/src/store.js';
 import {dispatchNext} from '../../../src/modules/logistics/tala-dispatch-engine.js';
-import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.js';
+import {linkM6VariantToM1Catalog} from '../adapters/catalog-checkout-lab.js';
+import {inspectM6StockHold} from '../m6-extension/reservations.js';
+import {PrivateLocationCipher} from '../../locations/src/crypto.js';
+import {createPlace} from '../../locations/src/places.js';
+import {createZone,updateZone} from '../../locations/src/zones.js';
+import {findBuyerOrder} from '../../../src/modules/orders/checkout.js';
 import {createLabM1StripeAwaitingPayment} from '../m1-extension/stripe-test-orders.js';
 import {hashPassword,issueSession,tokenHash} from '../../../src/modules/orders/lab-auth.js';
 import {createCashOrder} from '../../../src/modules/orders/checkout.js';
@@ -1091,6 +1096,7 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
  {skip:!enabled||!(process.env.CORE_CI_URL??'').includes('/tala_core_v2_test'),timeout:120000},async()=>{
  const usersPool=new pg.Pool({connectionString:URLs.users}),restaurantsPool=new pg.Pool({connectionString:URLs.restaurants}),
  integrationPool=new pg.Pool({connectionString:URLs.integration}),ordersPool=new pg.Pool({connectionString:process.env.CORE_CI_URL}),securityPool=new pg.Pool({connectionString:URLs.security});
+ const locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL}),locationCipher=new PrivateLocationCipher(randomBytes(32));
  const financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL}),notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL});
  try{
   const [courier,other,customer]=await Promise.all([account(usersPool,'courier'),account(usersPool,'courier'),account(usersPool,'customer')]);
@@ -1104,7 +1110,7 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
   await assert.rejects(bridge.link({...input,m1SessionToken:'f'.repeat(64)}),isErr('M11_DRIVER_DUAL_SESSION_REQUIRED'));
   const linked=await Promise.all(Array.from({length:3},()=>bridge.link(input)));
   assert.equal(linked.filter(x=>!x.replayed).length,1);
-  const gate=createCreceEnrollmentLab({...config,security:{pool:securityPool,keyring:{crece01:randomBytes(32)},pseudonymKey:randomBytes(32)} satisfies SecurityConfig,grantKeyId:'crece01'});
+  const gate=createCreceEnrollmentLab({...config,locationsPool,locationCipher,security:{pool:securityPool,keyring:{crece01:randomBytes(32)},pseudonymKey:randomBytes(32)} satisfies SecurityConfig,grantKeyId:'crece01'});
   const dbUrls=Object.fromEntries(Object.entries(DATABASES).map(([key,db])=>[key,'postgresql://integration_ci:only_ci@127.0.0.1:5432/'+db])) as Record<DbKey,string>;
   const http=createIntegrationLabHttpServer({env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:gate});
   await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
@@ -1127,14 +1133,43 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    await client.call('heartbeatLinkedDriver',other.session,{});
    const buyer=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Dispatch Buyer LAB',$2,'customer') RETURNING id",[customer.email,await hashPassword(password)])).rows[0]!.id;
    await linkControlledCustomerAccounts(config,{m4SessionToken:customer.session,m1SessionToken:await issueSession(ordersPool,buyer)});
-   const merchant=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Dispatch Merchant LAB',$2,'merchant') RETURNING id",['dispatch-merchant-'+uid()+'@example.com',await hashPassword(password)])).rows[0]!.id;
+   const owner=await account(usersPool,'merchant'),actor={actorId:owner.id},storeId=await newStore(restaurantsPool,owner);
+   const branch=await createBranch(restaurantsPool,actor,{storeId,operationId:uid(),name:'Dispatch Tala',
+    address:'Sucursal LAB Tala',city:'tala',pickupEnabled:true,deliveryEnabled:true});
+   await setBranchHours(restaurantsPool,actor,{storeId,branchId:branch.id,expectedVersion:1,
+    days:Array.from({length:7},(_,weekday)=>({weekday,closed:false,openMinute:0,closeMinute:1440}))});
+   const dish=await createProduct(restaurantsPool,actor,{storeId,operationId:uid(),name:'Dispatch Menu',category:'Menú'});
+   const variant=await createVariant(restaurantsPool,actor,{storeId,productId:dish.id,operationId:uid(),label:'Porción',priceCents:8000,stockQuantity:0,trackStock:true});
+   await enableBranchInventory(restaurantsPool,actor,{storeId,variantId:variant.id,expectedVersion:1});
+   await adjustBranchStock(restaurantsPool,actor,{storeId,branchId:branch.id,variantId:variant.id,operationId:uid(),delta:10,reason:'restock'});
+   await changeStoreStatus(restaurantsPool,actor,{storeId,expectedVersion:1,status:'ready'});
+   const merchant=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Dispatch Merchant LAB',$2,'merchant') RETURNING id",[owner.email,await hashPassword(password)])).rows[0]!.id;
    const restaurant=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.restaurants(name,is_open) VALUES('Dispatch LAB',true) RETURNING id")).rows[0]!.id;
    await ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1,$2,true)',[restaurant,merchant]);
-   const product=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.catalog_products(restaurant_id,name,price_minor,stock,is_available) VALUES($1,'Dispatch Menu',8000,10,true) RETURNING id",[restaurant])).rows[0]!.id;
-   const order=(await createCashOrder(ordersPool,buyer,{restaurantId:restaurant,fulfillment:'delivery',deliveryAddress:'Calle Prueba 100 Tala',paymentMethod:'cash',lines:[{productId:product,quantity:1}],idempotencyKey:'dispatch-'+uid()})).order;
-   let v=BigInt(order.version);
+   const product=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.catalog_products(restaurant_id,name,price_minor,stock,is_available) VALUES($1,'Dispatch Menu — Porción',8000,10,true) RETURNING id",[restaurant])).rows[0]!.id;
+   await linkM6VariantToM1Catalog(config,{authenticated:true,canLinkCatalog:true},{storeId,branchId:branch.id,variantId:variant.id,m1RestaurantId:restaurant,m1ProductId:product});
+   await createMerchantIdentityBridgeLab(config).link({storeId,branchId:branch.id,m4SessionToken:owner.session,m1SessionToken:await issueSession(ordersPool,merchant)});
+   const zoneAdmin={actorId:uid(),canManageZones:true},center={latitude:20.65,longitude:-103.7};
+   const zone=await createZone(locationsPool,zoneAdmin,{operationId:uid(),slug:'dispatch-'+uid().slice(0,12),name:'Zona Dispatch LAB',city:'tala',center,radiusMeters:2000});
+   await updateZone(locationsPool,zoneAdmin,{zoneId:zone.id,expectedVersion:1,status:'active'});
+   const placeData={label:'Casa LAB',addressLine:'Calle Prueba 100 Tala',city:'tala',point:center,postalCode:null,reference:''};
+   const place=await createPlace(locationsPool,locationCipher,{actorId:customer.id},{operationId:uid(),data:placeData});
+   const foreignPlace=await createPlace(locationsPool,locationCipher,{actorId:other.id},{operationId:uid(),data:placeData});
+   const outside=await createPlace(locationsPool,locationCipher,{actorId:customer.id},{operationId:uid(),data:{...placeData,point:{latitude:0,longitude:0}}});
+   const checkout={cart:{storeId,branchId:branch.id,lines:[{variantId:variant.id,quantity:1,expectedVariantVersion:2}]},idempotencyKey:'dispatch-'+uid(),placeId:place.id,expectedPlaceVersion:1};
+   await assert.rejects(client.call('createLinkedCoveredDelivery',customer.session,{...checkout,placeId:foreignPlace.id}),isErr('M11_PLACE_NOT_FOUND'));
+   await assert.rejects(client.call('createLinkedCoveredDelivery',customer.session,{...checkout,expectedPlaceVersion:2}),isErr('M11_PLACE_VERSION_CONFLICT'));
+   await assert.rejects(client.call('createLinkedCoveredDelivery',customer.session,{...checkout,placeId:outside.id}),isErr('M11_DELIVERY_OUTSIDE_COVERAGE'));
+   const reserved=await client.call('createLinkedCoveredDelivery',customer.session,checkout);
+   assert.equal(reserved.coverageChecked,true);assert.equal(reserved.holdConfirmed,true);
+   assert.equal((await client.call('createLinkedCoveredDelivery',customer.session,checkout)).replayed,true);
+   const hold=await inspectM6StockHold(restaurantsPool,reserved.holdId);
+   assert.equal(hold?.orderId,reserved.orderId);assert.equal(hold?.state,'confirmed');
+   const order=await findBuyerOrder(ordersPool,buyer,reserved.orderId);
+   assert.ok(order);
+   let v=order.version;
    for(const target of ['confirmed','preparing','ready'] as const){
-    v=(await advanceMerchantOrder(ordersPool,{orderId:order.id,actorId:merchant,target,expectedVersion:v,commandKey:uid()})).version;
+    v=(await client.call('advanceLinkedMerchantKitchenOrder',owner.session,{storeId,branchId:branch.id,orderId:order.id,target,expectedVersion:v,operationId:uid()})).version;
    }
    // Only the trusted host chooses a test cohort. No worker or driver scope is exposed in HTTP.
    const first=await dispatchNext(ordersPool,{orderIds:[order.id],driverIds:[id]});
@@ -1186,7 +1221,7 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    const unrelated=await account(usersPool,'customer');
    await assert.rejects(client.call('issueLinkedCustomerDeliveryPin',other.session,{orderId:order.id}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
    await assert.rejects(client.call('issueLinkedCustomerDeliveryPin',unrelated.session,{orderId:order.id}),isErr('M11_IDENTITY_LINK_REQUIRED'));
-   const downstream={ordersPool,integrationPool,financePool,notificationPool,analyticsPool,kid:'dispatch01',
+   const downstream={ordersPool,restaurantsPool,integrationPool,financePool,notificationPool,analyticsPool,kid:'dispatch01',
     keys:{orders:{dispatch01:randomBytes(32)},logistics:{dispatch01:randomBytes(32)},payments:{dispatch01:randomBytes(32)}} satisfies IssuerKeys};
    const authority={authenticated:true,canRelayM1Outbox:true,canRecordHeldFinance:true};
    await assert.rejects(connectCompletedCashDelivery(downstream,authority,order.id),isErr('M11_CASH_HANDOFF_NOT_PROVEN'));
@@ -1224,6 +1259,10 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    assert.deepEqual(counts.rows[0],{completed:1,deliveries:1});
    const inbox=await readInbox(notificationPool,{recipientId:customer.id,app:'customer'});
    assert.equal(inbox.items.filter(x=>x.data.resourceId===order.id&&x.eventType==='order.delivered').length,1);
+   assert.equal((await inspectM6StockHold(restaurantsPool,reserved.holdId))?.state,'confirmed');
+   assert.equal((await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[branch.id,variant.id])).rows[0]?.quantity,9);
+   assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[product])).rows[0]?.stock,9);
+   await updateZone(locationsPool,zoneAdmin,{zoneId:zone.id,expectedVersion:2,status:'disabled'});
 
    assert.deepEqual((await client.call('listLinkedDriverAssignments',other.session,{})).orders,[]);
    await assert.rejects(client.call('readLinkedDriverDelivery',other.session,{orderId:order.id}),isErr('M11_DRIVER_ORDER_NOT_FOUND'));
@@ -1241,5 +1280,5 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    await assert.rejects(bridge.link(input),isErr('M11_DRIVER_LINK_REVOKED'));
    await assert.rejects(integrationPool.query('DELETE FROM tala_integration_v2.driver_identity_links WHERE m4_user_id=$1',[courier.id]));
   }finally{await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
- }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),ordersPool.end(),securityPool.end(),financePool.end(),notificationPool.end(),analyticsPool.end()]);}
+ }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),ordersPool.end(),securityPool.end(),financePool.end(),notificationPool.end(),analyticsPool.end(),locationsPool.end()]);}
 });

@@ -28,7 +28,9 @@ import {createCreceCorporateLab} from './crece-corporate-lab.js';
 import {createCreceLoyaltyLab} from './crece-loyalty-lab.js';
 import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.js';
 import {createDriverIdentityBridgeLab} from './driver-identity-bridge-lab.js';
-import {resolveLinkedBuyer} from './catalog-checkout-lab.js';
+import {resolveLinkedBuyer,type LinkedPickupCart} from './catalog-checkout-lab.js';
+import {createCoveredReservedLabDelivery} from './inventory-checkout-lab.js';
+import type {PrivateLocationCipher} from '../../locations/src/crypto.js';
 import {issueBuyerHandoffPin,attestCash} from '../../../src/modules/orders/handoff.js';
 import {OrderServiceError} from '../../../src/modules/orders/checkout.js';
 
@@ -59,7 +61,7 @@ const REASONS=new Set<Reason>([
 type Config={
  usersPool:Pool;usersPasswordPepper:Buffer;
  restaurantsPool:Pool;integrationPool:Pool;
- security:SecurityConfig;grantKeyId:string;analyticsPool?:Pool;ordersPool?:Pool
+ security:SecurityConfig;grantKeyId:string;analyticsPool?:Pool;ordersPool?:Pool;locationsPool?:Pool;locationCipher?:PrivateLocationCipher
 };
 type ReviewRow={
  application_id:string;operation_id:string;reviewer_id:string;
@@ -837,6 +839,12 @@ export function createCreceEnrollmentLab(config:Config){
    // Temporary pinned grant limits GPS to LAB traffic, not production cadence.
    await grant(config,actor,'crece.benefit.list',actor);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).recordLocation(input);
+  },
+  createLinkedCoveredDelivery:async(input:{sessionToken:string;cart:LinkedPickupCart;idempotencyKey:string;placeId:string;expectedPlaceVersion:number})=>{
+   configCheck(config);const actor=await authenticated(config,input.sessionToken,['customer']),branch=validUuid(input.cart?.branchId);
+   if(!config.ordersPool||!config.locationsPool||!config.locationCipher)throw new IntegrationError('M11_DELIVERY_CHECKOUT_UNAVAILABLE');
+   await grant(config,actor,'crece.benefit.request',branch);
+   return createCoveredReservedLabDelivery({...config,ordersPool:config.ordersPool,locationsPool:config.locationsPool,locationCipher:config.locationCipher},input);
   },
   issueLinkedCustomerDeliveryPin:async(input:{sessionToken:string;orderId:string})=>
    withLinkedDeliveryBuyer(config,input,async(pool,buyer,order)=>({

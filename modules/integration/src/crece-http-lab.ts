@@ -39,6 +39,7 @@ const routes:Readonly<Record<string,Route>>=Object.freeze({
  '/v1/integration/crece/driver/dispatch/list':{method:'listLinkedDriverOffers',required:[]},
  '/v1/integration/crece/driver/dispatch/accept':{method:'acceptLinkedDriverOffer',required:['offerId']},
  '/v1/integration/crece/driver/dispatch/decline':{method:'declineLinkedDriverOffer',required:['offerId']},
+ '/v1/integration/crece/customer/delivery/checkout':{method:'createLinkedCoveredDelivery',required:['cart','idempotencyKey','placeId','expectedPlaceVersion']},
  '/v1/integration/crece/customer/delivery/pin':{method:'issueLinkedCustomerDeliveryPin',required:['orderId']},
  '/v1/integration/crece/customer/delivery/cash':{method:'attestLinkedCustomerDeliveryCash',required:['orderId']},
  '/v1/integration/crece/driver/delivery/cash':{method:'attestLinkedDriverDeliveryCash',required:['orderId']},
@@ -80,6 +81,8 @@ async function body(req:IncomingMessage):Promise<Record<string,unknown>>{
  return value as Record<string,unknown>;
 }
 function errorStatus(code:string){
+ if(['M11_PLACE_VERSION_CONFLICT','M11_DELIVERY_CITY_MISMATCH','M11_DELIVERY_OUTSIDE_COVERAGE'].includes(code))return 409;
+ if(code==='M11_PLACE_NOT_FOUND')return 404;
  if(code==='M11_DRIVER_PIN_ATTEMPTS_EXCEEDED'||code==='M11_CUSTOMER_PIN_GENERATION_RATE_LIMITED')return 429;
  if(['M11_DRIVER_CASH_DUAL_ACK_REQUIRED','M11_DRIVER_HANDOFF_NOT_READY','M11_DRIVER_PIN_MISSING_OR_EXPIRED','M11_CUSTOMER_HANDOFF_NOT_READY','M11_CUSTOMER_CASH_HANDOFF_NOT_READY','M11_DRIVER_CASH_HANDOFF_NOT_READY'].includes(code))return 409;
  if(['M11_DRIVER_TRANSITION_FORBIDDEN','M11_DRIVER_LOCATION_REQUIRES_ACTIVE_DELIVERY','M11_DRIVER_LOCATION_SEQUENCE_STALE','M11_DRIVER_LOCATION_IMPLAUSIBLE'].includes(code))return 409;

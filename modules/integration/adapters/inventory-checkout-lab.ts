@@ -4,6 +4,10 @@
  * Durable M11 intent + M6 hold allow recovery from process failure.
  */
 import {createHash} from 'node:crypto';
+import {requireLabAccountRole} from '../../users/src/auth.js';
+import {listPlaces} from '../../locations/src/places.js';
+import {checkCoverageV2} from '../../locations/src/polygon-zones.js';
+import type {PrivateLocationCipher} from '../../locations/src/crypto.js';
 import type {Pool,PoolClient} from 'pg';
 import {createCashOrder,type CreateInput,type OrderView} from
  '../../../src/modules/orders/checkout.ts';
@@ -216,6 +220,32 @@ export async function createReservedLabPickup(config:CatalogLabConfig,input:Chec
 }
 export async function createReservedLabDelivery(config:CatalogLabConfig,input:CheckoutInput&{deliveryAddress:string}){
  return createReservedLabCash(config,input,{fulfillment:'delivery',deliveryAddress:normalizeLinkedDeliveryAddress(input.deliveryAddress)});
+}
+/** M7 owns addresses and coverage. Customer never sends an arbitrary address
+ * or point to the checkout gateway. This is a preflight, not a cross-DB lock.
+ */
+export async function createCoveredReservedLabDelivery(config:CatalogLabConfig&{locationsPool:Pool;locationCipher:PrivateLocationCipher},
+ input:CheckoutInput&{placeId:string;expectedPlaceVersion:number}){
+ noLive();
+ if(process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')
+  throw new IntegrationError('M11_COMMERCIAL_DISABLED');
+ const placeId=validUuid(input.placeId),cart=normalizedCart(input.cart);
+ if(!Number.isSafeInteger(input.expectedPlaceVersion)||input.expectedPlaceVersion<1)
+  throw new IntegrationError('M11_PLACE_VERSION_INVALID');
+ const dbs:[Pool,string][]=[[config.locationsPool,'tala_locations_v2_test'],[config.usersPool,'tala_users_v2_test'],
+  [config.restaurantsPool,'tala_restaurants_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.integrationPool,'tala_integration_v2_test']];
+ if(!(await Promise.all(dbs.map(async([p,name])=>(await p.query<{db:string}>('SELECT current_database() AS db')).rows[0]?.db===name))).every(Boolean))
+  throw new IntegrationError('M11_LAB_ONLY');
+ const actor=await requireLabAccountRole(config.usersPool,{sessionToken:input.sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
+ const place=(await listPlaces(config.locationsPool,config.locationCipher,{actorId:actor.userId})).find(x=>x.id===placeId);
+ if(!place)throw new IntegrationError('M11_PLACE_NOT_FOUND');
+ if(place.version!==input.expectedPlaceVersion)throw new IntegrationError('M11_PLACE_VERSION_CONFLICT');
+ const branch=(await config.restaurantsPool.query<{city:string}>('SELECT city FROM tala_restaurants_v2.branches WHERE id=$1 AND store_id=$2',[cart.branchId,cart.storeId])).rows[0];
+ if(!branch||branch.city!==place.data.city)throw new IntegrationError('M11_DELIVERY_CITY_MISMATCH');
+ const coverage=await checkCoverageV2(config.locationsPool,{city:place.data.city,point:place.data.point});
+ if(!coverage.covered)throw new IntegrationError('M11_DELIVERY_OUTSIDE_COVERAGE');
+ const result=await createReservedLabDelivery(config,{...input,cart,deliveryAddress:place.data.addressLine});
+ return {...result,coverageChecked:true as const,coverageModel:coverage.model,operationallyVerified:false as const};
 }
 async function createReservedLabCash(config:CatalogLabConfig,input:CheckoutInput,mode:LinkedFulfillment){
  noLive();

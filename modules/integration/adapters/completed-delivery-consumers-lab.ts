@@ -7,6 +7,7 @@ import {IntegrationError,validUuid,type IntegrationEvent} from '../src/events.js
 import {publishEvent,deliverOnce} from '../src/bridge.js';
 import {requireApprovedV3Snapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
+import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {m1OutboxEventUuid} from './pickup-lifecycle-lab.js';
 import {createM5NotificationLabConsumer} from './notifications-lab.js';
 import {createAnalyticsLabConsumer} from './analytics-lab.js';
@@ -14,7 +15,7 @@ import {signAnalyticsEvent,type IssuerKeys} from '../../analytics/src/contract.j
 import {ingestAnalyticsEvent} from '../../analytics/src/analytics.js';
 // @ts-expect-error M3 owns its native ESM implementation without TS declarations.
 import {recordLabHeldAllocation,assignLabDriverHeldClaim,readMerchantFinancialBalance,readDriverHeldBalance} from '../../finance/src/store.mjs';
-type Config={ordersPool:Pool;integrationPool:Pool;notificationPool:Pool;analyticsPool:Pool;financePool:Pool;keys:IssuerKeys;kid:string};
+type Config={ordersPool:Pool;restaurantsPool:Pool;integrationPool:Pool;notificationPool:Pool;analyticsPool:Pool;financePool:Pool;keys:IssuerKeys;kid:string};
 type Proof={id:string;restaurant_id:string;buyer_id:string;driver_id:string;total_minor:string;price_snapshot:unknown;event_key:string;occurred_at:string};
 function guard(){
  if(process.env.NODE_ENV==='production'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')
@@ -40,6 +41,14 @@ async function proof(config:Config,orderId:string){
   "AND e.data @> '{\"pinVerified\":true,\"buyerAttested\":true,\"custodianAttested\":true,\"custodySettled\":false}'::jsonb",[validUuid(orderId)]);
  if(rows.rows.length!==1)throw new IntegrationError('M11_CASH_HANDOFF_NOT_PROVEN');
  const row=rows.rows[0]!;
+ await db(config.integrationPool,'tala_integration_v2_test');
+ await db(config.restaurantsPool,'tala_restaurants_v2_test');
+ const intent=await config.integrationPool.query<{intent_id:string}>(
+  "SELECT i.intent_id FROM tala_integration_v2.inventory_checkout_intents i JOIN tala_integration_v2.branch_catalog_links l ON l.m6_store_id=i.store_id AND l.m6_branch_id=i.branch_id WHERE i.state='confirmed' AND i.m1_order_id=$1 AND i.buyer_m1_id=$2 AND l.m1_restaurant_id=$3",
+  [row.id,row.buyer_id,row.restaurant_id]);
+ if(intent.rows.length!==1)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');
+ const hold=await inspectM6StockHold(config.restaurantsPool,intent.rows[0]!.intent_id);
+ if(hold?.state!=='confirmed'||hold.orderId!==row.id)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');
  const snapshot=requireApprovedV3Snapshot(row.price_snapshot,'delivery',row.total_minor);
  await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
  const event:IntegrationEvent={schemaVersion:1,eventId:m1OutboxEventUuid(row.event_key),source:'logistics',
