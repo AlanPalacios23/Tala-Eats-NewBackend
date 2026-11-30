@@ -9,8 +9,8 @@
       "domain": "orders",
       "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "src/modules/orders",
-      "tree": "63f821328c174c4fcdf45dd16f9a6170c7d22154",
-      "note": "RC25Q internal full Stripe TEST refund cancellation extension; preserve original cash behavior and historical v4 pricing, previous tree 1decb413cc8df9fab3d9c074ed0680a3a70e6463; PR #24."
+      "tree": "59eafe45d71921e77aec763e7113947add79ae11",
+      "note": "RC25R intentional internal Stripe TEST full refund fence, serialized with kitchen; prior M1 tree 63f821328c174c4fcdf45dd16f9a6170c7d22154; PR #24."
     },
     {
       "id": "M2",

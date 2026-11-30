@@ -39,12 +39,12 @@ import {merchantAnalytics} from '../../analytics/src/analytics.js';
 import type {IssuerKeys} from '../../analytics/src/contract.js';
 import {requestM8TestRefund,sendM8TestRefund,createM8StripeTestClient,ingestM8StripeTestWebhook}
  from '../adapters/m8-test-boundary.js';
-import {startStripeTestLabPickup,reconcileStripeTestLabPickup,startStripeTestLabDelivery,reconcileStripeTestLabDelivery,reconcileFullStripeTestCancellation}
+import {startStripeTestLabPickup,reconcileStripeTestLabPickup,startStripeTestLabDelivery,reconcileStripeTestLabDelivery,reconcileFullStripeTestCancellation,requestFullStripeTestCancellation}
  from '../adapters/stripe-test-checkout-lab.js';
 import {hashPassword,issueSession}
  from '../../../src/modules/orders/lab-auth.ts';
 import {OrderServiceError} from '../../../src/modules/orders/checkout.ts';
-import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.ts';
+import {advanceMerchantOrder,MerchantOrderError} from '../../../src/modules/orders/merchant-orders.ts';
 import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
 import {advanceDelivery,issueBuyerHandoffPin,finishCashOrder,finishVerifiedStripeTestDelivery,attestCash} from '../../../src/modules/orders/handoff.ts';
 import {dispatchVerifiedStripeTestOrder,issueLinkedStripeTestDeliveryPin} from '../adapters/stripe-test-dispatch-lab.js';
@@ -1010,9 +1010,16 @@ test('RC25Q full signed Stripe TEST refund before preparation restores both inve
   const auth={authenticated:true,canReconcileStripeTest:true};
   await reconcileStripeTestLabDelivery(config,auth,first.intentId);
   await assert.rejects(reconcileFullStripeTestCancellation(config,auth,first.intentId),isError('M11_STRIPE_FULL_REFUND_PROOF_REQUIRED'));
-  const actor={actorId:u.m4Id,canRefundPayments:true};
-  const requested=await requestM8TestRefund(paymentsPool,actor,{operationId:id(),paymentId:first.paymentId,amountCents:provider.amount()});
-  const sent=await sendM8TestRefund(paymentsPool,provider.client,actor,requested.id,first.paymentId);
+  const merchant=(await config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Refund Merchant TEST',$2,'merchant') RETURNING id",['refund-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
+  await config.ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1,$2,true)',[s.restaurantId,merchant]);
+  const refundAuth={authenticated:true,canRequestFullStripeTestCancellation:true};
+  await assert.rejects(requestFullStripeTestCancellation(config,provider.client,{authenticated:true},first.intentId),isError('M11_STRIPE_REFUND_REQUEST_FORBIDDEN'));
+  const sent=await requestFullStripeTestCancellation(config,provider.client,refundAuth,first.intentId);
+  assert.equal(sent.fenced,true);assert.equal(sent.orderVersion,'3');
+  await assert.rejects(advanceMerchantOrder(config.ordersPool,{orderId:first.orderId,actorId:merchant,target:'confirmed',expectedVersion:3n,commandKey:id()}),e=>e instanceof MerchantOrderError&&e.code==='REFUND_IN_PROGRESS');
+  const repeated=await requestFullStripeTestCancellation(config,provider.client,refundAuth,first.intentId);
+  assert.equal(repeated.refundId,sent.refundId);assert.equal(repeated.stripeRefundId,sent.stripeRefundId);assert.equal(repeated.replayed,true);
+  const requested={id:sent.refundId};
   await assert.rejects(reconcileFullStripeTestCancellation(config,auth,first.intentId),isError('M11_STRIPE_FULL_REFUND_PROOF_REQUIRED'));
   await assert.rejects(reconcileStripeTestLabDelivery(config,auth,first.intentId),isError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED'));
   const raw=Buffer.from(JSON.stringify({id:'evt_'+randomBytes(13).toString('hex'),type:'refund.updated',livemode:false,
@@ -1028,5 +1035,29 @@ test('RC25Q full signed Stripe TEST refund before preparation restores both inve
   assert.deepEqual(await physical(config,s),{m6:3,m1:3});
   assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'released');
   await assert.rejects(startStripeTestLabDelivery(config,provider.client,input),isError('M11_STRIPE_HOLD_UNAVAILABLE'));
+ }finally{await Promise.all([f.close(),paymentsPool.end()]);}
+});
+
+test('RC25R kitchen/refund race: exactly one wins the M1 order lock',
+ {skip:!enabled,timeout:120000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
+ try{
+  const config={...f.config,paymentsPool},s=await setup(config,3,true),u=await customer(config),provider=await offlineStripeTest();
+  const first=await startStripeTestLabDelivery(config,provider.client,{m4SessionToken:u.sessionToken,cart:s.cart,idempotencyKey:'rc25r-race-'+id(),deliveryAddress:'Calle Prueba 600, Tala'});
+  const pay=signedTestStripeWebhook(first.paymentId,provider.pi,provider.amount());
+  await ingestM8StripeTestWebhook(paymentsPool,pay.secret,pay.raw,pay.signature);
+  await reconcileStripeTestLabDelivery(config,{authenticated:true,canReconcileStripeTest:true},first.intentId);
+  const merchant=(await config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Race Merchant TEST',$2,'merchant') RETURNING id",['race-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
+  await config.ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1,$2,true)',[s.restaurantId,merchant]);
+  const both=await Promise.allSettled([
+   advanceMerchantOrder(config.ordersPool,{orderId:first.orderId,actorId:merchant,target:'confirmed',expectedVersion:2n,commandKey:id()}),
+   requestFullStripeTestCancellation(config,provider.client,{authenticated:true,canRequestFullStripeTestCancellation:true},first.intentId)]);
+  assert.equal(both.filter(x=>x.status==='fulfilled').length,1);
+  const state=(await config.ordersPool.query<{status:string;version:string;fences:number}>("SELECT status,version::text,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.refund.requested.test') AS fences FROM tala_core_v2.orders WHERE id=$1",[first.orderId])).rows[0]!;
+  const refunds=(await paymentsPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_payments_v2.refunds WHERE payment_id=$1',[first.paymentId])).rows[0]!.n;
+  assert.equal(state.version,'3');
+  if(both[0]?.status==='fulfilled'){assert.equal(state.status,'confirmed');assert.equal(state.fences,0);assert.equal(refunds,0);}
+  else{assert.equal(state.status,'received');assert.equal(state.fences,1);assert.equal(refunds,1);}
+  assert.deepEqual(await physical(config,s),{m6:2,m1:2});
  }finally{await Promise.all([f.close(),paymentsPool.end()]);}
 });

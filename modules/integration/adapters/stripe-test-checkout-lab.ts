@@ -7,12 +7,13 @@
 import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {readAuthenticatedProfile} from '../../users/src/auth.js';
-import {createM8TestPayment,readM8TestPayment,issueM8TestIntent,
+import {requestM8TestRefund,sendM8TestRefund,createM8TestPayment,readM8TestPayment,issueM8TestIntent,
  type M8TestClient} from './m8-test-boundary.js';
 import {createLabM1StripeAwaitingPayment,
  commitVerifiedLabStripePayment,type FrozenOfferLine}
  from '../m1-extension/stripe-test-orders.js';
-import {cancelFullyRefundedStripeTestOrder} from '../../../src/modules/orders/cancel.ts';
+import {m1OutboxEventUuid} from './pickup-lifecycle-lab.js';
+import {cancelFullyRefundedStripeTestOrder,reserveStripeTestRefundFence,hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
 import {reserveM6BranchStock,inspectM6StockHold,releaseCancelledStripeTestHold,
  confirmM6BranchStock,type ReserveLine}
  from '../m6-extension/reservations.js';
@@ -216,6 +217,7 @@ async function startStripeTestLabCheckout(config:StripeTestLabConfig,client:M8Te
     config.ordersPool,buyerId,{restaurantId:mapped.restaurantId,
      lines:frozen,idempotencyKey:input.idempotencyKey,...mode});
    if(order.status==='cancelled')throw new IntegrationError('M11_STRIPE_ORDER_CANCELLED');
+   if(await hasStripeTestRefundFence(config.ordersPool,order.orderId))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
    if(i.m1_order_id!==null&&i.m1_order_id!==order.orderId)
     throw new IntegrationError('M11_STRIPE_M1_ORDER_CONFLICT');
    if(i.state!=='verified')await update(c,i.intent_id,'order_created',order.orderId);
@@ -285,7 +287,7 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
    // M1's 17/7 immutable snapshot must agree with the verified M8 amount.
    requireApprovedV3Snapshot(row.price_snapshot,fulfillment,row.total_minor);
    await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
-   if(p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
+   if(await hasStripeTestRefundFence(config.ordersPool,row.id)||p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
    const proof=p.stripeTestFacts.some(x=>
     x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&
     x.refundId===null&&x.amountCents===p.amountCents);
@@ -363,6 +365,53 @@ export async function reconcileFullStripeTestCancellation(config:StripeTestLabCo
   return {orderId:o.id,refundId:refund.id,status:result.status,version:String(result.version),replayed:result.replayed,
    paymentStatus:'refunded' as const,m6Restored:true as const,m6Replayed:stock.replayed,
    commercialReady:false as const,livePayment:false as const};
+ }finally{
+  if(lock!==null)await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]).catch(()=>{});
+  c.release();
+ }
+}
+
+/** Trusted host only. Fence M1 BEFORE invoking M8; no network while holding
+ * an M1 transaction. Fixed refund operation ID makes retries recoverable.
+ * Existing direct M8 admin operations remain outside this coordinated port.
+ */
+export async function requestFullStripeTestCancellation(config:StripeTestLabConfig,client:M8TestClient,host:{
+ authenticated?:boolean;canRequestFullStripeTestCancellation?:boolean
+},intentId:string){
+ assertLab();
+ if(process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true'||
+    host?.authenticated!==true||host.canRequestFullStripeTestCancellation!==true)
+  throw new IntegrationError('M11_STRIPE_REFUND_REQUEST_FORBIDDEN');
+ const id=validUuid(intentId);
+ await Promise.all([db(config.integrationPool,'tala_integration_v2_test'),db(config.ordersPool,'tala_core_v2_test'),
+  db(config.paymentsPool,'tala_payments_v2_test'),db(config.restaurantsPool,'tala_restaurants_v2_test')]);
+ const c=await config.integrationPool.connect();let lock:string|null=null;
+ try{
+  const i=await byId(c,id);
+  if(!i||i.state!=='verified'||!i.m1_order_id||!i.m8_payment_id)throw new IntegrationError('M11_STRIPE_PAYMENT_NOT_LINKED');
+  lock=i.m1_buyer_id+'|'+i.idempotency_key;
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
+  const actor={actorId:i.m4_customer_id,canReadPayments:true,canRefundPayments:true};
+  const p=await readM8TestPayment(config.paymentsPool,actor,i.m8_payment_id);
+  const o=(await config.ordersPool.query<{buyer_id:string;total_minor:string;fulfillment:'pickup'|'delivery';price_snapshot:unknown}>(
+   'SELECT buyer_id,total_minor::text,fulfillment,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
+  if(!o||o.buyer_id!==i.m1_buyer_id||p.provider!=='stripe_test'||p.state!=='succeeded'||p.currency!=='MXN'||
+     p.customerRef!==i.m4_customer_id||p.orderRef!==i.m1_order_id||String(p.amountCents)!==o.total_minor||
+     !p.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.refundId===null&&x.amountCents===p.amountCents))
+   throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
+  requireApprovedV3Snapshot(o.price_snapshot,o.fulfillment,o.total_minor);
+  await assertStoredM1OrderLines(config.ordersPool,i.m1_order_id,o.price_snapshot);
+  const hold=await inspectM6StockHold(config.restaurantsPool,id);
+  if(hold?.state!=='confirmed'||hold.orderId!==i.m1_order_id)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');
+  const existingFence=await hasStripeTestRefundFence(config.ordersPool,i.m1_order_id);
+  if(!existingFence&&p.refunds.length)throw new IntegrationError('M11_STRIPE_REFUND_MANUAL_REVIEW');
+  const operationId=m1OutboxEventUuid(createHash('sha256').update('full-stripe-test-cancel|'+id).digest('hex'));
+  const fence=await reserveStripeTestRefundFence(config.ordersPool,{orderId:i.m1_order_id,buyerId:i.m1_buyer_id,paymentId:p.id,operationId,amountCents:p.amountCents});
+  const refund=await requestM8TestRefund(config.paymentsPool,actor,{operationId,paymentId:p.id,amountCents:p.amountCents});
+  if(refund.state==='failed')throw new IntegrationError('M11_STRIPE_REFUND_MANUAL_REVIEW');
+  const sent=await sendM8TestRefund(config.paymentsPool,client,actor,refund.id,p.id);
+  return {orderId:i.m1_order_id,refundId:refund.id,stripeRefundId:sent.stripeRefundId,orderVersion:fence.version,
+   replayed:refund.replayed,fenced:true as const,awaitingReconciliation:true as const,commercialReady:false as const,livePayment:false as const};
  }finally{
   if(lock!==null)await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]).catch(()=>{});
   c.release();
