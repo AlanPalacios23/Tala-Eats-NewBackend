@@ -23,12 +23,7 @@ export const ACTIONS={
  'crece.benefit.review':{limit:45,stepUp:false},
  'crece.benefit.list':{limit:60,stepUp:false},
  'crece.draft.write':{limit:40,stepUp:false},
- 'crece.draft.read':{limit:90,stepUp:false},
- 'crece.loyalty.read':{limit:60,stepUp:false},
- 'crece.corporate.submit':{limit:10,stepUp:false},
- 'crece.corporate.offer':{limit:30,stepUp:false},
- 'crece.corporate.respond':{limit:20,stepUp:false},
- 'crece.corporate.read':{limit:60,stepUp:false}
+ 'crece.draft.read':{limit:90,stepUp:false}
 } as const;
 export type SecurityAction=keyof typeof ACTIONS;
 export type Assurance='session'|'step_up';

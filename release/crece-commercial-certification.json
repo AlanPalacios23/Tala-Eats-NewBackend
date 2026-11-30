@@ -1,0 +1,490 @@
+{
+  "schemaVersion": 1,
+  "environment": "preproduction-lab",
+  "commercialActivation": false,
+  "approval": null,
+  "benefits": [
+    {
+      "number": 1,
+      "id": "alta",
+      "name": "Alta y configuración gratis",
+      "kind": "assisted",
+      "gates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Alta de propietario real, convenio aprobado, tienda creada sin cuota; entrega aceptada por comercio.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 2,
+      "id": "fotos",
+      "name": "Fotografías",
+      "kind": "assisted",
+      "gates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Autorización de imagen, archivo real persistido y accesible, entrega aceptada; no solo hash.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 3,
+      "id": "perfil",
+      "name": "Perfil público",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G3",
+        "G4",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Catálogo y detalle reales del mismo comercio, publicación aprobada y retiro de publicación comprobado.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 4,
+      "id": "qr",
+      "name": "Código QR",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "QR escaneado en Android/iOS abre catálogo autorizado; se invalida al despublicar.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 5,
+      "id": "kit",
+      "name": "Kit de lanzamiento",
+      "kind": "assisted",
+      "gates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Material final de marca entregado y aceptado; QR y menú coinciden con comercio.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 6,
+      "id": "destacado",
+      "name": "Visibilidad Fundadores",
+      "kind": "assisted",
+      "gates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Cupo máximo diez, aprobación, ranking real con identificación publicitaria y caducidad.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 7,
+      "id": "redes",
+      "name": "Difusión en redes",
+      "kind": "assisted",
+      "gates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Consentimiento vigente, publicación real y enlace verificable, revocación y aceptación.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 8,
+      "id": "whatsapp",
+      "name": "Compartir WhatsApp",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Mensaje abre URL comercial verificada en dispositivo; no envía datos sin acción.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 9,
+      "id": "instagram",
+      "name": "Enlace Instagram",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Enlace copiado abre tienda publicada en navegador móvil y se revalida.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 10,
+      "id": "cupones",
+      "name": "Cupones y descuentos",
+      "kind": "advanced",
+      "gates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Checkout real Stripe TEST, descuento financiado por Tala Eats, comercio conserva neto, reserva atómica, reembolso y conciliación.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 11,
+      "id": "temporadas",
+      "name": "Campañas estacionales",
+      "kind": "advanced",
+      "gates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "ADMIN aprueba fondo, fechas y límites; checkout vincula subsidio, concurrencia y reversión verificadas.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 12,
+      "id": "pedidos",
+      "name": "Gestión de pedidos",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Pedido completo desde cliente, aceptación, preparación, entrega PIN y conciliación real TEST.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 13,
+      "id": "menu",
+      "name": "Menú, precios y stock",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G3",
+        "G4",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Cambio autorizado visible en clientes; stock y precio congelados en checkout, sin sobreventa.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 14,
+      "id": "horarios",
+      "name": "Disponibilidad temporal",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G3",
+        "G4",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Abrir/cerrar y horarios por sucursal impiden checkout fuera de disponibilidad.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 15,
+      "id": "cocina",
+      "name": "Estados de cocina",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G3",
+        "G4",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Transiciones autorizadas, actualizaciones de apps, reintentos y despacho sin duplicados.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 16,
+      "id": "programados",
+      "name": "Pedidos programados",
+      "kind": "advanced",
+      "gates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Reserva real de capacidad/stock, pago, liberación, cancelación, ejecución programada y entrega.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 17,
+      "id": "combos",
+      "name": "Combos y paquetes",
+      "kind": "advanced",
+      "gates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Reserva de todas variantes, precio original, subsidio empresa, pago y reembolso íntegros.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 18,
+      "id": "sucursales",
+      "name": "Múltiples sucursales",
+      "kind": "advanced",
+      "gates": [
+        "G1",
+        "G3",
+        "G4",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Permisos por sucursal, catálogo y stock independientes, pedido y logística en sucursal correcta.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 19,
+      "id": "reportes",
+      "name": "Reportes históricos",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G3",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Totales por periodo y comercio coinciden con pedidos y fuente analítica reconciliada.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 20,
+      "id": "csv",
+      "name": "Exportación CSV",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Exportación completa del alcance anunciado, paginación consistente, sin PII, prueba en móvil.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 21,
+      "id": "wallet",
+      "name": "Wallet de consulta",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G2",
+        "G3",
+        "G5",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Saldos del ledger conciliados con Stripe TEST, sin retiros ficticios ni datos ajenos.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 22,
+      "id": "comisiones",
+      "name": "Asesoría de comisiones",
+      "kind": "assisted",
+      "gates": [
+        "G1",
+        "G2",
+        "G3",
+        "G5",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Cotización contractual 17/7 y propina íntegra, subsidios empresa, recibo real y aceptación.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 23,
+      "id": "soporte",
+      "name": "Soporte local",
+      "kind": "assisted",
+      "gates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Caso real atendido, responsable y SLA, disputa resuelta y aceptación registrada.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 24,
+      "id": "consejos",
+      "name": "Consejos comerciales",
+      "kind": "existing",
+      "gates": [
+        "G1",
+        "G3",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Recomendaciones derivadas de datos reconciliados del comercio, sin promesas inventadas.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 25,
+      "id": "fidelidad",
+      "name": "Fidelización",
+      "kind": "advanced",
+      "gates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Compra entregada/pagada origina puntos, reembolso revierte, canje financiado por Tala Eats y conciliado.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 26,
+      "id": "empresas",
+      "name": "Pedidos empresariales",
+      "kind": "advanced",
+      "gates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Cotización aceptada, reserva real, checkout, factura aplicable, entrega y conciliación.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    },
+    {
+      "number": 27,
+      "id": "calidad",
+      "name": "Reconocimientos de calidad",
+      "kind": "advanced",
+      "gates": [
+        "G1",
+        "G3",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "M10 completo y puntualidad verificable, atribución de cancelaciones, aprobación y retiro del distintivo.",
+      "status": "blocked",
+      "commercialEvidence": [],
+      "blocker": "Sin evidencia comercial E2E en Kali ni aprobación de release."
+    }
+  ]
+}

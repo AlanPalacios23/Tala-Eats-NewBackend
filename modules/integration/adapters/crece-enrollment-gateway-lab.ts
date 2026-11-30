@@ -750,33 +750,33 @@ export function createCreceEnrollmentLab(config:Config){
   readMyLoyalty:async(input:{sessionToken:string;storeId:string})=>{
    configCheck(config);
    const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['customer']);
-   await grant(config,actor,'crece.loyalty.read',storeId);
+   await grant(config,actor,'crece.benefit.list',storeId);
    // The account identity is always the verified M4 subject, never user input.
    return createCreceLoyaltyLab(config.integrationPool).readBalance({storeId,customerRef:actor});
   },
   submitCorporate:async(input:{sessionToken:string;operationId:string;storeId:string;branchId:string;draftId:string;revision:number;people:number;pickupAt:string})=>{
    configCheck(config);
    const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['customer']);
-   await grant(config,actor,'crece.corporate.submit',storeId);
+   await grant(config,actor,'crece.benefit.request',storeId);
    return createCreceCorporateLab(config).submit(input);
   },
   offerCorporate:async(input:{sessionToken:string;requestId:string;operationId:string;unitMinor:number})=>{
    configCheck(config);
    const id=validUuid(input.requestId),actor=await authenticated(config,input.sessionToken,['merchant']);
-   await grant(config,actor,'crece.corporate.offer',id);
+   await grant(config,actor,'crece.benefit.review',id);
    return createCreceCorporateLab(config).offer(input);
   },
   respondCorporate:async(input:{sessionToken:string;requestId:string;operationId:string;decision:'accepted'|'declined'|'cancelled'})=>{
    configCheck(config);
    const id=validUuid(input.requestId),actor=await authenticated(config,input.sessionToken,['customer']);
-   await grant(config,actor,'crece.corporate.respond',id);
+   await grant(config,actor,'crece.benefit.request',id);
    return createCreceCorporateLab(config).respond(input);
   },
   readCorporate:async(input:{sessionToken:string;requestId:string;as:'customer'|'merchant'})=>{
    configCheck(config);
    if(input.as!=='customer'&&input.as!=='merchant')throw new IntegrationError('M11_CRECE_CORPORATE_INPUT_INVALID');
    const id=validUuid(input.requestId),actor=await authenticated(config,input.sessionToken,[input.as]);
-   await grant(config,actor,'crece.corporate.read',id);
+   await grant(config,actor,'crece.benefit.list',id);
    return createCreceCorporateLab(config).read(input);
   },
   /** All eight previously planned features can persist STRICTLY VALIDATED
