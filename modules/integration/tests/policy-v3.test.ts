@@ -131,7 +131,7 @@ test('M11 matches M1 multi-line cart with independent cents rounding',()=>{
 
 test('v4 cap boundary, pickup and delivery; v3 historical fees remain intact',()=>{
  for(const mode of ['pickup','delivery'] as const){
-  for(const [amount,fee] of [[35692n,2498n],[35699n,2499n],[35707n,2499n],[35708n,2500n],[35715n,2500n],[500000n,2500n]]){
+  for(const [amount,fee] of [[35692n,2498n],[35699n,2499n],[35707n,2499n],[35708n,2500n],[35715n,2500n],[500000n,2500n]] as const){
    const {q,source}=priced(amount,mode);
    assert.equal(q.serviceFeeMinor,fee);
    assert.equal(requireApprovedV3Snapshot(source,mode,String(q.totalMinor)).serviceFeeMinor,String(fee));

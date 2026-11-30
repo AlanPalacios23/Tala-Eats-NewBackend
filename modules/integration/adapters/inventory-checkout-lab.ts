@@ -14,10 +14,11 @@ import {createCashOrder,type CreateInput,type OrderView} from
 import {requireApprovedV3Snapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {IntegrationError,validUuid} from '../src/events.js';
+import {cancelLinkedM4CashOrderLab,type CustomerCancellationLabConfig} from './customer-cancel-lab.js';
 import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Checkout,normalizeLinkedDeliveryAddress,
  type CatalogLabConfig,type LinkedPickupCart,type LinkedFulfillment} from './catalog-checkout-lab.js';
 import {reserveM6BranchStock,confirmM6BranchStock,
- releaseM6BranchStock,inspectM6StockHold,
+ releaseM6BranchStock,releaseCancelledCashHold,inspectM6StockHold,
  type ReserveLine} from '../m6-extension/reservations.js';
 
 type IntentState='started'|'reserved'|'confirmed'|'released'|'review';
@@ -261,6 +262,7 @@ async function createReservedLabCash(config:CatalogLabConfig,input:CheckoutInput
    let hold=await inspectM6StockHold(config.restaurantsPool,intent.intent_id);
    const existing=await m1Committed(config.ordersPool,buyerId,input.idempotencyKey);
    if(existing){
+    await denyCancelledCheckout(config.ordersPool,existing);
     // M1's own idempotency compares the original payload before readback.
     const replay=await createCashOrder(config.ordersPool,buyerId,m1);
     if(replay.order.id!==existing||!hold||hold.state==='released'){
@@ -380,6 +382,7 @@ async function reconcileReservedLabCash(config:CatalogLabConfig,input:ReconcileI
    const existing=await m1Committed(config.ordersPool,buyerId,
     input.idempotencyKey);
    if(existing){
+    await denyCancelledCheckout(config.ordersPool,existing);
     if(hold.state==='released'){
      await stage(c,intent,'review',existing);
      throw new IntegrationError('M11_MANUAL_RECONCILIATION_REQUIRED');
@@ -410,4 +413,50 @@ async function reconcileReservedLabCash(config:CatalogLabConfig,input:ReconcileI
    return Object.freeze({state:'reserved' as const,
     pendingManualCheck:true as const,commercialReady:false as const});
   });
+}
+
+async function denyCancelledCheckout(pool:Pool,orderId:string){
+ const r=await pool.query<{status:string}>('SELECT status FROM tala_core_v2.orders WHERE id=$1',[orderId]);
+ if(r.rows[0]?.status==='cancelled')throw new IntegrationError('M11_CANCELLED_CHECKOUT_REQUIRES_RECONCILIATION');
+}
+/** Same checkout lock prevents a retry from re-confirming a released hold.
+ * M1 and M6 commit separately; replay of the exact command recovers either
+ * failure window without a second stock increment or reopening the order.
+ */
+export async function cancelReservedLabCashOrder(config:CatalogLabConfig&CustomerCancellationLabConfig,input:{
+ sessionToken:string;orderId:string;expectedVersion:bigint;commandKey:string;
+ labFaultAfter?:'after_m1_cancel'|'after_m6_release'
+}){
+ noLive();
+ if(process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')
+  throw new IntegrationError('M11_COMMERCIAL_DISABLED');
+ const orderId=validUuid(input.orderId);
+ for(const [pool,name] of [[config.ordersPool,'tala_core_v2_test'],[config.integrationPool,'tala_integration_v2_test'],
+  [config.restaurantsPool,'tala_restaurants_v2_test'],[config.usersPool,'tala_users_v2_test'],[config.security.pool,'tala_security_v2_test']] as const){
+  if((await pool.query<{db:string}>('SELECT current_database() AS db')).rows[0]?.db!==name)
+   throw new IntegrationError('M11_LAB_ONLY');
+ }
+ const initial=(await config.integrationPool.query<{idempotency_key:string}>(
+  "SELECT idempotency_key FROM tala_integration_v2.inventory_checkout_intents WHERE m1_order_id=$1 AND state IN ('confirmed','released')",[orderId])).rows[0];
+ if(!initial)throw new IntegrationError('M11_CANCEL_INTENT_NOT_FOUND');
+ return withCoordinator(config,input.sessionToken,initial.idempotency_key,async(c,buyerId)=>{
+  const intent=await getIntent(c,buyerId,initial.idempotency_key);
+  if(!intent||intent.m1_order_id!==orderId||!['confirmed','released'].includes(intent.state))
+   throw new IntegrationError('M11_CANCEL_INTENT_NOT_FOUND');
+  const confirmed=await config.restaurantsPool.query<{order_id:string}>(
+   "SELECT order_id FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=$1 AND event_type='inventory.confirmed'",[intent.intent_id]);
+  if(confirmed.rows.length!==1||confirmed.rows[0]?.order_id!==orderId)
+   throw new IntegrationError('M11_HOLD_ORDER_CONFLICT');
+  const result=await cancelLinkedM4CashOrderLab(config,{m4SessionToken:input.sessionToken,orderId,expectedVersion:input.expectedVersion,commandKey:input.commandKey});
+  if(input.labFaultAfter==='after_m1_cancel')throw new IntegrationError('M11_TEST_INJECTED_CRASH');
+  const stock=await releaseCancelledCashHold(config.restaurantsPool,config.ordersPool,intent.intent_id,orderId);
+  if(input.labFaultAfter==='after_m6_release')throw new IntegrationError('M11_TEST_INJECTED_CRASH');
+  await c.query('BEGIN');
+  try{
+   await stage(c,intent,'released',orderId);
+   await c.query('COMMIT');
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
+  return {...result,holdId:intent.intent_id,m6Restored:true as const,m6Replayed:stock.replayed,
+   inventoryCompensated:true as const,commercialReady:false as const};
+ });
 }

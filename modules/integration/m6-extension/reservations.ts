@@ -230,12 +230,42 @@ export async function confirmM6BranchStock(pool:Pool,holdId:string,
  * in-flight. Reconciliation must acquire the same M11 intent lock.
  */
 export async function releaseM6BranchStock(pool:Pool,holdId:string){
+ return releaseStock(pool,holdId);
+}
+/** Internal TEST compensation for an already confirmed reservation. Require
+ * immutable M1 cancellation + stock-restoration evidence, never a client flag.
+ * The original M6 confirmation event keeps the order identity on release.
+ */
+export async function releaseCancelledCashHold(pool:Pool,ordersPool:Pool,holdId:string,orderId:string){
+ noLive();
+ if(process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')
+  throw new IntegrationError('M11_COMMERCIAL_DISABLED');
+ const id=validUuid(orderId);
+ if((await ordersPool.query<{db:string}>('SELECT current_database() AS db')).rows[0]?.db!=='tala_core_v2_test')
+  throw new IntegrationError('M11_LAB_ONLY');
+ const proof=await ordersPool.query(
+  "SELECT 1 FROM tala_core_v2.orders o JOIN tala_core_v2.order_events e ON e.order_id=o.id "+
+  "JOIN tala_core_v2.outbox b ON b.aggregate_id=o.id AND b.event_key=e.event_key "+
+  "WHERE o.id=$1 AND o.status='cancelled' AND o.payment_method='cash' AND o.payment_status='pending' "+
+  "AND e.new_status='cancelled' AND e.previous_status IN ('received','confirmed') "+
+  "AND e.actor_role IN ('customer','merchant') AND e.data @> '{\"restocked\":true}'::jsonb "+
+  "AND b.event_type='order.cancelled' AND b.payload->>'orderId'=o.id::text AND b.payload->>'to'='cancelled'",[id]);
+ if(proof.rowCount!==1)throw new IntegrationError('M11_CANCEL_PROOF_REQUIRED');
+ return releaseStock(pool,holdId,id);
+}
+async function releaseStock(pool:Pool,holdId:string,cancelledOrderId?:string){
  noLive();
  const id=validUuid(holdId);
  return transaction(pool,async c=>{
   const hold=await currentHold(c,id);
   if(!hold)throw new IntegrationError('M11_HOLD_NOT_FOUND');
-  if(hold.state==='confirmed')
+  if(cancelledOrderId){
+   const original=await c.query<{order_id:string}>(
+    "SELECT order_id FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=$1 AND event_type='inventory.confirmed'",[id]);
+   if(original.rows.length!==1||original.rows[0]?.order_id!==cancelledOrderId||
+      (hold.state==='confirmed'&&hold.m1_order_id!==cancelledOrderId)||hold.state==='reserved')
+    throw new IntegrationError('M11_HOLD_ORDER_CONFLICT');
+  }else if(hold.state==='confirmed')
    throw new IntegrationError('M11_HOLD_ALREADY_CONFIRMED');
   if(hold.state==='released')
    return Object.freeze({holdId:id,released:true as const,replayed:true as const});
@@ -254,7 +284,7 @@ export async function releaseM6BranchStock(pool:Pool,holdId:string){
     throw new IntegrationError('M11_HOLD_RELEASE_STOCK_CONFLICT');
   }
   await c.query(
-   "UPDATE tala_restaurants_v2.order_stock_holds SET state='released',"+
+   "UPDATE tala_restaurants_v2.order_stock_holds SET state='released',m1_order_id=NULL,"+
    'updated_at=clock_timestamp() WHERE hold_id=$1::uuid',[id]);
   await c.query(
    'INSERT INTO tala_restaurants_v2.order_stock_hold_events '+

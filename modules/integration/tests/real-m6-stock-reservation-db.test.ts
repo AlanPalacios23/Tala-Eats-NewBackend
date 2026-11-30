@@ -4,8 +4,8 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
 import {IntegrationError} from '../src/events.js';
 import {reserveM6BranchStock,confirmM6BranchStock,releaseM6BranchStock,
- inspectM6StockHold,type ReserveInput} from '../m6-extension/reservations.js';
-import {createReservedLabPickup,reconcileReservedLabIntent,createReservedLabDelivery,reconcileReservedLabDelivery}
+ inspectM6StockHold,releaseCancelledCashHold,type ReserveInput} from '../m6-extension/reservations.js';
+import {createReservedLabPickup,reconcileReservedLabIntent,createReservedLabDelivery,reconcileReservedLabDelivery,cancelReservedLabCashOrder}
  from '../adapters/inventory-checkout-lab.js';
 import {linkM6VariantToM1Catalog,
  type CatalogLabConfig,type LinkedPickupCart}
@@ -957,4 +957,38 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   else process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED=previous;
   await Promise.all([f.close(),paymentsPool.end(),notificationPool.end(),analyticsPool.end(),financePool.end()]);
  }
+});
+
+test('RC25P cancellation restores confirmed M6 hold exactly once after M1 commit or M6 release failure',
+ {skip:!enabled,timeout:150000},async()=>{
+ const f=fixture(),securityPool=new pg.Pool({connectionString:process.env.SECURITY_CI_URL??'',max:10});
+ try{
+  const config={...f.config,security:{pool:securityPool,keyring:{cancel01:randomBytes(32)},pseudonymKey:randomBytes(32)},grantKeyId:'cancel01'};
+  for(const mode of ['pickup','delivery'] as const){
+   const s=await setup(config,3,true),u=await customer(config),other=await customer(config);
+   const checkout={sessionToken:u.sessionToken,cart:s.cart,idempotencyKey:'rc25p-'+id(),deliveryAddress:'Calle Prueba 400, Tala'};
+   const create=()=>mode==='pickup'?createReservedLabPickup(config,checkout):createReservedLabDelivery(config,checkout);
+   const reconcile=()=>mode==='pickup'?reconcileReservedLabIntent(config,checkout):reconcileReservedLabDelivery(config,checkout);
+   const first=await create();
+   const command={sessionToken:u.sessionToken,orderId:first.orderId,expectedVersion:1n,commandKey:id()};
+   await assert.rejects(releaseCancelledCashHold(config.restaurantsPool,config.ordersPool,first.holdId,first.orderId),isError('M11_CANCEL_PROOF_REQUIRED'));
+   await assert.rejects(cancelReservedLabCashOrder(config,{...command,sessionToken:other.sessionToken}),isError('M11_CANCEL_INTENT_NOT_FOUND'));
+   assert.deepEqual(await physical(config,s),{m6:2,m1:2});
+   await assert.rejects(cancelReservedLabCashOrder(config,{...command,labFaultAfter:'after_m1_cancel'}),isError('M11_TEST_INJECTED_CRASH'));
+   assert.deepEqual(await physical(config,s),{m6:2,m1:3});
+   await assert.rejects(create(),isError('M11_CANCELLED_CHECKOUT_REQUIRES_RECONCILIATION'));
+   await assert.rejects(reconcile(),isError('M11_CANCELLED_CHECKOUT_REQUIRES_RECONCILIATION'));
+   await assert.rejects(cancelReservedLabCashOrder(config,{...command,labFaultAfter:'after_m6_release'}),isError('M11_TEST_INJECTED_CRASH'));
+   assert.deepEqual(await physical(config,s),{m6:3,m1:3});
+   const done=await Promise.all([cancelReservedLabCashOrder(config,command),cancelReservedLabCashOrder(config,command)]);
+   assert.ok(done.every(x=>x.status==='cancelled'&&x.replayed&&x.m6Replayed&&x.inventoryCompensated));
+   assert.deepEqual(await physical(config,s),{m6:3,m1:3});
+   assert.equal((await inspectM6StockHold(config.restaurantsPool,first.holdId))?.state,'released');
+   const trace=await record(config,first.holdId);
+   assert.equal(trace.state,'released');assert.equal(trace.orderId,first.orderId);
+   assert.equal(trace.events.filter(x=>x==='inventory.released').length,1);
+   assert.equal(trace.events.filter(x=>x==='inventory.confirmed').length,1);
+   await assert.rejects(create(),isError('M11_INTENT_RELEASED'));
+  }
+ }finally{await Promise.all([f.close(),securityPool.end()]);}
 });
