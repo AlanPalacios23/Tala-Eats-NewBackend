@@ -73,7 +73,7 @@ export async function ingestM8StripeTestWebhook(pool:Pool,secret:string,
 }
 
 export async function requestM8TestRefund(pool:Pool,actor:Actor,input:{operationId:string;paymentId:string;amountCents:number}):Promise<M8PaymentSummary>{
- const source=await m8<{requestRefund:(pool:Pool,actor:Actor,input:typeof input)=>Promise<M8PaymentSummary>}>('payments');
+ const source=await m8<{requestRefund:(pool:Pool,actor:Actor,request:{operationId:string;paymentId:string;amountCents:number})=>Promise<M8PaymentSummary>}>('payments');
  return source.requestRefund(pool,actor,input);
 }
 export async function sendM8TestRefund(pool:Pool,client:M8TestClient,actor:Actor,refundId:string,paymentId:string):Promise<{refundId:string;stripeRefundId:string;status:string;livemode:false;provider:'stripe_test'}>{
