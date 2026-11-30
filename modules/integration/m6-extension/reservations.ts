@@ -12,7 +12,7 @@ export type ReserveLine={
 };
 export type ReserveInput={
  holdId:string,storeId:string,branchId:string,lines:ReserveLine[],
- ttlSeconds?:number
+ ttlSeconds?:number,fulfillment?:'pickup'|'delivery'
 };
 type HoldLine={
  variantId:string,quantity:number,variantVersion:number,
@@ -48,10 +48,13 @@ function normalize(input:ReserveInput){
  const ttlSeconds=input.ttlSeconds??300;
  if(!Number.isSafeInteger(ttlSeconds)||ttlSeconds<60||ttlSeconds>900)
   throw new IntegrationError('M11_HOLD_TTL_INVALID');
+ const fulfillment=input.fulfillment??'pickup';
+ if(fulfillment!=='pickup'&&fulfillment!=='delivery')throw new IntegrationError('M11_FULFILLMENT_INVALID');
+ // Preserve existing pickup fingerprints. Delivery cannot replay a pickup hold.
  const fingerprint=createHash('sha256').update(JSON.stringify({
-  storeId,branchId,lines
+  storeId,branchId,lines,...(fulfillment==='delivery'?{fulfillment}:{})
  })).digest('hex');
- return {holdId,storeId,branchId,lines,ttlSeconds,fingerprint};
+ return {holdId,storeId,branchId,lines,ttlSeconds,fingerprint,fulfillment};
 }
 async function transaction<T>(pool:Pool,work:(c:PoolClient)=>Promise<T>){
  noLive();
@@ -119,7 +122,7 @@ export async function reserveM6BranchStock(pool:Pool,input:ReserveInput){
    // store-wide legacy inventory. The variant row/stock row locks
    // serialize with existing merchant restock/adjust functions.
    const r=await c.query<{
-    store_status:string,branch_active:boolean,pickup_enabled:boolean,
+    store_status:string,branch_active:boolean,pickup_enabled:boolean,delivery_enabled:boolean,
     schedule_open:boolean,closed:boolean,control_enabled:boolean,
     product_active:boolean,archived:boolean,variant_active:boolean,
     track_stock:boolean,branch_stock_enabled:boolean,
@@ -127,7 +130,7 @@ export async function reserveM6BranchStock(pool:Pool,input:ReserveInput){
     variant_label:string,quantity:number,weight_grams:number|null
    }>(
     'SELECT s.status AS store_status,b.is_active AS branch_active,'+
-    'b.pickup_enabled,'+
+    'b.pickup_enabled,b.delivery_enabled,'+
     'tala_restaurants_v2.is_branch_scheduled_open(b.id,clock_timestamp()) '+
     'AS schedule_open,'+
     'EXISTS(SELECT 1 FROM tala_restaurants_v2.branch_closures cl '+
@@ -154,7 +157,7 @@ export async function reserveM6BranchStock(pool:Pool,input:ReserveInput){
     [data.storeId,data.branchId,line.variantId]);
    const row=r.rows[0];
    if(!row||row.store_status!=='ready'||!row.branch_active||
-     !row.pickup_enabled||!row.schedule_open||row.closed||
+     !(data.fulfillment==='delivery'?row.delivery_enabled:row.pickup_enabled)||!row.schedule_open||row.closed||
      !row.control_enabled||!row.product_active||row.archived||
      !row.variant_active||!row.track_stock||!row.branch_stock_enabled)
     throw new IntegrationError('M11_M6_BRANCH_OFFER_UNAVAILABLE');

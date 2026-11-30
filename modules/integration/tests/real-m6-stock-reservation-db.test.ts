@@ -5,7 +5,7 @@ import pg from 'pg';
 import {IntegrationError} from '../src/events.js';
 import {reserveM6BranchStock,confirmM6BranchStock,releaseM6BranchStock,
  inspectM6StockHold,type ReserveInput} from '../m6-extension/reservations.js';
-import {createReservedLabPickup,reconcileReservedLabIntent}
+import {createReservedLabPickup,reconcileReservedLabIntent,createReservedLabDelivery,reconcileReservedLabDelivery}
  from '../adapters/inventory-checkout-lab.js';
 import {linkM6VariantToM1Catalog,
  type CatalogLabConfig,type LinkedPickupCart}
@@ -74,7 +74,7 @@ function fixture(){
  ])};
 }
 type Setup=Awaited<ReturnType<typeof setup>>;
-async function setup(c:CatalogLabConfig,stock=4){
+async function setup(c:CatalogLabConfig,stock=4,deliveryEnabled=false){
  const actor={actorId:id()};
  const store=await createStore(c.restaurantsPool,actor,{
   operationId:id(),slug:'m11-holds-'+id().slice(0,16),
@@ -82,7 +82,7 @@ async function setup(c:CatalogLabConfig,stock=4){
  const branch=await createBranch(c.restaurantsPool,actor,{
   storeId:store.id,operationId:id(),name:'Tala Centro',
   address:'Laboratorio Sin Clientes 124, Tala',
-  city:'tala',pickupEnabled:true,deliveryEnabled:false});
+  city:'tala',pickupEnabled:true,deliveryEnabled});
  await setBranchHours(c.restaurantsPool,actor,{
   storeId:store.id,branchId:branch.id,expectedVersion:1,
   days:Array.from({length:7},(_,weekday)=>({
@@ -810,4 +810,29 @@ test('LAB8 M8 remains unverified without a signed webhook and keeps M6 physical 
    cart:{...s.cart,lines:[{...s.cart.lines[0]!,quantity:2}]},
    idempotencyKey:key}),isError('M11_STRIPE_IDEMPOTENCY_CONFLICT'));
  }finally{await Promise.all([f.close(),paymentsPool.end()]);}
+});
+
+test('RC25I reuses M6/M1 reserved checkout for delivery: modality, address-bound retry and recovery',
+ {skip:!enabled,timeout:120000},async()=>{
+ const f=fixture();
+ try{
+  const s=await setup(f.config,4,true),u=await customer(f.config);
+  const input={sessionToken:u.sessionToken,cart:s.cart,idempotencyKey:'rc25i-delivery-'+id(),
+   deliveryAddress:'Calle Prueba 100, Tala'};
+  await assert.rejects(createReservedLabDelivery(f.config,{...input,labFaultAfter:'after_m1_commit'}),isError('M11_TEST_INJECTED_CRASH'));
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  await assert.rejects(createReservedLabDelivery(f.config,{...input,deliveryAddress:'Calle Otra 200, Tala'}),isError('M11_INTENT_IDEMPOTENCY_CONFLICT'));
+  await assert.rejects(createReservedLabPickup(f.config,input),isError('M11_INTENT_IDEMPOTENCY_CONFLICT'));
+  const recovered=await reconcileReservedLabDelivery(f.config,input);
+  assert.equal(recovered.state,'confirmed');
+  const first=await createReservedLabDelivery(f.config,input);
+  assert.equal(first.replayed,true);assert.equal(first.totalMinor,'7645');
+  const row=(await f.config.ordersPool.query<{fulfillment:string;delivery_address:string}>('SELECT fulfillment,delivery_address FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0];
+  assert.deepEqual(row,{fulfillment:'delivery',delivery_address:input.deliveryAddress});
+  assert.equal((await record(f.config,first.holdId)).state,'confirmed');
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  const disabled=await setup(f.config,2,false);
+  await assert.rejects(createReservedLabDelivery(f.config,{...input,cart:disabled.cart,idempotencyKey:'rc25i-disabled-'+id()}),isError('M11_BRANCH_NOT_OPEN_FOR_DELIVERY'));
+  assert.deepEqual(await physical(f.config,disabled),{m6:2,m1:2});
+ }finally{await f.close();}
 });

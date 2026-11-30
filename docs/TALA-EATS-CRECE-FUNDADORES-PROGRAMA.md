@@ -314,3 +314,8 @@ Se reutiliza `resolveLinkedBuyer` (vínculo M4/M1 existente), `issueBuyerHandoff
 ## RC25H — cierre integrado de entrega CASH (LAB)
 
 El coordinador privado `connectCompletedCashDelivery` verifica pedido original M1 entregado, PIN consumido, doble confirmación y custodia del conductor asignado, evento y outbox originales; vuelve a validar precios y líneas con los contratos existentes. Reutiliza M11 publish/deliverOnce, M5 notificación, M10 ingestión firmada y M3 journal HELD + atribución al conductor. IDs deterministas, reintentos no duplican journal ni eventos; prueba sobre la misma entrega RC25D–G. No hay nueva tabla, ruta pública, motor financiero ni modificación de M1–M10. Las escrituras entre bases no son una transacción atómica; reintentar mismo pedido y revisar colas/dead letters. No confirma inventario M6 para domicilio, liquidación física, Stripe ni retiros; no se activa worker automático. NO-GO comercial.
+
+
+## RC25I — reutilización de checkout reservado para domicilio CASH (LAB)
+
+Corrige la prueba RC25H para leer `data.resourceId` del contrato M5. Extiende el mismo coordinador de intención/reserva/confirmación/recuperación M11 y la extensión temporal M6, con modalidad y dirección normalizada en el hash de checkout, conserva hashes pickup, verifica disponibilidad delivery en M6 y precio/líneas M1. No hay otra tabla ni motor. Prueba de caída después de commit M1, recuperación, cambio de dirección/modalidad y sucursal sin delivery. Domicilio aún necesita M7 cobertura y dirección verificada, checkout Stripe, integración de la reserva con el escenario completo de Dispatch y cancelación de reservas confirmadas. No elimina espejo de stock M1, no cambia módulos fijados M1–M10 ni activa LIVE.

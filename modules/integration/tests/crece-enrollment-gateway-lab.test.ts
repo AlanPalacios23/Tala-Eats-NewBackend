@@ -1223,7 +1223,7 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    const counts=await analyticsPool.query<{completed:number;deliveries:number}>("SELECT (SELECT count(*)::int FROM tala_analytics_v2.order_outcomes WHERE order_id=$1 AND kind='order.completed') AS completed,(SELECT count(*)::int FROM tala_analytics_v2.delivery_facts WHERE order_id=$1) AS deliveries",[order.id]);
    assert.deepEqual(counts.rows[0],{completed:1,deliveries:1});
    const inbox=await readInbox(notificationPool,{recipientId:customer.id,app:'customer'});
-   assert.equal(inbox.items.filter(x=>x.resourceId===order.id&&x.eventType==='order.delivered').length,1);
+   assert.equal(inbox.items.filter(x=>x.data.resourceId===order.id&&x.eventType==='order.delivered').length,1);
 
    assert.deepEqual((await client.call('listLinkedDriverAssignments',other.session,{})).orders,[]);
    await assert.rejects(client.call('readLinkedDriverDelivery',other.session,{orderId:order.id}),isErr('M11_DRIVER_ORDER_NOT_FOUND'));
