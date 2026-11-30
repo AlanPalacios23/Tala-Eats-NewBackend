@@ -224,8 +224,9 @@ export async function createReservedLabDelivery(config:CatalogLabConfig,input:Ch
 /** M7 owns addresses and coverage. Customer never sends an arbitrary address
  * or point to the checkout gateway. This is a preflight, not a cross-DB lock.
  */
-export async function createCoveredReservedLabDelivery(config:CatalogLabConfig&{locationsPool:Pool;locationCipher:PrivateLocationCipher},
- input:CheckoutInput&{placeId:string;expectedPlaceVersion:number}){
+export type CoveredLocationConfig=CatalogLabConfig&{locationsPool:Pool;locationCipher:PrivateLocationCipher};
+export async function resolveCoveredDeliveryAddress(config:CoveredLocationConfig,
+ input:{sessionToken:string;cart:LinkedPickupCart;placeId:string;expectedPlaceVersion:number}){
  noLive();
  if(process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')
   throw new IntegrationError('M11_COMMERCIAL_DISABLED');
@@ -244,8 +245,12 @@ export async function createCoveredReservedLabDelivery(config:CatalogLabConfig&{
  if(!branch||branch.city!==place.data.city)throw new IntegrationError('M11_DELIVERY_CITY_MISMATCH');
  const coverage=await checkCoverageV2(config.locationsPool,{city:place.data.city,point:place.data.point});
  if(!coverage.covered)throw new IntegrationError('M11_DELIVERY_OUTSIDE_COVERAGE');
- const result=await createReservedLabDelivery(config,{...input,cart,deliveryAddress:place.data.addressLine});
- return {...result,coverageChecked:true as const,coverageModel:coverage.model,operationallyVerified:false as const};
+ return {cart,deliveryAddress:place.data.addressLine,coverageModel:coverage.model};
+}
+export async function createCoveredReservedLabDelivery(config:CoveredLocationConfig,input:CheckoutInput&{placeId:string;expectedPlaceVersion:number}){
+ const resolved=await resolveCoveredDeliveryAddress(config,input);
+ const result=await createReservedLabDelivery(config,{...input,cart:resolved.cart,deliveryAddress:resolved.deliveryAddress});
+ return {...result,coverageChecked:true as const,coverageModel:resolved.coverageModel,operationallyVerified:false as const};
 }
 async function createReservedLabCash(config:CatalogLabConfig,input:CheckoutInput,mode:LinkedFulfillment){
  noLive();
@@ -254,6 +259,8 @@ async function createReservedLabCash(config:CatalogLabConfig,input:CheckoutInput
  const cart=normalizedCart(input.cart);
  return withCoordinator(config,input.sessionToken,input.idempotencyKey,
   async(c,buyerId)=>{
+   const stripe=await c.query('SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key=$2',[buyerId,input.idempotencyKey]);
+   if(stripe.rowCount)throw new IntegrationError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT');
    const intent=await ensureIntent(c,buyerId,input.idempotencyKey,cart,mode);
    if(intent.state==='released')
     throw new IntegrationError('M11_INTENT_RELEASED');

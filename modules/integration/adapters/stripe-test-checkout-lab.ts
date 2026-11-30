@@ -15,9 +15,10 @@ import {createLabM1StripeAwaitingPayment,
 import {reserveM6BranchStock,inspectM6StockHold,
  confirmM6BranchStock,type ReserveLine}
  from '../m6-extension/reservations.js';
-import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Pickup,
- type CatalogLabConfig,type LinkedPickupCart} from './catalog-checkout-lab.js';
+import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Checkout,normalizeLinkedDeliveryAddress,
+ type CatalogLabConfig,type LinkedPickupCart,type LinkedFulfillment} from './catalog-checkout-lab.js';
 import {IntegrationError,validUuid} from '../src/events.js';
+import {resolveCoveredDeliveryAddress,type CoveredLocationConfig} from './inventory-checkout-lab.js';
 import {requireApprovedV3Snapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 
@@ -32,11 +33,11 @@ const assertLab=()=>{
 };
 const validKey=(s:unknown):s is string=>
  typeof s==='string'&&/^[a-zA-Z0-9_.:-]{16,128}$/.test(s);
-const cartDigest=(c:LinkedPickupCart)=>createHash('sha256')
+const cartDigest=(c:LinkedPickupCart,mode:LinkedFulfillment)=>createHash('sha256')
  .update(JSON.stringify({
   storeId:c.storeId,branchId:c.branchId,
   lines:[...c.lines].sort((a,b)=>a.variantId.localeCompare(b.variantId)),
-  paymentMethod:'stripe_test',fulfillment:'pickup'
+  paymentMethod:'stripe_test',fulfillment:mode.fulfillment,...(mode.fulfillment==='delivery'?{deliveryAddress:mode.deliveryAddress}:{})
  })).digest('hex');
 async function db(pool:Pool,dbname:string){
  assertLab();
@@ -60,13 +61,13 @@ async function holdLock<T>(config:StripeTestLabConfig,token:string,key:string,
   }).catch(()=>null);
   if(!user)throw new IntegrationError('M11_IDENTITY_NOT_AUTHENTICATED');
   const m4Id=validUuid(user.id);
-  lockName='stripe-v1|'+buyerId+'|'+key;
-  await c.query('SELECT pg_advisory_lock(hashtextextended($1,8810))',
+  lockName=buyerId+'|'+key;
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',
    [lockName]);
   return await work(c,buyerId,m4Id);
  }finally{
   if(lockName!==null)try{
-   await c.query('SELECT pg_advisory_unlock(hashtextextended($1,8810))',
+   await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',
     [lockName]);
   }catch{}
   c.release();
@@ -103,8 +104,10 @@ async function update(c:PoolClient,intentId:string,state:string,
  await event(c,intentId,state);
 }
 async function ensure(c:PoolClient,cart:LinkedPickupCart,
- buyerId:string,m4Id:string,key:string){
- const digest=cartDigest(cart);
+ buyerId:string,m4Id:string,key:string,mode:LinkedFulfillment){
+ const cash=await c.query('SELECT 1 FROM tala_integration_v2.inventory_checkout_intents WHERE buyer_m1_id=$1 AND idempotency_key=$2',[buyerId,key]);
+ if(cash.rowCount)throw new IntegrationError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT');
+ const digest=cartDigest(cart,mode);
  await c.query(
   'INSERT INTO tala_integration_v2.stripe_test_checkout_intents '+
   '(m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id) '+
@@ -156,9 +159,18 @@ async function m1ByKey(pool:Pool,buyerId:string,key:string){
  * On ambiguous network outcomes, M8's lease/operation ID remains durable;
  * do not release M6 inventory or create a second provider payment.
  */
-export async function startStripeTestLabPickup(config:StripeTestLabConfig,
- client:M8TestClient,input:{m4SessionToken:string,
- cart:LinkedPickupCart,idempotencyKey:string}){
+type StripeCheckoutInput={m4SessionToken:string;cart:LinkedPickupCart;idempotencyKey:string};
+export async function startStripeTestLabPickup(config:StripeTestLabConfig,client:M8TestClient,input:StripeCheckoutInput){
+ return startStripeTestLabCheckout(config,client,input,{fulfillment:'pickup'});
+}
+export async function startStripeTestLabDelivery(config:StripeTestLabConfig,client:M8TestClient,input:StripeCheckoutInput&{deliveryAddress:string}){
+ return startStripeTestLabCheckout(config,client,input,{fulfillment:'delivery',deliveryAddress:normalizeLinkedDeliveryAddress(input.deliveryAddress)});
+}
+export async function startCoveredStripeTestLabDelivery(config:StripeTestLabConfig&CoveredLocationConfig,client:M8TestClient,input:StripeCheckoutInput&{placeId:string;expectedPlaceVersion:number}){
+ const place=await resolveCoveredDeliveryAddress(config,{...input,sessionToken:input.m4SessionToken});
+ return startStripeTestLabDelivery(config,client,{...input,cart:place.cart,deliveryAddress:place.deliveryAddress});
+}
+async function startStripeTestLabCheckout(config:StripeTestLabConfig,client:M8TestClient,input:StripeCheckoutInput,mode:LinkedFulfillment){
  assertLab();
  if(!validKey(input.idempotencyKey))
   throw new IntegrationError('M11_STRIPE_KEY_INVALID');
@@ -170,11 +182,11 @@ export async function startStripeTestLabPickup(config:StripeTestLabConfig,
  ]);
  return holdLock(config,input.m4SessionToken,input.idempotencyKey,
   async(c,buyerId,m4Id)=>{
-   const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey);
+   const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode);
    const mapped=await mapping(c,cart);
    let hold=await inspectM6StockHold(config.restaurantsPool,i.intent_id);
    if(!hold){
-    const before=await previewLinkedM6M1Pickup(config,cart);
+    const before=await previewLinkedM6M1Checkout(config,cart,mode);
     const lines:ReserveLine[]=before.lines.map(x=>({
      variantId:x.variantId,quantity:x.quantity,
      expectedVersion:x.expectedVersion,expectedPriceMinor:x.unitMinor,
@@ -182,7 +194,7 @@ export async function startStripeTestLabPickup(config:StripeTestLabConfig,
     }));
     await reserveM6BranchStock(config.restaurantsPool,{
      holdId:i.intent_id,storeId:cart.storeId,branchId:cart.branchId,
-     lines,ttlSeconds:300});
+     lines,ttlSeconds:300,fulfillment:mode.fulfillment});
     await update(c,i.intent_id,'reserved');
     hold=await inspectM6StockHold(config.restaurantsPool,i.intent_id);
    }
@@ -201,10 +213,10 @@ export async function startStripeTestLabPickup(config:StripeTestLabConfig,
    });
    const order=await createLabM1StripeAwaitingPayment(
     config.ordersPool,buyerId,{restaurantId:mapped.restaurantId,
-     lines:frozen,idempotencyKey:input.idempotencyKey});
+     lines:frozen,idempotencyKey:input.idempotencyKey,...mode});
    if(i.m1_order_id!==null&&i.m1_order_id!==order.orderId)
     throw new IntegrationError('M11_STRIPE_M1_ORDER_CONFLICT');
-   await update(c,i.intent_id,'order_created',order.orderId);
+   if(i.state!=='verified')await update(c,i.intent_id,'order_created',order.orderId);
    const money=Number(order.totalMinor);
    const payment=await createM8TestPayment(config.paymentsPool,{
     actorId:m4Id,canCreatePayments:true},{
@@ -212,7 +224,7 @@ export async function startStripeTestLabPickup(config:StripeTestLabConfig,
     customerRef:m4Id,amountCents:money,currency:'MXN'});
    if(i.m8_payment_id!==null&&i.m8_payment_id!==payment.id)
     throw new IntegrationError('M11_STRIPE_M8_PAYMENT_CONFLICT');
-   await update(c,i.intent_id,'payment_created',order.orderId,payment.id);
+   if(i.state!=='verified')await update(c,i.intent_id,'payment_created',order.orderId,payment.id);
    const provider=await issueM8TestIntent(config.paymentsPool,client,{
     actorId:m4Id,canCreatePayments:true},payment.id);
    if(provider.livemode!==false||provider.provider!=='stripe_test')
@@ -222,16 +234,21 @@ export async function startStripeTestLabPickup(config:StripeTestLabConfig,
     clientSecret:provider.clientSecret,
     paymentStatus:payment.state,orderStatus:order.status,
     provider:'stripe_test' as const,testOnly:true as const,
-    m6HoldConfirmed:false as const,
+    m6HoldConfirmed:hold.state==='confirmed',
     commercialReady:false as const,policyApproved:false as const});
   });
 }
 /** Reads only VERIFIED Stripe TEST facts inside M8. Never accept a
  * browser-reported 'paid', a simulated_lab provider fact or a secret.
  */
-export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,
- trusted:{authenticated?:boolean,canReconcileStripeTest?:boolean},
- intentId:string){
+type ReconcileAuthority={authenticated?:boolean;canReconcileStripeTest?:boolean};
+export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string){
+ return reconcileStripeTestLabCheckout(config,trusted,intentId,'pickup');
+}
+export async function reconcileStripeTestLabDelivery(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string){
+ return reconcileStripeTestLabCheckout(config,trusted,intentId,'delivery');
+}
+async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string,fulfillment:'pickup'|'delivery'){
  assertLab();
  if(trusted?.authenticated!==true||trusted.canReconcileStripeTest!==true)
   throw new IntegrationError('M11_STRIPE_RECONCILIATION_FORBIDDEN');
@@ -245,26 +262,26 @@ export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,
   if(!i||!i.m1_order_id||!i.m8_payment_id)
    throw new IntegrationError('M11_STRIPE_PAYMENT_NOT_LINKED');
   const lock=i.m1_buyer_id+'|'+i.idempotency_key;
-  await c.query('SELECT pg_advisory_lock(hashtextextended($1,8810))',
-   ['stripe-v1|'+lock]);
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',
+   [lock]);
   try{
    const p=await readM8TestPayment(config.paymentsPool,{
     actorId:i.m4_customer_id,
     canReadPayments:true,canReadAllPayments:true},i.m8_payment_id);
    const order=await config.ordersPool.query<{id:string,
     buyer_id:string,restaurant_id:string,total_minor:string,
-    payment_method:string,status:string,price_snapshot:Record<string,unknown>}>(
+    payment_method:string,status:string,fulfillment:string,price_snapshot:Record<string,unknown>}>(
     'SELECT id,buyer_id,restaurant_id,total_minor::text,'+
-    'payment_method,status,price_snapshot FROM tala_core_v2.orders '+
+    'payment_method,status,fulfillment,price_snapshot FROM tala_core_v2.orders '+
     'WHERE id=$1::uuid',[i.m1_order_id]);
    const row=order.rows[0];
    if(!row||row.buyer_id!==i.m1_buyer_id||
-      row.payment_method!=='stripe'||p.provider!=='stripe_test'||
+      row.fulfillment!==fulfillment||row.payment_method!=='stripe'||p.provider!=='stripe_test'||
       p.orderRef!==row.id||p.customerRef!==i.m4_customer_id||
       p.currency!=='MXN'||String(p.amountCents)!==row.total_minor)
     throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
    // M1's 17/7 immutable snapshot must agree with the verified M8 amount.
-   requireApprovedV3Snapshot(row.price_snapshot,'pickup',row.total_minor);
+   requireApprovedV3Snapshot(row.price_snapshot,fulfillment,row.total_minor);
    await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
    const proof=p.stripeTestFacts.some(x=>
     x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&
@@ -276,6 +293,8 @@ export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,
    if(current?.m1_order_id!==row.id||
       current?.m8_payment_id!==p.id)
     throw new IntegrationError('M11_STRIPE_INTENT_CONFLICT');
+   const hold=await inspectM6StockHold(config.restaurantsPool,id);
+   if(!hold||hold.state==='released'||(hold.state==='confirmed'&&hold.orderId!==row.id))throw new IntegrationError('M11_STRIPE_HOLD_UNAVAILABLE');
    const saved=await commitVerifiedLabStripePayment(config.ordersPool,{
     orderId:row.id,paymentId:p.id,amountCents:p.amountCents,
     source:'stripe_test_verified_in_m8_lab'
@@ -288,8 +307,8 @@ export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,
     inventoryHeld:true as const,livePayment:false as const,
     commercialReady:false as const,policyApproved:false as const});
   }finally{
-   await c.query('SELECT pg_advisory_unlock(hashtextextended($1,8810))',
-    ['stripe-v1|'+lock]);
+   await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',
+    [lock]);
   }
  }finally{c.release();}
 }
