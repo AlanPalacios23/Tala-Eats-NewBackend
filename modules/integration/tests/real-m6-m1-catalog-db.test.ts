@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID,randomBytes} from 'node:crypto';
 import pg from 'pg';
 import {IntegrationError} from '../src/events.js';
+import {previewCreceComboLab} from '../adapters/crece-combo-preview-lab.js';
 import {linkM6VariantToM1Catalog,previewLinkedM6M1Pickup,
  createLinkedLabCashPickup,type CatalogLabConfig,
  type LinkedPickupCart} from '../adapters/catalog-checkout-lab.js';
@@ -285,5 +286,46 @@ test('M11 LAB5 serializes competing pickup orders and rejects the second due to 
    'SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1::uuid',
    [buyer.buyerId]);
   assert.equal(count.rows[0]?.n,1);
+ }finally{await f.close();}
+});
+
+test('Crece combo LAB reads real branch catalog, calculates bottleneck stock and never reserves',
+ {skip:!enabled,timeout:90000},async()=>{
+ const f=fixture();try{
+  const row=await setupCatalog(f.config,5);
+  const product=await createProduct(f.config.restaurantsPool,row.actor,{
+   storeId:row.storeId,operationId:id(),name:'Complemento LAB',category:'Alimentos'});
+  const second=await createVariant(f.config.restaurantsPool,row.actor,{
+   storeId:row.storeId,productId:product.id,operationId:id(),label:'Porción',
+   priceCents:2000,stockQuantity:7,trackStock:true});
+  const draftId=id();
+  await f.config.integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_drafts '+
+   "(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'combos')",[draftId,row.storeId,row.actor.actorId]);
+  const proposal={title:'Paquete LAB',variants:[{variantId:row.variantId,quantity:1},
+   {variantId:second.id,quantity:2}],priceMinor:7500};
+  await f.config.integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions '+
+   '(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',
+   [draftId,id(),row.actor.actorId,JSON.stringify(proposal)]);
+  const input={storeId:row.storeId,branchId:row.branchId,draftId,revision:1,quantity:2};
+  const q=await previewCreceComboLab(f.config,input);
+  assert.equal(q.availableCombos,3);
+  assert.equal(q.individualUnitMinor,'8500');
+  assert.equal(q.savingsMinor,'2000');
+  assert.equal(q.itemsMinor,'15000');
+  assert.equal(q.merchantCommissionMinor,'2550');
+  assert.equal(q.merchantPayableMinor,'12450');
+  assert.equal(q.serviceFeeMinor,'1050');
+  assert.equal(q.illustrativeTotalMinor,'16050');
+  assert.equal(q.stockReserved,false);
+  assert.equal(q.published,false);
+  await fail(previewCreceComboLab(f.config,{...input,quantity:4}),'M11_CRECE_COMBO_STOCK_INSUFFICIENT');
+  await fail(previewCreceComboLab(f.config,{...input,storeId:id()}),'M11_CRECE_DRAFT_NOT_FOUND');
+  await fail(previewCreceComboLab(f.config,{...input,revision:2}),'M11_CRECE_DRAFT_VERSION_CONFLICT');
+  const offer=await readOfferSnapshot(f.config.restaurantsPool,{
+   storeId:row.storeId,branchId:row.branchId,variantId:second.id});
+  assert.equal(offer.stock_quantity,7);
+  await setBranchActive(f.config.restaurantsPool,row.actor,{
+   storeId:row.storeId,branchId:row.branchId,expectedVersion:2,active:false});
+  await fail(previewCreceComboLab(f.config,input),'M11_CRECE_COMBO_BRANCH_UNAVAILABLE');
  }finally{await f.close();}
 });

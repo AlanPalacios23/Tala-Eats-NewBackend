@@ -108,9 +108,11 @@ export function createCreceCouponReservationLab(pool:Pool){
      'WITH stamp AS (SELECT clock_timestamp() AS at) '+
      'INSERT INTO tala_integration_v2.crece_coupon_lab_holds '+
      '(rule_id,checkout_ref,operation_id,created_at,expires_at) '+
-     "SELECT $1::uuid,$2::uuid,$3::uuid,at,at+interval '15 minutes' FROM stamp "+
-     'RETURNING *,false AS expired,false AS released',[ruleId,checkout,op]);
-    return receipt(inserted.rows[0]??fail('M11_CRECE_COUPON_WRITE_FAILED'),false);
+     "SELECT $1::uuid,$2::uuid,$3::uuid,at,least(at+interval '15 minutes',"+
+     "(($4::date+1)::timestamp AT TIME ZONE 'America/Mexico_City')) FROM stamp "+
+     "WHERE at<(($4::date+1)::timestamp AT TIME ZONE 'America/Mexico_City') "+
+     'RETURNING *,false AS expired,false AS released',[ruleId,checkout,op,rule.expires_on]);
+    return receipt(inserted.rows[0]??fail('M11_CRECE_COUPON_EXPIRED'),false);
    });
   },
   release:async(input:{storeId:string;ruleId:string;holdId:string;operationId:string})=>{
