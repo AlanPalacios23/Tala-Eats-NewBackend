@@ -118,6 +118,7 @@ jobs:
         env:
           INTEGRATION_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_integration_v2_test
           ANALYTICS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_analytics_v2_test
+          LOCATIONS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_locations_v2_test
           NOTIFICATIONS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_notifications_v2_test
           USERS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_users_v2_test
           RESTAURANTS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_restaurants_v2_test
