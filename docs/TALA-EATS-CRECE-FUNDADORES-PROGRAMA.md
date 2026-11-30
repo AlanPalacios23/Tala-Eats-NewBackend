@@ -274,3 +274,8 @@ Se restaura M9 al árbol fijado anterior a RC23B; se reutilizan temporalmente ac
 ## RC24A — seguimiento de inconformidades y corrección de servicios
 
 Migración 019 añade corrección inmutable de una entrega disputada, evidencia distinta, confirmación/rechazo posterior del propietario y estado separado en listados. Una segunda inconformidad queda `escalation_required`, sin cierre automático ni nueva ronda automatizada. Permisos M4/M6/M9 existentes, espacio de operación idempotente compartido con las solicitudes y revisiones anteriores. Pruebas HTTP privadas de acceso, evidencia repetida, aceptación y preservación de la inconformidad original. No sustituye servicio humano, SLA, entrega de material ni certificación real. Sin cambios M1–M10, pagos ni LIVE.
+
+
+## RC25A — integración comercial: identidad de propietarios (LAB)
+
+Migración 020 y `createMerchantIdentityBridgeLab`: vínculo único M4/M1 mediante dos sesiones activas, rol merchant, email coincidente y propiedad M6, vínculo de catálogo sucursal M6/M1 inmutable y membresía M1 activa. Posteriormente una sesión M4 válida resuelve únicamente ámbito de lectura, con revalidación del propietario/sucursal/membresía/cuenta y revocación definitiva. No guarda email, contraseña ni tokens, no crea miembros ni emite sesiones. Pruebas PostgreSQL de acceso cruzado, doble sesión, concurrencia, expiración de sesión M1 después de vincular, retirada de membresía, revocación e inmutabilidad. La verificación entre bases no es una autorización transaccional de escritura. Aún no enlaza IDs numéricos/cookies del backend V1 ni reemplaza login de las PWA, no otorga permisos M9 nuevos, no publica HTTP, no integra checkout/Stripe. G3 parcial en LAB; NO-GO LIVE y 0/27 certificados comercialmente.

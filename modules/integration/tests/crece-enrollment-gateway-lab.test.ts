@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
 import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab.js';
+import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
+import {hashPassword,issueSession,tokenHash} from '../../../src/modules/orders/lab-auth.js';
 import {IntegrationError} from '../src/events.js';
 import {createIntegrationLabHttpServer} from '../src/http-lab.js';
 import {createCreceLabClient} from '../src/crece-client-lab.js';
@@ -973,4 +975,47 @@ test('RC23B private transport: merchant-scoped summaries, session-bound loyalty 
    assert.equal((await client.call('readCorporate',owner.session,{requestId:request.requestId,as:'merchant'})).status,'accepted');
   }finally{await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
  }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),securityPool.end()]);}
+});
+
+test('RC25A merchant bridge: dual session proof, M4-only read scope, active memberships and irreversible revocation',
+ {skip:!enabled||!(process.env.CORE_CI_URL??'').includes('/tala_core_v2_test'),timeout:120000},async()=>{
+ const usersPool=new pg.Pool({connectionString:URLs.users}),restaurantsPool=new pg.Pool({connectionString:URLs.restaurants}),
+ integrationPool=new pg.Pool({connectionString:URLs.integration}),ordersPool=new pg.Pool({connectionString:process.env.CORE_CI_URL});
+ try{
+  const [owner,other]=await Promise.all([account(usersPool,'merchant'),account(usersPool,'merchant')]);
+  const storeId=await newStore(restaurantsPool,owner),actor={actorId:owner.id};
+  const b=await createBranch(restaurantsPool,actor,{storeId,operationId:uid(),name:'Sucursal puente',address:'Calle Prueba 123, Tala',city:'tala',pickupEnabled:true,deliveryEnabled:false});
+  const branchId=b.id;
+  const m1=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Merchant LAB',$2,'merchant') RETURNING id",[owner.email,await hashPassword(password)])).rows[0]!.id;
+  const restaurantId=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.restaurants(name,is_open) VALUES('Puente LAB',true) RETURNING id")).rows[0]!.id;
+  await integrationPool.query('INSERT INTO tala_integration_v2.branch_catalog_links (m6_store_id,m6_branch_id,m1_restaurant_id) VALUES($1,$2,$3)',[storeId,branchId,restaurantId]);
+  const m1SessionToken=await issueSession(ordersPool,m1);
+  const bridge=createMerchantIdentityBridgeLab({usersPool,restaurantsPool,integrationPool,ordersPool,usersPasswordPepper:pepper});
+  const input={storeId,branchId,m4SessionToken:owner.session,m1SessionToken};
+  const read={storeId,branchId,sessionToken:owner.session};
+  await assert.rejects(bridge.link(input),isErr('M11_MERCHANT_MEMBERSHIP_REQUIRED'));
+  await ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships (restaurant_id,member_id,is_active) VALUES($1,$2,true)',[restaurantId,m1]);
+  await assert.rejects(bridge.link({...input,m1SessionToken:'f'.repeat(64)}),isErr('M11_MERCHANT_DUAL_SESSION_REQUIRED'));
+  await assert.rejects(bridge.link({...input,m4SessionToken:other.session}),isErr('M11_IDENTITY_EMAIL_MISMATCH'));
+  await assert.rejects(bridge.link({...input,branchId:uid()}),isErr('M11_MERCHANT_BRANCH_NOT_LINKED'));
+  const results=await Promise.all(Array.from({length:4},()=>bridge.link(input)));
+  assert.equal(results.filter(x=>!x.replayed).length,1);
+  assert.equal((await bridge.resolveReadScope(read)).m1RestaurantId,restaurantId);
+  assert.equal((await bridge.resolveReadScope(read)).mutationAuthorized,false);
+  await ordersPool.query("UPDATE tala_core_v2.sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE token_hash=$1",[tokenHash(m1SessionToken)]);
+  assert.equal((await bridge.resolveReadScope(read)).authorizedReadScope,true);
+  await assert.rejects(bridge.link(input),isErr('M11_MERCHANT_DUAL_SESSION_REQUIRED'));
+  await ordersPool.query('UPDATE tala_core_v2.restaurant_memberships SET is_active=false WHERE restaurant_id=$1 AND member_id=$2',[restaurantId,m1]);
+  await assert.rejects(bridge.resolveReadScope(read),isErr('M11_MERCHANT_MEMBERSHIP_REQUIRED'));
+  await ordersPool.query('UPDATE tala_core_v2.restaurant_memberships SET is_active=true WHERE restaurant_id=$1 AND member_id=$2',[restaurantId,m1]);
+  await assert.rejects(bridge.resolveReadScope({...read,sessionToken:other.session}),isErr('M11_IDENTITY_LINK_NOT_FOUND'));
+  const revoked={sessionToken:owner.session,operationId:uid()};
+  assert.equal((await bridge.revoke(revoked)).revoked,true);
+  assert.equal((await bridge.revoke(revoked)).replayed,true);
+  await assert.rejects(bridge.resolveReadScope(read),isErr('M11_IDENTITY_LINK_REVOKED'));
+  await assert.rejects(bridge.link({...input,m1SessionToken:await issueSession(ordersPool,m1)}),isErr('M11_IDENTITY_LINK_REVOKED'));
+  const stored=await integrationPool.query('SELECT * FROM tala_integration_v2.merchant_identity_links WHERE m4_user_id=$1',[owner.id]);
+  assert.ok(!JSON.stringify(stored.rows).includes(owner.email));assert.ok(!JSON.stringify(stored.rows).includes(m1SessionToken));
+  await assert.rejects(integrationPool.query('DELETE FROM tala_integration_v2.merchant_identity_links WHERE m4_user_id=$1',[owner.id]));
+ }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),ordersPool.end()]);}
 });
