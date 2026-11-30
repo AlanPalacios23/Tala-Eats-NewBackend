@@ -46,8 +46,8 @@ import {hashPassword,issueSession}
 import {OrderServiceError} from '../../../src/modules/orders/checkout.ts';
 import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.ts';
 import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
-import {advanceDelivery} from '../../../src/modules/orders/handoff.ts';
-import {dispatchVerifiedStripeTestOrder} from '../adapters/stripe-test-dispatch-lab.js';
+import {advanceDelivery,issueBuyerHandoffPin,finishCashOrder,finishVerifiedStripeTestDelivery,attestCash} from '../../../src/modules/orders/handoff.ts';
+import {dispatchVerifiedStripeTestOrder,issueLinkedStripeTestDeliveryPin} from '../adapters/stripe-test-dispatch-lab.js';
 
 const urls={
  integration:process.env.INTEGRATION_CI_URL??'',
@@ -910,6 +910,22 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const transit=await advanceDelivery(config.ordersPool,{orderId:first.orderId,actorId:driver,commandKey:id(),expectedVersion:pickup.version},'on_the_way');
   assert.equal(transit.status,'on_the_way');
   assert.equal((await config.ordersPool.query<{payment_status:string}>('SELECT payment_status FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0]?.payment_status,'paid');
+  await assert.rejects(issueBuyerHandoffPin(config.ordersPool,u.buyerId,first.orderId),isError('HANDOFF_NOT_READY'));
+  await assert.rejects(attestCash(config.ordersPool,first.orderId,driver,'driver'),isError('CASH_HANDOFF_NOT_READY'));
+  const outsider=await customer(config);
+  await assert.rejects(issueLinkedStripeTestDeliveryPin(config,{sessionToken:outsider.sessionToken,orderId:first.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
+  const issued=await issueLinkedStripeTestDeliveryPin(config,{sessionToken:u.sessionToken,orderId:first.orderId});
+  const command={orderId:first.orderId,actorId:driver,commandKey:id(),expectedVersion:transit.version};
+  await assert.rejects(finishCashOrder(config.ordersPool,command,'driver',issued.pin),isError('HANDOFF_NOT_READY'));
+  const wrong=issued.pin==='10000000'?'10000001':'10000000';
+  await assert.rejects(finishVerifiedStripeTestDelivery(config.ordersPool,command,wrong),isError('PIN_INVALID'));
+  const completed=await Promise.all([finishVerifiedStripeTestDelivery(config.ordersPool,command,issued.pin),finishVerifiedStripeTestDelivery(config.ordersPool,command,issued.pin)]);
+  assert.equal(completed.filter(x=>!x.replayed).length,1);assert.equal(completed[0]?.status,'delivered');
+  await assert.rejects(finishVerifiedStripeTestDelivery(config.ordersPool,command,wrong),isError('IDEMPOTENCY_CONFLICT'));
+  const proof=await config.ordersPool.query<{status:string;payment_status:string;consumed:boolean;cash_ack:boolean;events:number}>(
+    "SELECT o.status,o.payment_status,h.pin_consumed_at IS NOT NULL AS consumed,(h.buyer_cash_ack_at IS NOT NULL OR h.custodian_cash_ack_at IS NOT NULL OR h.custody_settled_at IS NOT NULL) AS cash_ack,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=o.id AND event_type='order.delivered') AS events FROM tala_core_v2.orders o JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id WHERE o.id=$1",[first.orderId]);
+  assert.deepEqual(proof.rows[0],{status:'delivered',payment_status:'paid',consumed:true,cash_ack:false,events:1});
+
   assert.deepEqual(await physical(f.config,s),{m6:2,m1:2});
  }finally{
   if(previous===undefined)delete process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED;

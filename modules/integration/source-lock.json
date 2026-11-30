@@ -7,10 +7,10 @@
     {
       "id": "M1",
       "domain": "orders",
-      "source": "feat/core-v2-m11-rc1-pricing-and-gates",
+      "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "src/modules/orders",
-      "tree": "bf748011e6288f1d8c7b16afb0932fd8fb72dc9d",
-      "note": "M1 core pricing changed intentionally in RC1 to 17% merchant, uncapped 7% service; pin tree verified in CI. M2 logistics tree remains unchanged."
+      "tree": "dd4f40735b474a5ee8f1b430a0d82a2dbcf8f903",
+      "note": "RC25M intentional extension of M1 bf748011e6288f1d8c7b16afb0932fd8fb72dc9d; preserve 17/7 policy and cash routes, reuse canonical PIN for isolated Stripe TEST delivery only. PR #24."
     },
     {
       "id": "M2",
