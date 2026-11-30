@@ -6,6 +6,8 @@ import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
 import {createDriverIdentityBridgeLab} from '../adapters/driver-identity-bridge-lab.js';
 import {linkControlledCustomerAccounts} from '../adapters/order-ownership-lab.js';
+import {connectCompletedCashDelivery} from '../adapters/completed-delivery-consumers-lab.js';
+import {readInbox} from '../../notifications/src/store.js';
 import {dispatchNext} from '../../../src/modules/logistics/tala-dispatch-engine.js';
 import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.js';
 import {createLabM1StripeAwaitingPayment} from '../m1-extension/stripe-test-orders.js';
@@ -1089,6 +1091,7 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
  {skip:!enabled||!(process.env.CORE_CI_URL??'').includes('/tala_core_v2_test'),timeout:120000},async()=>{
  const usersPool=new pg.Pool({connectionString:URLs.users}),restaurantsPool=new pg.Pool({connectionString:URLs.restaurants}),
  integrationPool=new pg.Pool({connectionString:URLs.integration}),ordersPool=new pg.Pool({connectionString:process.env.CORE_CI_URL}),securityPool=new pg.Pool({connectionString:URLs.security});
+ const financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL}),notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL});
  try{
   const [courier,other,customer]=await Promise.all([account(usersPool,'courier'),account(usersPool,'courier'),account(usersPool,'customer')]);
   const id=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Driver LAB',$2,'driver') RETURNING id",[courier.email,await hashPassword(password)])).rows[0]!.id;
@@ -1183,6 +1186,10 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    const unrelated=await account(usersPool,'customer');
    await assert.rejects(client.call('issueLinkedCustomerDeliveryPin',other.session,{orderId:order.id}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
    await assert.rejects(client.call('issueLinkedCustomerDeliveryPin',unrelated.session,{orderId:order.id}),isErr('M11_IDENTITY_LINK_REQUIRED'));
+   const downstream={ordersPool,integrationPool,financePool,notificationPool,analyticsPool,kid:'dispatch01',
+    keys:{orders:{dispatch01:randomBytes(32)},logistics:{dispatch01:randomBytes(32)},payments:{dispatch01:randomBytes(32)}} satisfies IssuerKeys};
+   const authority={authenticated:true,canRelayM1Outbox:true,canRecordHeldFinance:true};
+   await assert.rejects(connectCompletedCashDelivery(downstream,authority,order.id),isErr('M11_CASH_HANDOFF_NOT_PROVEN'));
    const proofPin=await client.call('issueLinkedCustomerDeliveryPin',customer.session,{orderId:order.id});
    assert.match(proofPin.pin,/^\d{8}$/);
    const finish={orderId:order.id,operationId:uid(),expectedVersion:moving.version,pin:proofPin.pin};
@@ -1203,6 +1210,21 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    const done=await ordersPool.query<{status:string;payment_status:string;consumed:boolean;settled:boolean;gps:number;events:number}>(
     "SELECT o.status,o.payment_status,h.pin_consumed_at IS NOT NULL AS consumed,h.custody_settled_at IS NOT NULL AS settled,(SELECT count(*)::int FROM tala_core_v2.driver_latest_locations WHERE driver_id=$2) AS gps,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.delivered') AS events FROM tala_core_v2.orders o JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id WHERE o.id=$1",[order.id,otherId]);
    assert.deepEqual(done.rows[0],{status:'delivered',payment_status:'paid',consumed:true,settled:false,gps:0,events:1});
+   await assert.rejects(connectCompletedCashDelivery(downstream,{...authority,canRecordHeldFinance:false},order.id),isErr('M11_DELIVERY_HOST_FORBIDDEN'));
+   const posted=await connectCompletedCashDelivery(downstream,authority,order.id);
+   assert.equal(posted.journalReplayed,false);assert.equal(posted.driverClaimReplayed,false);
+   assert.equal(posted.merchantPendingMinor,'6640');assert.equal(posted.driverPendingMinor,'3200');
+   assert.equal(posted.withdrawable,false);assert.equal(posted.custodySettled,false);
+   assert.equal('delivered' in posted.notification&&posted.notification.delivered,true);
+   assert.equal('delivered' in posted.analytics&&posted.analytics.delivered,true);
+   const again=await connectCompletedCashDelivery(downstream,authority,order.id);
+   assert.equal(again.duplicateEvent,true);assert.equal(again.journalReplayed,true);assert.equal(again.driverClaimReplayed,true);
+   assert.equal(again.journalId,posted.journalId);assert.equal(again.driverClaimId,posted.driverClaimId);
+   const counts=await analyticsPool.query<{completed:number;deliveries:number}>("SELECT (SELECT count(*)::int FROM tala_analytics_v2.order_outcomes WHERE order_id=$1 AND kind='order.completed') AS completed,(SELECT count(*)::int FROM tala_analytics_v2.delivery_facts WHERE order_id=$1) AS deliveries",[order.id]);
+   assert.deepEqual(counts.rows[0],{completed:1,deliveries:1});
+   const inbox=await readInbox(notificationPool,{recipientId:customer.id,app:'customer'});
+   assert.equal(inbox.items.filter(x=>x.resourceId===order.id&&x.eventType==='order.delivered').length,1);
+
    assert.deepEqual((await client.call('listLinkedDriverAssignments',other.session,{})).orders,[]);
    await assert.rejects(client.call('readLinkedDriverDelivery',other.session,{orderId:order.id}),isErr('M11_DRIVER_ORDER_NOT_FOUND'));
    await client.call('changeLinkedDriverPresence',other.session,{online:false,operationId:uid(),expectedVersion:'2'});
@@ -1219,5 +1241,5 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    await assert.rejects(bridge.link(input),isErr('M11_DRIVER_LINK_REVOKED'));
    await assert.rejects(integrationPool.query('DELETE FROM tala_integration_v2.driver_identity_links WHERE m4_user_id=$1',[courier.id]));
   }finally{await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
- }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),ordersPool.end(),securityPool.end()]);}
+ }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),ordersPool.end(),securityPool.end(),financePool.end(),notificationPool.end(),analyticsPool.end()]);}
 });
