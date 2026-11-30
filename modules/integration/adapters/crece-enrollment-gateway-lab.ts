@@ -796,6 +796,25 @@ export function createCreceEnrollmentLab(config:Config){
    await grant(config,actor,'crece.benefit.request',offerId);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).declineOffer(input);
   },
+  readLinkedDriverDelivery:async(input:{sessionToken:string;orderId:string})=>{
+   configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']),order=validUuid(input.orderId);
+   if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
+   await grant(config,actor,'crece.benefit.list',order);
+   return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).readActiveDelivery(input);
+  },
+  advanceLinkedDriverDelivery:async(input:{sessionToken:string;orderId:string;operationId:string;expectedVersion:string;target:'picked_up'|'on_the_way'})=>{
+   configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']),order=validUuid(input.orderId);
+   if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
+   await grant(config,actor,'crece.benefit.request',order);
+   return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).advanceAssignedDelivery(input);
+  },
+  recordLinkedDriverLocation:async(input:{sessionToken:string;latitude:number;longitude:number;accuracyMeters:number;sequence:string;observedAt:string})=>{
+   configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
+   if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
+   // Temporary pinned grant limits GPS to LAB traffic, not production cadence.
+   await grant(config,actor,'crece.benefit.list',actor);
+   return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).recordLocation(input);
+  },
   /** Private previews authenticate M4, verify the current owner and scoped M9 grant. */
   previewCombo:async(input:{sessionToken:string;storeId:string;branchId:string;draftId:string;revision:number;quantity:number})=>{
    configCheck(config);

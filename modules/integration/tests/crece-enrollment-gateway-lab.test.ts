@@ -1154,6 +1154,30 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    await assert.rejects(client.call('changeLinkedDriverPresence',other.session,{online:false,operationId:uid(),expectedVersion:'2'}),isErr('M11_DRIVER_ACTIVE_DELIVERY_MUST_FINISH'));
    const proof=await ordersPool.query<{assignments:number;events:number}>("SELECT (SELECT count(*)::int FROM tala_core_v2.order_driver_assignments WHERE order_id=$1) AS assignments,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='dispatch.offer.accepted') AS events",[order.id]);
    assert.deepEqual(proof.rows[0],{assignments:1,events:1});
+   const detail=await client.call('readLinkedDriverDelivery',other.session,{orderId:order.id});
+   assert.equal(detail.deliveryAddress,'Calle Prueba 100 Tala');assert.equal(detail.collectMinor,order.totalMinor);
+   assert.equal(detail.etaSeconds,null);assert.ok(!JSON.stringify(detail).includes(buyer));
+   await assert.rejects(client.call('readLinkedDriverDelivery',courier.session,{orderId:order.id}),isErr('M11_DRIVER_ORDER_NOT_FOUND'));
+   const gps={latitude:20.65,longitude:-103.7,accuracyMeters:12,sequence:'1',observedAt:new Date().toISOString()};
+   await assert.rejects(client.call('recordLinkedDriverLocation',courier.session,gps),isErr('M11_DRIVER_LOCATION_REQUIRES_ACTIVE_DELIVERY'));
+   assert.equal((await client.call('recordLinkedDriverLocation',other.session,gps)).replayed,false);
+   assert.equal((await client.call('recordLinkedDriverLocation',other.session,gps)).replayed,true);
+   await assert.rejects(client.call('recordLinkedDriverLocation',other.session,{...gps,latitude:20.66}),isErr('M11_DRIVER_LOCATION_SEQUENCE_CONFLICT'));
+   const cmd={orderId:order.id,operationId:uid(),expectedVersion:detail.version,target:'picked_up' as const};
+   await assert.rejects(client.call('advanceLinkedDriverDelivery',courier.session,cmd),isErr('M11_DRIVER_ORDER_NOT_FOUND'));
+   await assert.rejects(client.call('advanceLinkedDriverDelivery',other.session,{...cmd,target:'on_the_way'}),isErr('M11_DRIVER_TRANSITION_FORBIDDEN'));
+   const picked=await client.call('advanceLinkedDriverDelivery',other.session,cmd);
+   assert.equal(picked.status,'picked_up');
+   assert.equal((await client.call('advanceLinkedDriverDelivery',other.session,cmd)).replayed,true);
+   await assert.rejects(client.call('advanceLinkedDriverDelivery',other.session,{...cmd,target:'on_the_way'}),isErr('M11_DRIVER_IDEMPOTENCY_CONFLICT'));
+   const moving=await client.call('advanceLinkedDriverDelivery',other.session,{...cmd,operationId:uid(),expectedVersion:picked.version,target:'on_the_way'});
+   assert.equal(moving.status,'on_the_way');assert.equal(moving.deliveryConfirmed,false);
+   const live=await client.call('readLinkedDriverLogistics',other.session,{});
+   assert.equal(live.locationFresh,true);
+   assert.equal((await client.call('readLinkedDriverDelivery',other.session,{orderId:order.id})).status,'on_the_way');
+   const gpsRows=await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.driver_latest_locations WHERE driver_id=$1',[otherId]);
+   assert.equal(gpsRows.rows[0]?.n,1);
+
 
    await ordersPool.query('UPDATE tala_core_v2.driver_profiles SET approved=false WHERE account_id=$1',[id]);
    await assert.rejects(client.call('readLinkedDriverLogistics',courier.session,{}),isErr('M11_DRIVER_NOT_APPROVED'));

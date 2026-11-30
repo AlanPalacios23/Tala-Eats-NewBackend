@@ -4,8 +4,10 @@
 import type {Pool,PoolClient} from 'pg';
 import {readAuthenticatedProfile,requireLabAccountRole} from '../../users/src/auth.js';
 import {resolveSession} from '../../../src/modules/orders/lab-auth.js';
-import {getDriverLogistics,changeDriverPresence,heartbeatDriver,LogisticsError} from '../../../src/modules/logistics/driver-operations.js';
+import {getDriverLogistics,changeDriverPresence,heartbeatDriver,recordDriverLocation,LogisticsError} from '../../../src/modules/logistics/driver-operations.js';
 import {IntegrationError,validUuid} from '../src/events.js';
+import {advanceDelivery} from '../../../src/modules/orders/handoff.js';
+import {OrderServiceError} from '../../../src/modules/orders/checkout.js';
 import {listDriverDispatchOffers,acceptDispatchOffer,declineDispatchOffer,DispatchError} from '../../../src/modules/logistics/tala-dispatch-engine.js';
 type Config={usersPool:Pool;ordersPool:Pool;integrationPool:Pool;usersPasswordPepper:Buffer};
 const fail=(code:string):never=>{throw new IntegrationError(code);};
@@ -46,7 +48,7 @@ async function withDriver<T>(config:Config,token:string,fn:(id:string)=>Promise<
   if(!b)return fail('M11_DRIVER_LINK_NOT_FOUND');
   if(b.revoked)return fail('M11_DRIVER_LINK_REVOKED');
   await requireApproved(config,b.m1_driver_id);
-  try{return await fn(b.m1_driver_id);}catch(e){if(e instanceof LogisticsError)throw new IntegrationError('M11_DRIVER_'+e.code);if(e instanceof DispatchError)throw new IntegrationError('M11_DISPATCH_'+e.code);throw e;}
+  try{return await fn(b.m1_driver_id);}catch(e){if(e instanceof LogisticsError)throw new IntegrationError('M11_DRIVER_'+e.code);if(e instanceof DispatchError)throw new IntegrationError('M11_DISPATCH_'+e.code);if(e instanceof OrderServiceError)throw new IntegrationError('M11_DRIVER_'+e.code);throw e;}
  });
 }
 export function createDriverIdentityBridgeLab(config:Config){
@@ -100,6 +102,41 @@ export function createDriverIdentityBridgeLab(config:Config){
   declineOffer:async(input:{sessionToken:string;offerId:string})=>{
    const offerId=validUuid(input.offerId);
    return withDriver(config,input.sessionToken,async id=>({...await declineDispatchOffer(config.ordersPool,id,offerId),...flags}));
+  },
+  /** Destination is disclosed only for the driver's current assigned delivery.
+   * Never include buyer identity, payment secrets or handoff PIN.
+   */
+  readActiveDelivery:async(input:{sessionToken:string;orderId:string})=>{
+   const orderId=validUuid(input.orderId);
+   return withDriver(config,input.sessionToken,async id=>{
+    const row=(await config.ordersPool.query<{id:string;status:string;version:string;restaurant_name:string;delivery_address:string;payment_method:string;total_minor:string}>(
+     "SELECT o.id,o.status,o.version::text,r.name AS restaurant_name,o.delivery_address,o.payment_method,o.total_minor::text FROM tala_core_v2.orders o JOIN tala_core_v2.order_driver_assignments d ON d.order_id=o.id JOIN tala_core_v2.restaurants r ON r.id=o.restaurant_id WHERE d.driver_id=$1 AND "+active+
+     " AND o.id=$2 AND o.fulfillment='delivery' AND o.status IN ('assigned','picked_up','on_the_way')",[id,orderId])).rows[0];
+    if(!row)return fail('M11_DRIVER_ORDER_NOT_FOUND');
+    return {orderId:row.id,status:row.status,version:row.version,restaurantName:row.restaurant_name,
+     deliveryAddress:row.delivery_address,paymentMethod:row.payment_method,collectMinor:row.payment_method==='cash'?row.total_minor:null,
+     currency:'MXN',etaSeconds:null,routeAvailable:false as const,...flags};
+   });
+  },
+  advanceAssignedDelivery:async(input:{sessionToken:string;orderId:string;operationId:string;expectedVersion:string;target:'picked_up'|'on_the_way'})=>{
+   const orderId=validUuid(input.orderId),op=validUuid(input.operationId);
+   if(typeof input.expectedVersion!=='string'||!/^[1-9]\d{0,18}$/.test(input.expectedVersion)||BigInt(input.expectedVersion)>9223372036854775806n||
+      !['picked_up','on_the_way'].includes(input.target))return fail('M11_DRIVER_COMMAND_INVALID');
+   return withDriver(config,input.sessionToken,async id=>{
+    const result=await advanceDelivery(config.ordersPool,{orderId,actorId:id,commandKey:op,expectedVersion:BigInt(input.expectedVersion)},input.target);
+    return {orderId:result.orderId,status:result.status,version:String(result.version),replayed:result.replayed,...flags};
+   });
+  },
+  recordLocation:async(input:{sessionToken:string;latitude:number;longitude:number;accuracyMeters:number;sequence:string;observedAt:string})=>{
+   if(typeof input.latitude!=='number'||typeof input.longitude!=='number'||typeof input.accuracyMeters!=='number'||
+      typeof input.sequence!=='string'||!/^[1-9]\d{0,18}$/.test(input.sequence)||BigInt(input.sequence)>9223372036854775807n||
+      typeof input.observedAt!=='string'||!Number.isFinite(Date.parse(input.observedAt))||
+      new Date(input.observedAt).toISOString()!==input.observedAt)return fail('M11_DRIVER_LOCATION_INVALID');
+   // The canonical M2 location writer itself locks approved profile and
+   // checks active delivery; no caller-chosen driver or delivery ID.
+   return withDriver(config,input.sessionToken,async id=>({...await recordDriverLocation(config.ordersPool,id,{
+    latitude:input.latitude,longitude:input.longitude,accuracyMeters:input.accuracyMeters,
+    sequence:BigInt(input.sequence),observedAt:input.observedAt}),...flags}));
   },
   revoke:async(input:{sessionToken:string;operationId:string})=>{
    await check(config);const actor=await identity(config,input.sessionToken),op=validUuid(input.operationId);

@@ -39,6 +39,9 @@ const routes:Readonly<Record<string,Route>>=Object.freeze({
  '/v1/integration/crece/driver/dispatch/list':{method:'listLinkedDriverOffers',required:[]},
  '/v1/integration/crece/driver/dispatch/accept':{method:'acceptLinkedDriverOffer',required:['offerId']},
  '/v1/integration/crece/driver/dispatch/decline':{method:'declineLinkedDriverOffer',required:['offerId']},
+ '/v1/integration/crece/driver/delivery/detail':{method:'readLinkedDriverDelivery',required:['orderId']},
+ '/v1/integration/crece/driver/delivery/advance':{method:'advanceLinkedDriverDelivery',required:['orderId','operationId','expectedVersion','target']},
+ '/v1/integration/crece/driver/location':{method:'recordLinkedDriverLocation',required:['latitude','longitude','accuracyMeters','sequence','observedAt']},
  '/v1/integration/crece/driver/logistics':{method:'readLinkedDriverLogistics',required:[]},
  '/v1/integration/crece/driver/assignments':{method:'listLinkedDriverAssignments',required:[]},
  '/v1/integration/crece/driver/presence':{method:'changeLinkedDriverPresence',required:['online','operationId','expectedVersion']},
@@ -73,6 +76,8 @@ async function body(req:IncomingMessage):Promise<Record<string,unknown>>{
  return value as Record<string,unknown>;
 }
 function errorStatus(code:string){
+ if(['M11_DRIVER_TRANSITION_FORBIDDEN','M11_DRIVER_LOCATION_REQUIRES_ACTIVE_DELIVERY','M11_DRIVER_LOCATION_SEQUENCE_STALE','M11_DRIVER_LOCATION_IMPLAUSIBLE'].includes(code))return 409;
+ if(code==='M11_DRIVER_LOCATION_RATE_LIMITED')return 429;
  if(['M11_DISPATCH_OFFER_EXPIRED','M11_DISPATCH_OFFER_ALREADY_CLOSED','M11_DISPATCH_OFFER_SESSION_CHANGED','M11_DISPATCH_OFFER_NO_LONGER_ASSIGNED','M11_DISPATCH_DRIVER_NOT_AVAILABLE','M11_DISPATCH_DRIVER_HEARTBEAT_STALE','M11_DISPATCH_DRIVER_CAPACITY_EXCEEDED','M11_DISPATCH_ORDER_NOT_DISPATCHABLE','M11_DRIVER_ACTIVE_DELIVERY_MUST_FINISH'].includes(code))return 409;
  if(['M11_DRIVER_LINK_REVOKED','M11_DRIVER_LINK_NOT_FOUND','M11_DRIVER_SESSION_REQUIRED','M11_DRIVER_NOT_APPROVED','M11_DRIVER_DRIVER_NOT_AVAILABLE'].includes(code))return 403;
  if(code==='M11_MERCHANT_ORDER_NOT_FOUND_OR_FORBIDDEN')return 404;

@@ -24,6 +24,7 @@ const PATHS={
  advanceLinkedMerchantKitchenOrder:'merchant/orders/kitchen',
  listLinkedMerchantOrders:'merchant/orders/list',readLinkedMerchantOrder:'merchant/orders/detail',
  listLinkedDriverOffers:'driver/dispatch/list',acceptLinkedDriverOffer:'driver/dispatch/accept',declineLinkedDriverOffer:'driver/dispatch/decline',
+ readLinkedDriverDelivery:'driver/delivery/detail',advanceLinkedDriverDelivery:'driver/delivery/advance',recordLinkedDriverLocation:'driver/location',
  readLinkedDriverLogistics:'driver/logistics',listLinkedDriverAssignments:'driver/assignments',changeLinkedDriverPresence:'driver/presence',heartbeatLinkedDriver:'driver/heartbeat',
  saveFutureDraft:'drafts/save',listMyFutureDrafts:'drafts/list'
 } as const satisfies Record<Method,string>;
