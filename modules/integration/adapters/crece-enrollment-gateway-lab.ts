@@ -744,6 +744,15 @@ export function createCreceEnrollmentLab(config:Config){
    await grant(config,actor,'crece.draft.read',branch);
    return createMerchantIdentityBridgeLab({...config,ordersPool:config.ordersPool}).readOrder(input);
   },
+  advanceLinkedMerchantKitchenOrder:async(input:{sessionToken:string;storeId:string;branchId:string;orderId:string;operationId:string;expectedVersion:string;target:'confirmed'|'preparing'|'ready'})=>{
+   configCheck(config);
+   const order=validUuid(input.orderId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   if(!config.ordersPool)throw new IntegrationError('M11_MERCHANT_ORDERS_UNAVAILABLE');
+   // Reuse the existing scoped M9 LAB request action (rate limit 20);
+   // a dedicated kitchen permission requires a separately approved M9 pin.
+   await grant(config,actor,'crece.benefit.request',order);
+   return createMerchantIdentityBridgeLab({...config,ordersPool:config.ordersPool}).advanceKitchenOrder(input);
+  },
   /** Private previews authenticate M4, verify the current owner and scoped M9 grant. */
   previewCombo:async(input:{sessionToken:string;storeId:string;branchId:string;draftId:string;revision:number;quantity:number})=>{
    configCheck(config);

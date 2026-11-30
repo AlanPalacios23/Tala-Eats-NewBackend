@@ -5,6 +5,7 @@
 import type {Pool,PoolClient} from 'pg';
 import {readAuthenticatedProfile,requireLabAccountRole} from '../../users/src/auth.js';
 import {resolveSession} from '../../../src/modules/orders/lab-auth.js';
+import {advanceMerchantOrder,MerchantOrderError,type MerchantOrderAction} from '../../../src/modules/orders/merchant-orders.js';
 import {readStore} from '../../restaurants/src/stores.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 type Config={usersPool:Pool;ordersPool:Pool;restaurantsPool:Pool;integrationPool:Pool;usersPasswordPepper:Buffer};
@@ -154,6 +155,33 @@ export function createMerchantIdentityBridgeLab(config:Config){
      await c.query('COMMIT');
      return {storeId:scope.storeId,branchId:scope.branchId,order:orderProjection(r),lines:r.lines,history:r.history,...flags};
     }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+   });
+  },
+  /** LAB-only kitchen action. M1 remains sole owner of state/event/outbox writes.
+   * The M11 binding lock is held until M1 returns. Cross-database checks
+   * do not replace a future M1 transaction-bound account and branch guard.
+   */
+  advanceKitchenOrder:async(input:Scope&{sessionToken:string;orderId:string;operationId:string;expectedVersion:string;target:MerchantOrderAction})=>{
+   const id=validUuid(input.orderId),op=validUuid(input.operationId);
+   if(typeof input.expectedVersion!=='string'||!/^[1-9]\d{0,18}$/.test(input.expectedVersion)||
+      BigInt(input.expectedVersion)>9223372036854775806n||!['confirmed','preparing','ready'].includes(input.target))
+    return fail('M11_MERCHANT_COMMAND_INVALID');
+   return withReadScope(config,input,async(scope,m1)=>{
+    // Exact branch and active M1 account + membership must be present
+    // immediately before invoking the existing transactional M1 service.
+    const found=await config.ordersPool.query('SELECT 1 FROM tala_core_v2.orders o WHERE o.restaurant_id=$1 AND '+activeMembership+' AND o.id=$3',[scope.m1RestaurantId,m1,id]);
+    if(!found.rowCount)return fail('M11_MERCHANT_ORDER_NOT_FOUND');
+    let result;
+    try{
+     result=await advanceMerchantOrder(config.ordersPool,{orderId:id,actorId:m1,commandKey:op,
+      expectedVersion:BigInt(input.expectedVersion),target:input.target});
+    }catch(e){
+     if(e instanceof MerchantOrderError)throw new IntegrationError('M11_MERCHANT_'+e.code);
+     throw e;
+    }
+    return {storeId:scope.storeId,branchId:scope.branchId,orderId:result.orderId,status:result.status,
+     version:String(result.version),replayed:result.replayed,commercialReady:false as const,
+     sessionIssued:false as const,financialWrites:false as const,dispatchConfirmed:false as const};
    });
   },
   revoke:async(input:{sessionToken:string;operationId:string})=>{

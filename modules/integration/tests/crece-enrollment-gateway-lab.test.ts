@@ -1035,6 +1035,25 @@ test('RC25A merchant bridge: dual session proof, M4-only read scope, active memb
    await assert.rejects(client.call('listLinkedMerchantOrders',other.session,scope),isErr('M11_IDENTITY_LINK_NOT_FOUND'));
    const otherBranch=await client.call('listLinkedMerchantOrders',owner.session,{storeId,branchId:b2.id});
    assert.deepEqual(otherBranch.orders.map(x=>x.orderId),[foreign]);
+   const cmd={...scope,orderId:orderA,operationId:uid(),expectedVersion:detail.order.version,target:'confirmed' as const};
+   await assert.rejects(client.call('advanceLinkedMerchantKitchenOrder',other.session,cmd),isErr('M11_IDENTITY_LINK_NOT_FOUND'));
+   await assert.rejects(client.call('advanceLinkedMerchantKitchenOrder',owner.session,{...cmd,orderId:foreign}),isErr('M11_MERCHANT_ORDER_NOT_FOUND'));
+   await assert.rejects(client.call('advanceLinkedMerchantKitchenOrder',owner.session,{...cmd,target:'ready'}),isErr('M11_MERCHANT_TRANSITION_FORBIDDEN'));
+   const twins=await Promise.all([client.call('advanceLinkedMerchantKitchenOrder',owner.session,cmd),client.call('advanceLinkedMerchantKitchenOrder',owner.session,cmd)]);
+   assert.equal(twins.filter(x=>!x.replayed).length,1);
+   const confirmed=twins[0]!;assert.equal(confirmed.status,'confirmed');
+   await assert.rejects(client.call('advanceLinkedMerchantKitchenOrder',owner.session,{...cmd,target:'preparing'}),isErr('M11_MERCHANT_IDEMPOTENCY_CONFLICT'));
+   await assert.rejects(client.call('advanceLinkedMerchantKitchenOrder',owner.session,{...cmd,operationId:uid(),target:'preparing'}),isErr('M11_MERCHANT_ORDER_VERSION_CONFLICT'));
+   const preparing=await client.call('advanceLinkedMerchantKitchenOrder',owner.session,{...cmd,operationId:uid(),expectedVersion:confirmed.version,target:'preparing'});
+   const ready=await client.call('advanceLinkedMerchantKitchenOrder',owner.session,{...cmd,operationId:uid(),expectedVersion:preparing.version,target:'ready'});
+   assert.equal(ready.status,'ready');assert.equal(ready.financialWrites,false);assert.equal(ready.dispatchConfirmed,false);
+   assert.equal((await client.call('readLinkedMerchantOrder',owner.session,{...scope,orderId:orderA})).order.status,'ready');
+   const proof=await ordersPool.query<{events:number;outbox:number}>("SELECT (SELECT count(*)::int FROM tala_core_v2.order_events WHERE order_id=$1 AND new_status IN ('confirmed','preparing','ready')) AS events,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.status.changed' AND payload->>'to' IN ('confirmed','preparing','ready')) AS outbox",[orderA]);
+   assert.deepEqual(proof.rows[0],{events:3,outbox:3});
+   // Synthetic unpaid Stripe fixture, no provider calls; cannot confirm.
+   await ordersPool.query("UPDATE tala_core_v2.orders SET payment_method='stripe',payment_status='pending' WHERE id=$1",[orderB]);
+   const unpaid=await client.call('readLinkedMerchantOrder',owner.session,{...scope,orderId:orderB});
+   await assert.rejects(client.call('advanceLinkedMerchantKitchenOrder',owner.session,{...cmd,orderId:orderB,operationId:uid(),expectedVersion:unpaid.order.version}),isErr('M11_MERCHANT_PAYMENT_NOT_VERIFIED'));
   }finally{await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
   await ordersPool.query("UPDATE tala_core_v2.sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE token_hash=$1",[tokenHash(m1SessionToken)]);
   assert.equal((await bridge.resolveReadScope(read)).authorizedReadScope,true);
@@ -1042,6 +1061,7 @@ test('RC25A merchant bridge: dual session proof, M4-only read scope, active memb
   await ordersPool.query('UPDATE tala_core_v2.restaurant_memberships SET is_active=false WHERE restaurant_id=$1 AND member_id=$2',[restaurantId,m1]);
   await assert.rejects(bridge.resolveReadScope(read),isErr('M11_MERCHANT_MEMBERSHIP_REQUIRED'));
   await assert.rejects(bridge.listOrders(read),isErr('M11_MERCHANT_MEMBERSHIP_REQUIRED'));
+  await assert.rejects(bridge.advanceKitchenOrder({...read,orderId:orderA,operationId:uid(),expectedVersion:'1',target:'confirmed'}),isErr('M11_MERCHANT_MEMBERSHIP_REQUIRED'));
   await ordersPool.query('UPDATE tala_core_v2.restaurant_memberships SET is_active=true WHERE restaurant_id=$1 AND member_id=$2',[restaurantId,m1]);
   await assert.rejects(bridge.resolveReadScope({...read,sessionToken:other.session}),isErr('M11_IDENTITY_LINK_NOT_FOUND'));
   const revoked={sessionToken:owner.session,operationId:uid()};
@@ -1049,6 +1069,7 @@ test('RC25A merchant bridge: dual session proof, M4-only read scope, active memb
   assert.equal((await bridge.revoke(revoked)).replayed,true);
   await assert.rejects(bridge.resolveReadScope(read),isErr('M11_IDENTITY_LINK_REVOKED'));
   await assert.rejects(bridge.readOrder({...read,orderId:orderA}),isErr('M11_IDENTITY_LINK_REVOKED'));
+  await assert.rejects(bridge.advanceKitchenOrder({...read,orderId:orderA,operationId:uid(),expectedVersion:'1',target:'confirmed'}),isErr('M11_IDENTITY_LINK_REVOKED'));
   await assert.rejects(bridge.link({...input,m1SessionToken:await issueSession(ordersPool,m1)}),isErr('M11_IDENTITY_LINK_REVOKED'));
   const stored=await integrationPool.query('SELECT * FROM tala_integration_v2.merchant_identity_links WHERE m4_user_id=$1',[owner.id]);
   assert.ok(!JSON.stringify(stored.rows).includes(owner.email));assert.ok(!JSON.stringify(stored.rows).includes(m1SessionToken));

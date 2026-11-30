@@ -34,6 +34,7 @@ const routes:Readonly<Record<string,Route>>=Object.freeze({
  '/v1/integration/crece/corporate/respond':{method:'respondCorporate',required:['requestId','operationId','decision']},
  '/v1/integration/crece/corporate/read':{method:'readCorporate',required:['requestId','as']},
  '/v1/integration/crece/merchant/orders/list':{method:'listLinkedMerchantOrders',required:['storeId','branchId'],optional:['limit','cursor']},
+ '/v1/integration/crece/merchant/orders/kitchen':{method:'advanceLinkedMerchantKitchenOrder',required:['storeId','branchId','orderId','operationId','expectedVersion','target']},
  '/v1/integration/crece/merchant/orders/detail':{method:'readLinkedMerchantOrder',required:['storeId','branchId','orderId']},
  '/v1/integration/crece/drafts/save':{method:'saveFutureDraft',required:['storeId','operationId','featureId','expectedRevision','proposal']},
  '/v1/integration/crece/drafts/list':{method:'listMyFutureDrafts',required:['storeId']}
@@ -65,6 +66,8 @@ async function body(req:IncomingMessage):Promise<Record<string,unknown>>{
  return value as Record<string,unknown>;
 }
 function errorStatus(code:string){
+ if(code==='M11_MERCHANT_ORDER_NOT_FOUND_OR_FORBIDDEN')return 404;
+ if(['M11_MERCHANT_TRANSITION_FORBIDDEN','M11_MERCHANT_PAYMENT_NOT_VERIFIED','M11_MERCHANT_PAYMENT_NOT_ALLOWED'].includes(code))return 409;
  if(['M11_MERCHANT_SESSION_REQUIRED','M11_MERCHANT_OWNER_REQUIRED','M11_MERCHANT_MEMBERSHIP_REQUIRED','M11_MERCHANT_BRANCH_NOT_LINKED','M11_IDENTITY_LINK_REVOKED','M11_IDENTITY_LINK_NOT_FOUND'].includes(code))return 403;
  if(code==='M11_CRECE_SESSION_OR_ROLE_DENIED'||code==='M11_CRECE_CORPORATE_ACCESS_DENIED')return 403;
  if(code==='M11_CRECE_OWNER_REQUIRED'||code==='M11_CRECE_M9_DENIED'||code==='M11_CRECE_BRANCH_ACCESS_DENIED')return 403;
