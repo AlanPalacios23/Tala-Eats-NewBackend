@@ -6,7 +6,7 @@ import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
 import {createDriverIdentityBridgeLab} from '../adapters/driver-identity-bridge-lab.js';
 import {linkControlledCustomerAccounts} from '../adapters/order-ownership-lab.js';
-import {connectCompletedCashDelivery} from '../adapters/completed-delivery-consumers-lab.js';
+import {connectCompletedCashDelivery,auditCompletedDeliveryFinance} from '../adapters/completed-delivery-consumers-lab.js';
 import {readInbox} from '../../notifications/src/store.js';
 import {dispatchNext} from '../../../src/modules/logistics/tala-dispatch-engine.js';
 import {linkM6VariantToM1Catalog} from '../adapters/catalog-checkout-lab.js';
@@ -1246,6 +1246,11 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
     "SELECT o.status,o.payment_status,h.pin_consumed_at IS NOT NULL AS consumed,h.custody_settled_at IS NOT NULL AS settled,(SELECT count(*)::int FROM tala_core_v2.driver_latest_locations WHERE driver_id=$2) AS gps,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.delivered') AS events FROM tala_core_v2.orders o JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id WHERE o.id=$1",[order.id,otherId]);
    assert.deepEqual(done.rows[0],{status:'delivered',payment_status:'paid',consumed:true,settled:false,gps:0,events:1});
    await assert.rejects(connectCompletedCashDelivery(downstream,{...authority,canRecordHeldFinance:false},order.id),isErr('M11_DELIVERY_HOST_FORBIDDEN'));
+   const auditAuth={authenticated:true,canAuditHeldFinance:true};
+   await assert.rejects(auditCompletedDeliveryFinance(downstream,{authenticated:true},[order.id]),isErr('M11_FINANCE_AUDIT_FORBIDDEN'));
+   const missing=await auditCompletedDeliveryFinance(downstream,auditAuth,[order.id]);
+   assert.equal(missing.needsReview,1);assert.equal(missing.entries[0]?.reason,'M3_ALLOCATION_MISSING');
+   assert.equal(missing.cashCustodyUnsettledMinor,'0');
    const posted=await connectCompletedCashDelivery(downstream,authority,order.id);
    assert.equal(posted.journalReplayed,false);assert.equal(posted.driverClaimReplayed,false);
    assert.equal(posted.merchantPendingMinor,'6640');assert.equal(posted.driverPendingMinor,'3200');
@@ -1255,6 +1260,14 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    const again=await connectCompletedCashDelivery(downstream,authority,order.id);
    assert.equal(again.duplicateEvent,true);assert.equal(again.journalReplayed,true);assert.equal(again.driverClaimReplayed,true);
    assert.equal(again.journalId,posted.journalId);assert.equal(again.driverClaimId,posted.driverClaimId);
+   const audit=await auditCompletedDeliveryFinance(downstream,auditAuth,[order.id,uid()]);
+   assert.equal(audit.matched,1);assert.equal(audit.needsReview,1);
+   assert.equal(audit.entries[0]?.custodyState,'driver_cash_unsettled');
+   assert.equal(audit.entries[1]?.reason,'DELIVERY_NOT_FOUND');
+   assert.equal(audit.cashCustodyUnsettledMinor,order.totalMinor);assert.equal(audit.stripeTestBankUnsettledMinor,'0');
+   assert.equal(audit.merchantHeldMinor,'6640');assert.equal(audit.driverHeldMinor,'3200');
+   assert.equal(audit.availableMinor,'0');assert.equal(audit.externallyReconciled,false);
+   await assert.rejects(auditCompletedDeliveryFinance(downstream,auditAuth,[order.id,order.id]),isErr('M11_FINANCE_AUDIT_SCOPE_INVALID'));
    const counts=await analyticsPool.query<{completed:number;deliveries:number}>("SELECT (SELECT count(*)::int FROM tala_analytics_v2.order_outcomes WHERE order_id=$1 AND kind='order.completed') AS completed,(SELECT count(*)::int FROM tala_analytics_v2.delivery_facts WHERE order_id=$1) AS deliveries",[order.id]);
    assert.deepEqual(counts.rows[0],{completed:1,deliveries:1});
    const inbox=await readInbox(notificationPool,{recipientId:customer.id,app:'customer'});

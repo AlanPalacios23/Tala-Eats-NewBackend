@@ -16,6 +16,8 @@ import {signAnalyticsEvent,type IssuerKeys} from '../../analytics/src/contract.j
 import {ingestAnalyticsEvent} from '../../analytics/src/analytics.js';
 // @ts-expect-error M3 owns its native ESM implementation without TS declarations.
 import {recordLabHeldAllocation,assignLabDriverHeldClaim,readMerchantFinancialBalance,readDriverHeldBalance} from '../../finance/src/store.mjs';
+// @ts-expect-error M3 owns native ESM audit implementation.
+import {auditInternalLedger} from '../../finance/src/reconciliation.mjs';
 type Config={ordersPool:Pool;restaurantsPool:Pool;integrationPool:Pool;notificationPool:Pool;analyticsPool:Pool;financePool:Pool;keys:IssuerKeys;kid:string};
 type DeliveryMethod='cash'|'stripe';
 type StripeConfig=Config&{paymentsPool:Pool};
@@ -28,7 +30,8 @@ async function db(pool:Pool,name:string){
  guard();
  if((await pool.query<{db:string}>('SELECT current_database() AS db')).rows[0]?.db!==name)throw new IntegrationError('M11_LAB_ONLY');
 }
-async function proof(config:Config,orderId:string,method:DeliveryMethod='cash',paymentsPool?:Pool){
+type ProofConfig=Pick<Config,'ordersPool'|'restaurantsPool'|'integrationPool'>;
+async function proof(config:ProofConfig,orderId:string,method:DeliveryMethod='cash',paymentsPool?:Pool){
  await db(config.ordersPool,'tala_core_v2_test');
  const rows=await config.ordersPool.query<Proof>(
   'SELECT o.id,o.restaurant_id,o.buyer_id,d.driver_id,o.total_minor::text,o.price_snapshot,b.event_key,'+
@@ -128,4 +131,80 @@ async function connectCompletedDelivery(config:Config,host:Authority,orderId:str
  return {orderId:row.id,eventId:event.eventId,duplicateEvent:receipt.duplicate,journalId:ledger.journalId,journalReplayed:ledger.replayed,
   driverClaimId:claim.claimId,driverClaimReplayed:claim.replayed,merchantPendingMinor:merchant.pendingMinor,driverPendingMinor:driver.pendingHeldMinor,
   notification,analytics,paymentMethod:method,custodySettled:false as const,withdrawable:false as const,externalTransfersEnabled:false as const,commercialReady:false as const};
+}
+
+/** RC26A bounded, read-only cross-module reconciliation. M3 remains the sole
+ * journal owner; M11 matches genuine M1/M6/M8 proof and driver attribution.
+ * Never equate a TEST provider confirmation or cash acknowledgement with
+ * bank settlement, verified physical cash remittance, or withdrawable funds.
+ */
+type AuditConfig=ProofConfig&{financePool:Pool;paymentsPool?:Pool};
+type AuditEntry={
+ orderId:string;paymentMethod:DeliveryMethod|null;
+ state:'held_source_matched'|'needs_review';
+ reason:string|null;totalMinor:string|null;journalId:string|null;
+ merchantHeldMinor:string|null;driverHeldMinor:string|null;platformHeldMinor:string|null;
+ custodyState:'driver_cash_unsettled'|'stripe_test_bank_unsettled'|'unverified';
+};
+export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
+ authenticated?:boolean;canAuditHeldFinance?:boolean
+},orderIds:string[]){
+ guard();
+ if(host?.authenticated!==true||host.canAuditHeldFinance!==true)
+  throw new IntegrationError('M11_FINANCE_AUDIT_FORBIDDEN');
+ if(!Array.isArray(orderIds)||orderIds.length<1||orderIds.length>50)
+  throw new IntegrationError('M11_FINANCE_AUDIT_SCOPE_INVALID');
+ const ids=orderIds.map(validUuid);
+ if(new Set(ids).size!==ids.length)throw new IntegrationError('M11_FINANCE_AUDIT_SCOPE_INVALID');
+ await Promise.all([db(config.ordersPool,'tala_core_v2_test'),db(config.integrationPool,'tala_integration_v2_test'),
+  db(config.restaurantsPool,'tala_restaurants_v2_test'),db(config.financePool,'tala_finance_v2_test')]);
+ if(config.paymentsPool)await db(config.paymentsPool,'tala_payments_v2_test');
+ const audited=await auditInternalLedger(config.financePool,{orderIds:ids,limit:ids.length}) as {
+  entries:ReadonlyArray<{orderId:string;journalId:string;state:string;totalMinor:string;anomalies:readonly string[]}>
+ };
+ const entries:AuditEntry[]=[];
+ for(const orderId of ids){
+  const local=(await config.ordersPool.query<{payment_method:DeliveryMethod}>(
+   "SELECT payment_method FROM tala_core_v2.orders WHERE id=$1 AND fulfillment='delivery'",[orderId])).rows[0];
+  const method=local?.payment_method??null;
+  const base={orderId,paymentMethod:method,state:'needs_review' as const,reason:null,totalMinor:null,journalId:null,
+   merchantHeldMinor:null,driverHeldMinor:null,platformHeldMinor:null,custodyState:'unverified' as const};
+  const issue=(reason:string)=>entries.push({...base,reason});
+  if(method!=='cash'&&method!=='stripe'){issue('DELIVERY_NOT_FOUND');continue;}
+  if(method==='stripe'&&!config.paymentsPool){issue('M8_PROOF_UNAVAILABLE');continue;}
+  let verified:Awaited<ReturnType<typeof proof>>;
+  try{verified=await proof(config,orderId,method,config.paymentsPool);}
+  catch(e){
+   // Infrastructure failures abort the batch; domain proof mismatches stay visible.
+   if(!(e instanceof IntegrationError))throw e;
+   issue(e.code);continue;
+  }
+  const {row,snapshot}=verified;
+  const internal=audited.entries.find(x=>x.orderId===orderId);
+  if(!internal){issue('M3_ALLOCATION_MISSING');continue;}
+  if(internal.state!=='held_internally_consistent'){issue('M3_'+internal.state.toUpperCase());continue;}
+  const match=(await config.financePool.query<{journal_id:string;snapshot_matches:boolean;driver_matches:boolean;reversed:boolean}>(
+   "SELECT j.id AS journal_id,(j.restaurant_id=$2 AND j.snapshot=$3::jsonb) AS snapshot_matches,"+
+   "EXISTS(SELECT 1 FROM tala_finance_v2.driver_held_claims c WHERE c.original_journal_id=j.id AND c.order_id=j.order_id AND c.restaurant_id=j.restaurant_id AND c.driver_id=$4 AND c.amount_minor=$5::bigint) AS driver_matches,"+
+   "EXISTS(SELECT 1 FROM tala_finance_v2.held_reversals r WHERE r.original_journal_id=j.id) AS reversed "+
+   "FROM tala_finance_v2.journals j WHERE j.order_id=$1 AND j.kind='allocation_held'",
+   [orderId,row.restaurant_id,JSON.stringify(snapshot),row.driver_id,snapshot.driverPayableMinor])).rows[0];
+  if(!match||match.journal_id!==internal.journalId||internal.totalMinor!==row.total_minor||!match.snapshot_matches){
+   issue('M3_SOURCE_SNAPSHOT_MISMATCH');continue;
+  }
+  if(match.reversed){issue('M3_ALLOCATION_REVERSED');continue;}
+  if(!match.driver_matches){issue('M3_DRIVER_CLAIM_MISMATCH');continue;}
+  entries.push({orderId,paymentMethod:method,state:'held_source_matched',reason:null,totalMinor:row.total_minor,
+   journalId:match.journal_id,merchantHeldMinor:snapshot.merchantPayableMinor,driverHeldMinor:snapshot.driverPayableMinor,
+   platformHeldMinor:snapshot.platformGrossMinor,custodyState:method==='cash'?'driver_cash_unsettled':'stripe_test_bank_unsettled'});
+ }
+ const matched=entries.filter(x=>x.state==='held_source_matched');
+ const sum=(field:'totalMinor'|'merchantHeldMinor'|'driverHeldMinor'|'platformHeldMinor',method?:DeliveryMethod)=>
+  matched.filter(x=>!method||x.paymentMethod===method).reduce((n,x)=>n+BigInt(x[field]!),0n).toString();
+ return Object.freeze({currency:'MXN' as const,scope:'explicit_delivery_orders' as const,examined:ids.length,matched:matched.length,
+  needsReview:ids.length-matched.length,entries:Object.freeze(entries.map(x=>Object.freeze(x))),
+  cashCustodyUnsettledMinor:sum('totalMinor','cash'),stripeTestBankUnsettledMinor:sum('totalMinor','stripe'),
+  merchantHeldMinor:sum('merchantHeldMinor'),driverHeldMinor:sum('driverHeldMinor'),platformHeldMinor:sum('platformHeldMinor'),
+  availableMinor:'0' as const,withdrawalsAuthorized:false as const,externallyReconciled:false as const,
+  crossDatabaseAtomic:false as const,commercialReady:false as const});
 }

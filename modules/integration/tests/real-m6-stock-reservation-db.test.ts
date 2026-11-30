@@ -48,7 +48,7 @@ import {advanceMerchantOrder,MerchantOrderError} from '../../../src/modules/orde
 import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
 import {advanceDelivery,issueBuyerHandoffPin,finishCashOrder,finishVerifiedStripeTestDelivery,attestCash} from '../../../src/modules/orders/handoff.ts';
 import {dispatchVerifiedStripeTestOrder,issueLinkedStripeTestDeliveryPin} from '../adapters/stripe-test-dispatch-lab.js';
-import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery} from '../adapters/completed-delivery-consumers-lab.js';
+import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance} from '../adapters/completed-delivery-consumers-lab.js';
 
 const urls={
  integration:process.env.INTEGRATION_CI_URL??'',
@@ -938,6 +938,9 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   assert.deepEqual(proof.rows[0],{status:'delivered',payment_status:'paid',consumed:true,cash_ack:false,events:1});
   await assert.rejects(connectCompletedCashDelivery(downstream,authority,first.orderId),isError('M11_CASH_HANDOFF_NOT_PROVEN'));
   await assert.rejects(connectCompletedStripeTestDelivery(downstream,{...authority,canRecordHeldFinance:false},first.orderId),isError('M11_DELIVERY_HOST_FORBIDDEN'));
+  const auditAuth={authenticated:true,canAuditHeldFinance:true};
+  const missing=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);
+  assert.equal(missing.entries[0]?.reason,'M3_ALLOCATION_MISSING');
   const posted=await connectCompletedStripeTestDelivery(downstream,authority,first.orderId);
   assert.equal(posted.paymentMethod,'stripe');assert.equal(posted.journalReplayed,false);assert.equal(posted.driverClaimReplayed,false);
   assert.equal(posted.merchantPendingMinor,'2905');assert.equal(posted.driverPendingMinor,'3200');
@@ -947,6 +950,15 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const replay=await connectCompletedStripeTestDelivery(downstream,authority,first.orderId);
   assert.equal(replay.journalId,posted.journalId);assert.equal(replay.driverClaimId,posted.driverClaimId);
   assert.equal(replay.duplicateEvent,true);assert.equal(replay.journalReplayed,true);assert.equal(replay.driverClaimReplayed,true);
+  const audit=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);
+  assert.equal(audit.matched,1);assert.equal(audit.needsReview,0);
+  assert.equal(audit.entries[0]?.custodyState,'stripe_test_bank_unsettled');
+  assert.equal(audit.stripeTestBankUnsettledMinor,'7645');assert.equal(audit.cashCustodyUnsettledMinor,'0');
+  assert.equal(audit.merchantHeldMinor,'2905');assert.equal(audit.driverHeldMinor,'3200');assert.equal(audit.platformHeldMinor,'1540');
+  assert.equal(audit.availableMinor,'0');assert.equal(audit.withdrawalsAuthorized,false);
+  const {paymentsPool:unusedPaymentPool,...withoutM8}=downstream;
+  const noM8=await auditCompletedDeliveryFinance(withoutM8,auditAuth,[first.orderId]);
+  assert.equal(noM8.entries[0]?.reason,'M8_PROOF_UNAVAILABLE');assert.equal(noM8.stripeTestBankUnsettledMinor,'0');
   const facts=await analyticsPool.query<{completed:number;deliveries:number}>("SELECT (SELECT count(*)::int FROM tala_analytics_v2.order_outcomes WHERE order_id=$1 AND kind='order.completed') AS completed,(SELECT count(*)::int FROM tala_analytics_v2.delivery_facts WHERE order_id=$1) AS deliveries",[first.orderId]);
   assert.deepEqual(facts.rows[0],{completed:1,deliveries:1});
   const inbox=await readInbox(notificationPool,{recipientId:u.m4Id,app:'customer'});
