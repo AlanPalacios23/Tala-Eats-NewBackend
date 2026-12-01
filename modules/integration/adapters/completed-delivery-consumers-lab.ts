@@ -150,6 +150,9 @@ type AuditEntry={
  merchantHeldMinor:string|null;driverHeldMinor:string|null;platformHeldMinor:string|null;
  custodyState:'driver_cash_unsettled'|'merchant_cash_dual_attested'|'stripe_test_bank_unsettled'|'platform_cash_receipt_posted_lab'|'unverified';
  merchantRemittedMinor:string|null;cashRemainingMinor:string|null;merchantRemittancePostedMinor:string|null;driverRetentionPostedMinor:string|null;platformCashDueMinor:string|null;platformCashReceiptPostedMinor:string|null;stripeProcessorFeePostedMinor:string|null;stripeNetReceivablePostedMinor:string|null;
+ stripeChargeState:'not_applicable'|'unposted'|'posted'|'unverified';
+ stripeGrossUnpostedMinor:string|null;stripeGrossPostedMinor:string|null;
+ stripePlatformAfterFeePostedMinor:string|null;stripeFundingShortfallPostedMinor:string|null;
 };
 export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
  authenticated?:boolean;canAuditHeldFinance?:boolean
@@ -173,7 +176,7 @@ export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
    "SELECT payment_method FROM tala_core_v2.orders WHERE id=$1 AND fulfillment='delivery'",[orderId])).rows[0];
   const method=local?.payment_method??null;
   const base={orderId,paymentMethod:method,state:'needs_review' as const,reason:null,totalMinor:null,journalId:null,
-   merchantHeldMinor:null,driverHeldMinor:null,platformHeldMinor:null,merchantRemittedMinor:null,cashRemainingMinor:null,merchantRemittancePostedMinor:null,driverRetentionPostedMinor:null,platformCashDueMinor:null,platformCashReceiptPostedMinor:null,stripeProcessorFeePostedMinor:null,stripeNetReceivablePostedMinor:null,custodyState:'unverified' as const};
+   merchantHeldMinor:null,driverHeldMinor:null,platformHeldMinor:null,merchantRemittedMinor:null,cashRemainingMinor:null,merchantRemittancePostedMinor:null,driverRetentionPostedMinor:null,platformCashDueMinor:null,platformCashReceiptPostedMinor:null,stripeProcessorFeePostedMinor:null,stripeNetReceivablePostedMinor:null,stripeChargeState:'unverified' as const,stripeGrossUnpostedMinor:null,stripeGrossPostedMinor:null,stripePlatformAfterFeePostedMinor:null,stripeFundingShortfallPostedMinor:null,custodyState:'unverified' as const};
   const issue=(reason:string)=>entries.push({...base,reason});
   if(method!=='cash'&&method!=='stripe'){issue('DELIVERY_NOT_FOUND');continue;}
   if(method==='stripe'&&!config.paymentsPool){issue('M8_PROOF_UNAVAILABLE');continue;}
@@ -236,20 +239,32 @@ export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
     issue('M3_STRIPE_CHARGE_SOURCE_MISMATCH');continue;
    }
   }
+  // Posted economics only: an unposted charge has unknown fees, not a zero-fee margin.
+  const postedMargin=stripePosting?BigInt(stripePosting.net_minor)-BigInt(snapshot.merchantPayableMinor)-BigInt(snapshot.driverPayableMinor):null;
   entries.push({orderId,paymentMethod:method,state:'held_source_matched',reason:null,totalMinor:row.total_minor,
+   stripeChargeState:method==='cash'?'not_applicable':stripePosting?'posted':'unposted',
+   stripeGrossUnpostedMinor:method==='stripe'&&!stripePosting?row.total_minor:'0',stripeGrossPostedMinor:stripePosting?.gross_minor??'0',
+   stripePlatformAfterFeePostedMinor:postedMargin===null?null:String(postedMargin),
+   stripeFundingShortfallPostedMinor:postedMargin===null?null:String(postedMargin<0n?-postedMargin:0n),
    stripeProcessorFeePostedMinor:stripePosting?.fee_minor??'0',stripeNetReceivablePostedMinor:stripePosting?.net_minor??'0',
    journalId:match.journal_id,merchantHeldMinor:posted?'0':snapshot.merchantPayableMinor,merchantRemittancePostedMinor:posted?.amount_minor??'0',driverHeldMinor:retained?'0':snapshot.driverPayableMinor,driverRetentionPostedMinor:retained?.amount_minor??'0',platformCashDueMinor:receipt?'0':retained?.platform_due_minor??'0',platformCashReceiptPostedMinor:receipt?.amount_minor??'0',
    platformHeldMinor:snapshot.platformGrossMinor,merchantRemittedMinor:remittance?.merchantRemittedMinor??'0',cashRemainingMinor:receipt?'0':retained?retained.platform_due_minor:remittance?.cashRemainingMinor??'0',
    custodyState:method==='cash'?(receipt?'platform_cash_receipt_posted_lab':remittance?.merchantAttested?'merchant_cash_dual_attested':'driver_cash_unsettled'):'stripe_test_bank_unsettled'});
  }
  const matched=entries.filter(x=>x.state==='held_source_matched');
- const sum=(field:'totalMinor'|'merchantHeldMinor'|'driverHeldMinor'|'platformHeldMinor'|'merchantRemittedMinor'|'cashRemainingMinor'|'merchantRemittancePostedMinor'|'driverRetentionPostedMinor'|'platformCashDueMinor'|'platformCashReceiptPostedMinor'|'stripeProcessorFeePostedMinor'|'stripeNetReceivablePostedMinor',method?:DeliveryMethod)=>
+ const sum=(field:'totalMinor'|'merchantHeldMinor'|'driverHeldMinor'|'platformHeldMinor'|'merchantRemittedMinor'|'cashRemainingMinor'|'merchantRemittancePostedMinor'|'driverRetentionPostedMinor'|'platformCashDueMinor'|'platformCashReceiptPostedMinor'|'stripeProcessorFeePostedMinor'|'stripeNetReceivablePostedMinor'|'stripeGrossUnpostedMinor'|'stripeGrossPostedMinor',method?:DeliveryMethod)=>
   matched.filter(x=>!method||x.paymentMethod===method).reduce((n,x)=>n+BigInt(x[field]!),0n).toString();
  return Object.freeze({currency:'MXN' as const,scope:'explicit_delivery_orders' as const,examined:ids.length,matched:matched.length,
   needsReview:ids.length-matched.length,entries:Object.freeze(entries.map(x=>Object.freeze(x))),
   cashCustodyUnsettledMinor:sum('totalMinor','cash'),stripeTestBankUnsettledMinor:sum('totalMinor','stripe'),
   cashMerchantRemittedMinor:sum('merchantRemittedMinor','cash'),cashMerchantRemittancePostedMinor:sum('merchantRemittancePostedMinor','cash'),cashCustodyRemainingMinor:sum('cashRemainingMinor','cash'),cashDriverRetentionPostedMinor:sum('driverRetentionPostedMinor','cash'),cashPlatformDueMinor:sum('platformCashDueMinor','cash'),cashPlatformReceiptPostedMinor:sum('platformCashReceiptPostedMinor','cash'),
+  // Legacy stripeTestBankUnsettledMinor remains gross; do not use it as net cash.
   stripeProcessorFeePostedMinor:sum('stripeProcessorFeePostedMinor','stripe'),stripeNetReceivablePostedMinor:sum('stripeNetReceivablePostedMinor','stripe'),
+  stripeGrossUnpostedMinor:sum('stripeGrossUnpostedMinor','stripe'),stripeGrossPostedMinor:sum('stripeGrossPostedMinor','stripe'),
+  stripeChargesUnposted:matched.filter(x=>x.stripeChargeState==='unposted').length,
+  stripeChargesPosted:matched.filter(x=>x.stripeChargeState==='posted').length,
+  stripePlatformAfterFeePostedMinor:matched.filter(x=>x.stripeChargeState==='posted').reduce((n,x)=>n+BigInt(x.stripePlatformAfterFeePostedMinor!),0n).toString(),
+  stripeFundingShortfallPostedMinor:matched.filter(x=>x.stripeChargeState==='posted').reduce((n,x)=>n+BigInt(x.stripeFundingShortfallPostedMinor!),0n).toString(),
   merchantHeldMinor:sum('merchantHeldMinor'),driverHeldMinor:sum('driverHeldMinor'),platformHeldMinor:sum('platformHeldMinor'),
   availableMinor:'0' as const,withdrawalsAuthorized:false as const,externallyReconciled:false as const,
   crossDatabaseAtomic:false as const,commercialReady:false as const});
