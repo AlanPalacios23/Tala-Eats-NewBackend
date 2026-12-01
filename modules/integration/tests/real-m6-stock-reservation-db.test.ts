@@ -48,7 +48,7 @@ import {advanceMerchantOrder,MerchantOrderError} from '../../../src/modules/orde
 import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
 import {advanceDelivery,issueBuyerHandoffPin,finishCashOrder,finishVerifiedStripeTestDelivery,attestCash} from '../../../src/modules/orders/handoff.ts';
 import {dispatchVerifiedStripeTestOrder,issueLinkedStripeTestDeliveryPin} from '../adapters/stripe-test-dispatch-lab.js';
-import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance,inspectCompletedStripeTestBalance,postVerifiedStripeTestCharge} from '../adapters/completed-delivery-consumers-lab.js';
+import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance,inspectCompletedStripeTestBalance,postVerifiedStripeTestCharge,inspectCompletedStripeTestPayout} from '../adapters/completed-delivery-consumers-lab.js';
 
 const urls={
  integration:process.env.INTEGRATION_CI_URL??'',
@@ -661,6 +661,8 @@ test('LAB7 customer/merchant cross-tenant authorization and uncommitted pickup o
 
 async function offlineStripeTest(){
  const pi='pi_'+randomBytes(14).toString('hex');
+ const payoutId='po_'+randomBytes(14).toString('hex'),payoutTxn='txn_'+randomBytes(14).toString('hex');
+ let foreignPayoutCharge=false;
  let creates=0,gets=0,owner='',value=0,balanceStatus:'pending'|'available'='pending',balanceFee=400;
  const charge='ch_'+randomBytes(14).toString('hex'),txn='txn_'+randomBytes(14).toString('hex');
  const client=await createM8StripeTestClient({
@@ -672,6 +674,14 @@ async function offlineStripeTest(){
     const args=new URLSearchParams(String(init?.body??''));
     owner=String(args.get('metadata[m8_payment_id]'));
     value=Number(args.get('amount'));
+   }else if(path.endsWith('/v1/payouts/'+payoutId)&&method==='GET'){
+    return new Response(JSON.stringify({id:payoutId,object:'payout',amount:value-balanceFee,arrival_date:1796500000,automatic:true,balance_transaction:payoutTxn,
+     currency:'mxn',destination:'ba_TestFixture1234',failure_balance_transaction:null,failure_code:null,livemode:false,method:'standard',
+     original_payout:null,reconciliation_status:'completed',reversed_by:null,source_type:'card',status:'paid',type:'bank_account'}));
+   }else if(path.includes('/v1/balance_transactions?payout='+payoutId+'&limit=50')&&method==='GET'){
+    return new Response(JSON.stringify({object:'list',url:'/v1/balance_transactions',has_more:false,data:[
+     {id:foreignPayoutCharge?'txn_ForeignTest1234':txn,object:'balance_transaction',source:charge,currency:'mxn',amount:value,fee:balanceFee,net:value-balanceFee,
+      status:'available',exchange_rate:null,reporting_category:'charge',type:'charge'}]}));
    }else if(path.includes('latest_charge.balance_transaction')&&method==='GET'){
     return new Response(JSON.stringify({id:pi,object:'payment_intent',livemode:false,amount:value,amount_received:value,currency:'mxn',status:'succeeded',metadata:{m8_payment_id:owner},client_secret:null,
      latest_charge:{id:charge,object:'charge',livemode:false,payment_intent:pi,currency:'mxn',amount:value,amount_captured:value,amount_refunded:0,paid:true,captured:true,status:'succeeded',refunded:false,disputed:false,transfer_data:null,application_fee:null,on_behalf_of:null,
@@ -693,7 +703,7 @@ async function offlineStripeTest(){
    }),{status:200});
   }
  });
- return {client,pi,stats:()=>({creates,gets}),amount:()=>value,setBalance:(status:'pending'|'available',fee=400)=>{balanceStatus=status;balanceFee=fee;}};
+ return {client,pi,payoutId,setForeignPayoutCharge:(v:boolean)=>{foreignPayoutCharge=v;},stats:()=>({creates,gets}),amount:()=>value,setBalance:(status:'pending'|'available',fee=400)=>{balanceStatus=status;balanceFee=fee;}};
 }
 function signedTestStripeWebhook(paymentId:string,pi:string,money:number,
  opts:{livemode?:boolean,amountOverride?:number}={}){
@@ -972,6 +982,11 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   provider.setBalance('available');
   const available=await inspectCompletedStripeTestBalance(downstream,provider.client,balanceAuth,first.orderId);
   assert.equal(available.stripeBalanceStatus,'available');assert.equal(available.bankReconciled,false);assert.equal(available.availableForWithdrawalMinor,'0');
+  const payoutAuth={authenticated:true,canInspectStripeTestPayout:true};
+  const payoutInput={payoutId:provider.payoutId,orderIds:[first.orderId]};
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,{authenticated:true},payoutInput),isError('M11_STRIPE_PAYOUT_FORBIDDEN'));
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,{...payoutInput,orderIds:[first.orderId,first.orderId]}),isError('M11_STRIPE_PAYOUT_SCOPE_INVALID'));
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_POSTINGS_REQUIRED'));
   const postingAuth={authenticated:true,canPostStripeTestCharge:true};
   await assert.rejects(postVerifiedStripeTestCharge(downstream,provider.client,{authenticated:true},first.orderId),isError('M11_STRIPE_CHARGE_POST_FORBIDDEN'));
   const fees=await Promise.all([postVerifiedStripeTestCharge(downstream,provider.client,postingAuth,first.orderId),postVerifiedStripeTestCharge(downstream,provider.client,postingAuth,first.orderId)]);
@@ -990,7 +1005,16 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   assert.equal(postedAudit.withdrawalsAuthorized,false);assert.equal(postedAudit.externallyReconciled,false);
   const feeLedger=await financePool.query<{side:string;amount_minor:string}>('SELECT side,amount_minor::text FROM tala_finance_v2.stripe_test_charge_ledger WHERE order_id=$1',[first.orderId]);
   assert.equal(feeLedger.rowCount,3);assert.equal(feeLedger.rows.reduce((n,x)=>n+(x.side==='debit'?1n:-1n)*BigInt(x.amount_minor),0n),0n);
+  const payout=await inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput);
+  assert.equal(payout.cohortMatched,true);assert.equal(payout.payoutAmountMinor,'7245');assert.equal(payout.orders[0]?.postingId,fees[0]?.postingId);
+  assert.equal(payout.bankReconciled,false);assert.equal(payout.financialWrites,false);assert.equal(payout.availableForWithdrawalMinor,'0');
+  provider.setForeignPayoutCharge(true);
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_COHORT_MISMATCH'));
+  provider.setForeignPayoutCharge(false);
+  provider.setBalance('pending');
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_POSTING_MISMATCH'));
   provider.setBalance('available',2000);
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_POSTING_MISMATCH'));
   const deficit=await inspectCompletedStripeTestBalance(downstream,provider.client,balanceAuth,first.orderId);
   assert.equal(deficit.platformAfterProcessorFeeMinor,'-460');assert.equal(deficit.fundingShortfallMinor,'460');assert.equal(deficit.financialWrites,false);
   await assert.rejects(postVerifiedStripeTestCharge(downstream,provider.client,postingAuth,first.orderId),/FINANCE_STRIPE_CHARGE_CONFLICT/);
