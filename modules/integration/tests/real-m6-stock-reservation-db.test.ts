@@ -48,7 +48,7 @@ import {advanceMerchantOrder,MerchantOrderError} from '../../../src/modules/orde
 import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
 import {advanceDelivery,issueBuyerHandoffPin,finishCashOrder,finishVerifiedStripeTestDelivery,attestCash} from '../../../src/modules/orders/handoff.ts';
 import {dispatchVerifiedStripeTestOrder,issueLinkedStripeTestDeliveryPin} from '../adapters/stripe-test-dispatch-lab.js';
-import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance,inspectCompletedStripeTestBalance,postVerifiedStripeTestCharge,inspectCompletedStripeTestPayout} from '../adapters/completed-delivery-consumers-lab.js';
+import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance,inspectCompletedStripeTestBalance,postVerifiedStripeTestCharge,inspectCompletedStripeTestPayout,recordVerifiedStripeTestPayout} from '../adapters/completed-delivery-consumers-lab.js';
 
 const urls={
  integration:process.env.INTEGRATION_CI_URL??'',
@@ -1008,8 +1008,28 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const payout=await inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput);
   assert.equal(payout.cohortMatched,true);assert.equal(payout.payoutAmountMinor,'7245');assert.equal(payout.orders[0]?.postingId,fees[0]?.postingId);
   assert.equal(payout.bankReconciled,false);assert.equal(payout.financialWrites,false);assert.equal(payout.availableForWithdrawalMinor,'0');
+  const recordAuth={authenticated:true,canRecordStripeTestPayout:true};
+  await assert.rejects(recordVerifiedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_RECORD_FORBIDDEN'));
+  const recorded=await Promise.all([recordVerifiedStripeTestPayout(downstream,provider.client,recordAuth,payoutInput),recordVerifiedStripeTestPayout(downstream,provider.client,recordAuth,payoutInput)]);
+  assert.equal(recorded.filter(x=>!x.replayed).length,1);assert.equal(recorded[0]?.payoutAmountMinor,'7245');
+  assert.equal(recorded[0]?.bankReconciled,false);assert.equal(recorded[0]?.availableForWithdrawalMinor,'0');
+  const storedPayout=await financePool.query<{amount:string;members:number}>(
+   'SELECT p.amount_minor::text AS amount,count(m.posting_id)::int AS members FROM tala_finance_v2.stripe_test_payout_evidence p JOIN tala_finance_v2.stripe_test_payout_members m ON m.payout_id=p.payout_id WHERE p.payout_id=$1 GROUP BY p.payout_id',[provider.payoutId]);
+  assert.deepEqual(storedPayout.rows,[{amount:'7245',members:1}]);
+  await assert.rejects(financePool.query('UPDATE tala_finance_v2.stripe_test_payout_evidence SET amount_minor=amount_minor WHERE payout_id=$1',[provider.payoutId]));
+  await assert.rejects(financePool.query('DELETE FROM tala_finance_v2.stripe_test_payout_members WHERE payout_id=$1',[provider.payoutId]));
+  await assert.rejects(financePool.query("INSERT INTO tala_finance_v2.stripe_test_payout_evidence(payout_id,payout_balance_transaction_id,amount_minor,arrival_date,item_count) VALUES('po_EmptyFixture1234','txn_EmptyFixture1234',7245,1796500000,1)"),/FINANCE_STRIPE_PAYOUT_COHORT_INVALID/);
+  const otherPayout='po_'+randomBytes(14).toString('hex'),otherTxn='txn_'+randomBytes(14).toString('hex');
+  const readOriginal=provider.client.retrieveAutomaticPayout;
+  assert.ok(readOriginal);
+  const otherClient={...provider.client,
+   retrieveChargeBalance:provider.client.retrieveChargeBalance.bind(provider.client),
+   retrieveAutomaticPayout:async()=>({...await readOriginal.call(provider.client,provider.payoutId),payoutId:otherPayout,payoutBalanceTransactionId:otherTxn})};
+  await assert.rejects(recordVerifiedStripeTestPayout(downstream,otherClient,recordAuth,{...payoutInput,payoutId:otherPayout}),/FINANCE_STRIPE_PAYOUT_CONFLICT/);
+  assert.equal((await financePool.query('SELECT 1 FROM tala_finance_v2.stripe_test_payout_evidence WHERE payout_id=$1',[otherPayout])).rowCount,0);
   provider.setForeignPayoutCharge(true);
   await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_COHORT_MISMATCH'));
+  await assert.rejects(recordVerifiedStripeTestPayout(downstream,provider.client,recordAuth,payoutInput),isError('M11_STRIPE_PAYOUT_COHORT_MISMATCH'));
   provider.setForeignPayoutCharge(false);
   provider.setBalance('pending');
   await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_POSTING_MISMATCH'));
