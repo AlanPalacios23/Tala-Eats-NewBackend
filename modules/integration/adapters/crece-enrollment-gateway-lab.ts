@@ -30,6 +30,9 @@ import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.js
 import {createDriverIdentityBridgeLab} from './driver-identity-bridge-lab.js';
 import {resolveLinkedBuyer,type LinkedPickupCart} from './catalog-checkout-lab.js';
 import {createCoveredReservedLabDelivery} from './inventory-checkout-lab.js';
+import {startCoveredStripeTestLabDelivery} from './stripe-test-checkout-lab.js';
+import {issueLinkedStripeTestDeliveryPin} from './stripe-test-dispatch-lab.js';
+import type {M8TestClient} from './m8-test-boundary.js';
 import type {PrivateLocationCipher} from '../../locations/src/crypto.js';
 import {issueBuyerHandoffPin,attestCash} from '../../../src/modules/orders/handoff.js';
 import {OrderServiceError} from '../../../src/modules/orders/checkout.js';
@@ -61,7 +64,7 @@ const REASONS=new Set<Reason>([
 type Config={
  usersPool:Pool;usersPasswordPepper:Buffer;
  restaurantsPool:Pool;integrationPool:Pool;
- security:SecurityConfig;grantKeyId:string;analyticsPool?:Pool;ordersPool?:Pool;locationsPool?:Pool;locationCipher?:PrivateLocationCipher
+ security:SecurityConfig;grantKeyId:string;analyticsPool?:Pool;ordersPool?:Pool;locationsPool?:Pool;locationCipher?:PrivateLocationCipher;paymentsPool?:Pool;stripeTestClient?:M8TestClient
 };
 type ReviewRow={
  application_id:string;operation_id:string;reviewer_id:string;
@@ -845,6 +848,25 @@ export function createCreceEnrollmentLab(config:Config){
    if(!config.ordersPool||!config.locationsPool||!config.locationCipher)throw new IntegrationError('M11_DELIVERY_CHECKOUT_UNAVAILABLE');
    await grant(config,actor,'customer.delivery.checkout',branch);
    return createCoveredReservedLabDelivery({...config,ordersPool:config.ordersPool,locationsPool:config.locationsPool,locationCipher:config.locationCipher},input);
+  },
+  /** Explicitly enabled local TEST path. No caller-supplied payment facts or addresses. */
+  createLinkedStripeTestDelivery:async(input:{sessionToken:string;cart:LinkedPickupCart;idempotencyKey:string;placeId:string;expectedPlaceVersion:number})=>{
+   configCheck(config);
+   if(process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED!=='true'||!config.paymentsPool||!config.stripeTestClient||!config.ordersPool||!config.locationsPool||!config.locationCipher)
+    throw new IntegrationError('M11_STRIPE_CUSTOMER_GATEWAY_DISABLED');
+   const actor=await authenticated(config,input.sessionToken,['customer']),branch=validUuid(input.cart?.branchId);
+   await grant(config,actor,'customer.delivery.checkout',branch);
+   return startCoveredStripeTestLabDelivery({...config,ordersPool:config.ordersPool,paymentsPool:config.paymentsPool,locationsPool:config.locationsPool,locationCipher:config.locationCipher},config.stripeTestClient,{m4SessionToken:input.sessionToken,cart:input.cart,idempotencyKey:input.idempotencyKey,placeId:input.placeId,expectedPlaceVersion:input.expectedPlaceVersion});
+  },
+  issueLinkedStripeTestCustomerPin:async(input:{sessionToken:string;orderId:string})=>{
+   configCheck(config);
+   if(process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED!=='true'||!config.paymentsPool||!config.ordersPool)
+    throw new IntegrationError('M11_STRIPE_CUSTOMER_GATEWAY_DISABLED');
+   const actor=await authenticated(config,input.sessionToken,['customer']),orderId=validUuid(input.orderId);
+   await grant(config,actor,'customer.delivery.pin.issue',orderId);
+   try{
+    return await issueLinkedStripeTestDeliveryPin({...config,ordersPool:config.ordersPool,paymentsPool:config.paymentsPool},{sessionToken:input.sessionToken,orderId});
+   }catch(e){if(e instanceof OrderServiceError)throw new IntegrationError('M11_CUSTOMER_'+e.code);throw e;}
   },
   issueLinkedCustomerDeliveryPin:async(input:{sessionToken:string;orderId:string})=>
    withLinkedDeliveryBuyer(config,input,'customer.delivery.pin.issue',async(pool,buyer,order)=>({

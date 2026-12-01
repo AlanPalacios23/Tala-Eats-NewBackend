@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
 import {IntegrationError} from '../src/events.js';
+import {createCreceEnrollmentLab as createStripeCustomerGateway} from '../adapters/crece-enrollment-gateway-lab.js';
+import {createIntegrationLabHttpServer} from '../src/http-lab.js';
+import {createCreceLabClient} from '../src/crece-client-lab.js';
+import {DATABASES,type DbKey} from '../src/admission.js';
+import type {AddressInfo} from 'node:net';
+import {PrivateLocationCipher} from '../../locations/src/crypto.js';
+import {createPlace} from '../../locations/src/places.js';
+import {createZone,updateZone} from '../../locations/src/zones.js';
 import {reserveM6BranchStock,confirmM6BranchStock,releaseM6BranchStock,
  inspectM6StockHold,releaseCancelledCashHold,type ReserveInput} from '../m6-extension/reservations.js';
 import {createReservedLabPickup,reconcileReservedLabIntent,createReservedLabDelivery,reconcileReservedLabDelivery,cancelReservedLabCashOrder}
@@ -897,11 +905,33 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
  {skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
  const notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL??'',max:10}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL??'',max:10}),financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL??'',max:10});
- const previous=process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED;
+ const previous=process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED,previousGateway=process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED;
+ const locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL??''}),securityPool=new pg.Pool({connectionString:process.env.SECURITY_CI_URL??''}),locationCipher=new PrivateLocationCipher(randomBytes(32));
+ let server:ReturnType<typeof createIntegrationLabHttpServer>|undefined;
  try{
   const s=await setup(f.config,3,true),u=await customer(f.config),provider=await offlineStripeTest();
   const config={...f.config,paymentsPool},input={m4SessionToken:u.sessionToken,cart:s.cart,idempotencyKey:'rc25l-'+id(),deliveryAddress:'Calle Prueba 300, Tala'};
-  const first=await startStripeTestLabDelivery(config,provider.client,input);
+  const zoneAdmin={actorId:id(),canManageZones:true},center={latitude:20.65,longitude:-103.7};
+  const zone=await createZone(locationsPool,zoneAdmin,{operationId:id(),slug:'stripe-'+id().slice(0,12),name:'Zona Stripe LAB',city:'tala',center,radiusMeters:2000});
+  await updateZone(locationsPool,zoneAdmin,{zoneId:zone.id,expectedVersion:1,status:'active'});
+  const place=await createPlace(locationsPool,locationCipher,{actorId:u.m4Id},{operationId:id(),data:{label:'Casa LAB',addressLine:input.deliveryAddress,city:'tala',point:center,postalCode:null,reference:''}});
+  const gate=createStripeCustomerGateway({...config,locationsPool,locationCipher,stripeTestClient:provider.client,security:{pool:securityPool,keyring:{stripe01:randomBytes(32)},pseudonymKey:randomBytes(32)},grantKeyId:'stripe01'});
+  const dbUrls=Object.fromEntries(Object.entries(DATABASES).map(([key,db])=>[key,'postgresql://integration_ci:only_ci@127.0.0.1:5432/'+db])) as Record<DbKey,string>;
+  server=createIntegrationLabHttpServer({env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:gate});
+  const http=server;
+  await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
+  const client=createCreceLabClient('http://127.0.0.1:'+(http.address() as AddressInfo).port);
+  const checkout={cart:s.cart,idempotencyKey:input.idempotencyKey,placeId:place.id,expectedPlaceVersion:1};
+  delete process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED;
+  await assert.rejects(client.call('createLinkedStripeTestDelivery',u.sessionToken,checkout),isError('M11_STRIPE_CUSTOMER_GATEWAY_DISABLED'));
+  process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED='true';
+  const foreign=await customer(config);
+  await assert.rejects(client.call('createLinkedStripeTestDelivery',foreign.sessionToken,checkout),isError('M11_PLACE_NOT_FOUND'));
+  await assert.rejects(client.call('createLinkedStripeTestDelivery',u.sessionToken,{...checkout,expectedPlaceVersion:2}),isError('M11_PLACE_VERSION_CONFLICT'));
+  const first=await client.call('createLinkedStripeTestDelivery',u.sessionToken,checkout);
+  assert.equal(first.testOnly,true);assert.equal(first.commercialReady,false);
+  assert.equal((await client.call('createLinkedStripeTestDelivery',u.sessionToken,checkout)).orderId,first.orderId);
+  assert.equal(provider.stats().creates,1);
   const merchant=(await config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Merchant TEST',$2,'merchant') RETURNING id",['stripe-merchant-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
   const driver=(await config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Driver TEST',$2,'driver') RETURNING id",['stripe-driver-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
   await config.ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1,$2,true)',[s.restaurantId,merchant]);
@@ -940,7 +970,8 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
     keys:{orders:{stripe01:randomBytes(32)},logistics:{stripe01:randomBytes(32)},payments:{stripe01:randomBytes(32)}} satisfies IssuerKeys};
   const authority={authenticated:true,canRelayM1Outbox:true,canRecordHeldFinance:true};
   await assert.rejects(connectCompletedStripeTestDelivery(downstream,authority,first.orderId),isError('M11_STRIPE_HANDOFF_NOT_PROVEN'));
-  const issued=await issueLinkedStripeTestDeliveryPin(config,{sessionToken:u.sessionToken,orderId:first.orderId});
+  await assert.rejects(client.call('issueLinkedStripeTestCustomerPin',outsider.sessionToken,{orderId:first.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
+  const issued=await client.call('issueLinkedStripeTestCustomerPin',u.sessionToken,{orderId:first.orderId});
   const command={orderId:first.orderId,actorId:driver,commandKey:id(),expectedVersion:transit.version};
   await assert.rejects(finishCashOrder(config.ordersPool,command,'driver',issued.pin),(e:unknown)=>e instanceof OrderServiceError&&e.code==='HANDOFF_NOT_READY');
   const wrong=issued.pin==='10000000'?'10000001':'10000000';
@@ -1056,6 +1087,10 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
 
   assert.deepEqual(await physical(f.config,s),{m6:2,m1:2});
  }finally{
+  if(server?.listening){const http=server;await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
+  if(previousGateway===undefined)delete process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED;
+  else process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED=previousGateway;
+  await Promise.all([locationsPool.end(),securityPool.end()]);
   if(previous===undefined)delete process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED;
   else process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED=previous;
   await Promise.all([f.close(),paymentsPool.end(),notificationPool.end(),analyticsPool.end(),financePool.end()]);

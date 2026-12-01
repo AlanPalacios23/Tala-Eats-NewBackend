@@ -40,6 +40,8 @@ const routes:Readonly<Record<string,Route>>=Object.freeze({
  '/v1/integration/crece/driver/dispatch/accept':{method:'acceptLinkedDriverOffer',required:['offerId']},
  '/v1/integration/crece/driver/dispatch/decline':{method:'declineLinkedDriverOffer',required:['offerId']},
  '/v1/integration/crece/customer/delivery/checkout':{method:'createLinkedCoveredDelivery',required:['cart','idempotencyKey','placeId','expectedPlaceVersion']},
+ '/v1/integration/crece/customer/delivery/stripe-test/checkout':{method:'createLinkedStripeTestDelivery',required:['cart','idempotencyKey','placeId','expectedPlaceVersion']},
+ '/v1/integration/crece/customer/delivery/stripe-test/pin':{method:'issueLinkedStripeTestCustomerPin',required:['orderId']},
  '/v1/integration/crece/customer/delivery/pin':{method:'issueLinkedCustomerDeliveryPin',required:['orderId']},
  '/v1/integration/crece/customer/delivery/cash':{method:'attestLinkedCustomerDeliveryCash',required:['orderId']},
  '/v1/integration/crece/driver/delivery/cash':{method:'attestLinkedDriverDeliveryCash',required:['orderId']},
