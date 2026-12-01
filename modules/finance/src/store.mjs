@@ -93,6 +93,8 @@ export async function reverseLabHeldAllocation(pool,{orderId,commandKey}={}){
       AND kind='allocation_held' FOR UPDATE`,[order]);
     if(src.rowCount!==1)throw new FinanceError('FINANCE_ALLOCATION_NOT_FOUND');
     const base=src.rows[0];
+    if((await c.query('SELECT 1 FROM tala_finance_v2.merchant_cash_remittances WHERE original_journal_id=$1',[base.id])).rowCount)
+      throw new FinanceError('FINANCE_CASH_REMITTANCE_ALREADY_POSTED');
     const j=proposeFullHeldReversal({
       originalJournalId:base.id,orderId:base.order_id,
       restaurantId:base.restaurant_id,snapshot:base.snapshot,
@@ -132,7 +134,7 @@ export async function reverseLabHeldAllocation(pool,{orderId,commandKey}={}){
 }
 
 
-const STATEMENT_KINDS=new Set(['allocation_held','full_held_reversal']);
+const STATEMENT_KINDS=new Set(['allocation_held','full_held_reversal','merchant_cash_remittance']);
 const EXACT_TIME=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 function decodeStatementCursor(cursor){
   if(cursor===null||cursor===undefined)return null;
@@ -175,6 +177,9 @@ export async function readMerchantLedgerStatement(pool,restaurantId,{
           -(j.snapshot->>'merchantPayableMinor')::bigint AS delta_minor
         FROM tala_finance_v2.held_reversals r
         JOIN tala_finance_v2.journals j ON j.id=r.original_journal_id
+        UNION ALL
+        SELECT id,recorded_at,order_id,restaurant_id,'merchant_cash_remittance'::text,-amount_minor
+        FROM tala_finance_v2.merchant_cash_remittances
       )
       SELECT id,order_id,entry_kind,delta_minor::text AS delta_minor,
         to_char(recorded_at AT TIME ZONE 'UTC',
@@ -275,4 +280,39 @@ export async function readDriverHeldBalance(pool,driverId){
       availableMinor:'0',withdrawable:false,
       source:'internal_accounting_only'});
   });
+}
+
+/** Trusted internal M11 source; this port does not verify physical money.
+ * One append-only debit to merchant liability, credit to existing clearing
+ * asset. Original allocation remains immutable and all other shares held.
+ */
+export async function recordLabMerchantCashRemittance(pool,input={}){
+ if(process.env.NODE_ENV==='production'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')
+  throw new FinanceError('FINANCE_LAB_ONLY');
+ const order=requireId(input.orderId),restaurant=requireId(input.restaurantId),driver=requireId(input.driverId);
+ const key=input.sourceEventKey,amount=input.amountMinor;
+ if(typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key)||typeof amount!=='string'||!/^[1-9]\d{0,12}$/.test(amount))
+  throw new FinanceError('FINANCE_CASH_REMITTANCE_INVALID');
+ return tx(pool,false,async c=>{
+  const j=(await c.query("SELECT id,restaurant_id,snapshot,snapshot_hash FROM tala_finance_v2.journals WHERE order_id=$1 AND kind='allocation_held' FOR UPDATE",[order])).rows[0];
+  if(!j)throw new FinanceError('FINANCE_ALLOCATION_NOT_FOUND');
+  if(j.restaurant_id!==restaurant||j.snapshot.fulfillment!=='delivery'||j.snapshot.merchantPayableMinor!==amount||
+    !(await c.query('SELECT 1 FROM tala_finance_v2.driver_held_claims WHERE original_journal_id=$1 AND driver_id=$2',[j.id,driver])).rowCount)
+   throw new FinanceError('FINANCE_CASH_REMITTANCE_INVALID');
+  if((await c.query('SELECT 1 FROM tala_finance_v2.held_reversals WHERE original_journal_id=$1',[j.id])).rowCount)
+   throw new FinanceError('FINANCE_ALREADY_REVERSED');
+  const lines=[{accountCode:'liability.merchant_pending',partyId:restaurant,side:'debit',amountMinor:amount},
+   {accountCode:'asset.external_clearing_pending',side:'credit',amountMinor:amount}];
+  const old=(await c.query('SELECT id,original_journal_id,order_id,restaurant_id,driver_id,amount_minor::text,source_event_key,snapshot_hash,lines=$3::jsonb AS lines_match FROM tala_finance_v2.merchant_cash_remittances WHERE order_id=$1 OR source_event_key=$2',[order,key,JSON.stringify(lines)])).rows;
+  if(old.length){
+   const p=old[0];
+   if(old.length!==1||p.original_journal_id!==j.id||p.order_id!==order||p.restaurant_id!==restaurant||p.driver_id!==driver||
+      p.amount_minor!==amount||p.source_event_key!==key||p.snapshot_hash!==j.snapshot_hash||p.lines_match!==true)
+    throw new FinanceError('FINANCE_CASH_REMITTANCE_CONFLICT');
+   return Object.freeze({orderId:order,remittanceId:p.id,amountMinor:amount,replayed:true,availableMinor:'0'});
+  }
+  const ins=await c.query('INSERT INTO tala_finance_v2.merchant_cash_remittances(original_journal_id,order_id,restaurant_id,driver_id,amount_minor,source_event_key,snapshot_hash,lines) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb) RETURNING id',
+   [j.id,order,restaurant,driver,amount,key,j.snapshot_hash,JSON.stringify(lines)]);
+  return Object.freeze({orderId:order,remittanceId:ins.rows[0].id,amountMinor:amount,replayed:false,availableMinor:'0'});
+ });
 }

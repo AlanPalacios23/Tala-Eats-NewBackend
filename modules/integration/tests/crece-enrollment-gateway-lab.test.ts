@@ -6,7 +6,7 @@ import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
 import {createDriverIdentityBridgeLab} from '../adapters/driver-identity-bridge-lab.js';
 import {linkControlledCustomerAccounts} from '../adapters/order-ownership-lab.js';
-import {connectCompletedCashDelivery,auditCompletedDeliveryFinance} from '../adapters/completed-delivery-consumers-lab.js';
+import {connectCompletedCashDelivery,auditCompletedDeliveryFinance,postVerifiedMerchantCashRemittance} from '../adapters/completed-delivery-consumers-lab.js';
 import {readInbox} from '../../notifications/src/store.js';
 import {dispatchNext} from '../../../src/modules/logistics/tala-dispatch-engine.js';
 import {linkM6VariantToM1Catalog} from '../adapters/catalog-checkout-lab.js';
@@ -1268,6 +1268,8 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    assert.equal(audit.merchantHeldMinor,'6640');assert.equal(audit.driverHeldMinor,'3200');
    assert.equal(audit.availableMinor,'0');assert.equal(audit.externallyReconciled,false);
    await assert.rejects(auditCompletedDeliveryFinance(downstream,auditAuth,[order.id,order.id]),isErr('M11_FINANCE_AUDIT_SCOPE_INVALID'));
+   const postAuth={authenticated:true,canPostCashRemittance:true};
+   await assert.rejects(postVerifiedMerchantCashRemittance(downstream,postAuth,order.id),isErr('M11_CASH_REMITTANCE_NOT_PROVEN'));
    const merchantBridge=createMerchantIdentityBridgeLab(config);
    const receipt={sessionToken:owner.session,storeId,branchId:branch.id,orderId:order.id,operationId:uid(),amountMinor:'6640'};
    const remit={sessionToken:other.session,orderId:order.id,operationId:uid(),amountMinor:'6640'};
@@ -1287,6 +1289,16 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    assert.equal(afterRemittance.cashMerchantRemittedMinor,'6640');
    assert.equal(afterRemittance.cashCustodyRemainingMinor,String(BigInt(order.totalMinor)-6640n));
    assert.equal(afterRemittance.merchantHeldMinor,'6640');assert.equal(afterRemittance.availableMinor,'0');
+   await assert.rejects(postVerifiedMerchantCashRemittance(downstream,{authenticated:true},order.id),isErr('M11_CASH_REMITTANCE_POST_FORBIDDEN'));
+   const postings=await Promise.all([postVerifiedMerchantCashRemittance(downstream,postAuth,order.id),postVerifiedMerchantCashRemittance(downstream,postAuth,order.id)]);
+   assert.equal(postings.filter(x=>!x.replayed).length,1);
+   assert.equal(postings[0]?.remittanceId,postings[1]?.remittanceId);
+   assert.equal(postings[0]?.merchantPendingMinor,'0');assert.equal(postings[0]?.custodySettled,false);
+   const reconciled=await auditCompletedDeliveryFinance(downstream,auditAuth,[order.id]);
+   assert.equal(reconciled.matched,1);assert.equal(reconciled.merchantHeldMinor,'0');
+   assert.equal(reconciled.cashMerchantRemittancePostedMinor,'6640');
+   assert.equal(reconciled.driverHeldMinor,'3200');assert.equal(reconciled.withdrawalsAuthorized,false);
+   assert.equal((await financePool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_finance_v2.merchant_cash_remittances WHERE order_id=$1',[order.id])).rows[0]?.n,1);
    const counts=await analyticsPool.query<{completed:number;deliveries:number}>("SELECT (SELECT count(*)::int FROM tala_analytics_v2.order_outcomes WHERE order_id=$1 AND kind='order.completed') AS completed,(SELECT count(*)::int FROM tala_analytics_v2.delivery_facts WHERE order_id=$1) AS deliveries",[order.id]);
    assert.deepEqual(counts.rows[0],{completed:1,deliveries:1});
    const inbox=await readInbox(notificationPool,{recipientId:customer.id,app:'customer'});

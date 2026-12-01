@@ -33,9 +33,13 @@ export async function auditInternalLedger(pool,{limit=50,orderIds}={}){
       SELECT j.id,j.order_id,j.restaurant_id,j.event_key,j.snapshot_hash,j.snapshot,
         j.lines,j.kind,j.currency,
         r.id AS reversal_id,r.event_key AS reversal_event_key,
-        r.snapshot_hash AS reversal_snapshot_hash,r.lines AS reversal_lines
+        r.snapshot_hash AS reversal_snapshot_hash,r.lines AS reversal_lines,
+        m.id AS remittance_id,m.amount_minor::text AS remittance_minor,m.snapshot_hash AS remittance_snapshot_hash,
+        m.source_event_key AS remittance_source_key,m.lines AS remittance_lines,
+        EXISTS(SELECT 1 FROM tala_finance_v2.driver_held_claims c WHERE c.original_journal_id=j.id AND c.driver_id=m.driver_id) AS remittance_driver_matches
       FROM tala_finance_v2.journals j
       LEFT JOIN tala_finance_v2.held_reversals r ON r.original_journal_id=j.id
+      LEFT JOIN tala_finance_v2.merchant_cash_remittances m ON m.original_journal_id=j.id
       WHERE ($1::uuid[] IS NULL OR j.order_id=ANY($1::uuid[]))
       ORDER BY j.recorded_at,j.id LIMIT $2`,[scoped,limit]);
     const results=res.rows.map(row=>{
@@ -67,6 +71,15 @@ export async function auditInternalLedger(pool,{limit=50,orderIds}={}){
            row.reversal_snapshot_hash!==row.snapshot_hash||
            !SIGNATURE.test(row.reversal_event_key))
           anomalies.push('REVERSAL_INTEGRITY_MISMATCH');
+      }
+      if(row.remittance_id){
+        const amount=row.snapshot?.merchantPayableMinor;
+        const expected=[{accountCode:'liability.merchant_pending',partyId:row.restaurant_id,side:'debit',amountMinor:amount},
+          {accountCode:'asset.external_clearing_pending',side:'credit',amountMinor:amount}];
+        if(row.reversal_id||row.snapshot?.fulfillment!=='delivery'||row.remittance_minor!==amount||
+          row.remittance_snapshot_hash!==row.snapshot_hash||!SIGNATURE.test(row.remittance_source_key)||
+          !row.remittance_driver_matches||!Array.isArray(row.remittance_lines)||
+          sortedLineTuples(row.remittance_lines)!==sortedLineTuples(expected))anomalies.push('CASH_REMITTANCE_INTEGRITY_MISMATCH');
       }
       return Object.freeze({journalId:row.id,orderId:row.order_id,
         state:anomalies.length?'needs_review':

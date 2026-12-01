@@ -23,9 +23,10 @@
     {
       "id": "M3",
       "domain": "finance",
-      "source": "feat/core-v2-finanzas-foundation",
+      "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "modules/finance",
-      "tree": "d0fdaeb26e4a6875abc5c15b704ca2e0b879ddc4"
+      "tree": "fb91957bdacad37a591b7f606f0fa79fbe4e98b5",
+      "note": "RC26C intentional M3 append-only merchant cash remittance, preserve original allocations and no payout; prior tree d0fdaeb26e4a6875abc5c15b704ca2e0b879ddc4; PR #24."
     },
     {
       "id": "M4",
