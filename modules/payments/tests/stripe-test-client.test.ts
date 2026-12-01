@@ -145,3 +145,35 @@ test('M8 balance observation is GET only, validates exact charge, fees, MXN and 
   await reject(()=>fake(body(ch,balance)).retrieveChargeBalance(input),'M8_STRIPE_BALANCE_PROOF_INVALID');
  await reject(()=>fake(body({},null)).retrieveChargeBalance(input),'M8_STRIPE_BALANCE_NOT_READY');
 });
+
+test('M8 automatic TEST payout is GET-only, complete, exact and does not prove bank settlement',async()=>{
+ const payoutId='po_TestPayout1234',payoutTxn='txn_TestPayout1234';
+ const p={id:payoutId,object:'payout',amount:7245,arrival_date:1796500000,automatic:true,balance_transaction:payoutTxn,
+  currency:'mxn',destination:'ba_TestBank1234',failure_balance_transaction:null,failure_code:null,livemode:false,
+  method:'standard',original_payout:null,reconciliation_status:'completed',reversed_by:null,source_type:'card',status:'paid',type:'bank_account'};
+ const b={id:'txn_TestCharge1234',object:'balance_transaction',source:'ch_TestCharge1234',currency:'mxn',
+  amount:7645,fee:400,net:7245,status:'available',exchange_rate:null,reporting_category:'charge',type:'charge'};
+ const list={object:'list',url:'/v1/balance_transactions',has_more:false,data:[b]};
+ const make=(p1:unknown=p,l:unknown=list,p2:unknown=p)=>{
+  let reads=0;const calls:string[]=[];
+  const client=new StripeTestClient({apiKey:key,transport:async(url,init)=>{
+   assert.equal(init?.method,'GET');assert.equal(init?.body,undefined);
+   const u=String(url);calls.push(u);
+   if(u==='https://api.stripe.com/v1/payouts/'+payoutId)return new Response(JSON.stringify(++reads===1?p1:p2));
+   assert.equal(u,'https://api.stripe.com/v1/balance_transactions?payout='+payoutId+'&limit=50');
+   return new Response(JSON.stringify(l));
+  }});
+  return {client,calls};
+ };
+ const ok=make(),result=await ok.client.retrieveAutomaticPayout(payoutId);
+ assert.equal(ok.calls.length,3);assert.equal(result.amountCents,7245);assert.equal(result.transactions[0]?.feeCents,400);
+ assert.equal(result.providerPaid,true);assert.equal(result.bankReconciled,false);assert.ok(!JSON.stringify(result).includes(p.destination));
+ await reject(()=>ok.client.retrieveAutomaticPayout('https://example.com'),'M8_STRIPE_PAYOUT_ID_INVALID');
+ for(const patch of [{livemode:true},{automatic:false},{status:'pending'},{reconciliation_status:'in_progress'},{reversed_by:'po_Reversed1234'},{currency:'usd'}])
+  await reject(()=>make({...p,...patch}).client.retrieveAutomaticPayout(payoutId),'M8_STRIPE_PAYOUT_PROOF_INVALID');
+ await reject(()=>make(p,{...list,has_more:true}).client.retrieveAutomaticPayout(payoutId),'M8_STRIPE_PAYOUT_COHORT_INCOMPLETE');
+ for(const data of [[b,b],[{...b,net:7244}],[{...b,reporting_category:'refund'}],[{...b,status:'pending'}],[{...b,livemode:true}]])
+  await reject(()=>make(p,{...list,data}).client.retrieveAutomaticPayout(payoutId),'M8_STRIPE_PAYOUT_COHORT_INVALID');
+ await reject(()=>make({...p,amount:7244}).client.retrieveAutomaticPayout(payoutId),'M8_STRIPE_PAYOUT_TOTAL_MISMATCH');
+ await reject(()=>make(p,list,{...p,arrival_date:p.arrival_date+1}).client.retrieveAutomaticPayout(payoutId),'M8_STRIPE_PAYOUT_CHANGED');
+});
