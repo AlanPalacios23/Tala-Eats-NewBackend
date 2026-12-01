@@ -36,10 +36,12 @@ export async function auditInternalLedger(pool,{limit=50,orderIds}={}){
         r.snapshot_hash AS reversal_snapshot_hash,r.lines AS reversal_lines,
         m.id AS remittance_id,m.amount_minor::text AS remittance_minor,m.snapshot_hash AS remittance_snapshot_hash,
         m.source_event_key AS remittance_source_key,m.lines AS remittance_lines,
-        EXISTS(SELECT 1 FROM tala_finance_v2.driver_held_claims c WHERE c.original_journal_id=j.id AND c.driver_id=m.driver_id) AS remittance_driver_matches
+        EXISTS(SELECT 1 FROM tala_finance_v2.driver_held_claims c WHERE c.original_journal_id=j.id AND c.driver_id=m.driver_id) AS remittance_driver_matches,
+        t.id AS retention_id,t.amount_minor::text AS retention_minor,t.platform_due_minor::text AS retention_due,t.snapshot_hash AS retention_hash,t.source_event_key AS retention_key,t.lines AS retention_lines,t.driver_id=m.driver_id AS retention_driver_matches
       FROM tala_finance_v2.journals j
       LEFT JOIN tala_finance_v2.held_reversals r ON r.original_journal_id=j.id
       LEFT JOIN tala_finance_v2.merchant_cash_remittances m ON m.original_journal_id=j.id
+      LEFT JOIN tala_finance_v2.driver_cash_retentions t ON t.original_journal_id=j.id
       WHERE ($1::uuid[] IS NULL OR j.order_id=ANY($1::uuid[]))
       ORDER BY j.recorded_at,j.id LIMIT $2`,[scoped,limit]);
     const results=res.rows.map(row=>{
@@ -80,6 +82,13 @@ export async function auditInternalLedger(pool,{limit=50,orderIds}={}){
           row.remittance_snapshot_hash!==row.snapshot_hash||!SIGNATURE.test(row.remittance_source_key)||
           !row.remittance_driver_matches||!Array.isArray(row.remittance_lines)||
           sortedLineTuples(row.remittance_lines)!==sortedLineTuples(expected))anomalies.push('CASH_REMITTANCE_INTEGRITY_MISMATCH');
+      }
+      if(row.retention_id){
+        const amount=row.snapshot?.driverPayableMinor;
+        const expected=[{accountCode:'liability.delivery_held',side:'debit',amountMinor:amount},{accountCode:'asset.external_clearing_pending',side:'credit',amountMinor:amount}];
+        if(row.reversal_id||!row.remittance_id||!row.retention_driver_matches||row.retention_minor!==amount||row.retention_due!==row.snapshot?.platformGrossMinor||
+           row.retention_hash!==row.snapshot_hash||!SIGNATURE.test(row.retention_key)||!Array.isArray(row.retention_lines)||sortedLineTuples(row.retention_lines)!==sortedLineTuples(expected))
+          anomalies.push('DRIVER_CASH_RETENTION_INTEGRITY_MISMATCH');
       }
       return Object.freeze({journalId:row.id,orderId:row.order_id,
         state:anomalies.length?'needs_review':

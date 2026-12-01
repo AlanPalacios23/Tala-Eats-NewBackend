@@ -8,7 +8,7 @@ import {publishEvent,deliverOnce} from '../src/bridge.js';
 import {requireApprovedV3Snapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
-import {readCashMerchantRemittance} from '../../../src/modules/orders/cash-remittance.js';
+import {readCashMerchantRemittance,readDriverCashRetention} from '../../../src/modules/orders/cash-remittance.js';
 import {OrderServiceError} from '../../../src/modules/orders/checkout.js';
 import {verifyStripeDelivery} from './stripe-test-dispatch-lab.js';
 import {m1OutboxEventUuid} from './pickup-lifecycle-lab.js';
@@ -17,7 +17,7 @@ import {createAnalyticsLabConsumer} from './analytics-lab.js';
 import {signAnalyticsEvent,type IssuerKeys} from '../../analytics/src/contract.js';
 import {ingestAnalyticsEvent} from '../../analytics/src/analytics.js';
 // @ts-expect-error M3 owns its native ESM implementation without TS declarations.
-import {recordLabHeldAllocation,assignLabDriverHeldClaim,readMerchantFinancialBalance,readDriverHeldBalance,recordLabMerchantCashRemittance} from '../../finance/src/store.mjs';
+import {recordLabHeldAllocation,assignLabDriverHeldClaim,readMerchantFinancialBalance,readDriverHeldBalance,recordLabMerchantCashRemittance,recordLabDriverCashRetention,readDriverCashPlatformDue} from '../../finance/src/store.mjs';
 // @ts-expect-error M3 owns native ESM audit implementation.
 import {auditInternalLedger} from '../../finance/src/reconciliation.mjs';
 type Config={ordersPool:Pool;restaurantsPool:Pool;integrationPool:Pool;notificationPool:Pool;analyticsPool:Pool;financePool:Pool;keys:IssuerKeys;kid:string};
@@ -147,7 +147,7 @@ type AuditEntry={
  reason:string|null;totalMinor:string|null;journalId:string|null;
  merchantHeldMinor:string|null;driverHeldMinor:string|null;platformHeldMinor:string|null;
  custodyState:'driver_cash_unsettled'|'merchant_cash_dual_attested'|'stripe_test_bank_unsettled'|'unverified';
- merchantRemittedMinor:string|null;cashRemainingMinor:string|null;merchantRemittancePostedMinor:string|null;
+ merchantRemittedMinor:string|null;cashRemainingMinor:string|null;merchantRemittancePostedMinor:string|null;driverRetentionPostedMinor:string|null;platformCashDueMinor:string|null;
 };
 export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
  authenticated?:boolean;canAuditHeldFinance?:boolean
@@ -171,7 +171,7 @@ export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
    "SELECT payment_method FROM tala_core_v2.orders WHERE id=$1 AND fulfillment='delivery'",[orderId])).rows[0];
   const method=local?.payment_method??null;
   const base={orderId,paymentMethod:method,state:'needs_review' as const,reason:null,totalMinor:null,journalId:null,
-   merchantHeldMinor:null,driverHeldMinor:null,platformHeldMinor:null,merchantRemittedMinor:null,cashRemainingMinor:null,merchantRemittancePostedMinor:null,custodyState:'unverified' as const};
+   merchantHeldMinor:null,driverHeldMinor:null,platformHeldMinor:null,merchantRemittedMinor:null,cashRemainingMinor:null,merchantRemittancePostedMinor:null,driverRetentionPostedMinor:null,platformCashDueMinor:null,custodyState:'unverified' as const};
   const issue=(reason:string)=>entries.push({...base,reason});
   if(method!=='cash'&&method!=='stripe'){issue('DELIVERY_NOT_FOUND');continue;}
   if(method==='stripe'&&!config.paymentsPool){issue('M8_PROOF_UNAVAILABLE');continue;}
@@ -208,18 +208,30 @@ export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
      posted.source_event_key!==merchantRemittanceKey(orderId)||posted.driver_id!==row.driver_id||posted.restaurant_id!==row.restaurant_id)){
    issue('M3_CASH_REMITTANCE_SOURCE_MISMATCH');continue;
   }
+  const retained=(await config.financePool.query<{amount_minor:string;platform_due_minor:string;source_event_key:string;driver_id:string;restaurant_id:string}>(
+    'SELECT amount_minor::text,platform_due_minor::text,source_event_key,driver_id,restaurant_id FROM tala_finance_v2.driver_cash_retentions WHERE order_id=$1',[orderId])).rows[0];
+  if(retained){
+   if(method!=='cash'||!posted){issue('M3_DRIVER_RETENTION_SOURCE_MISMATCH');continue;}
+   let evidence:Awaited<ReturnType<typeof readDriverCashRetention>>;
+   try{evidence=await readDriverCashRetention(config.ordersPool,orderId);}
+   catch(e){if(!(e instanceof OrderServiceError))throw e;issue(e.code);continue;}
+   if(!evidence.attested||retained.amount_minor!==snapshot.driverPayableMinor||retained.platform_due_minor!==snapshot.platformGrossMinor||
+     retained.source_event_key!==evidence.eventKey||retained.driver_id!==row.driver_id||retained.restaurant_id!==row.restaurant_id){
+    issue('M3_DRIVER_RETENTION_SOURCE_MISMATCH');continue;
+   }
+  }
   entries.push({orderId,paymentMethod:method,state:'held_source_matched',reason:null,totalMinor:row.total_minor,
-   journalId:match.journal_id,merchantHeldMinor:posted?'0':snapshot.merchantPayableMinor,merchantRemittancePostedMinor:posted?.amount_minor??'0',driverHeldMinor:snapshot.driverPayableMinor,
-   platformHeldMinor:snapshot.platformGrossMinor,merchantRemittedMinor:remittance?.merchantRemittedMinor??'0',cashRemainingMinor:remittance?.cashRemainingMinor??'0',
+   journalId:match.journal_id,merchantHeldMinor:posted?'0':snapshot.merchantPayableMinor,merchantRemittancePostedMinor:posted?.amount_minor??'0',driverHeldMinor:retained?'0':snapshot.driverPayableMinor,driverRetentionPostedMinor:retained?.amount_minor??'0',platformCashDueMinor:retained?.platform_due_minor??'0',
+   platformHeldMinor:snapshot.platformGrossMinor,merchantRemittedMinor:remittance?.merchantRemittedMinor??'0',cashRemainingMinor:retained?retained.platform_due_minor:remittance?.cashRemainingMinor??'0',
    custodyState:method==='cash'?(remittance?.merchantAttested?'merchant_cash_dual_attested':'driver_cash_unsettled'):'stripe_test_bank_unsettled'});
  }
  const matched=entries.filter(x=>x.state==='held_source_matched');
- const sum=(field:'totalMinor'|'merchantHeldMinor'|'driverHeldMinor'|'platformHeldMinor'|'merchantRemittedMinor'|'cashRemainingMinor'|'merchantRemittancePostedMinor',method?:DeliveryMethod)=>
+ const sum=(field:'totalMinor'|'merchantHeldMinor'|'driverHeldMinor'|'platformHeldMinor'|'merchantRemittedMinor'|'cashRemainingMinor'|'merchantRemittancePostedMinor'|'driverRetentionPostedMinor'|'platformCashDueMinor',method?:DeliveryMethod)=>
   matched.filter(x=>!method||x.paymentMethod===method).reduce((n,x)=>n+BigInt(x[field]!),0n).toString();
  return Object.freeze({currency:'MXN' as const,scope:'explicit_delivery_orders' as const,examined:ids.length,matched:matched.length,
   needsReview:ids.length-matched.length,entries:Object.freeze(entries.map(x=>Object.freeze(x))),
   cashCustodyUnsettledMinor:sum('totalMinor','cash'),stripeTestBankUnsettledMinor:sum('totalMinor','stripe'),
-  cashMerchantRemittedMinor:sum('merchantRemittedMinor','cash'),cashMerchantRemittancePostedMinor:sum('merchantRemittancePostedMinor','cash'),cashCustodyRemainingMinor:sum('cashRemainingMinor','cash'),
+  cashMerchantRemittedMinor:sum('merchantRemittedMinor','cash'),cashMerchantRemittancePostedMinor:sum('merchantRemittancePostedMinor','cash'),cashCustodyRemainingMinor:sum('cashRemainingMinor','cash'),cashDriverRetentionPostedMinor:sum('driverRetentionPostedMinor','cash'),cashPlatformDueMinor:sum('platformCashDueMinor','cash'),
   merchantHeldMinor:sum('merchantHeldMinor'),driverHeldMinor:sum('driverHeldMinor'),platformHeldMinor:sum('platformHeldMinor'),
   availableMinor:'0' as const,withdrawalsAuthorized:false as const,externallyReconciled:false as const,
   crossDatabaseAtomic:false as const,commercialReady:false as const});
@@ -249,4 +261,22 @@ export async function postVerifiedMerchantCashRemittance(config:AuditConfig,host
   merchantRemittancePostedMinor:snapshot.merchantPayableMinor,merchantPendingMinor:String(merchant.pendingMinor),
   cashRemainingMinor:remittance.cashRemainingMinor,custodySettled:false as const,
   withdrawalsAuthorized:false as const,commercialReady:false as const};
+}
+
+export async function postVerifiedDriverCashRetention(config:AuditConfig,host:{authenticated?:boolean;canPostDriverCashRetention?:boolean},orderId:string){
+ guard();
+ if(host?.authenticated!==true||host.canPostDriverCashRetention!==true)throw new IntegrationError('M11_DRIVER_RETENTION_POST_FORBIDDEN');
+ const id=validUuid(orderId);await db(config.financePool,'tala_finance_v2_test');
+ const {row,snapshot}=await proof(config,id,'cash');
+ const evidence=await readDriverCashRetention(config.ordersPool,id);
+ if(!evidence.attested||evidence.amountMinor!==snapshot.driverPayableMinor||evidence.platformDueMinor!==snapshot.platformGrossMinor)
+  throw new IntegrationError('M11_DRIVER_RETENTION_NOT_PROVEN');
+ const checked=await auditCompletedDeliveryFinance(config,{authenticated:true,canAuditHeldFinance:true},[id]);
+ if(checked.matched!==1||checked.entries[0]?.merchantRemittancePostedMinor!==snapshot.merchantPayableMinor)
+  throw new IntegrationError('M11_DRIVER_RETENTION_LEDGER_MISMATCH');
+ const p=await recordLabDriverCashRetention(config.financePool,{orderId:id,restaurantId:row.restaurant_id,driverId:row.driver_id,amountMinor:evidence.amountMinor,platformDueMinor:evidence.platformDueMinor,sourceEventKey:evidence.eventKey});
+ const balance=await readDriverHeldBalance(config.financePool,row.driver_id),due=await readDriverCashPlatformDue(config.financePool,row.driver_id);
+ return {orderId:id,retentionId:String(p.retentionId),replayed:Boolean(p.replayed),driverPendingMinor:String(balance.pendingHeldMinor),
+  driverRetainedMinor:evidence.amountMinor,platformDueMinor:evidence.platformDueMinor,driverTotalPlatformDueMinor:String(due.platformDueMinor),
+  custodySettled:false as const,withdrawalsAuthorized:false as const,commercialReady:false as const};
 }

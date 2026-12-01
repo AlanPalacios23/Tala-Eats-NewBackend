@@ -316,3 +316,39 @@ export async function recordLabMerchantCashRemittance(pool,input={}){
   return Object.freeze({orderId:order,remittanceId:ins.rows[0].id,amountMinor:amount,replayed:false,availableMinor:'0'});
  });
 }
+
+/** Internal TEST source; M11 must verify the driver's own retention declaration. */
+export async function recordLabDriverCashRetention(pool,input={}){
+ if(process.env.NODE_ENV==='production'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')throw new FinanceError('FINANCE_LAB_ONLY');
+ const order=requireId(input.orderId),restaurant=requireId(input.restaurantId),driver=requireId(input.driverId);
+ const key=input.sourceEventKey,amount=input.amountMinor,due=input.platformDueMinor;
+ if(typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key)||typeof amount!=='string'||!/^[1-9]\d{0,12}$/.test(amount)||
+    typeof due!=='string'||!/^(0|[1-9]\d{0,12})$/.test(due))throw new FinanceError('FINANCE_DRIVER_CASH_RETENTION_INVALID');
+ return tx(pool,false,async c=>{
+  const j=(await c.query("SELECT id,restaurant_id,snapshot,snapshot_hash FROM tala_finance_v2.journals WHERE order_id=$1 AND kind='allocation_held' FOR UPDATE",[order])).rows[0];
+  if(!j)throw new FinanceError('FINANCE_ALLOCATION_NOT_FOUND');
+  if(j.restaurant_id!==restaurant||j.snapshot.fulfillment!=='delivery'||j.snapshot.driverPayableMinor!==amount||j.snapshot.platformGrossMinor!==due||
+    !(await c.query('SELECT 1 FROM tala_finance_v2.merchant_cash_remittances WHERE original_journal_id=$1 AND driver_id=$2',[j.id,driver])).rowCount||
+    !(await c.query('SELECT 1 FROM tala_finance_v2.driver_held_claims WHERE original_journal_id=$1 AND driver_id=$2 AND amount_minor=$3',[j.id,driver,amount])).rowCount||
+    (await c.query('SELECT 1 FROM tala_finance_v2.held_reversals WHERE original_journal_id=$1',[j.id])).rowCount)
+   throw new FinanceError('FINANCE_DRIVER_CASH_RETENTION_INVALID');
+  const lines=[{accountCode:'liability.delivery_held',side:'debit',amountMinor:amount},{accountCode:'asset.external_clearing_pending',side:'credit',amountMinor:amount}];
+  const rows=(await c.query('SELECT id,original_journal_id,order_id,restaurant_id,driver_id,amount_minor::text,platform_due_minor::text,source_event_key,snapshot_hash,lines=$3::jsonb AS lines_match FROM tala_finance_v2.driver_cash_retentions WHERE order_id=$1 OR source_event_key=$2',[order,key,JSON.stringify(lines)])).rows;
+  if(rows.length){
+   const x=rows[0];
+   if(rows.length!==1||x.original_journal_id!==j.id||x.order_id!==order||x.restaurant_id!==restaurant||x.driver_id!==driver||
+      x.amount_minor!==amount||x.platform_due_minor!==due||x.source_event_key!==key||x.snapshot_hash!==j.snapshot_hash||!x.lines_match)
+    throw new FinanceError('FINANCE_DRIVER_CASH_RETENTION_CONFLICT');
+   return Object.freeze({orderId:order,retentionId:x.id,amountMinor:amount,platformDueMinor:due,replayed:true,availableMinor:'0'});
+  }
+  const ins=await c.query('INSERT INTO tala_finance_v2.driver_cash_retentions(original_journal_id,order_id,restaurant_id,driver_id,amount_minor,platform_due_minor,source_event_key,snapshot_hash,lines) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) RETURNING id',[j.id,order,restaurant,driver,amount,due,key,j.snapshot_hash,JSON.stringify(lines)]);
+  return Object.freeze({orderId:order,retentionId:ins.rows[0].id,amountMinor:amount,platformDueMinor:due,replayed:false,availableMinor:'0'});
+ });
+}
+export async function readDriverCashPlatformDue(pool,driverId){
+ const id=requireId(driverId);
+ return tx(pool,true,async c=>{
+  const r=(await c.query('SELECT due_minor::text FROM tala_finance_v2.driver_cash_platform_due WHERE driver_id=$1',[id])).rows[0];
+  return Object.freeze({driverId:id,currency:'MXN',platformDueMinor:r?.due_minor??'0',availableMinor:'0',withdrawable:false,source:'internal_accounting_only'});
+ });
+}

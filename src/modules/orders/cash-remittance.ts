@@ -8,7 +8,7 @@ import {OrderServiceError} from './checkout.ts';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 type Role='driver'|'merchant';
 const key=(orderId:string,role:Role)=>createHash('sha256').update('cash.merchant.remittance.v1|'+orderId+'|'+role).digest('hex');
-type Order={id:string;restaurant_id:string;driver_id:string;total_minor:string;merchant_minor:string};
+type Order={id:string;restaurant_id:string;driver_id:string;total_minor:string;merchant_minor:string;driver_minor:string;platform_minor:string};
 type Evidence={actor_id:string;actor_role:Role;event_key:string;data:{operationId:string;amountMinor:string;driverId:string;restaurantId:string};event_type:string;payload:Record<string,unknown>};
 function guard(){
  if(process.env.NODE_ENV==='production'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')
@@ -19,7 +19,7 @@ async function db(c:Pool|PoolClient){
 }
 async function delivered(c:Pool|PoolClient,orderId:string,lock=false){
  const r=await c.query<Order>(
-  "SELECT o.id,o.restaurant_id,d.driver_id,o.total_minor::text,o.price_snapshot->>'merchantPayableMinor' AS merchant_minor "+
+  "SELECT o.id,o.restaurant_id,d.driver_id,o.total_minor::text,o.price_snapshot->>'merchantPayableMinor' AS merchant_minor,o.price_snapshot->>'driverPayableMinor' AS driver_minor,o.price_snapshot->>'platformGrossMinor' AS platform_minor "+
   "FROM tala_core_v2.orders o JOIN tala_core_v2.order_driver_assignments d ON d.order_id=o.id "+
   "JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id "+
   "WHERE o.id=$1 AND o.fulfillment='delivery' AND o.payment_method='cash' AND o.payment_status='paid' AND o.status='delivered' "+
@@ -94,5 +94,52 @@ export async function attestCashMerchantRemittance(pool:Pool,input:{orderId:stri
   await c.query("INSERT INTO tala_core_v2.outbox(aggregate_id,event_key,event_type,payload) VALUES($1,$2,$3,$4::jsonb)",[o.id,eventKey,eventType,JSON.stringify({orderId:o.id,actorId:input.actorId,...data,testOnly:true})]);
   const updated=await readEvidence(c,o);
   await c.query('COMMIT');return {...result(o,updated),replayed:false};
+ }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+}
+
+const retentionKey=(id:string)=>createHash('sha256').update('cash.driver.retention.v1|'+id).digest('hex');
+async function retentionProof(c:Pool|PoolClient,o:Order){
+ if(!/^[1-9]\d{0,15}$/.test(o.driver_minor)||!/^(0|[1-9]\d{0,15})$/.test(o.platform_minor)||
+    BigInt(o.merchant_minor)+BigInt(o.driver_minor)+BigInt(o.platform_minor)!==BigInt(o.total_minor))
+  throw new OrderServiceError('CASH_RETENTION_SNAPSHOT_INVALID');
+ const r=(await c.query<{actor_id:string;actor_role:string;data:{operationId:string;amountMinor:string;platformDueMinor:string};payload:Record<string,unknown>}>(
+  "SELECT e.actor_id,e.actor_role,e.data,b.payload FROM tala_core_v2.order_events e JOIN tala_core_v2.outbox b ON b.aggregate_id=e.order_id AND b.event_key=e.event_key WHERE e.order_id=$1 AND e.event_key=$2 AND e.previous_status='delivered' AND e.new_status='delivered' AND b.event_type='order.cash.driver_retained.test'",[o.id,retentionKey(o.id)])).rows[0];
+ if(r&&(r.actor_id!==o.driver_id||r.actor_role!=='driver'||!uuid.test(r.data.operationId)||
+    r.data.amountMinor!==o.driver_minor||r.data.platformDueMinor!==o.platform_minor||r.payload.orderId!==o.id||
+    r.payload.actorId!==o.driver_id||r.payload.operationId!==r.data.operationId||r.payload.amountMinor!==o.driver_minor||
+    r.payload.platformDueMinor!==o.platform_minor||r.payload.testOnly!==true))
+  throw new OrderServiceError('CASH_RETENTION_EVIDENCE_CONFLICT');
+ return r;
+}
+export async function readDriverCashRetention(pool:Pool,orderId:string){
+ await db(pool);if(!uuid.test(orderId))throw new OrderServiceError('COMMAND_INVALID');
+ const o=await delivered(pool,orderId),e=await readEvidence(pool,o),r=await retentionProof(pool,o);
+ if(r&&(!e.driver||!e.merchant))throw new OrderServiceError('CASH_RETENTION_EVIDENCE_CONFLICT');
+ return {orderId,attested:!!r,amountMinor:o.driver_minor,platformDueMinor:o.platform_minor,
+  eventKey:retentionKey(orderId),custodySettled:false as const,testOnly:true as const};
+}
+export async function attestDriverCashRetention(pool:Pool,input:{orderId:string;actorId:string;operationId:string;amountMinor:string}){
+ guard();
+ if(![input.orderId,input.actorId,input.operationId].every(x=>uuid.test(x))||typeof input.amountMinor!=='string'||!/^[1-9]\d{0,15}$/.test(input.amountMinor))
+  throw new OrderServiceError('COMMAND_INVALID');
+ const c=await pool.connect();
+ try{
+  await c.query('BEGIN');await c.query("SET LOCAL lock_timeout='3000ms'");await c.query("SET LOCAL statement_timeout='10000ms'");await db(c);
+  const o=await delivered(c,input.orderId,true);
+  const active=await c.query("SELECT 1 FROM tala_core_v2.accounts a JOIN tala_core_v2.driver_profiles p ON p.account_id=a.id WHERE a.id=$1 AND a.role='driver' AND a.is_active AND p.approved FOR SHARE OF a,p",[input.actorId]);
+  if(!active.rowCount||o.driver_id!==input.actorId)throw new OrderServiceError('ORDER_NOT_FOUND');
+  const e=await readEvidence(c,o);
+  if(!e.driver||!e.merchant)throw new OrderServiceError('CASH_RETENTION_REMITTANCE_REQUIRED');
+  const old=await retentionProof(c,o);
+  if(input.amountMinor!==o.driver_minor)throw new OrderServiceError('CASH_RETENTION_AMOUNT_MISMATCH');
+  if(old&&old.data.operationId!==input.operationId)throw new OrderServiceError('CASH_RETENTION_ALREADY_ATTESTED');
+  if(!old){
+   const data={operationId:input.operationId,amountMinor:o.driver_minor,platformDueMinor:o.platform_minor};
+   await c.query("INSERT INTO tala_core_v2.order_events(order_id,event_key,previous_status,new_status,actor_role,actor_id,data) VALUES($1,$2,'delivered','delivered','driver',$3,$4::jsonb)",[o.id,retentionKey(o.id),input.actorId,JSON.stringify(data)]);
+   await c.query("INSERT INTO tala_core_v2.outbox(aggregate_id,event_key,event_type,payload) VALUES($1,$2,'order.cash.driver_retained.test',$3::jsonb)",[o.id,retentionKey(o.id),JSON.stringify({orderId:o.id,actorId:input.actorId,...data,testOnly:true})]);
+  }
+  await c.query('COMMIT');
+  return {orderId:o.id,attested:true as const,amountMinor:o.driver_minor,platformDueMinor:o.platform_minor,replayed:!!old,
+   custodySettled:false as const,ledgerAdjusted:false as const,testOnly:true as const};
  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
