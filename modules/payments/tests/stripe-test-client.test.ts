@@ -122,3 +122,26 @@ test('M8 Stripe official signature accepts correct raw payload only, ignores oth
  fail(()=>verifyStripeTestSignature('whsec_short',body,header),
   'M8_STRIPE_WEBHOOK_SECRET_INVALID');
 });
+
+test('M8 balance observation is GET only, validates exact charge, fees, MXN and TEST status',async()=>{
+ const paymentId=id(),charge='ch_TestOnly123456',txn='txn_TestOnly123456';
+ const chargeBase={id:charge,object:'charge',livemode:false,payment_intent:pi,currency:'mxn',amount:7645,amount_captured:7645,amount_refunded:0,
+  paid:true,captured:true,status:'succeeded',refunded:false,disputed:false,transfer_data:null,application_fee:null,on_behalf_of:null};
+ const balance={id:txn,object:'balance_transaction',source:charge,currency:'mxn',amount:7645,fee:400,net:7245,status:'pending',
+  available_on:1796500000,exchange_rate:null,reporting_category:'charge',type:'charge'};
+ const body=(ch:Record<string,unknown>,b:unknown)=>({id:pi,object:'payment_intent',livemode:false,amount:7645,amount_received:7645,currency:'mxn',status:'succeeded',metadata:{m8_payment_id:paymentId},client_secret:pi+'_secret_NOT_RETURNED',latest_charge:{...chargeBase,...ch,balance_transaction:b}});
+ const input={paymentId,intentId:pi,amountCents:7645};
+ const fake=(raw:unknown)=>new StripeTestClient({apiKey:key,transport:async(url,init)=>{
+  assert.equal(init?.method,'GET');assert.equal(String(url),'https://api.stripe.com/v1/payment_intents/'+pi+'?expand%5B%5D=latest_charge.balance_transaction');
+  assert.equal(init?.body,undefined);return new Response(JSON.stringify(raw),{status:200});
+ }});
+ const p=await fake(body({},balance)).retrieveChargeBalance(input);
+ assert.equal(p.status,'pending');assert.equal(p.grossCents,7645);assert.equal(p.feeCents,400);assert.equal(p.netCents,7245);
+ assert.equal(p.bankReconciled,false);assert.ok(!JSON.stringify(p).includes('secret'));
+ assert.equal((await fake(body({},{...balance,status:'available'})).retrieveChargeBalance(input)).status,'available');
+ for(const b of [{...balance,net:7246},{...balance,currency:'usd'},{...balance,source:'ch_Other1234'},{...balance,livemode:true},{...balance,fee:-1},{...balance,exchange_rate:1.1}])
+  await reject(()=>fake(body({},b)).retrieveChargeBalance(input),'M8_STRIPE_BALANCE_PROOF_INVALID');
+ for(const ch of [{livemode:true},{disputed:true},{amount_refunded:1},{amount_captured:7644},{transfer_data:{destination:'acct_Test1234'}}])
+  await reject(()=>fake(body(ch,balance)).retrieveChargeBalance(input),'M8_STRIPE_BALANCE_PROOF_INVALID');
+ await reject(()=>fake(body({},null)).retrieveChargeBalance(input),'M8_STRIPE_BALANCE_NOT_READY');
+});

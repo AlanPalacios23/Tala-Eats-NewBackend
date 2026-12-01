@@ -59,9 +59,10 @@
     {
       "id": "M8",
       "domain": "payments",
-      "source": "feat/core-v2-pagos-foundation",
+      "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "modules/payments",
-      "tree": "7a90e290a21369b5720de7a0123e53e4df6b35e7"
+      "tree": "187ea06e44b914ce537f43a49f1c62c0bde13a5e",
+      "note": "RC26F intentional read-only TEST Stripe charge balance observation, prior M8 tree 7a90e290a21369b5720de7a0123e53e4df6b35e7; no payout or LIVE; PR #24."
     },
     {
       "id": "M9",

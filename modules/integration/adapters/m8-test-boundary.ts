@@ -6,8 +6,10 @@
  */
 import type {Pool} from 'pg';
 type Actor={actorId:string,canCreatePayments?:boolean,
- canReadPayments?:boolean,canReadAllPayments?:boolean,canRefundPayments?:boolean};
+ canReadPayments?:boolean,canReadAllPayments?:boolean,canRefundPayments?:boolean,canMonitorPayments?:boolean};
+export type M8ChargeBalance={paymentId:string;intentId:string;chargeId:string;balanceTransactionId:string;currency:'MXN';grossCents:number;feeCents:number;netCents:number;availableOn:number;status:'pending'|'available';livemode:false;bankReconciled:false};
 export type M8TestClient={
+ retrieveChargeBalance:(input:{intentId:string;paymentId:string;amountCents:number})=>Promise<M8ChargeBalance>,
  createIntent:(input:{paymentId:string,amountCents:number,
   idempotencyKey:string})=>Promise<unknown>,
  retrieveIntent:(input:{intentId:string,paymentId:string,
@@ -80,4 +82,9 @@ export async function sendM8TestRefund(pool:Pool,client:M8TestClient,actor:Actor
  type Result={refundId:string;stripeRefundId:string;status:string;livemode:false;provider:'stripe_test'};
  const source=await m8<{sendStripeTestRefund:(pool:Pool,client:M8TestClient,actor:Actor,refundId:string,paymentId:string)=>Promise<Result>}>('stripe-test-operations');
  return source.sendStripeTestRefund(pool,client,actor,refundId,paymentId);
+}
+
+export async function inspectM8TestChargeBalance(pool:Pool,client:M8TestClient,actor:Actor,id:string):Promise<M8ChargeBalance>{
+ const source=await m8<{inspectStripeTestChargeBalance:(pool:Pool,client:M8TestClient,actor:Actor,id:string)=>Promise<M8ChargeBalance>}>('stripe-test-operations');
+ return source.inspectStripeTestChargeBalance(pool,client,actor,id);
 }

@@ -48,7 +48,7 @@ import {advanceMerchantOrder,MerchantOrderError} from '../../../src/modules/orde
 import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
 import {advanceDelivery,issueBuyerHandoffPin,finishCashOrder,finishVerifiedStripeTestDelivery,attestCash} from '../../../src/modules/orders/handoff.ts';
 import {dispatchVerifiedStripeTestOrder,issueLinkedStripeTestDeliveryPin} from '../adapters/stripe-test-dispatch-lab.js';
-import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance} from '../adapters/completed-delivery-consumers-lab.js';
+import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance,inspectCompletedStripeTestBalance} from '../adapters/completed-delivery-consumers-lab.js';
 
 const urls={
  integration:process.env.INTEGRATION_CI_URL??'',
@@ -661,7 +661,8 @@ test('LAB7 customer/merchant cross-tenant authorization and uncommitted pickup o
 
 async function offlineStripeTest(){
  const pi='pi_'+randomBytes(14).toString('hex');
- let creates=0,gets=0,owner='',value=0;
+ let creates=0,gets=0,owner='',value=0,balanceStatus:'pending'|'available'='pending',balanceFee=400;
+ const charge='ch_'+randomBytes(14).toString('hex'),txn='txn_'+randomBytes(14).toString('hex');
  const client=await createM8StripeTestClient({
   apiKey:'sk_test_M11_OFFLINE_FIXTURE_2026_NO_LIVE',
   transport:async(endpoint,init)=>{
@@ -671,6 +672,10 @@ async function offlineStripeTest(){
     const args=new URLSearchParams(String(init?.body??''));
     owner=String(args.get('metadata[m8_payment_id]'));
     value=Number(args.get('amount'));
+   }else if(path.includes('latest_charge.balance_transaction')&&method==='GET'){
+    return new Response(JSON.stringify({id:pi,object:'payment_intent',livemode:false,amount:value,amount_received:value,currency:'mxn',status:'succeeded',metadata:{m8_payment_id:owner},client_secret:null,
+     latest_charge:{id:charge,object:'charge',livemode:false,payment_intent:pi,currency:'mxn',amount:value,amount_captured:value,amount_refunded:0,paid:true,captured:true,status:'succeeded',refunded:false,disputed:false,transfer_data:null,application_fee:null,on_behalf_of:null,
+      balance_transaction:{id:txn,object:'balance_transaction',source:charge,currency:'mxn',amount:value,fee:balanceFee,net:value-balanceFee,status:balanceStatus,available_on:1796500000,exchange_rate:null,reporting_category:'charge',type:'charge'}}}),{status:200});
    }else if(path.includes('/v1/payment_intents/')&&method==='GET'){
     gets++;
    }else if(path.endsWith('/v1/refunds')&&method==='POST'){
@@ -688,7 +693,7 @@ async function offlineStripeTest(){
    }),{status:200});
   }
  });
- return {client,pi,stats:()=>({creates,gets}),amount:()=>value};
+ return {client,pi,stats:()=>({creates,gets}),amount:()=>value,setBalance:(status:'pending'|'available',fee=400)=>{balanceStatus=status;balanceFee=fee;}};
 }
 function signedTestStripeWebhook(paymentId:string,pi:string,money:number,
  opts:{livemode?:boolean,amountOverride?:number}={}){
@@ -956,6 +961,17 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   assert.equal(audit.stripeTestBankUnsettledMinor,'7645');assert.equal(audit.cashCustodyUnsettledMinor,'0');
   assert.equal(audit.merchantHeldMinor,'2905');assert.equal(audit.driverHeldMinor,'3200');assert.equal(audit.platformHeldMinor,'1540');
   assert.equal(audit.availableMinor,'0');assert.equal(audit.withdrawalsAuthorized,false);
+  const balanceAuth={authenticated:true,canInspectStripeTestBalance:true};
+  await assert.rejects(inspectCompletedStripeTestBalance(downstream,provider.client,{authenticated:true},first.orderId),isError('M11_STRIPE_BALANCE_FORBIDDEN'));
+  const pending=await inspectCompletedStripeTestBalance(downstream,provider.client,balanceAuth,first.orderId);
+  assert.equal(pending.stripeBalanceStatus,'pending');assert.equal(pending.grossMinor,'7645');assert.equal(pending.processorFeeMinor,'400');assert.equal(pending.netMinor,'7245');
+  assert.equal(pending.platformAfterProcessorFeeMinor,'1140');assert.equal(pending.fundingShortfallMinor,'0');
+  provider.setBalance('available');
+  const available=await inspectCompletedStripeTestBalance(downstream,provider.client,balanceAuth,first.orderId);
+  assert.equal(available.stripeBalanceStatus,'available');assert.equal(available.bankReconciled,false);assert.equal(available.availableForWithdrawalMinor,'0');
+  provider.setBalance('available',2000);
+  const deficit=await inspectCompletedStripeTestBalance(downstream,provider.client,balanceAuth,first.orderId);
+  assert.equal(deficit.platformAfterProcessorFeeMinor,'-460');assert.equal(deficit.fundingShortfallMinor,'460');assert.equal(deficit.financialWrites,false);
   const {paymentsPool:unusedPaymentPool,...withoutM8}=downstream;
   const noM8=await auditCompletedDeliveryFinance(withoutM8,auditAuth,[first.orderId]);
   assert.equal(noM8.entries[0]?.reason,'M8_PROOF_UNAVAILABLE');assert.equal(noM8.stripeTestBankUnsettledMinor,'0');

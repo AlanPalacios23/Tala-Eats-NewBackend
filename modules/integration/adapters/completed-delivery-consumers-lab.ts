@@ -11,6 +11,7 @@ import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {readCashMerchantRemittance,readDriverCashRetention} from '../../../src/modules/orders/cash-remittance.js';
 import {OrderServiceError} from '../../../src/modules/orders/checkout.js';
+import {inspectM8TestChargeBalance,type M8TestClient} from './m8-test-boundary.js';
 import {verifyStripeDelivery} from './stripe-test-dispatch-lab.js';
 import {m1OutboxEventUuid} from './pickup-lifecycle-lab.js';
 import {createM5NotificationLabConsumer} from './notifications-lab.js';
@@ -312,4 +313,34 @@ export async function postStaffPlatformCashReceipt(config:AuditConfig&{usersPool
  return {orderId:id,receiptId:String(p.receiptId),replayed:Boolean(p.replayed),amountMinor:input.amountMinor,
   driverTotalPlatformDueMinor:String(due.platformDueMinor),internalCashDueCleared:true as const,
   bankReconciled:false as const,custodySettled:false as const,withdrawalsAuthorized:false as const,commercialReady:false as const};
+}
+
+/** Read-only M3/M8 comparison for one completed TEST delivery.
+ * Stripe transaction availability is not a bank deposit or payout authority.
+ * Fees reduce platform margin in this preview; original shares stay frozen.
+ */
+export async function inspectCompletedStripeTestBalance(config:AuditConfig&{paymentsPool:Pool},client:M8TestClient,host:{
+ authenticated?:boolean;canInspectStripeTestBalance?:boolean
+},orderId:string){
+ guard();
+ if(host?.authenticated!==true||host.canInspectStripeTestBalance!==true)throw new IntegrationError('M11_STRIPE_BALANCE_FORBIDDEN');
+ const id=validUuid(orderId);
+ const {row,snapshot}=await proof(config,id,'stripe',config.paymentsPool);
+ const checked=await auditCompletedDeliveryFinance(config,{authenticated:true,canAuditHeldFinance:true},[id]);
+ if(checked.matched!==1)throw new IntegrationError('M11_STRIPE_BALANCE_LEDGER_MISMATCH');
+ const {intent}=await verifyStripeDelivery(config,id,['delivered']);
+ const b=await inspectM8TestChargeBalance(config.paymentsPool,client,{actorId:intent.m4_customer_id,canMonitorPayments:true},intent.m8_payment_id);
+ if(b.paymentId!==intent.m8_payment_id||b.currency!=='MXN'||b.livemode!==false||String(b.grossCents)!==row.total_minor)
+  throw new IntegrationError('M11_STRIPE_BALANCE_AMOUNT_MISMATCH');
+ const again=await auditCompletedDeliveryFinance(config,{authenticated:true,canAuditHeldFinance:true},[id]);
+ if(again.matched!==1||again.entries[0]?.journalId!==checked.entries[0]?.journalId)
+  throw new IntegrationError('M11_STRIPE_BALANCE_LEDGER_CHANGED');
+ const shares=BigInt(snapshot.merchantPayableMinor)+BigInt(snapshot.driverPayableMinor);
+ const net=BigInt(b.netCents),margin=net-shares;
+ return Object.freeze({orderId:id,currency:'MXN' as const,paymentId:b.paymentId,balanceTransactionId:b.balanceTransactionId,
+  grossMinor:String(b.grossCents),processorFeeMinor:String(b.feeCents),netMinor:String(b.netCents),
+  stripeBalanceStatus:b.status,availableOn:b.availableOn,merchantHeldMinor:snapshot.merchantPayableMinor,driverHeldMinor:snapshot.driverPayableMinor,
+  platformGrossMinor:snapshot.platformGrossMinor,platformAfterProcessorFeeMinor:String(margin),
+  fundingShortfallMinor:String(margin<0n?-margin:0n),providerBalanceObserved:true as const,bankReconciled:false as const,
+  availableForWithdrawalMinor:'0' as const,withdrawalsAuthorized:false as const,financialWrites:false as const,commercialReady:false as const});
 }
