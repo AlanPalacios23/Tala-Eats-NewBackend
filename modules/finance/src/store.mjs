@@ -352,3 +352,32 @@ export async function readDriverCashPlatformDue(pool,driverId){
   return Object.freeze({driverId:id,currency:'MXN',platformDueMinor:r?.due_minor??'0',availableMinor:'0',withdrawable:false,source:'internal_accounting_only'});
  });
 }
+
+/** Trusted M11 receipt assertion, not an external payment or bank proof. */
+export async function recordLabPlatformCashReceipt(pool,input={}){
+ if(process.env.NODE_ENV==='production'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')throw new FinanceError('FINANCE_LAB_ONLY');
+ const order=requireId(input.orderId),restaurant=requireId(input.restaurantId),driver=requireId(input.driverId),
+  staff=requireId(input.staffId),op=requireId(input.operationId),amount=input.amountMinor,evidence=input.evidenceSha256;
+ if(typeof evidence!=='string'||!/^[a-f0-9]{64}$/.test(evidence)||typeof amount!=='string'||!/^[1-9]\d{0,12}$/.test(amount))
+  throw new FinanceError('FINANCE_PLATFORM_CASH_RECEIPT_INVALID');
+ return tx(pool,false,async c=>{
+  const j=(await c.query("SELECT id,restaurant_id,snapshot,snapshot_hash FROM tala_finance_v2.journals WHERE order_id=$1 AND kind='allocation_held' FOR UPDATE",[order])).rows[0];
+  if(!j)throw new FinanceError('FINANCE_ALLOCATION_NOT_FOUND');
+  if(j.restaurant_id!==restaurant||j.snapshot.platformGrossMinor!==amount||
+   !(await c.query('SELECT 1 FROM tala_finance_v2.driver_cash_retentions WHERE original_journal_id=$1 AND driver_id=$2 AND platform_due_minor=$3',[j.id,driver,amount])).rowCount||
+   (await c.query('SELECT 1 FROM tala_finance_v2.held_reversals WHERE original_journal_id=$1',[j.id])).rowCount)
+   throw new FinanceError('FINANCE_PLATFORM_CASH_RECEIPT_INVALID');
+  const lines=[{accountCode:'asset.platform_cash_received_lab',side:'debit',amountMinor:amount},{accountCode:'asset.external_clearing_pending',side:'credit',amountMinor:amount}];
+  const find=()=>c.query('SELECT id,original_journal_id,order_id,restaurant_id,driver_id,staff_id,operation_id,evidence_sha256,amount_minor::text,snapshot_hash,lines=$4::jsonb AS lines_match FROM tala_finance_v2.platform_cash_receipts WHERE order_id=$1 OR operation_id=$2 OR evidence_sha256=$3',[order,op,evidence,JSON.stringify(lines)]);
+  const prior=await find();
+  if(!prior.rowCount){
+   const inserted=await c.query('INSERT INTO tala_finance_v2.platform_cash_receipts(original_journal_id,order_id,restaurant_id,driver_id,staff_id,operation_id,evidence_sha256,amount_minor,snapshot_hash,lines) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb) ON CONFLICT DO NOTHING RETURNING id',[j.id,order,restaurant,driver,staff,op,evidence,amount,j.snapshot_hash,JSON.stringify(lines)]);
+   if(inserted.rowCount)return Object.freeze({orderId:order,receiptId:inserted.rows[0].id,amountMinor:amount,replayed:false,availableMinor:'0'});
+  }
+  const rows=(await find()).rows,x=rows[0];
+  if(rows.length!==1||x.original_journal_id!==j.id||x.order_id!==order||x.restaurant_id!==restaurant||x.driver_id!==driver||
+   x.staff_id!==staff||x.operation_id!==op||x.evidence_sha256!==evidence||x.amount_minor!==amount||x.snapshot_hash!==j.snapshot_hash||!x.lines_match)
+   throw new FinanceError('FINANCE_PLATFORM_CASH_RECEIPT_CONFLICT');
+  return Object.freeze({orderId:order,receiptId:x.id,amountMinor:amount,replayed:true,availableMinor:'0'});
+ });
+}
