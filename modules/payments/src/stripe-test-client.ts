@@ -152,6 +152,58 @@ export class StripeTestClient{
    grossCents:cents,feeCents:fee,netCents:net,availableOn,status:b.status as 'pending'|'available',
    livemode:false as const,bankReconciled:false as const});
  }
+ /** Restricted read-only proof of one complete automatic TEST payout.
+  * Mixed adjustment/refund cohorts or paginated lists require manual review.
+  * A provider-paid payout is NOT a confirmed bank deposit.
+  */
+ async retrieveAutomaticPayout(payoutId:string){
+  if(typeof payoutId!=='string'||!/^po_[A-Za-z0-9]{4,128}$/.test(payoutId))
+   throw new PaymentError('M8_STRIPE_PAYOUT_ID_INVALID');
+  const txn=/^txn_[A-Za-z0-9]{4,128}$/;
+  const read=async()=>{
+   const p=obj(await this.request('GET','/v1/payouts/'+encodeURIComponent(payoutId)));
+   if(p.object!=='payout'||p.id!==payoutId||p.livemode!==false||p.currency!=='mxn'||
+      p.automatic!==true||p.method!=='standard'||p.type!=='bank_account'||p.source_type!=='card'||
+      p.status!=='paid'||p.reconciliation_status!=='completed'||p.failure_balance_transaction!==null||
+      p.failure_code!==null||p.original_payout!==null||p.reversed_by!==null||
+      typeof p.balance_transaction!=='string'||!txn.test(p.balance_transaction)||
+      typeof p.destination!=='string'||!/^ba_[A-Za-z0-9]{4,128}$/.test(p.destination))
+    throw new PaymentError('M8_STRIPE_PAYOUT_PROOF_INVALID');
+   return {amountCents:integer(p.amount,1,Number.MAX_SAFE_INTEGER,'M8_STRIPE_PAYOUT_PROOF_INVALID'),
+    arrivalDate:integer(p.arrival_date,1,4102444800,'M8_STRIPE_PAYOUT_PROOF_INVALID'),
+    payoutBalanceTransactionId:p.balance_transaction,destination:p.destination};
+  };
+  const before=await read();
+  const list=obj(await this.request('GET','/v1/balance_transactions?'+
+   new URLSearchParams({payout:payoutId,limit:'50'}).toString()));
+  if(list.object!=='list'||list.url!=='/v1/balance_transactions'||list.has_more!==false||
+     !Array.isArray(list.data)||list.data.length<1||list.data.length>50)
+   throw new PaymentError('M8_STRIPE_PAYOUT_COHORT_INCOMPLETE');
+  const ids=new Set<string>(),charges=new Set<string>();
+  let sum=0n;
+  const transactions=list.data.map(raw=>{
+   const b=obj(raw);
+   if(b.object!=='balance_transaction'||typeof b.id!=='string'||!txn.test(b.id)||
+      b.id===before.payoutBalanceTransactionId||ids.has(b.id)||
+      typeof b.source!=='string'||!/^ch_[A-Za-z0-9]{4,128}$/.test(b.source)||charges.has(b.source)||
+      b.currency!=='mxn'||b.status!=='available'||b.livemode===true||
+      b.exchange_rate!==null||b.reporting_category!=='charge'||!['charge','payment'].includes(String(b.type))||
+      (b.balance_type!==undefined&&b.balance_type!=='payments'))
+    throw new PaymentError('M8_STRIPE_PAYOUT_COHORT_INVALID');
+   const grossCents=integer(b.amount,1,100000000,'M8_STRIPE_PAYOUT_COHORT_INVALID');
+   const feeCents=integer(b.fee,0,grossCents,'M8_STRIPE_PAYOUT_COHORT_INVALID');
+   const netCents=integer(b.net,0,grossCents,'M8_STRIPE_PAYOUT_COHORT_INVALID');
+   if(grossCents!==feeCents+netCents)throw new PaymentError('M8_STRIPE_PAYOUT_COHORT_INVALID');
+   ids.add(b.id);charges.add(b.source);sum+=BigInt(netCents);
+   return Object.freeze({balanceTransactionId:b.id,chargeId:b.source,grossCents,feeCents,netCents});
+  });
+  if(sum!==BigInt(before.amountCents))throw new PaymentError('M8_STRIPE_PAYOUT_TOTAL_MISMATCH');
+  const after=await read();
+  if(JSON.stringify(before)!==JSON.stringify(after))throw new PaymentError('M8_STRIPE_PAYOUT_CHANGED');
+  return Object.freeze({payoutId,currency:'MXN' as const,amountCents:before.amountCents,
+   payoutBalanceTransactionId:before.payoutBalanceTransactionId,arrivalDate:before.arrivalDate,
+   transactions:Object.freeze(transactions),livemode:false as const,providerPaid:true as const,bankReconciled:false as const});
+ }
  async createRefund(input:{refundId:string,intentId:string,
   amountCents:number,idempotencyKey:string}){
   const refundId=uuid(input.refundId),cents=amount(input.amountCents);
