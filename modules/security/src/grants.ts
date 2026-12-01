@@ -23,7 +23,23 @@ export const ACTIONS={
  'crece.benefit.review':{limit:45,stepUp:false},
  'crece.benefit.list':{limit:60,stepUp:false},
  'crece.draft.write':{limit:40,stepUp:false},
- 'crece.draft.read':{limit:90,stepUp:false}
+ 'crece.draft.read':{limit:90,stepUp:false},
+ 'merchant.orders.read':{limit:90,stepUp:false},
+ 'merchant.orders.kitchen.advance':{limit:60,stepUp:false},
+ 'driver.logistics.read':{limit:60,stepUp:false},
+ 'driver.assignments.list':{limit:60,stepUp:false},
+ 'driver.presence.change':{limit:20,stepUp:false},
+ 'driver.presence.heartbeat':{limit:30,stepUp:false},
+ 'driver.offers.list':{limit:90,stepUp:false},
+ 'driver.offers.accept':{limit:30,stepUp:false},
+ 'driver.offers.decline':{limit:30,stepUp:false},
+ 'driver.delivery.read':{limit:90,stepUp:false},
+ 'driver.delivery.advance':{limit:30,stepUp:false},
+ 'driver.location.record':{limit:120,stepUp:false},
+ 'driver.delivery.cash.attest':{limit:20,stepUp:false},
+ 'customer.delivery.checkout':{limit:20,stepUp:false},
+ 'customer.delivery.pin.issue':{limit:12,stepUp:false},
+ 'customer.delivery.cash.attest':{limit:20,stepUp:false}
 } as const;
 export type SecurityAction=keyof typeof ACTIONS;
 export type Assurance='session'|'step_up';

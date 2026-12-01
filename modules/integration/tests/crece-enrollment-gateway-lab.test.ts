@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
 import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab.js';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
@@ -1110,7 +1110,8 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
   await assert.rejects(bridge.link({...input,m1SessionToken:'f'.repeat(64)}),isErr('M11_DRIVER_DUAL_SESSION_REQUIRED'));
   const linked=await Promise.all(Array.from({length:3},()=>bridge.link(input)));
   assert.equal(linked.filter(x=>!x.replayed).length,1);
-  const gate=createCreceEnrollmentLab({...config,locationsPool,locationCipher,security:{pool:securityPool,keyring:{crece01:randomBytes(32)},pseudonymKey:randomBytes(32)} satisfies SecurityConfig,grantKeyId:'crece01'});
+  const opsPseudonymKey=randomBytes(32);
+  const gate=createCreceEnrollmentLab({...config,locationsPool,locationCipher,security:{pool:securityPool,keyring:{crece01:randomBytes(32)},pseudonymKey:opsPseudonymKey} satisfies SecurityConfig,grantKeyId:'crece01'});
   const dbUrls=Object.fromEntries(Object.entries(DATABASES).map(([key,db])=>[key,'postgresql://integration_ci:only_ci@127.0.0.1:5432/'+db])) as Record<DbKey,string>;
   const http=createIntegrationLabHttpServer({env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:gate});
   await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
@@ -1357,6 +1358,14 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    assert.equal((await bridge.revoke(rev)).revoked,true);assert.equal((await bridge.revoke(rev)).replayed,true);
    await assert.rejects(client.call('heartbeatLinkedDriver',courier.session,{}),isErr('M11_DRIVER_LINK_REVOKED'));
    await assert.rejects(bridge.link(input),isErr('M11_DRIVER_LINK_REVOKED'));
+   // Real gateway requests now consume dedicated M9 action buckets, not Crece benefit grants.
+   const hash=(subject:string)=>createHmac('sha256',opsPseudonymKey).update('subject|'+subject).digest('hex');
+   const audits=await securityPool.query<{action:string}>(
+    "SELECT DISTINCT action FROM tala_security_v2.audit_events WHERE subject_hash=ANY($1::text[]) AND decision='allow'",
+    [[courier.id,other.id,customer.id,owner.id].map(hash)]);
+   const actionSet=new Set(audits.rows.map(x=>x.action));
+   for(const action of ["merchant.orders.kitchen.advance","driver.logistics.read","driver.assignments.list","driver.presence.change","driver.presence.heartbeat","driver.offers.list","driver.offers.accept","driver.offers.decline","driver.delivery.read","driver.delivery.advance","driver.location.record","driver.delivery.cash.attest","customer.delivery.checkout","customer.delivery.pin.issue","customer.delivery.cash.attest","driver.delivery.complete"])assert.ok(actionSet.has(action),action);
+   assert.ok(!actionSet.has('crece.benefit.request'));assert.ok(!actionSet.has('crece.benefit.list'));
    await assert.rejects(integrationPool.query('DELETE FROM tala_integration_v2.driver_identity_links WHERE m4_user_id=$1',[courier.id]));
   }finally{await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
  }finally{await Promise.all([usersPool.end(),restaurantsPool.end(),integrationPool.end(),ordersPool.end(),securityPool.end(),financePool.end(),notificationPool.end(),analyticsPool.end(),locationsPool.end()]);}

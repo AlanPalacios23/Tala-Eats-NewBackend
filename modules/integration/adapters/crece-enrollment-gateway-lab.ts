@@ -164,13 +164,14 @@ async function tx<T>(pool:Pool,run:(client:PoolClient)=>Promise<T>,
  * The link and role checks span separate databases, not a commercial atomic auth.
  */
 async function withLinkedDeliveryBuyer<T>(config:Config,input:{sessionToken:string;orderId:string},
+ action:'customer.delivery.pin.issue'|'customer.delivery.cash.attest',
  run:(pool:Pool,buyerId:string,orderId:string)=>Promise<T>){
  configCheck(config);
  const orderId=validUuid(input.orderId),actor=await authenticated(config,input.sessionToken,['customer']);
  const ordersPool=config.ordersPool;
  if(!ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
  await Promise.all([correctDb(ordersPool,'tala_core_v2_test'),correctDb(config.usersPool,'tala_users_v2_test')]);
- await grant(config,actor,'crece.benefit.request',orderId);
+ await grant(config,actor,action,orderId);
  return tx(config.integrationPool,async c=>{
   const buyerId=await resolveLinkedBuyer({...config,ordersPool},input.sessionToken,c);
   const found=await ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND buyer_id=$2 AND fulfillment='delivery' AND payment_method='cash'",[orderId,buyerId]);
@@ -755,109 +756,108 @@ export function createCreceEnrollmentLab(config:Config){
     return {status:input.status,replayed:false,commerceActivated:false};
    });
   },
-  /** Existing pinned M9 read grant, scoped to the requested branch. No writes. */
+  /** Dedicated M9 order read action, scoped to the requested branch. No writes. */
   listLinkedMerchantOrders:async(input:{sessionToken:string;storeId:string;branchId:string;limit?:number;cursor?:{createdAt:string;orderId:string}})=>{
    configCheck(config);
    const branch=validUuid(input.branchId),actor=await authenticated(config,input.sessionToken,['merchant']);
    if(!config.ordersPool)throw new IntegrationError('M11_MERCHANT_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.draft.read',branch);
+   await grant(config,actor,'merchant.orders.read',branch);
    return createMerchantIdentityBridgeLab({...config,ordersPool:config.ordersPool}).listOrders(input);
   },
   readLinkedMerchantOrder:async(input:{sessionToken:string;storeId:string;branchId:string;orderId:string})=>{
    configCheck(config);
    const branch=validUuid(input.branchId),actor=await authenticated(config,input.sessionToken,['merchant']);
    if(!config.ordersPool)throw new IntegrationError('M11_MERCHANT_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.draft.read',branch);
+   await grant(config,actor,'merchant.orders.read',branch);
    return createMerchantIdentityBridgeLab({...config,ordersPool:config.ordersPool}).readOrder(input);
   },
   advanceLinkedMerchantKitchenOrder:async(input:{sessionToken:string;storeId:string;branchId:string;orderId:string;operationId:string;expectedVersion:string;target:'confirmed'|'preparing'|'ready'})=>{
    configCheck(config);
    const order=validUuid(input.orderId),actor=await authenticated(config,input.sessionToken,['merchant']);
    if(!config.ordersPool)throw new IntegrationError('M11_MERCHANT_ORDERS_UNAVAILABLE');
-   // Reuse the existing scoped M9 LAB request action (rate limit 20);
-   // a dedicated kitchen permission requires a separately approved M9 pin.
-   await grant(config,actor,'crece.benefit.request',order);
+   // Dedicated kitchen action; M1 still checks membership under its order lock.
+   await grant(config,actor,'merchant.orders.kitchen.advance',order);
    return createMerchantIdentityBridgeLab({...config,ordersPool:config.ordersPool}).advanceKitchenOrder(input);
   },
   readLinkedDriverLogistics:async(input:{sessionToken:string})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
    if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.benefit.list',actor);
+   await grant(config,actor,'driver.logistics.read',actor);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).readLogistics(input);
   },
   listLinkedDriverAssignments:async(input:{sessionToken:string})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
    if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.benefit.list',actor);
+   await grant(config,actor,'driver.assignments.list',actor);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).listAssigned(input);
   },
   changeLinkedDriverPresence:async(input:{sessionToken:string;online:boolean;operationId:string;expectedVersion:string})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
    if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.benefit.request',actor);
+   await grant(config,actor,'driver.presence.change',actor);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).changePresence(input);
   },
   heartbeatLinkedDriver:async(input:{sessionToken:string})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
    if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.benefit.list',actor);
+   await grant(config,actor,'driver.presence.heartbeat',actor);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).heartbeat(input);
   },
   listLinkedDriverOffers:async(input:{sessionToken:string})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
    if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.benefit.list',actor);
+   await grant(config,actor,'driver.offers.list',actor);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).listOffers(input);
   },
   acceptLinkedDriverOffer:async(input:{sessionToken:string;offerId:string})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']),offerId=validUuid(input.offerId);
    if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.benefit.request',offerId);
+   await grant(config,actor,'driver.offers.accept',offerId);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).acceptOffer(input);
   },
   declineLinkedDriverOffer:async(input:{sessionToken:string;offerId:string})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']),offerId=validUuid(input.offerId);
    if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.benefit.request',offerId);
+   await grant(config,actor,'driver.offers.decline',offerId);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).declineOffer(input);
   },
   readLinkedDriverDelivery:async(input:{sessionToken:string;orderId:string})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']),order=validUuid(input.orderId);
    if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.benefit.list',order);
+   await grant(config,actor,'driver.delivery.read',order);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).readActiveDelivery(input);
   },
   advanceLinkedDriverDelivery:async(input:{sessionToken:string;orderId:string;operationId:string;expectedVersion:string;target:'picked_up'|'on_the_way'})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']),order=validUuid(input.orderId);
    if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.benefit.request',order);
+   await grant(config,actor,'driver.delivery.advance',order);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).advanceAssignedDelivery(input);
   },
   recordLinkedDriverLocation:async(input:{sessionToken:string;latitude:number;longitude:number;accuracyMeters:number;sequence:string;observedAt:string})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']);
    if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
-   // Temporary pinned grant limits GPS to LAB traffic, not production cadence.
-   await grant(config,actor,'crece.benefit.list',actor);
+   // Separate GPS rate bucket; cadence remains a provisional LAB limit.
+   await grant(config,actor,'driver.location.record',actor);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).recordLocation(input);
   },
   createLinkedCoveredDelivery:async(input:{sessionToken:string;cart:LinkedPickupCart;idempotencyKey:string;placeId:string;expectedPlaceVersion:number})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['customer']),branch=validUuid(input.cart?.branchId);
    if(!config.ordersPool||!config.locationsPool||!config.locationCipher)throw new IntegrationError('M11_DELIVERY_CHECKOUT_UNAVAILABLE');
-   await grant(config,actor,'crece.benefit.request',branch);
+   await grant(config,actor,'customer.delivery.checkout',branch);
    return createCoveredReservedLabDelivery({...config,ordersPool:config.ordersPool,locationsPool:config.locationsPool,locationCipher:config.locationCipher},input);
   },
   issueLinkedCustomerDeliveryPin:async(input:{sessionToken:string;orderId:string})=>
-   withLinkedDeliveryBuyer(config,input,async(pool,buyer,order)=>({
+   withLinkedDeliveryBuyer(config,input,'customer.delivery.pin.issue',async(pool,buyer,order)=>({
     ...await issueBuyerHandoffPin(pool,buyer,order),commercialReady:false as const
    })),
   attestLinkedCustomerDeliveryCash:async(input:{sessionToken:string;orderId:string})=>
-   withLinkedDeliveryBuyer(config,input,async(pool,buyer,order)=>({
+   withLinkedDeliveryBuyer(config,input,'customer.delivery.cash.attest',async(pool,buyer,order)=>({
     ...await attestCash(pool,order,buyer,'customer'),custodySettled:false as const,commercialReady:false as const
    })),
   attestLinkedDriverDeliveryCash:async(input:{sessionToken:string;orderId:string})=>{
    configCheck(config);const actor=await authenticated(config,input.sessionToken,['courier']),order=validUuid(input.orderId);
    if(!config.ordersPool)throw new IntegrationError('M11_DRIVER_ORDERS_UNAVAILABLE');
-   await grant(config,actor,'crece.benefit.request',order);
+   await grant(config,actor,'driver.delivery.cash.attest',order);
    return createDriverIdentityBridgeLab({...config,ordersPool:config.ordersPool}).attestDeliveryCash(input);
   },
   completeLinkedDriverDelivery:async(input:{sessionToken:string;orderId:string;operationId:string;expectedVersion:string;pin:string})=>{

@@ -69,8 +69,8 @@
       "domain": "security",
       "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "modules/security",
-      "tree": "17bf1f32d27df63ff1348d82ecb653d02f0cc358",
-      "note": "Intentionally extended M9 from original source tree c5332c7243d4f0c4e4d18ee5e6c9f31e101b9c36 with founder, optional marketing, assisted service and 8 draft read/write scoped LAB actions; no LIVE promotion. PR #24."
+      "tree": "fa4ca2f66105ea9c955db84a6c4f034371783873",
+      "note": "RC28A intentional dedicated M9 operational LAB actions, prior M9 tree 17bf1f32d27df63ff1348d82ecb653d02f0cc358; existing Crece and step-up rules preserved, no LIVE; PR #24."
     },
     {
       "id": "M10",

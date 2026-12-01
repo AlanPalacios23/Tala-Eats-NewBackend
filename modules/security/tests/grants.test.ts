@@ -43,7 +43,23 @@ test('M9 LAB rejects hostile schema, expiry, unknown scope and improperly issued
  err(()=>signHostGrant({...g,audience:'other' as HostGrant['audience']},
    'rot01',keyring),'M9_GRANT_INVALID');
  err(()=>signHostGrant(g,'rot01',{rot01:randomBytes(8)}),'M9_KEY_INVALID');
- assert.equal(Object.keys(ACTIONS).length,15);
+ assert.equal(Object.keys(ACTIONS).length,31);
+ assert.deepEqual(ACTIONS['merchant.orders.read'],{limit:90,stepUp:false});
+ assert.deepEqual(ACTIONS['merchant.orders.kitchen.advance'],{limit:60,stepUp:false});
+ assert.deepEqual(ACTIONS['driver.logistics.read'],{limit:60,stepUp:false});
+ assert.deepEqual(ACTIONS['driver.assignments.list'],{limit:60,stepUp:false});
+ assert.deepEqual(ACTIONS['driver.presence.change'],{limit:20,stepUp:false});
+ assert.deepEqual(ACTIONS['driver.presence.heartbeat'],{limit:30,stepUp:false});
+ assert.deepEqual(ACTIONS['driver.offers.list'],{limit:90,stepUp:false});
+ assert.deepEqual(ACTIONS['driver.offers.accept'],{limit:30,stepUp:false});
+ assert.deepEqual(ACTIONS['driver.offers.decline'],{limit:30,stepUp:false});
+ assert.deepEqual(ACTIONS['driver.delivery.read'],{limit:90,stepUp:false});
+ assert.deepEqual(ACTIONS['driver.delivery.advance'],{limit:30,stepUp:false});
+ assert.deepEqual(ACTIONS['driver.location.record'],{limit:120,stepUp:false});
+ assert.deepEqual(ACTIONS['driver.delivery.cash.attest'],{limit:20,stepUp:false});
+ assert.deepEqual(ACTIONS['customer.delivery.checkout'],{limit:20,stepUp:false});
+ assert.deepEqual(ACTIONS['customer.delivery.pin.issue'],{limit:12,stepUp:false});
+ assert.deepEqual(ACTIONS['customer.delivery.cash.attest'],{limit:20,stepUp:false});
  assert.deepEqual(ACTIONS['crece.draft.write'],{limit:40,stepUp:false});
  assert.deepEqual(ACTIONS['crece.draft.read'],{limit:90,stepUp:false});
  assert.deepEqual(ACTIONS['crece.benefit.request'],{limit:20,stepUp:false});
