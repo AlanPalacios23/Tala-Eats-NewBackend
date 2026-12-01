@@ -19,7 +19,7 @@ import {createAnalyticsLabConsumer} from './analytics-lab.js';
 import {signAnalyticsEvent,type IssuerKeys} from '../../analytics/src/contract.js';
 import {ingestAnalyticsEvent} from '../../analytics/src/analytics.js';
 // @ts-expect-error M3 owns its native ESM implementation without TS declarations.
-import {recordLabHeldAllocation,assignLabDriverHeldClaim,readMerchantFinancialBalance,readDriverHeldBalance,recordLabMerchantCashRemittance,recordLabDriverCashRetention,readDriverCashPlatformDue,recordLabPlatformCashReceipt,recordLabStripeTestChargePosting} from '../../finance/src/store.mjs';
+import {recordLabHeldAllocation,assignLabDriverHeldClaim,readMerchantFinancialBalance,readDriverHeldBalance,recordLabMerchantCashRemittance,recordLabDriverCashRetention,readDriverCashPlatformDue,recordLabPlatformCashReceipt,recordLabStripeTestChargePosting,recordLabStripeTestPayoutEvidence} from '../../finance/src/store.mjs';
 // @ts-expect-error M3 owns native ESM audit implementation.
 import {auditInternalLedger} from '../../finance/src/reconciliation.mjs';
 type Config={ordersPool:Pool;restaurantsPool:Pool;integrationPool:Pool;notificationPool:Pool;analyticsPool:Pool;financePool:Pool;keys:IssuerKeys;kid:string};
@@ -443,4 +443,20 @@ export async function inspectCompletedStripeTestPayout(config:AuditConfig&{payme
   orders:Object.freeze(matched.map(x=>Object.freeze(x))),cohortMatched:true as const,providerPaid:true as const,
   bankReconciled:false as const,financialWrites:false as const,availableForWithdrawalMinor:'0' as const,
   withdrawalsAuthorized:false as const,commercialReady:false as const});
+}
+
+/** Durable evidence only: verify again through M8, then persist in M3.
+ * The caller cannot supply amounts, charge IDs or bank confirmation.
+ */
+export async function recordVerifiedStripeTestPayout(config:AuditConfig&{paymentsPool:Pool},client:M8TestClient,host:{
+ authenticated?:boolean;canRecordStripeTestPayout?:boolean
+},input:{payoutId:string;orderIds:string[]}){
+ guard();
+ if(host?.authenticated!==true||host.canRecordStripeTestPayout!==true)
+  throw new IntegrationError('M11_STRIPE_PAYOUT_RECORD_FORBIDDEN');
+ const observed=await inspectCompletedStripeTestPayout(config,client,{authenticated:true,canInspectStripeTestPayout:true},input);
+ const stored=await recordLabStripeTestPayoutEvidence(config.financePool,observed);
+ return Object.freeze({payoutId:observed.payoutId,payoutAmountMinor:observed.payoutAmountMinor,
+  replayed:Boolean(stored.replayed),providerPaidObserved:true as const,evidenceRecorded:true as const,
+  bankReconciled:false as const,availableForWithdrawalMinor:'0' as const,withdrawalsAuthorized:false as const,commercialReady:false as const});
 }
