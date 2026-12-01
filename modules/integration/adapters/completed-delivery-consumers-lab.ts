@@ -363,7 +363,7 @@ export async function inspectCompletedStripeTestBalance(config:AuditConfig&{paym
   throw new IntegrationError('M11_STRIPE_BALANCE_LEDGER_CHANGED');
  const shares=BigInt(snapshot.merchantPayableMinor)+BigInt(snapshot.driverPayableMinor);
  const net=BigInt(b.netCents),margin=net-shares;
- return Object.freeze({orderId:id,currency:'MXN' as const,paymentId:b.paymentId,balanceTransactionId:b.balanceTransactionId,
+ return Object.freeze({orderId:id,currency:'MXN' as const,paymentId:b.paymentId,chargeId:b.chargeId,balanceTransactionId:b.balanceTransactionId,
   grossMinor:String(b.grossCents),processorFeeMinor:String(b.feeCents),netMinor:String(b.netCents),
   stripeBalanceStatus:b.status,availableOn:b.availableOn,merchantHeldMinor:snapshot.merchantPayableMinor,driverHeldMinor:snapshot.driverPayableMinor,
   platformGrossMinor:snapshot.platformGrossMinor,platformAfterProcessorFeeMinor:String(margin),
@@ -386,4 +386,61 @@ export async function postVerifiedStripeTestCharge(config:AuditConfig&{paymentsP
   feeMinor:observed.processorFeeMinor,netMinor:observed.netMinor,platformAfterProcessorFeeMinor:observed.platformAfterProcessorFeeMinor,
   fundingShortfallMinor:observed.fundingShortfallMinor,bankReconciled:false as const,
   availableForWithdrawalMinor:'0' as const,withdrawalsAuthorized:false as const,commercialReady:false as const};
+}
+
+
+/** Exact, bounded automatic TEST payout cohort matching existing M3 postings.
+ * No bank attestation, persisted settlement, release of funds or payout creation.
+ */
+export async function inspectCompletedStripeTestPayout(config:AuditConfig&{paymentsPool:Pool},client:M8TestClient,host:{
+ authenticated?:boolean;canInspectStripeTestPayout?:boolean
+},input:{payoutId:string;orderIds:string[]}){
+ guard();
+ if(host?.authenticated!==true||host.canInspectStripeTestPayout!==true)
+  throw new IntegrationError('M11_STRIPE_PAYOUT_FORBIDDEN');
+ if(!input||typeof input.payoutId!=='string'||!/^po_[A-Za-z0-9]{4,128}$/.test(input.payoutId)||
+    !Array.isArray(input.orderIds)||input.orderIds.length<1||input.orderIds.length>10)
+  throw new IntegrationError('M11_STRIPE_PAYOUT_SCOPE_INVALID');
+ const ids=input.orderIds.map(x=>validUuid(x).toLowerCase());
+ if(new Set(ids).size!==ids.length)throw new IntegrationError('M11_STRIPE_PAYOUT_SCOPE_INVALID');
+ if(typeof client.retrieveAutomaticPayout!=='function')throw new IntegrationError('M11_STRIPE_PAYOUT_CLIENT_REQUIRED');
+ const read=()=>auditCompletedDeliveryFinance(config,{authenticated:true,canAuditHeldFinance:true},ids);
+ const before=await read();
+ if(before.matched!==ids.length||before.entries.some(x=>x.paymentMethod!=='stripe'||x.stripeChargeState!=='posted'))
+  throw new IntegrationError('M11_STRIPE_PAYOUT_POSTINGS_REQUIRED');
+ const matched=[];
+ for(const id of ids){
+  const observed=await inspectCompletedStripeTestBalance(config,client,{authenticated:true,canInspectStripeTestBalance:true},id);
+  const p=(await config.financePool.query<{id:string;payment_id:string;balance_transaction_id:string;gross_minor:string;fee_minor:string;net_minor:string}>(
+   'SELECT id,payment_id,balance_transaction_id,gross_minor::text,fee_minor::text,net_minor::text FROM tala_finance_v2.stripe_test_charge_postings WHERE order_id=$1',[id])).rows[0];
+  if(!p||observed.stripeBalanceStatus!=='available'||p.payment_id!==observed.paymentId||
+     p.balance_transaction_id!==observed.balanceTransactionId||p.gross_minor!==observed.grossMinor||
+     p.fee_minor!==observed.processorFeeMinor||p.net_minor!==observed.netMinor)
+   throw new IntegrationError('M11_STRIPE_PAYOUT_POSTING_MISMATCH');
+  matched.push({orderId:id,postingId:p.id,chargeId:observed.chargeId,balanceTransactionId:p.balance_transaction_id,
+   grossMinor:p.gross_minor,feeMinor:p.fee_minor,netMinor:p.net_minor});
+ }
+ const payout=await client.retrieveAutomaticPayout(input.payoutId);
+ if(payout.payoutId!==input.payoutId||payout.currency!=='MXN'||payout.livemode!==false||payout.providerPaid!==true||
+    payout.transactions.length!==matched.length||new Set(matched.map(x=>x.balanceTransactionId)).size!==matched.length||
+    new Set(payout.transactions.map(x=>x.balanceTransactionId)).size!==payout.transactions.length||
+    !Number.isSafeInteger(payout.amountCents)||payout.amountCents<1)
+  throw new IntegrationError('M11_STRIPE_PAYOUT_COHORT_MISMATCH');
+ for(const entry of matched){
+  const fact=payout.transactions.find(x=>x.balanceTransactionId===entry.balanceTransactionId);
+  if(!fact||fact.chargeId!==entry.chargeId||String(fact.grossCents)!==entry.grossMinor||
+     String(fact.feeCents)!==entry.feeMinor||String(fact.netCents)!==entry.netMinor)
+   throw new IntegrationError('M11_STRIPE_PAYOUT_COHORT_MISMATCH');
+ }
+ const total=matched.reduce((n,x)=>n+BigInt(x.netMinor),0n);
+ if(total!==BigInt(payout.amountCents))throw new IntegrationError('M11_STRIPE_PAYOUT_TOTAL_MISMATCH');
+ const after=await read();
+ if(after.matched!==ids.length||after.entries.some(x=>x.stripeChargeState!=='posted')||
+    JSON.stringify(before.entries)!==JSON.stringify(after.entries))
+  throw new IntegrationError('M11_STRIPE_PAYOUT_LEDGER_CHANGED');
+ return Object.freeze({payoutId:payout.payoutId,currency:'MXN' as const,payoutAmountMinor:String(total),
+  payoutBalanceTransactionId:payout.payoutBalanceTransactionId,arrivalDate:payout.arrivalDate,
+  orders:Object.freeze(matched.map(x=>Object.freeze(x))),cohortMatched:true as const,providerPaid:true as const,
+  bankReconciled:false as const,financialWrites:false as const,availableForWithdrawalMinor:'0' as const,
+  withdrawalsAuthorized:false as const,commercialReady:false as const});
 }
