@@ -418,3 +418,52 @@ export async function recordLabStripeTestChargePosting(pool,input={}){
   return Object.freeze({orderId:order,postingId:x.id,replayed:true,availableMinor:'0'});
  });
 }
+
+/** Record an already verified complete provider payout cohort; no ledger movement. */
+export async function recordLabStripeTestPayoutEvidence(pool,input={}){
+ if(process.env.NODE_ENV==='production'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')throw new FinanceError('FINANCE_LAB_ONLY');
+ const invalid=()=>new FinanceError('FINANCE_STRIPE_PAYOUT_COHORT_INVALID');
+ const conflict=()=>new FinanceError('FINANCE_STRIPE_PAYOUT_CONFLICT');
+ const payout=input.payoutId,txn=input.payoutBalanceTransactionId,amount=input.payoutAmountMinor,date=input.arrivalDate;
+ if(typeof payout!=='string'||!/^po_[A-Za-z0-9]{4,128}$/.test(payout)||
+    typeof txn!=='string'||!/^txn_[A-Za-z0-9]{4,128}$/.test(txn)||
+    typeof amount!=='string'||! /^[1-9]\d{0,9}$/.test(amount)||BigInt(amount)>1000000000n||
+    !Number.isSafeInteger(date)||date<1||date>4102444800||
+    !Array.isArray(input.orders)||input.orders.length<1||input.orders.length>10)throw invalid();
+ const members=input.orders.map(x=>{
+  if(!x||typeof x.chargeId!=='string'||!/^ch_[A-Za-z0-9]{4,128}$/.test(x.chargeId)||
+     typeof x.balanceTransactionId!=='string'||!/^txn_[A-Za-z0-9]{4,128}$/.test(x.balanceTransactionId)||x.balanceTransactionId===txn||
+     [x.grossMinor,x.feeMinor,x.netMinor].some(v=>typeof v!=='string'||!/^(0|[1-9]\d{0,8})$/.test(v))||
+     BigInt(x.grossMinor)<1n||BigInt(x.grossMinor)!==BigInt(x.feeMinor)+BigInt(x.netMinor))throw invalid();
+  return {postingId:requireId(x.postingId),orderId:requireId(x.orderId),chargeId:x.chargeId,
+   balanceTransactionId:x.balanceTransactionId,grossMinor:x.grossMinor,feeMinor:x.feeMinor,netMinor:x.netMinor};
+ }).sort((a,b)=>a.postingId.localeCompare(b.postingId));
+ if(['postingId','orderId','chargeId','balanceTransactionId'].some(k=>new Set(members.map(x=>x[k])).size!==members.length)||
+    members.reduce((n,x)=>n+BigInt(x.netMinor),0n)!==BigInt(amount))throw invalid();
+ return tx(pool,false,async c=>{
+  // Serialize identical payout IDs and overlapping charge postings. No remote IO under lock.
+  await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['stripe-test-payout:'+payout]);
+  const rows=(await c.query('SELECT id,order_id,balance_transaction_id,gross_minor::text,fee_minor::text,net_minor::text FROM tala_finance_v2.stripe_test_charge_postings WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE',[members.map(x=>x.postingId)])).rows;
+  if(rows.length!==members.length||members.some(x=>!rows.some(r=>r.id===x.postingId&&r.order_id===x.orderId&&r.balance_transaction_id===x.balanceTransactionId&&
+     r.gross_minor===x.grossMinor&&r.fee_minor===x.feeMinor&&r.net_minor===x.netMinor)))throw invalid();
+  const find=()=>c.query('SELECT payout_id,payout_balance_transaction_id,amount_minor::text,arrival_date::text,item_count FROM tala_finance_v2.stripe_test_payout_evidence WHERE payout_id=$1 OR payout_balance_transaction_id=$2',[payout,txn]);
+  let prior=(await find()).rows;
+  if(!prior.length){
+   const inserted=await c.query('INSERT INTO tala_finance_v2.stripe_test_payout_evidence(payout_id,payout_balance_transaction_id,amount_minor,arrival_date,item_count) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING payout_id',[payout,txn,amount,date,members.length]);
+   if(inserted.rowCount){
+    for(const x of members){
+     const item=await c.query('INSERT INTO tala_finance_v2.stripe_test_payout_members(posting_id,payout_id,charge_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING posting_id',[x.postingId,payout,x.chargeId]);
+     if(item.rowCount!==1)throw conflict();
+    }
+    return Object.freeze({payoutId:payout,replayed:false,payoutAmountMinor:amount,bankReconciled:false,availableMinor:'0'});
+   }
+   prior=(await find()).rows;
+  }
+  const p=prior[0];
+  if(prior.length!==1||p.payout_id!==payout||p.payout_balance_transaction_id!==txn||p.amount_minor!==amount||
+     p.arrival_date!==String(date)||p.item_count!==members.length)throw conflict();
+  const old=(await c.query('SELECT posting_id,charge_id FROM tala_finance_v2.stripe_test_payout_members WHERE payout_id=$1',[payout])).rows;
+  if(old.length!==members.length||members.some(x=>!old.some(y=>y.posting_id===x.postingId&&y.charge_id===x.chargeId)))throw conflict();
+  return Object.freeze({payoutId:payout,replayed:true,payoutAmountMinor:amount,bankReconciled:false,availableMinor:'0'});
+ });
+}
