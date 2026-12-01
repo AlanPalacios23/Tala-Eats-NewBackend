@@ -95,6 +95,8 @@ export async function reverseLabHeldAllocation(pool,{orderId,commandKey}={}){
     const base=src.rows[0];
     if((await c.query('SELECT 1 FROM tala_finance_v2.merchant_cash_remittances WHERE original_journal_id=$1',[base.id])).rowCount)
       throw new FinanceError('FINANCE_CASH_REMITTANCE_ALREADY_POSTED');
+    if((await c.query('SELECT 1 FROM tala_finance_v2.stripe_test_charge_postings WHERE original_journal_id=$1',[base.id])).rowCount)
+      throw new FinanceError('FINANCE_STRIPE_CHARGE_ALREADY_POSTED');
     const j=proposeFullHeldReversal({
       originalJournalId:base.id,orderId:base.order_id,
       restaurantId:base.restaurant_id,snapshot:base.snapshot,
@@ -301,6 +303,8 @@ export async function recordLabMerchantCashRemittance(pool,input={}){
    throw new FinanceError('FINANCE_CASH_REMITTANCE_INVALID');
   if((await c.query('SELECT 1 FROM tala_finance_v2.held_reversals WHERE original_journal_id=$1',[j.id])).rowCount)
    throw new FinanceError('FINANCE_ALREADY_REVERSED');
+  if((await c.query('SELECT 1 FROM tala_finance_v2.stripe_test_charge_postings WHERE original_journal_id=$1',[j.id])).rowCount)
+   throw new FinanceError('FINANCE_STRIPE_CHARGE_ALREADY_POSTED');
   const lines=[{accountCode:'liability.merchant_pending',partyId:restaurant,side:'debit',amountMinor:amount},
    {accountCode:'asset.external_clearing_pending',side:'credit',amountMinor:amount}];
   const old=(await c.query('SELECT id,original_journal_id,order_id,restaurant_id,driver_id,amount_minor::text,source_event_key,snapshot_hash,lines=$3::jsonb AS lines_match FROM tala_finance_v2.merchant_cash_remittances WHERE order_id=$1 OR source_event_key=$2',[order,key,JSON.stringify(lines)])).rows;
@@ -379,5 +383,38 @@ export async function recordLabPlatformCashReceipt(pool,input={}){
    x.staff_id!==staff||x.operation_id!==op||x.evidence_sha256!==evidence||x.amount_minor!==amount||x.snapshot_hash!==j.snapshot_hash||!x.lines_match)
    throw new FinanceError('FINANCE_PLATFORM_CASH_RECEIPT_CONFLICT');
   return Object.freeze({orderId:order,receiptId:x.id,amountMinor:amount,replayed:true,availableMinor:'0'});
+ });
+}
+
+/** Trusted M11 observation only; immutable economics, not provider availability. */
+export async function recordLabStripeTestChargePosting(pool,input={}){
+ if(process.env.NODE_ENV==='production'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')throw new FinanceError('FINANCE_LAB_ONLY');
+ const order=requireId(input.orderId),restaurant=requireId(input.restaurantId),payment=requireId(input.paymentId),
+  txn=input.balanceTransactionId,gross=input.grossMinor,fee=input.feeMinor,net=input.netMinor;
+ if(typeof txn!=='string'||!/^txn_[A-Za-z0-9]{4,128}$/.test(txn)||
+    [gross,fee,net].some(x=>typeof x!=='string'||!/^(0|[1-9]\d{0,8})$/.test(x))||
+    BigInt(gross)<1n||BigInt(gross)>100000000n||BigInt(gross)!==BigInt(fee)+BigInt(net))
+  throw new FinanceError('FINANCE_STRIPE_CHARGE_INVALID');
+ return tx(pool,false,async c=>{
+  const j=(await c.query("SELECT id,restaurant_id,snapshot,snapshot_hash FROM tala_finance_v2.journals WHERE order_id=$1 AND kind='allocation_held' FOR UPDATE",[order])).rows[0];
+  if(!j)throw new FinanceError('FINANCE_ALLOCATION_NOT_FOUND');
+  if(j.restaurant_id!==restaurant||j.snapshot.fulfillment!=='delivery'||j.snapshot.totalMinor!==gross||
+    (await c.query('SELECT 1 FROM tala_finance_v2.held_reversals WHERE original_journal_id=$1',[j.id])).rowCount||
+    (await c.query('SELECT 1 FROM tala_finance_v2.merchant_cash_remittances WHERE original_journal_id=$1',[j.id])).rowCount||
+    !(await c.query('SELECT 1 FROM tala_finance_v2.driver_held_claims WHERE original_journal_id=$1',[j.id])).rowCount)
+   throw new FinanceError('FINANCE_STRIPE_CHARGE_INVALID');
+  const lines=[...(net==='0'?[]:[{accountCode:'asset.stripe_test_receivable',side:'debit',amountMinor:net}]),
+   ...(fee==='0'?[]:[{accountCode:'expense.stripe_test_processing',side:'debit',amountMinor:fee}]),
+   {accountCode:'asset.external_clearing_pending',side:'credit',amountMinor:gross}];
+  const find=()=>c.query('SELECT id,original_journal_id,order_id,restaurant_id,payment_id,balance_transaction_id,gross_minor::text,fee_minor::text,net_minor::text,snapshot_hash,lines=$4::jsonb AS lines_match FROM tala_finance_v2.stripe_test_charge_postings WHERE order_id=$1 OR payment_id=$2 OR balance_transaction_id=$3',[order,payment,txn,JSON.stringify(lines)]);
+  if(!(await find()).rowCount){
+   const ins=await c.query('INSERT INTO tala_finance_v2.stripe_test_charge_postings(original_journal_id,order_id,restaurant_id,payment_id,balance_transaction_id,gross_minor,fee_minor,net_minor,snapshot_hash,lines) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb) ON CONFLICT DO NOTHING RETURNING id',[j.id,order,restaurant,payment,txn,gross,fee,net,j.snapshot_hash,JSON.stringify(lines)]);
+   if(ins.rowCount)return Object.freeze({orderId:order,postingId:ins.rows[0].id,replayed:false,availableMinor:'0'});
+  }
+  const rows=(await find()).rows,x=rows[0];
+  if(rows.length!==1||x.original_journal_id!==j.id||x.order_id!==order||x.restaurant_id!==restaurant||x.payment_id!==payment||x.balance_transaction_id!==txn||
+    x.gross_minor!==gross||x.fee_minor!==fee||x.net_minor!==net||x.snapshot_hash!==j.snapshot_hash||!x.lines_match)
+   throw new FinanceError('FINANCE_STRIPE_CHARGE_CONFLICT');
+  return Object.freeze({orderId:order,postingId:x.id,replayed:true,availableMinor:'0'});
  });
 }

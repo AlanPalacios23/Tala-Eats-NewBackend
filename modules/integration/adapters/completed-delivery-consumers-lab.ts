@@ -19,7 +19,7 @@ import {createAnalyticsLabConsumer} from './analytics-lab.js';
 import {signAnalyticsEvent,type IssuerKeys} from '../../analytics/src/contract.js';
 import {ingestAnalyticsEvent} from '../../analytics/src/analytics.js';
 // @ts-expect-error M3 owns its native ESM implementation without TS declarations.
-import {recordLabHeldAllocation,assignLabDriverHeldClaim,readMerchantFinancialBalance,readDriverHeldBalance,recordLabMerchantCashRemittance,recordLabDriverCashRetention,readDriverCashPlatformDue,recordLabPlatformCashReceipt} from '../../finance/src/store.mjs';
+import {recordLabHeldAllocation,assignLabDriverHeldClaim,readMerchantFinancialBalance,readDriverHeldBalance,recordLabMerchantCashRemittance,recordLabDriverCashRetention,readDriverCashPlatformDue,recordLabPlatformCashReceipt,recordLabStripeTestChargePosting} from '../../finance/src/store.mjs';
 // @ts-expect-error M3 owns native ESM audit implementation.
 import {auditInternalLedger} from '../../finance/src/reconciliation.mjs';
 type Config={ordersPool:Pool;restaurantsPool:Pool;integrationPool:Pool;notificationPool:Pool;analyticsPool:Pool;financePool:Pool;keys:IssuerKeys;kid:string};
@@ -149,7 +149,7 @@ type AuditEntry={
  reason:string|null;totalMinor:string|null;journalId:string|null;
  merchantHeldMinor:string|null;driverHeldMinor:string|null;platformHeldMinor:string|null;
  custodyState:'driver_cash_unsettled'|'merchant_cash_dual_attested'|'stripe_test_bank_unsettled'|'platform_cash_receipt_posted_lab'|'unverified';
- merchantRemittedMinor:string|null;cashRemainingMinor:string|null;merchantRemittancePostedMinor:string|null;driverRetentionPostedMinor:string|null;platformCashDueMinor:string|null;platformCashReceiptPostedMinor:string|null;
+ merchantRemittedMinor:string|null;cashRemainingMinor:string|null;merchantRemittancePostedMinor:string|null;driverRetentionPostedMinor:string|null;platformCashDueMinor:string|null;platformCashReceiptPostedMinor:string|null;stripeProcessorFeePostedMinor:string|null;stripeNetReceivablePostedMinor:string|null;
 };
 export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
  authenticated?:boolean;canAuditHeldFinance?:boolean
@@ -173,7 +173,7 @@ export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
    "SELECT payment_method FROM tala_core_v2.orders WHERE id=$1 AND fulfillment='delivery'",[orderId])).rows[0];
   const method=local?.payment_method??null;
   const base={orderId,paymentMethod:method,state:'needs_review' as const,reason:null,totalMinor:null,journalId:null,
-   merchantHeldMinor:null,driverHeldMinor:null,platformHeldMinor:null,merchantRemittedMinor:null,cashRemainingMinor:null,merchantRemittancePostedMinor:null,driverRetentionPostedMinor:null,platformCashDueMinor:null,platformCashReceiptPostedMinor:null,custodyState:'unverified' as const};
+   merchantHeldMinor:null,driverHeldMinor:null,platformHeldMinor:null,merchantRemittedMinor:null,cashRemainingMinor:null,merchantRemittancePostedMinor:null,driverRetentionPostedMinor:null,platformCashDueMinor:null,platformCashReceiptPostedMinor:null,stripeProcessorFeePostedMinor:null,stripeNetReceivablePostedMinor:null,custodyState:'unverified' as const};
   const issue=(reason:string)=>entries.push({...base,reason});
   if(method!=='cash'&&method!=='stripe'){issue('DELIVERY_NOT_FOUND');continue;}
   if(method==='stripe'&&!config.paymentsPool){issue('M8_PROOF_UNAVAILABLE');continue;}
@@ -227,18 +227,29 @@ export async function auditCompletedDeliveryFinance(config:AuditConfig,host:{
   if(receipt&&(method!=='cash'||!retained||receipt.amount_minor!==retained.platform_due_minor||receipt.driver_id!==row.driver_id||receipt.restaurant_id!==row.restaurant_id)){
    issue('M3_PLATFORM_RECEIPT_SOURCE_MISMATCH');continue;
   }
+  const stripePosting=(await config.financePool.query<{payment_id:string;gross_minor:string;fee_minor:string;net_minor:string}>(
+   'SELECT payment_id,gross_minor::text,fee_minor::text,net_minor::text FROM tala_finance_v2.stripe_test_charge_postings WHERE order_id=$1',[orderId])).rows[0];
+  if(stripePosting){
+   const link=(await config.integrationPool.query<{m8_payment_id:string}>("SELECT m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_order_id=$1 AND state='verified'",[orderId])).rows[0];
+   if(method!=='stripe'||posted||stripePosting.payment_id!==link?.m8_payment_id||stripePosting.gross_minor!==row.total_minor||
+     BigInt(stripePosting.gross_minor)!==BigInt(stripePosting.fee_minor)+BigInt(stripePosting.net_minor)){
+    issue('M3_STRIPE_CHARGE_SOURCE_MISMATCH');continue;
+   }
+  }
   entries.push({orderId,paymentMethod:method,state:'held_source_matched',reason:null,totalMinor:row.total_minor,
+   stripeProcessorFeePostedMinor:stripePosting?.fee_minor??'0',stripeNetReceivablePostedMinor:stripePosting?.net_minor??'0',
    journalId:match.journal_id,merchantHeldMinor:posted?'0':snapshot.merchantPayableMinor,merchantRemittancePostedMinor:posted?.amount_minor??'0',driverHeldMinor:retained?'0':snapshot.driverPayableMinor,driverRetentionPostedMinor:retained?.amount_minor??'0',platformCashDueMinor:receipt?'0':retained?.platform_due_minor??'0',platformCashReceiptPostedMinor:receipt?.amount_minor??'0',
    platformHeldMinor:snapshot.platformGrossMinor,merchantRemittedMinor:remittance?.merchantRemittedMinor??'0',cashRemainingMinor:receipt?'0':retained?retained.platform_due_minor:remittance?.cashRemainingMinor??'0',
    custodyState:method==='cash'?(receipt?'platform_cash_receipt_posted_lab':remittance?.merchantAttested?'merchant_cash_dual_attested':'driver_cash_unsettled'):'stripe_test_bank_unsettled'});
  }
  const matched=entries.filter(x=>x.state==='held_source_matched');
- const sum=(field:'totalMinor'|'merchantHeldMinor'|'driverHeldMinor'|'platformHeldMinor'|'merchantRemittedMinor'|'cashRemainingMinor'|'merchantRemittancePostedMinor'|'driverRetentionPostedMinor'|'platformCashDueMinor'|'platformCashReceiptPostedMinor',method?:DeliveryMethod)=>
+ const sum=(field:'totalMinor'|'merchantHeldMinor'|'driverHeldMinor'|'platformHeldMinor'|'merchantRemittedMinor'|'cashRemainingMinor'|'merchantRemittancePostedMinor'|'driverRetentionPostedMinor'|'platformCashDueMinor'|'platformCashReceiptPostedMinor'|'stripeProcessorFeePostedMinor'|'stripeNetReceivablePostedMinor',method?:DeliveryMethod)=>
   matched.filter(x=>!method||x.paymentMethod===method).reduce((n,x)=>n+BigInt(x[field]!),0n).toString();
  return Object.freeze({currency:'MXN' as const,scope:'explicit_delivery_orders' as const,examined:ids.length,matched:matched.length,
   needsReview:ids.length-matched.length,entries:Object.freeze(entries.map(x=>Object.freeze(x))),
   cashCustodyUnsettledMinor:sum('totalMinor','cash'),stripeTestBankUnsettledMinor:sum('totalMinor','stripe'),
   cashMerchantRemittedMinor:sum('merchantRemittedMinor','cash'),cashMerchantRemittancePostedMinor:sum('merchantRemittancePostedMinor','cash'),cashCustodyRemainingMinor:sum('cashRemainingMinor','cash'),cashDriverRetentionPostedMinor:sum('driverRetentionPostedMinor','cash'),cashPlatformDueMinor:sum('platformCashDueMinor','cash'),cashPlatformReceiptPostedMinor:sum('platformCashReceiptPostedMinor','cash'),
+  stripeProcessorFeePostedMinor:sum('stripeProcessorFeePostedMinor','stripe'),stripeNetReceivablePostedMinor:sum('stripeNetReceivablePostedMinor','stripe'),
   merchantHeldMinor:sum('merchantHeldMinor'),driverHeldMinor:sum('driverHeldMinor'),platformHeldMinor:sum('platformHeldMinor'),
   availableMinor:'0' as const,withdrawalsAuthorized:false as const,externallyReconciled:false as const,
   crossDatabaseAtomic:false as const,commercialReady:false as const});
@@ -343,4 +354,21 @@ export async function inspectCompletedStripeTestBalance(config:AuditConfig&{paym
   platformGrossMinor:snapshot.platformGrossMinor,platformAfterProcessorFeeMinor:String(margin),
   fundingShortfallMinor:String(margin<0n?-margin:0n),providerBalanceObserved:true as const,bankReconciled:false as const,
   availableForWithdrawalMinor:'0' as const,withdrawalsAuthorized:false as const,financialWrites:false as const,commercialReady:false as const});
+}
+
+/** Re-read M8 evidence; caller cannot supply fees or transaction IDs. */
+export async function postVerifiedStripeTestCharge(config:AuditConfig&{paymentsPool:Pool},client:M8TestClient,host:{
+ authenticated?:boolean;canPostStripeTestCharge?:boolean
+},orderId:string){
+ guard();
+ if(host?.authenticated!==true||host.canPostStripeTestCharge!==true)throw new IntegrationError('M11_STRIPE_CHARGE_POST_FORBIDDEN');
+ const id=validUuid(orderId);
+ const observed=await inspectCompletedStripeTestBalance(config,client,{authenticated:true,canInspectStripeTestBalance:true},id);
+ const {row}=await proof(config,id,'stripe',config.paymentsPool);
+ const p=await recordLabStripeTestChargePosting(config.financePool,{orderId:id,restaurantId:row.restaurant_id,paymentId:observed.paymentId,
+  balanceTransactionId:observed.balanceTransactionId,grossMinor:observed.grossMinor,feeMinor:observed.processorFeeMinor,netMinor:observed.netMinor});
+ return {orderId:id,postingId:String(p.postingId),replayed:Boolean(p.replayed),grossMinor:observed.grossMinor,
+  feeMinor:observed.processorFeeMinor,netMinor:observed.netMinor,platformAfterProcessorFeeMinor:observed.platformAfterProcessorFeeMinor,
+  fundingShortfallMinor:observed.fundingShortfallMinor,bankReconciled:false as const,
+  availableForWithdrawalMinor:'0' as const,withdrawalsAuthorized:false as const,commercialReady:false as const};
 }

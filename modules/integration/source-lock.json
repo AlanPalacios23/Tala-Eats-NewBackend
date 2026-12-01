@@ -25,8 +25,8 @@
       "domain": "finance",
       "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "modules/finance",
-      "tree": "4591ea132d5ff70bab0564ff4c9b16fe34f3cacb",
-      "note": "RC26E isolated staff cash receipt ledger; prior M3 tree fd4a2af16d37ad4ef7c9d41549197e13b403ef44; no bank settlement or LIVE; PR #24."
+      "tree": "8bd3d1ff5b6c10b685c20979477698926c28659e",
+      "note": "RC26G intentional TEST charge fee/receivable ledger, prior M3 tree 4591ea132d5ff70bab0564ff4c9b16fe34f3cacb; no payout or LIVE; PR #24."
     },
     {
       "id": "M4",

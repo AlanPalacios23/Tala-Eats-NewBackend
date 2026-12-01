@@ -48,7 +48,7 @@ import {advanceMerchantOrder,MerchantOrderError} from '../../../src/modules/orde
 import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
 import {advanceDelivery,issueBuyerHandoffPin,finishCashOrder,finishVerifiedStripeTestDelivery,attestCash} from '../../../src/modules/orders/handoff.ts';
 import {dispatchVerifiedStripeTestOrder,issueLinkedStripeTestDeliveryPin} from '../adapters/stripe-test-dispatch-lab.js';
-import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance,inspectCompletedStripeTestBalance} from '../adapters/completed-delivery-consumers-lab.js';
+import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance,inspectCompletedStripeTestBalance,postVerifiedStripeTestCharge} from '../adapters/completed-delivery-consumers-lab.js';
 
 const urls={
  integration:process.env.INTEGRATION_CI_URL??'',
@@ -969,9 +969,20 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   provider.setBalance('available');
   const available=await inspectCompletedStripeTestBalance(downstream,provider.client,balanceAuth,first.orderId);
   assert.equal(available.stripeBalanceStatus,'available');assert.equal(available.bankReconciled,false);assert.equal(available.availableForWithdrawalMinor,'0');
+  const postingAuth={authenticated:true,canPostStripeTestCharge:true};
+  await assert.rejects(postVerifiedStripeTestCharge(downstream,provider.client,{authenticated:true},first.orderId),isError('M11_STRIPE_CHARGE_POST_FORBIDDEN'));
+  const fees=await Promise.all([postVerifiedStripeTestCharge(downstream,provider.client,postingAuth,first.orderId),postVerifiedStripeTestCharge(downstream,provider.client,postingAuth,first.orderId)]);
+  assert.equal(fees.filter(x=>!x.replayed).length,1);assert.equal(fees[0]?.postingId,fees[1]?.postingId);
+  assert.equal(fees[0]?.feeMinor,'400');assert.equal(fees[0]?.netMinor,'7245');assert.equal(fees[0]?.withdrawalsAuthorized,false);
+  const postedAudit=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);
+  assert.equal(postedAudit.matched,1);assert.equal(postedAudit.stripeProcessorFeePostedMinor,'400');assert.equal(postedAudit.stripeNetReceivablePostedMinor,'7245');
+  assert.equal(postedAudit.merchantHeldMinor,'2905');assert.equal(postedAudit.driverHeldMinor,'3200');
+  const feeLedger=await financePool.query<{side:string;amount_minor:string}>('SELECT side,amount_minor::text FROM tala_finance_v2.stripe_test_charge_ledger WHERE order_id=$1',[first.orderId]);
+  assert.equal(feeLedger.rowCount,3);assert.equal(feeLedger.rows.reduce((n,x)=>n+(x.side==='debit'?1n:-1n)*BigInt(x.amount_minor),0n),0n);
   provider.setBalance('available',2000);
   const deficit=await inspectCompletedStripeTestBalance(downstream,provider.client,balanceAuth,first.orderId);
   assert.equal(deficit.platformAfterProcessorFeeMinor,'-460');assert.equal(deficit.fundingShortfallMinor,'460');assert.equal(deficit.financialWrites,false);
+  await assert.rejects(postVerifiedStripeTestCharge(downstream,provider.client,postingAuth,first.orderId),/FINANCE_STRIPE_CHARGE_CONFLICT/);
   const {paymentsPool:unusedPaymentPool,...withoutM8}=downstream;
   const noM8=await auditCompletedDeliveryFinance(withoutM8,auditAuth,[first.orderId]);
   assert.equal(noM8.entries[0]?.reason,'M8_PROOF_UNAVAILABLE');assert.equal(noM8.stripeTestBankUnsettledMinor,'0');
