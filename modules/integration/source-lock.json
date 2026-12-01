@@ -61,8 +61,8 @@
       "domain": "payments",
       "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "modules/payments",
-      "tree": "187ea06e44b914ce537f43a49f1c62c0bde13a5e",
-      "note": "RC26F intentional read-only TEST Stripe charge balance observation, prior M8 tree 7a90e290a21369b5720de7a0123e53e4df6b35e7; no payout or LIVE; PR #24."
+      "tree": "b1e800307926fdf8455dada0b160b851084944f0",
+      "note": "RC26H.2 intentional restricted read-only automatic Stripe TEST payout cohort proof, prior M8 tree 187ea06e44b914ce537f43a49f1c62c0bde13a5e; no payout creation or LIVE; PR #24."
     },
     {
       "id": "M9",
