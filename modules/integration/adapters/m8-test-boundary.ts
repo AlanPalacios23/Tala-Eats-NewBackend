@@ -8,7 +8,11 @@ import type {Pool} from 'pg';
 type Actor={actorId:string,canCreatePayments?:boolean,
  canReadPayments?:boolean,canReadAllPayments?:boolean,canRefundPayments?:boolean,canMonitorPayments?:boolean};
 export type M8ChargeBalance={paymentId:string;intentId:string;chargeId:string;balanceTransactionId:string;currency:'MXN';grossCents:number;feeCents:number;netCents:number;availableOn:number;status:'pending'|'available';livemode:false;bankReconciled:false};
+export type M8AutomaticPayout={payoutId:string;currency:'MXN';amountCents:number;payoutBalanceTransactionId:string;arrivalDate:number;
+ transactions:ReadonlyArray<{balanceTransactionId:string;chargeId:string;grossCents:number;feeCents:number;netCents:number}>;
+ livemode:false;providerPaid:true;bankReconciled:false};
 export type M8TestClient={
+ retrieveAutomaticPayout?:(payoutId:string)=>Promise<M8AutomaticPayout>,
  retrieveChargeBalance:(input:{intentId:string;paymentId:string;amountCents:number})=>Promise<M8ChargeBalance>,
  createIntent:(input:{paymentId:string,amountCents:number,
   idempotencyKey:string})=>Promise<unknown>,
