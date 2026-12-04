@@ -252,7 +252,31 @@ export async function advanceDelivery(pool:Pool,cmd:Command,
   }catch(error){await client.query('ROLLBACK');throw error;}
   finally{client.release();}
 }
-export async function issueBuyerHandoffPin(pool:Pool,buyerId:string,orderId:string):
+/** Stripe delivery is deliberately internal TEST only, never enabled by
+ * request fields on the legacy cash routes. The M11 host also verifies M8/M6.
+ */
+async function requireVerifiedStripeHandoff(client:PoolClient,order:Row){
+  if(process.env.NODE_ENV==='production'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||
+     process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true'||
+     process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED!=='true'||
+     (await client.query<{db:string}>('SELECT current_database() AS db')).rows[0]?.db!=='tala_core_v2_test'||
+     order.fulfillment!=='delivery'||order.payment_method!=='stripe'||order.payment_status!=='paid')
+    throw new OrderServiceError('STRIPE_TEST_HANDOFF_FORBIDDEN');
+  const proof=await client.query(
+    "SELECT 1 FROM tala_core_v2.order_events e JOIN tala_core_v2.outbox b ON b.event_key=e.event_key AND b.aggregate_id=e.order_id "+
+    "WHERE e.order_id=$1 AND e.actor_role='system' AND e.previous_status='awaiting_payment' AND e.new_status='received' "+
+    "AND e.data->>'provider'='stripe_test' AND e.data->>'verifiedIn'='m8_lab' AND e.data->>'amountCents'=$2 "+
+    "AND b.event_type='order.payment.verified.test' AND b.payload @> '{\"provider\":\"stripe_test\",\"testOnly\":true}'::jsonb AND b.payload->>'paymentId'=e.data->>'paymentId'",
+    [order.id,order.total_minor]);
+  if(proof.rowCount!==1)throw new OrderServiceError('STRIPE_TEST_HANDOFF_FORBIDDEN');
+}
+export async function issueBuyerHandoffPin(pool:Pool,buyerId:string,orderId:string){
+  return issueHandoffPin(pool,buyerId,orderId,'cash');
+}
+export async function issueVerifiedStripeTestHandoffPin(pool:Pool,buyerId:string,orderId:string){
+  return issueHandoffPin(pool,buyerId,orderId,'stripe');
+}
+async function issueHandoffPin(pool:Pool,buyerId:string,orderId:string,method:PaymentMethod):
   Promise<{orderId:string;pin:string;expiresInSeconds:number}>{
   if(!uuid.test(buyerId)||!uuid.test(orderId))throw new OrderServiceError('COMMAND_INVALID');
   const client=await pool.connect();
@@ -260,8 +284,9 @@ export async function issueBuyerHandoffPin(pool:Pool,buyerId:string,orderId:stri
     await begin(client);
     const order=await lockedOrder(client,orderId);
     await authorized(client,order,buyerId,'customer');
-    if(!handoffState(order)||order.payment_method!=='cash'||
-      order.payment_status!=='pending')
+    if(method==='stripe')await requireVerifiedStripeHandoff(client,order);
+    if(!handoffState(order)||order.payment_method!==method||
+      order.payment_status!==(method==='cash'?'pending':'paid'))
       throw new OrderServiceError('HANDOFF_NOT_READY');
     await ensureHandoff(client,order);
     // Prevent an authenticated buyer from repeatedly burning CPU on scrypt,
@@ -347,7 +372,13 @@ export async function attestCash(pool:Pool,orderId:string,id:string,role:Role):
   }catch(error){await client.query('ROLLBACK');throw error;}
   finally{client.release();}
 }
-export async function finishCashOrder(pool:Pool,cmd:Command,role:'merchant'|'driver',pin:string):
+export async function finishCashOrder(pool:Pool,cmd:Command,role:'merchant'|'driver',pin:string){
+  return finishHandoff(pool,cmd,role,pin,'cash');
+}
+export async function finishVerifiedStripeTestDelivery(pool:Pool,cmd:Command,pin:string){
+  return finishHandoff(pool,cmd,'driver',pin,'stripe');
+}
+async function finishHandoff(pool:Pool,cmd:Command,role:'merchant'|'driver',pin:string,method:PaymentMethod):
   Promise<Result>{
   validateCommand(cmd);
   if(!/^\d{8}$/.test(pin))throw new OrderServiceError('PIN_INVALID');
@@ -357,7 +388,9 @@ export async function finishCashOrder(pool:Pool,cmd:Command,role:'merchant'|'dri
     await begin(client);
     const order=await lockedOrder(client,cmd.orderId);
     await authorized(client,order,cmd.actorId,role);
-    const k=codeKey('order.finalize.'+role,cmd);
+    if(method==='stripe')await requireVerifiedStripeHandoff(client,order);
+    if(order.payment_method!==method)throw new OrderServiceError('HANDOFF_NOT_READY');
+    const k=codeKey('order.finalize.'+role+(method==='stripe'?'.stripe-test':''),cmd);
     const replay=await checkReplay(client,order,k,cmd,'delivered');
     if(replay){
       // Idempotent replay must match the original PIN proof. Never accept a
@@ -375,14 +408,16 @@ export async function finishCashOrder(pool:Pool,cmd:Command,role:'merchant'|'dri
       return {orderId:order.id,...replay,replayed:true};
     }
     checkVersion(order,cmd);
-    if(!handoffState(order)||order.payment_method!=='cash'||order.payment_status!=='pending')
+    if(!handoffState(order)||order.payment_method!==method||order.payment_status!==(method==='cash'?'pending':'paid'))
       throw new OrderServiceError('HANDOFF_NOT_READY');
     if((order.fulfillment==='pickup'?'merchant':'driver')!==role)
       throw new OrderServiceError('CUSTODIAN_ROLE_FORBIDDEN');
     const h=await ensureHandoff(client,order);
-    if(!h.buyer_cash_ack_at||!h.custodian_cash_ack_at||
-      h.custodian_id!==cmd.actorId||h.custodian_role!==role)
+    if(method==='cash'&&(!h.buyer_cash_ack_at||!h.custodian_cash_ack_at||
+      h.custodian_id!==cmd.actorId||h.custodian_role!==role))
       throw new OrderServiceError('CASH_DUAL_ACK_REQUIRED');
+    if(method==='stripe'&&(h.buyer_cash_ack_at||h.custodian_cash_ack_at||h.custodian_id||h.custodian_role))
+      throw new OrderServiceError('STRIPE_TEST_HANDOFF_FORBIDDEN');
     if(!h.pin_hash||!h.pin_salt||!h.pin_expires_at||h.pin_consumed_at||
       new Date(h.pin_expires_at).getTime()<=Date.now())
       throw new OrderServiceError('PIN_MISSING_OR_EXPIRED');
@@ -410,8 +445,8 @@ export async function finishCashOrder(pool:Pool,cmd:Command,role:'merchant'|'dri
       WHERE order_id=$1::uuid`,[order.id]);
     await event(client,order,k,'order.delivered',order.status,'delivered',role,cmd.actorId,{
       expectedVersion:String(cmd.expectedVersion),version:next.rows[0]!.version,
-      cashAmountMinor:order.total_minor,custodySettled:false,
-      pinVerified:true,buyerAttested:true,custodianAttested:true
+      ...(method==='cash'?{cashAmountMinor:order.total_minor,custodySettled:false,buyerAttested:true,custodianAttested:true}:
+        {paymentProvider:'stripe_test',paymentVerified:true,cashCollected:false}),pinVerified:true
     });
     // Privacy: once the delivery is complete, retain no last-known GPS.
     // Keep deletion in the SAME transaction as the verified handoff.

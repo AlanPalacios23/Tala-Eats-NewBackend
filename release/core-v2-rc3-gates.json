@@ -7,9 +7,9 @@
   "commercialPolicy": {
     "merchantCommissionBps": 1700,
     "customerServiceBps": 700,
-    "serviceFeeCapMinor": null,
+    "serviceFeeCapMinor": 2500,
     "tipCommissionBps": 0,
-    "policyVersion": "pilot-2026-11-v3-17pct-7pct-uncapped"
+    "policyVersion": "pilot-2026-11-v4-17pct-7pct-cap2500"
   },
   "commercialActivation": false,
   "releaseApproval": {
@@ -26,7 +26,7 @@
     {
       "id": "G2",
       "status": "partial",
-      "blocker": "17/7 sin cap y 0% propina verificados; descuentos, impuestos, cancelaciones, refunds, wallets y recibos no demostrados E2E.",
+      "blocker": "17/7 con tope 25 MXN y 0% propina; pruebas v4 pendientes; descuentos, impuestos, cancelaciones, refunds, wallets y recibos no demostrados E2E.",
       "evidenceLinks": []
     },
     {

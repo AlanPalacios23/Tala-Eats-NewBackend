@@ -30,6 +30,9 @@ test('M11 read-only shell reports source assembly without exposing writes',async
   assert.equal((await fetch(base+'/v1/payments',{method:'POST',
    headers:{'content-type':'application/json'},body:'{}'})).status,404);
   assert.equal((await fetch(base+'/v1/integration/modules?admin=true')).status,404);
+  assert.equal((await fetch(base+'/v1/integration/crece/assistance/list',{
+   method:'POST',headers:{'content-type':'application/json'},body:'{}'
+  })).status,404);
  }finally{
   await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));
  }

@@ -53,15 +53,15 @@ test('M1 delivery 17/7 + delivery $39 + driver $32 + tip $5, M3 HELD',()=>{
  assert.ok(!held.lines.some((x:{accountCode:string})=>
   x.accountCode.includes('withdrawable')));
 });
-test('Release pricing enforces uncapped 7% above $357.14',()=>{
+test('Release pricing caps service fee at $25 for high-value carts',()=>{
  const q=quoteOrder({lines:[{unitMinor:50000n,quantity:1}],
   fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
  assert.equal(q.merchantCommissionMinor,8500n);
- assert.equal(q.serviceFeeMinor,3500n);
+ assert.equal(q.serviceFeeMinor,2500n);
  assert.equal(q.merchantPayableMinor,41500n);
- assert.equal(q.totalMinor,53500n);
- assert.equal(q.platformGrossMinor,12000n);
+ assert.equal(q.totalMinor,52500n);
+ assert.equal(q.platformGrossMinor,11000n);
  const proposed=proposeHeldAllocation({orderId:id,restaurantId:merchant,
   snapshot:snapshot(q,'pickup'),commandKey:'m11-rc1-large-basket-ledger'});
- assert.equal(proposed.snapshot.serviceFeeMinor,'3500');
+ assert.equal(proposed.snapshot.serviceFeeMinor,'2500');
 });

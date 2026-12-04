@@ -21,6 +21,11 @@ export type CatalogHost={authenticated:boolean,canLinkCatalog:boolean};
 export type LinkedCartLine={
  variantId:string,quantity:number,expectedVariantVersion:number
 };
+export type LinkedFulfillment={fulfillment:'pickup'}|{fulfillment:'delivery';deliveryAddress:string};
+export function normalizeLinkedDeliveryAddress(raw:unknown){
+ if(typeof raw!=='string'||raw.trim().length<5||raw.trim().length>240||/[\u0000-\u001f\u007f]/.test(raw))throw new IntegrationError('M11_DELIVERY_ADDRESS_INVALID');
+ return raw.trim();
+}
 export type LinkedPickupCart={
  storeId:string,branchId:string,lines:LinkedCartLine[]
 };
@@ -109,11 +114,13 @@ async function m1Product(pool:Pool,restaurantId:string,productId:string):
 async function checkedOffer(config:CatalogLabConfig,input:{
  storeId:string,branchId:string,variantId:string,m1RestaurantId:string,
  m1ProductId:string,quantity:number,expectedVariantVersion?:number
-},at:Date){
+},at:Date,fulfillment:'pickup'|'delivery'='pickup'){
  const availability=await getBranchAvailability(config.restaurantsPool,{
   storeId:input.storeId,branchId:input.branchId,at});
- if(!availability.pickupAvailable)
+ if(fulfillment==='pickup'&&!availability.pickupAvailable)
   throw new IntegrationError('M11_BRANCH_NOT_OPEN_FOR_PICKUP');
+ if(fulfillment==='delivery'&&!availability.deliveryAvailable)
+  throw new IntegrationError('M11_BRANCH_NOT_OPEN_FOR_DELIVERY');
  const offer=await readOfferSnapshot(config.restaurantsPool,{
   storeId:input.storeId,branchId:input.branchId,
   variantId:input.variantId,at});
@@ -226,7 +233,7 @@ async function mappedLines(config:CatalogLabConfig,cart:LinkedPickupCart,
  return {restaurantId,lines};
 }
 async function previewInTransaction(config:CatalogLabConfig,
- cart:LinkedPickupCart,c:PoolClient){
+ cart:LinkedPickupCart,c:PoolClient,mode:LinkedFulfillment={fulfillment:'pickup'}){
  const mapped=await mappedLines(config,cart,c);
  // M6 prices and stock are read first; M1 independently validates its
  // own saved price/stock and calculates the ORIGINAL M1 pricing policy.
@@ -237,10 +244,10 @@ async function previewInTransaction(config:CatalogLabConfig,
    branchId:cart.branchId,variantId:line.variantId,
    m1RestaurantId:line.m1RestaurantId,m1ProductId:line.m1ProductId,
    quantity:line.quantity,expectedVariantVersion:line.expectedVariantVersion},
-   at));
+   at,mode.fulfillment));
  }
  const m1Cart={restaurantId:mapped.restaurantId,
-  fulfillment:'pickup' as const,
+  ...mode,
   lines:verified.map(x=>({productId:x.productId,quantity:x.quantity}))};
  const quote=await previewCart(config.ordersPool,m1Cart);
  const amount=verified.reduce((n,line)=>
@@ -258,13 +265,18 @@ async function previewInTransaction(config:CatalogLabConfig,
 }
 export async function previewLinkedM6M1Pickup(config:CatalogLabConfig,
  input:LinkedPickupCart){
+ return previewLinkedM6M1Checkout(config,input,{fulfillment:'pickup'});
+}
+export async function previewLinkedM6M1Checkout(config:CatalogLabConfig,input:LinkedPickupCart,mode:LinkedFulfillment){
  noProduction();configGuard(config);
+ if(mode.fulfillment!=='pickup'&&mode.fulfillment!=='delivery')throw new IntegrationError('M11_FULFILLMENT_INVALID');
+ if(mode.fulfillment==='delivery')mode={fulfillment:'delivery',deliveryAddress:normalizeLinkedDeliveryAddress(mode.deliveryAddress)};
  const cart=normalizedCart(input);
  await Promise.all([
   dbGate(config.ordersPool,allowedDatabases.orders),
   dbGate(config.restaurantsPool,allowedDatabases.restaurants)]);
  return gated(config.integrationPool,async c=>{
-  const state=await previewInTransaction(config,cart,c);
+  const state=await previewInTransaction(config,cart,c,mode);
   return Object.freeze({storeId:cart.storeId,branchId:cart.branchId,
    quote:state.quote,lines:state.verified,
    source:'real_m6_and_m1_read_contracts' as const,

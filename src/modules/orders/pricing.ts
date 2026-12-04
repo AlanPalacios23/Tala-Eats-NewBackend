@@ -3,9 +3,9 @@
  * Quoted at checkout as integer MXN centavos. This file does not
  * independently enable LIVE payments, settlements, or writes.
  * Commercial contract approved 2026-11-06: 17% merchant, 7% customer,
- * zero tip commission. No fixed $25 service-fee cap.
+ * zero tip commission. Updated 2026-11-30: service fee capped at $25 MXN.
  */
-export const PRICING_POLICY_VERSION = 'pilot-2026-11-v3-17pct-7pct-uncapped';
+export const PRICING_POLICY_VERSION = 'pilot-2026-11-v4-17pct-7pct-cap2500';
 
 type Line = { unitMinor: bigint; quantity: number };
 export type QuoteInput = {
@@ -51,7 +51,8 @@ export function quoteOrder(input: QuoteInput): Quote {
     throw Error('DELIVERY_LOGISTICS_INVALID');
   }
   const commission = bps(items, 1_700n);
-  const service = bps(items, 700n);
+  const uncappedService = bps(items, 700n);
+  const service = uncappedService > 2500n ? 2500n : uncappedService;
   const merchant = items - commission;
   const driver = input.fulfillment === 'delivery'
     ? input.driverBaseMinor + input.tipMinor : 0n;

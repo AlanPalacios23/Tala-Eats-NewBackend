@@ -1,4 +1,4 @@
-/** M11 verifies owner-approved v3 money facts independently of M1.
+/** M11 verifies owner-approved versioned money facts independently of M1.
  * This is a settlement/financial-boundary guard: it does NOT price carts,
  * perform gateway operations, authorize withdrawals, or rewrite old journals.
  * Historical v2 snapshots remain immutable and require separate migration
@@ -6,7 +6,8 @@
  */
 import {IntegrationError} from './events.js';
 
-export const APPROVED_POLICY_V3='pilot-2026-11-v3-17pct-7pct-uncapped';
+export const APPROVED_POLICY_V3='pilot-2026-11-v3-17pct-7pct-uncapped'; // immutable historical orders only
+export const APPROVED_POLICY_V4='pilot-2026-11-v4-17pct-7pct-cap2500';
 const FIELDS=['itemsMinor','merchantCommissionMinor','merchantPayableMinor',
  'serviceFeeMinor','deliveryFeeMinor','driverPayableMinor','tipMinor',
  'totalMinor','platformGrossMinor'] as const;
@@ -27,7 +28,7 @@ export function requireApprovedV3Snapshot(
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||!valid.test(orderTotal))
   reject();
  const value=raw as Record<string,unknown>;
- if(value.policyVersion!==APPROVED_POLICY_V3||
+ if((value.policyVersion!==APPROVED_POLICY_V3&&value.policyVersion!==APPROVED_POLICY_V4)||
     !['pickup','delivery'].includes(fulfillment)||
     // Historical M1 CASH snapshots omit these two fields; if present,
     // they must agree with the trusted order row. Stripe LAB includes both.
@@ -68,9 +69,11 @@ export function requireApprovedV3Snapshot(
   if(lineTotal>max)return reject();
  }
  const items=m.itemsMinor,fee=m.serviceFeeMinor,commission=m.merchantCommissionMinor;
+ const rawFee=pct(items,700n);
+ const expectedFee=value.policyVersion===APPROVED_POLICY_V4&&rawFee>2500n?2500n:rawFee;
  if(items!==lineTotal)reject();
  if(items===0n||commission!==pct(items,1_700n)||
-    fee!==pct(items,700n)||m.merchantPayableMinor!==items-commission||
+    fee!==expectedFee||m.merchantPayableMinor!==items-commission||
     m.totalMinor!==items+fee+m.deliveryFeeMinor+m.tipMinor||
     m.totalMinor!==BigInt(orderTotal)||
     m.platformGrossMinor!==m.totalMinor-m.merchantPayableMinor-m.driverPayableMinor||
@@ -86,6 +89,6 @@ export function requireApprovedV3Snapshot(
  const normalized=Object.fromEntries(
   FIELDS.map(k=>[k,m[k].toString()])) as Record<MoneyKey,string>;
  return Object.freeze({currency:'MXN' as const,
-  policyVersion:APPROVED_POLICY_V3,fulfillment,...normalized
+  policyVersion:value.policyVersion as typeof APPROVED_POLICY_V3|typeof APPROVED_POLICY_V4,fulfillment,...normalized
  });
 }

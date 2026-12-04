@@ -7,6 +7,7 @@
  */
 import {createHash} from 'node:crypto';
 import type {Pool} from 'pg';
+import {hasStripeTestRefundFence} from './cancel.ts';
 import {OrderTransitionError, transitionOrder} from './order-machine.ts';
 import type {Fulfillment, OrderStatus, PaymentMethod} from './order-machine.js';
 
@@ -103,6 +104,9 @@ export async function advanceMerchantOrder(pool:Pool,command:MerchantOrderComman
       // newer status after another legitimate actor advanced it.
       return {orderId:order.id,status:prior.new_status,
         version:BigInt(prior.data.resultVersion),replayed:true};
+    }
+    if(order.payment_method==='stripe'&&await hasStripeTestRefundFence(client,order.id)){
+      throw new MerchantOrderError('REFUND_IN_PROGRESS');
     }
     if(BigInt(order.version)!==command.expectedVersion){
       throw new MerchantOrderError('ORDER_VERSION_CONFLICT');

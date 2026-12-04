@@ -1,30 +1,32 @@
 {
-  "version": 2,
-  "purpose": "Ten-module isolated M11 CI snapshot pins; M1 pricing 17/7 version v3 deliberately upgraded in RC1 without merging upstream PRs",
+  "version": 6,
+  "purpose": "M11 LAB: all 27 Crece benefits with 7 assisted request workflows, 8 validated versioned drafts, 12 existing PWA tools, no merchant financial authority",
   "rootSource": "feat/core-v2-logistica-lab1",
   "rootTree": "43774c0f6cada4582fe4dce2d88952bcdae2afec",
   "origins": [
     {
       "id": "M1",
       "domain": "orders",
-      "source": "feat/core-v2-m11-rc1-pricing-and-gates",
+      "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "src/modules/orders",
-      "tree": "bf748011e6288f1d8c7b16afb0932fd8fb72dc9d",
-      "note": "M1 core pricing changed intentionally in RC1 to 17% merchant, uncapped 7% service; pin tree verified in CI. M2 logistics tree remains unchanged."
+      "tree": "c5a4843041ca04d622c503dae4af8d743dd2ed35",
+      "note": "RC26D intentional isolated LAB driver cash retention and platform due, prior tree d5107efa6cbf7c1f481d86b6d88b487e729cf842; no withdrawal or LIVE; PR #24."
     },
     {
       "id": "M2",
       "domain": "logistics",
-      "source": "feat/core-v2-logistica-lab1",
+      "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "src/modules/logistics",
-      "tree": "e8b7895a06f8eee0a052c12be95d4d24fcdf8bb7"
+      "tree": "244fd043475d02bad82f6a407a0c5ce53bfb8f24",
+      "note": "RC25L intentional TEST-only Stripe eligibility extension of pinned M2 tree e8b7895a06f8eee0a052c12be95d4d24fcdf8bb7; existing cash engine remains default; PR #24, no LIVE."
     },
     {
       "id": "M3",
       "domain": "finance",
-      "source": "feat/core-v2-finanzas-foundation",
+      "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "modules/finance",
-      "tree": "d0fdaeb26e4a6875abc5c15b704ca2e0b879ddc4"
+      "tree": "8018d6a39b216a9c234263f2979cd9d4fda88eac",
+      "note": "RC26H.3 intentional append-only TEST payout cohort evidence, prior M3 tree 8bd3d1ff5b6c10b685c20979477698926c28659e; no bank settlement or fund release; PR #24."
     },
     {
       "id": "M4",
@@ -57,16 +59,18 @@
     {
       "id": "M8",
       "domain": "payments",
-      "source": "feat/core-v2-pagos-foundation",
+      "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "modules/payments",
-      "tree": "7a90e290a21369b5720de7a0123e53e4df6b35e7"
+      "tree": "b1e800307926fdf8455dada0b160b851084944f0",
+      "note": "RC26H.2 intentional restricted read-only automatic Stripe TEST payout cohort proof, prior M8 tree 187ea06e44b914ce537f43a49f1c62c0bde13a5e; no payout creation or LIVE; PR #24."
     },
     {
       "id": "M9",
       "domain": "security",
-      "source": "feat/core-v2-seguridad-foundation",
+      "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "modules/security",
-      "tree": "c5332c7243d4f0c4e4d18ee5e6c9f31e101b9c36"
+      "tree": "fa4ca2f66105ea9c955db84a6c4f034371783873",
+      "note": "RC28A intentional dedicated M9 operational LAB actions, prior M9 tree 17bf1f32d27df63ff1348d82ecb653d02f0cc358; existing Crece and step-up rules preserved, no LIVE; PR #24."
     },
     {
       "id": "M10",

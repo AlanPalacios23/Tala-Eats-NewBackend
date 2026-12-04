@@ -40,7 +40,7 @@ test('RC3 rejects self-enable, fake approval or financial regressions',()=>{
   /RC3_GATE_INVALID:COMMERCIAL_ACTIVATION_FORBIDDEN/);
  for(const [key,value] of [
   ['merchantCommissionBps',1500],['customerServiceBps',7000],
-  ['serviceFeeCapMinor',2500],['tipCommissionBps',100]
+  ['serviceFeeCapMinor',null],['serviceFeeCapMinor',2501],['tipCommissionBps',100]
  ]){
   const bad=clone();bad.commercialPolicy[key]=value;
   assert.throws(()=>validatePreproductionGateManifest(bad),

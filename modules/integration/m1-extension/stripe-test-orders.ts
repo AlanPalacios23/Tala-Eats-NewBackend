@@ -12,7 +12,8 @@ export type FrozenOfferLine={
  productId:string,name:string,unitMinor:string,quantity:number
 };
 export type StripeLabOrderInput={
- restaurantId:string,lines:FrozenOfferLine[],idempotencyKey:string
+ restaurantId:string,lines:FrozenOfferLine[],idempotencyKey:string,
+ fulfillment?:'pickup'|'delivery',deliveryAddress?:string
 };
 const guard=()=>{
  if(process.env.NODE_ENV==='production')
@@ -35,14 +36,16 @@ function canonical(input:StripeLabOrderInput){
   seen.add(productId);
   return {productId,name:l.name,unitMinor:l.unitMinor,quantity:l.quantity};
  });
- validateCart({restaurantId,fulfillment:'pickup',
+ const fulfillment=input.fulfillment??'pickup';
+ const deliveryAddress=input.deliveryAddress?.trim();
+ validateCart({restaurantId,fulfillment,...(deliveryAddress===undefined?{}:{deliveryAddress}),
   lines:lines.map(x=>({productId:x.productId,quantity:x.quantity}))});
- return {restaurantId,lines,idempotencyKey:input.idempotencyKey};
+ return {restaurantId,lines,idempotencyKey:input.idempotencyKey,fulfillment,deliveryAddress};
 }
 const hashInput=(input:ReturnType<typeof canonical>)=>createHash('sha256')
  .update(JSON.stringify({restaurantId:input.restaurantId,
-  fulfillment:'pickup',paymentMethod:'stripe',lines:[...input.lines]
-  .sort((a,b)=>a.productId.localeCompare(b.productId))})).digest('hex');
+  fulfillment:input.fulfillment,paymentMethod:'stripe',lines:[...input.lines]
+  .sort((a,b)=>a.productId.localeCompare(b.productId)),...(input.fulfillment==='delivery'?{deliveryAddress:input.deliveryAddress}:{})})).digest('hex');
 async function gated(c:{query:Pool['query']}){
  guard();
  const db=await c.query<{name:string}>('SELECT current_database() AS name');
@@ -103,16 +106,16 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
       p.price_minor!==line.unitMinor||p.stock<line.quantity)
     throw new IntegrationError('M11_M1_OFFER_CHANGED');
   }
-  const quote=quoteOrder({fulfillment:'pickup',
+  const quote=quoteOrder({fulfillment:input.fulfillment,
    lines:input.lines.map(x=>({
     unitMinor:BigInt(x.unitMinor),quantity:x.quantity
-   })),deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+   })),deliveryFeeMinor:input.fulfillment==='delivery'?3900n:0n,driverBaseMinor:input.fulfillment==='delivery'?3200n:0n,tipMinor:0n});
   if(quote.totalMinor>100_000_000n)
    throw new IntegrationError('M11_STRIPE_AMOUNT_TOO_LARGE');
   const money=(n:bigint)=>n.toString();
   const snapshot={
    currency:'MXN',policyVersion:quote.policyVersion,
-   fulfillment:'pickup',itemsMinor:money(quote.itemsMinor),
+   fulfillment:input.fulfillment,itemsMinor:money(quote.itemsMinor),
    merchantCommissionMinor:money(quote.merchantCommissionMinor),
    merchantPayableMinor:money(quote.merchantPayableMinor),
    serviceFeeMinor:money(quote.serviceFeeMinor),
@@ -134,12 +137,12 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
    'INSERT INTO tala_core_v2.orders ('+
    'buyer_id,restaurant_id,fulfillment,status,payment_method,'+
    'payment_status,total_minor,pricing_policy_version,price_snapshot,'+
-   'idempotency_key,request_hash) VALUES ('+
-   "$1::uuid,$2::uuid,'pickup','awaiting_payment','stripe','pending',"+
-   '$3,$4,$5::jsonb,$6,$7) RETURNING id',
+   'idempotency_key,request_hash,delivery_address) VALUES ('+
+   "$1::uuid,$2::uuid,$8,'awaiting_payment','stripe','pending',"+
+   '$3,$4,$5::jsonb,$6,$7,$9) RETURNING id',
    [buyer,input.restaurantId,money(quote.totalMinor),
     quote.policyVersion,JSON.stringify(snapshot),input.idempotencyKey,
-    requestHash]);
+    requestHash,input.fulfillment,input.fulfillment==='delivery'?input.deliveryAddress:null]);
   const orderId=inserted.rows[0]!.id;
   for(const [i,line] of input.lines.entries()){
    await c.query(
