@@ -13,9 +13,14 @@ jobs:
   orders-foundation:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['16', '18']
+    name: Orders and dispatch on PostgreSQL ${{ matrix.postgres }}
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_DB: tala_core_v2_test
           POSTGRES_USER: core_v2_ci
