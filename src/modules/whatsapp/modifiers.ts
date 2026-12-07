@@ -68,7 +68,12 @@ export function priceModifiers(groups:ModifierGroup[],state?:ModifierState){
  }
  return {valid:missing.length===0,missing,extraMinor,labels};
 }
-export const cartModifierDigest=(lines:unknown)=>digest(lines);
+function canonical(value:unknown):unknown{
+ if(Array.isArray(value))return value.map(canonical);
+ if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,canonical(v)]));
+ return value;
+}
+export const cartModifierDigest=(lines:unknown)=>digest(canonical(lines));
 export const flowTokenHash=(sender:string,token:string)=>digest([sender,token]);
 export async function issueModifierFlow(c:PoolClient,input:{sender:string,lineRef:string,group:ModifierGroup,groups:ModifierGroup[],lines:unknown}){
  const token=randomBytes(24).toString('hex');

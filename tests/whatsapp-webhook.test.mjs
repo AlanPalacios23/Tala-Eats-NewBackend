@@ -404,3 +404,70 @@ test('M12 modifiers and draft Flow integrate with cart V4, one-time token and st
   assert.match(await talk('carrito'),/Total estimado: \$565\.00 MXN/);
  }finally{await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
 });
+
+test('M12 split lines, aggregate stock, notes and review Flow content confirmation',{skip:!enabled,timeout:90000},async()=>{
+ const {setModifierGroupsLab,cartModifierDigest}=await import('../src/modules/whatsapp/modifiers.ts');
+ assert.equal(cartModifierDigest([{a:1,b:2}]),cartModifierDigest([{b:2,a:1}]));
+ const pool=new pg.Pool({connectionString:url,max:8});
+ const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'],before=keys.map(k=>process.env[k]);
+ process.env.NODE_ENV='test';process.env.CORE_V2_INTEGRATION_RUNTIME='isolated-lab';process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ const id=()=>randomUUID(),sender='5212345678961',other='5212345678962';
+ const offer={storeId:id(),branchId:id(),variantId:id(),storeName:'LAB',branchName:'Centro',name:'Tacos',label:'Orden',priceMinor:'25000',version:1,stock:3,tracked:true};
+ const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'},{id:'roja',title:'Roja',extraMinor:'1000'}]}];
+ const config={...cfg,pool,inboxKey:randomBytes(32),allowedSenders:[sender,other],graphVersion:'v25.0',reviewFlowId:'12345678901',foodCatalog:{discover:async()=>[],search:async()=>[offer],read:async()=>offer}};
+ let response;
+ const transport=async req=>{response=req.body;return {providerId:'wamid.'+id().replaceAll('-','')}};
+ async function talk(text,who=sender,flow){
+  const m={providerId:'wamid.'+id().replaceAll('-',''),sender:who,timestamp:String(Math.floor(Date.now()/1000)),text,...(flow?{kind:'flow',flow}:{})};
+  await persistInbound(config,[m,m]);await enqueueLabReplies(config);
+  assert.equal(await sendOneLabReply(config,transport),'accepted');
+  return response.type==='text'?response.text.body:response;
+ }
+ try{
+  await setModifierGroupsLab(config,offer,groups);
+  const ref=(await talk('buscar tacos')).match(/^([a-f0-9]{8}) · /m)[1];
+  await talk('agregar '+ref+' 2');
+  await talk('opciones '+ref+' salsa verde');
+  const split=(await talk('separar '+ref+' 1')).match(/línea ([a-f0-9]{8})/)[1];
+  assert.notEqual(split,ref);
+  await talk('opciones '+split+' salsa roja');
+  assert.match(await talk('nota '+split+' Sin cebolla'),/Guardé la instrucción/);
+  assert.match(await talk('cantidad '+ref+' 3'),/disponibilidad cambió/);
+  assert.match(await talk('carrito'),/Total estimado: \$535\.00 MXN/);
+  const review=await talk('revisar carrito'),parameters=review.interactive.action.parameters;
+  assert.equal(parameters.flow_action_payload.screen,'REVIEW_CART');
+  assert.match(parameters.flow_action_payload.data.summary,/Sin cebolla/);
+  assert.match(parameters.flow_action_payload.data.summary,/Verde/);
+  assert.match(parameters.flow_action_payload.data.summary,/Roja/);
+  const token=parameters.flow_token;
+  assert.match(await talk('flow',other,{flowToken:token,options:['confirm']}),/caducó/);
+  assert.match(await talk('flow',sender,{flowToken:token,options:[]}),/No confirmaste/);
+  assert.match(await talk('flow',sender,{flowToken:token,options:['confirm']}),/Confirmaste el contenido/);
+  assert.match(await talk('flow',sender,{flowToken:token,options:['confirm']}),/ya fue utilizada/);
+  const next=(await talk('revisar carrito')).interactive.action.parameters.flow_token;
+  await talk('nota '+split+' ninguna');
+  assert.match(await talk('flow',sender,{flowToken:next,options:['confirm']}),/caducó/);
+  assert.match(await talk('entrega a domicilio'),/todavía no está cotizada/);
+ }finally{await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
+});
+
+test('M12 merchant modifier adapter rejects unauthenticated and nonmerchant sessions',{skip:!enabled||!process.env.USERS_CI_URL||!process.env.RESTAURANTS_CI_URL,timeout:90000},async()=>{
+ const {configureMerchantModifiersLab}=await import('../modules/integration/adapters/whatsapp-merchant-modifiers-lab.ts');
+ const {registerCredentialedPendingUser,loginLabUser}=await import('../modules/users/src/auth.ts');
+ const {issueLabEmailChallenge,verifyLabEmailChallenge}=await import('../modules/users/src/store.ts');
+ const pool=new pg.Pool({connectionString:url,max:4}),usersPool=new pg.Pool({connectionString:process.env.USERS_CI_URL,max:4}),restaurantsPool=new pg.Pool({connectionString:process.env.RESTAURANTS_CI_URL,max:4});
+ const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'],before=keys.map(k=>process.env[k]);
+ process.env.NODE_ENV='test';process.env.CORE_V2_INTEGRATION_RUNTIME='isolated-lab';process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ const ref={storeId:randomUUID(),branchId:randomUUID(),variantId:randomUUID()},secret=randomBytes(32),mail=randomBytes(32);
+ const config={whatsapp:{...cfg,pool,graphVersion:'v25.0'},usersPool,restaurantsPool,usersPasswordPepper:secret};
+ try{
+  await assert.rejects(configureMerchantModifiersLab(config,{sessionToken:'invalid',ref,groups:[]}));
+  const email='wa-mod.'+randomUUID()+'@example.test',password='TalaM12#2026 Password';
+  const created=await registerCredentialedPendingUser(usersPool,{email,displayName:'Cliente LAB',password,secret,idempotencyKey:randomUUID()});
+  const proof=await issueLabEmailChallenge(usersPool,{userId:created.user.id,secret:mail});
+  await verifyLabEmailChallenge(usersPool,{userId:created.user.id,actorId:created.user.id,token:proof.token,secret:mail,expectedVersion:1,idempotencyKey:randomUUID()});
+  const login=await loginLabUser(usersPool,{email,password,secret});
+  await assert.rejects(configureMerchantModifiersLab(config,{sessionToken:login.sessionToken,ref,groups:[]}),e=>e.code==='USERS_ROLE_DENIED');
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_whatsapp_v2.food_modifier_schemas WHERE store_id=$1',[ref.storeId])).rows[0].n,0);
+ }finally{await Promise.all([pool.end(),usersPool.end(),restaurantsPool.end()]);keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
+});
