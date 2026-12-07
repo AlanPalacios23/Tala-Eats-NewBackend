@@ -6,6 +6,7 @@ import type {Reply} from './replies.ts';
 import {quoteOrder} from '../orders/pricing.ts';
 import {retailerId,catalogDigest,type MetaProduct} from './meta-catalog.ts';
 import {readModifierGroups,applyModifierGroup,priceModifiers,schemaDigest,cartModifierDigest,flowTokenHash,issueModifierFlow,type ModifierState} from './modifiers.ts';
+import {handleDeliveryQuote,type DeliveryPort} from './delivery-quote.ts';
 export type OfferRef={storeId:string,branchId:string,variantId:string};
 export type FoodOffer=OfferRef&{storeName:string,branchName:string,name:string,label:string,
  priceMinor:string,version:number,stock:number,tracked:boolean};
@@ -25,6 +26,7 @@ const stable=(a:FoodOffer,b:FoodOffer)=>same(a,b)&&a.priceMinor===b.priceMinor&&
 const available=(offer:FoodOffer,n:number)=>!offer.tracked||offer.stock>=n;
 const units=(lines:Line[],offer:OfferRef,except?:string)=>lines.filter(x=>same(x,offer)&&x.ref!==except).reduce((n,x)=>n+x.quantity,0);
 export function foodCommand(m:InboundText,topic:string){
+ if(m.kind==='location')return {kind:'delivery_location' as const};
  if(m.kind==='flow')return {kind:'flow_submit' as const};
  if(m.kind==='order')return {kind:'native' as const};
  if(m.kind==='button'&&m.text==='food.catalog')return {kind:'discover' as const};
@@ -48,6 +50,9 @@ export function foodCommand(m:InboundText,topic:string){
  if(split)return {kind:'split' as const,ref:split[1]!,quantity:Number(split[2])};
  const note=value.match(/^nota\s+([a-f0-9]{8})\s+(.{1,120})$/iu);
  if(note&&!/[\u0000-\u001f\u007f]/.test(note[2]!))return {kind:'note' as const,ref:note[1]!.toLowerCase(),note:note[2]!.trim()};
+ const deliveryConfirm=lower.match(/^confirmar entrega ([a-f0-9]{24})$/);
+ if(deliveryConfirm)return {kind:'delivery_confirm' as const,code:deliveryConfirm[1]!};
+ if(lower==='cancelar entrega')return {kind:'delivery_clear' as const};
  if(lower==='entrega a domicilio')return {kind:'delivery_interest' as const};
  const remove=lower.match(/^quitar\s+([a-f0-9]{8})$/);
  if(remove)return {kind:'remove' as const,ref:remove[1]!};
@@ -58,7 +63,7 @@ export function foodCommand(m:InboundText,topic:string){
  if(lower==='vaciar carrito')return {kind:'clear' as const};
  return null;
 }
-export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText,prior:string,port:FoodCatalogPort,catalogId?:string,modifierFlowId?:string,reviewFlowId?:string):Promise<Reply|null>{
+export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText,prior:string,port:FoodCatalogPort,catalogId?:string,modifierFlowId?:string,reviewFlowId?:string,delivery?:DeliveryPort):Promise<Reply|null>{
  const initialCommand=foodCommand(m,prior);if(!initialCommand)return null;
  // Caller already owns the per-sender advisory transaction lock.
  const result=await c.query<{choices:Selection[],lines:Line[],choices_active:boolean,cart_active:boolean,review_hash:string|null,review_digest:string|null,review_active:boolean,reviewed_at:Date|null}>(
@@ -71,9 +76,11 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
  if(reviewResponse&&(reviewResponse.options.length!==1||reviewResponse.options[0]!=='confirm'))return text('No confirmaste el contenido. Puedes revisar el carrito nuevamente.');
  const command=reviewResponse?{kind:'confirm' as const,code:reviewResponse.flowToken}:initialCommand;
  const save=async(renewChoices=false,renewCart=false)=>{
+  if(renewCart)await c.query('DELETE FROM tala_whatsapp_v2.delivery_drafts WHERE sender_hash=$1',[sender]);
   await c.query("INSERT INTO tala_whatsapp_v2.food_drafts(sender_hash,choices,lines,choices_until,cart_until) VALUES($1,$2::jsonb,$3::jsonb,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET choices=excluded.choices,lines=excluded.lines,choices_until=CASE WHEN $4 THEN excluded.choices_until ELSE tala_whatsapp_v2.food_drafts.choices_until END,cart_until=CASE WHEN $5 THEN excluded.cart_until ELSE tala_whatsapp_v2.food_drafts.cart_until END,review_hash=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_hash END,review_digest=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_digest END,review_until=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_until END,reviewed_at=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.reviewed_at END",[sender,JSON.stringify(state.choices),JSON.stringify(state.lines),renewChoices,renewCart]);
  };
- if(command.kind==='delivery_interest')return text('La entrega a domicilio todavía no está cotizada en esta prueba. Tu carrito permanece sin cambios; no se solicitará una dirección hasta habilitar logística.');
+ if(!delivery&&['delivery_interest','delivery_location','delivery_confirm','delivery_clear'].includes(command.kind))return text('La entrega a domicilio todavía no está cotizada en esta prueba. Tu carrito permanece sin cambios; no se solicitará una dirección hasta habilitar logística.');
+ if(command.kind==='delivery_clear'){await c.query('DELETE FROM tala_whatsapp_v2.delivery_drafts WHERE sender_hash=$1',[sender]);return text('Eliminé la cotización de entrega de prueba.');}
  if(command.kind==='split'||command.kind==='note'){
   const line=state.lines.find(x=>x.ref===command.ref);
   if(!line)return text('No encontré ese producto en tu carrito.');
@@ -231,6 +238,9 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
   policy:quote.policyVersion,items:quote.itemsMinor.toString(),service:quote.serviceFeeMinor.toString(),total:quote.totalMinor.toString(),
   schemas:pricedLines.map(x=>x.schema),lines:state.lines.map(x=>[x.storeId,x.branchId,x.variantId,x.version,x.priceMinor,x.quantity,x.name,x.label,x.modifiers?.schemaDigest??null,x.modifiers?.selections?.map(s=>[s.groupId,s.optionIds])??[],x.note??null])
  })).digest('hex');
+ if(delivery&&(command.kind==='delivery_interest'||command.kind==='delivery_location'||command.kind==='delivery_confirm')){
+  return handleDeliveryQuote(c,{sender,cartDigest:digest,storeId:state.lines[0]!.storeId,branchId:state.lines[0]!.branchId,lines:pricedLines,port:delivery,messageTimestamp:m.timestamp,command:command.kind==='delivery_interest'?'request':command.kind==='delivery_location'?'location':'confirm',...(m.location?{point:m.location}:{}),...(command.kind==='delivery_confirm'?{code:command.code}:{})});
+ }
  if(command.kind==='confirm'){
   const proof=createHash('sha256').update(sender+'|'+command.code).digest('hex');
   if(!saved?.review_active||saved.review_hash!==proof||saved.review_digest!==digest||saved.reviewed_at)

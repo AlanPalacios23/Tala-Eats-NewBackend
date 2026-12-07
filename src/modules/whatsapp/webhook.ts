@@ -6,13 +6,14 @@ import {persistInbound,type InboxConfig,type InboundText} from './inbox.ts';
 import {parseNativeOrder,type NativeOrder} from './native-order.ts';
 
 import {parseModifierFlowResponse,type ModifierFlowResult} from './flow-reply.ts';
+import {parseDeliveryPoint,type DeliveryPoint} from './delivery-quote.ts';
 export const WHATSAPP_PATH='/api/v1/webhooks/whatsapp';
 const MAX_BYTES=256*1024;
 const digits=/^[0-9]{8,20}$/;
 const phone=/^[1-9][0-9]{7,14}$/;
 export type WebhookConfig=InboxConfig&{
  appSecret:string,verifyToken:string,wabaId:string,phoneNumberId:string,
- allowedSenders:readonly string[]
+ allowedSenders:readonly string[],locationLabEnabled?:boolean
 };
 class WebhookError extends Error{
  constructor(readonly status:number){super('M12_WEBHOOK_REJECTED');}
@@ -34,7 +35,7 @@ export function signatureValid(raw:Buffer,signature:unknown,secret:string){
  return typeof signature==='string'&&/^sha256=[0-9a-f]{64}$/.test(signature)&&
   equal(signature,'sha256='+createHmac('sha256',secret).update(raw).digest('hex'));
 }
-export function parseInbound(raw:Buffer,config:Pick<WebhookConfig,'wabaId'|'phoneNumberId'|'allowedSenders'>):InboundText[]{
+export function parseInbound(raw:Buffer,config:Pick<WebhookConfig,'wabaId'|'phoneNumberId'|'allowedSenders'|'locationLabEnabled'>):InboundText[]{
  if(raw.length>MAX_BYTES)return deny(413);
  let decoded:unknown;
  try{decoded=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}
@@ -56,7 +57,7 @@ export function parseInbound(raw:Buffer,config:Pick<WebhookConfig,'wabaId'|'phon
     const msg=obj(item);
     if(typeof msg.from!=='string'||!phone.test(msg.from))return deny();
     if(!config.allowedSenders.includes(msg.from))continue;
-    let text:unknown,kind:'button'|'order'|'flow'|undefined,order:NativeOrder|undefined,flow:ModifierFlowResult|undefined;
+    let text:unknown,kind:'button'|'order'|'flow'|'location'|undefined,order:NativeOrder|undefined,flow:ModifierFlowResult|undefined,location:DeliveryPoint|undefined;
     if(msg.type==='text')text=obj(msg.text).body;
     else if(msg.type==='interactive'){
      const interactive=obj(msg.interactive);
@@ -72,11 +73,14 @@ export function parseInbound(raw:Buffer,config:Pick<WebhookConfig,'wabaId'|'phon
     }else if(msg.type==='order'){
      try{order=parseNativeOrder(msg.order);}catch{return deny();}
      kind='order';text='native_cart';
+    }else if(msg.type==='location'&&config.locationLabEnabled===true){
+     try{location=parseDeliveryPoint(msg.location);}catch{return deny();}
+     kind='location';text='delivery_location';
     }else continue; // media, lists and status handling are future work
     if(typeof msg.id!=='string'||!/^wamid\.[A-Za-z0-9_+/=-]{1,240}$/.test(msg.id)||
        typeof msg.timestamp!=='string'||!/^[0-9]{10}$/.test(msg.timestamp)||
        typeof text!=='string'||text.length<1||text.length>4096||text.includes('\0'))return deny();
-    result.push({providerId:msg.id,sender:msg.from,timestamp:msg.timestamp,text,...(kind?{kind}:{}),...(order?{order}:{}),...(flow?{flow}:{})});
+    result.push({providerId:msg.id,sender:msg.from,timestamp:msg.timestamp,text,...(kind?{kind}:{}),...(order?{order}:{}),...(flow?{flow}:{}),...(location?{location}:{})});
     if(result.length>100)return deny();
    }
   }

@@ -500,3 +500,69 @@ test('M13 natural search and ordinal cart proposal require one-use scoped confir
   assert.match(await talk('aceptar propuesta '+next),/La propuesta cambió/);
  }finally{await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
 });
+
+test('M14 location request contract, opt-in parsing, integer tariff and digital handoff policy',async()=>{
+ const {parseDeliveryPoint,deliveryFeeLab}=await import('../src/modules/whatsapp/delivery-quote.ts');
+ const {deliveryStatusText,previewDigitalDeliveryTransitionLab}=await import('../src/modules/whatsapp/delivery-status.ts');
+ const p=payload(),m=p.entry[0].changes[0].value.messages[0];
+ m.type='location';m.location={latitude:20.65,longitude:-103.7,name:'ignored',address:'ignored'};
+ assert.equal(parseInbound(raw(p),cfg).length,0);
+ assert.deepEqual(parseInbound(raw(p),{...cfg,locationLabEnabled:true})[0].location,{latitude:20.65,longitude:-103.7});
+ assert.throws(()=>parseDeliveryPoint({latitude:91,longitude:0}));
+ const built=buildReplyPayload(cfg.allowedSenders[0],{type:'location_request',body:'Comparte ubicación'});
+ assert.equal(built.interactive.type,'location_request_message');
+ assert.equal(built.interactive.action.name,'send_location');
+ const tariff={version:'fixture-v1',baseMinor:2000,perKmMinor:500,maxMeters:10000};
+ assert.equal(deliveryFeeLab({source:'synthetic_lab',distanceMeters:3101},tariff),3551n);
+ assert.throws(()=>deliveryFeeLab({source:'synthetic_lab',distanceMeters:10001},tariff));
+ assert.equal(deliveryStatusText('on_the_way'),'Pedido en camino');
+ assert.throws(()=>deliveryStatusText('unknown'));
+ const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'],before=keys.map(k=>process.env[k]);
+ process.env.NODE_ENV='test';process.env.CORE_V2_INTEGRATION_RUNTIME='isolated-lab';process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ try{
+  assert.throws(()=>previewDigitalDeliveryTransitionLab({current:'ready',target:'assigned',actor:'system'}),/M14_VERIFIED_PAYMENT_REQUIRED/);
+  assert.equal(previewDigitalDeliveryTransitionLab({current:'ready',target:'assigned',actor:'system',paymentVerified:true}).executable,false);
+  assert.throws(()=>previewDigitalDeliveryTransitionLab({current:'on_the_way',target:'delivered',actor:'driver',paymentVerified:true}),/DELIVERY_PIN_REQUIRED/);
+  assert.equal(previewDigitalDeliveryTransitionLab({current:'on_the_way',target:'delivered',actor:'driver',paymentVerified:true,deliveryPinVerified:true}).status,'delivered');
+ }finally{keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
+});
+test('M14 delivery quote consent, per-sender scope, V4 total, confirmation replay and cart invalidation',{skip:!enabled,timeout:90000},async()=>{
+ const pool=new pg.Pool({connectionString:url,max:8});
+ const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'],before=keys.map(k=>process.env[k]);
+ process.env.NODE_ENV='test';process.env.CORE_V2_INTEGRATION_RUNTIME='isolated-lab';process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ const id=()=>randomUUID(),sender='5212345678981',other='5212345678982';
+ const offer={storeId:id(),branchId:id(),variantId:id(),storeName:'LAB',branchName:'Centro',name:'Tacos',label:'Orden',priceMinor:'25000',version:1,stock:5,tracked:true};
+ let calls=0,covered=true;
+ const config={...cfg,pool,inboxKey:randomBytes(32),allowedSenders:[sender,other],graphVersion:'v25.0',foodCatalog:{discover:async()=>[],search:async()=>[offer],read:async()=>offer},delivery:{tariff:{version:'fixture-v1',baseMinor:2000,perKmMinor:500,maxMeters:10000},route:async()=>{calls++;return covered?{source:'synthetic_lab',distanceMeters:4000}:null;}}};
+ let response;
+ const transport=async req=>{response=req.body;return {providerId:'wamid.'+id().replaceAll('-','')}};
+ async function talk(text,who=sender,location){
+  const m={providerId:'wamid.'+id().replaceAll('-',''),sender:who,timestamp:String(Math.floor(Date.now()/1000)),text,...(location?{kind:'location',location}:{})};
+  await persistInbound(config,[m,m]);await enqueueLabReplies(config);
+  assert.equal(await sendOneLabReply(config,transport),'accepted');
+  return response.type==='text'?response.text.body:response;
+ }
+ try{
+  const point={latitude:20.65,longitude:-103.7};
+  const ref=(await talk('buscar tacos')).match(/^([a-f0-9]{8}) · /m)[1];
+  await talk('agregar '+ref+' 2');
+  assert.match(await talk('location',sender,point),/solicitud caducó/);
+  assert.equal(calls,0);
+  const request=await talk('entrega a domicilio');
+  assert.equal(request.interactive.type,'location_request_message');
+  assert.match(await talk('location',other,point),/vacío/);
+  assert.equal(calls,0);
+  const estimate=await talk('location',sender,point);
+  assert.match(estimate,/Total estimado: \$565\.00 MXN/);
+  const code=estimate.match(/confirmar entrega ([a-f0-9]{24})/)[1];
+  assert.match(await talk('confirmar entrega '+code),/Confirmaste el estimado/);
+  assert.match(await talk('confirmar entrega '+code),/ya fue utilizada/);
+  assert.match(await talk('location',sender,point),/Ya existe una cotización/);
+  await talk('entrega a domicilio');
+  const second=(await talk('location',sender,point)).match(/confirmar entrega ([a-f0-9]{24})/)[1];
+  await talk('cantidad '+ref+' 1');
+  assert.match(await talk('confirmar entrega '+second),/solicitud caducó/);
+  await talk('entrega a domicilio');covered=false;
+  assert.match(await talk('location',sender,point),/No puedo verificar una ruta/);
+ }finally{await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
+});

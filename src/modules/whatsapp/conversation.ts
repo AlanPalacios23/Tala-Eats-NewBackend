@@ -49,7 +49,7 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
   [sender,next,m.timestamp,messageHash]);
  if(proposal&&'reply' in proposal)return proposal.reply;
  if(command&&config.foodCatalog){
-  const reply=await handleFoodCommand(c,sender,effective,prior,config.foodCatalog,config.nativeCatalogId,config.modifierFlowId,config.reviewFlowId);
+  const reply=await handleFoodCommand(c,sender,effective,prior,config.foodCatalog,config.nativeCatalogId,config.modifierFlowId,config.reviewFlowId,config.delivery);
   if(reply)return reply;
  }
  if(!command&&!m.kind&&config.intelligenceEnabled===true&&naturalFoodIntent(m.text)?.kind==='clarify')return {type:'text',body:'¿Qué platillo te gustaría buscar primero? Puedo mostrarte opciones y después personalizar tu carrito.'};
