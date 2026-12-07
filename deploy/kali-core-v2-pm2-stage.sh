@@ -148,6 +148,8 @@ test_modules(){
   done
   "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d tala_restaurants_v2_test \
     -f "$ROOT/modules/integration/m6-extension/008_order_stock_holds.sql"
+  # Core orders and logistics have their own disposable QA database.
+  "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE tala_core_v2_test"
   for sql in "$ROOT/migrations/"*.sql; do
     echo "RC5_TEMP_MIGRATION=core/$(basename "$sql")"
     "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d tala_core_v2_test -f "$sql"
