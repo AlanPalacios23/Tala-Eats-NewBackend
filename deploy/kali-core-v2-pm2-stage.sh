@@ -172,10 +172,12 @@ test_modules(){
   export INTEGRATION_CI_URL="$rooturl/tala_integration_v2_test"
   (cd "$ROOT" &&
     npm --prefix modules/integration run probe:imports &&
-    npm run check &&
+    # Use the existing integration tsx loader on Debian Node builds without native TS.
+    "$ROOT/modules/integration/node_modules/.bin/tsx" --test tests/*.test.mjs &&
+    npm run build &&
     for module in finance users notifications restaurants locations payments security analytics; do
       echo "RC5_MODULE_TEST=$module"
-      npm --prefix "modules/$module" run check
+      npm --prefix "modules/$module" run check || exit $?
     done &&
     (cd modules/finance && node --test tests/*.test.mjs) &&
     npm --prefix modules/integration run check &&
