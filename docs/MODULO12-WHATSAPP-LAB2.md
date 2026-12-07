@@ -1,0 +1,5 @@
+# M12 LAB2 — respuestas y cola de salida
+
+Mismo monolito; sin dependencias nuevas ni procesos adicionales. Implementa recepción de button_reply, respuestas deterministas en español, construcción de solicitudes Graph para texto y hasta tres botones, ventana conservadora de 24 horas basada en el mensaje entrante, cola durable con una respuesta por mensaje y claim exclusivo. Los resultados inciertos no se reenvían automáticamente; los claims abandonados se marcan como inciertos. El transporte es inyectado para pruebas y no hay cliente HTTP activo, token ni envío real. El estado accepted indica aceptación simulada, no entrega al teléfono.
+
+Las migraciones LAB de WhatsApp viven en modules/whatsapp/migrations, separadas de las migraciones comerciales. Pruebas: --test-m12 o --test (PG18 temporal). No modificar el gateway PM2 existente, no abrir Cloudflare, no verificar webhook con Meta todavía. No IA, catálogo real, identidad vinculada, plantillas ni pagos en esta fase. Falta validar M6 y V4 de manera conjunta antes de activar comercio.

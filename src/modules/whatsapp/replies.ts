@@ -1,0 +1,41 @@
+/** M12 LAB2: deterministic reply contract, not AI or commerce execution. */
+import type {InboundText} from './inbox.ts';
+export type Reply={type:'text',body:string}|{type:'buttons',body:string,buttons:readonly {id:string,title:string}[]};
+const phone=/^[1-9][0-9]{7,14}$/;
+const validBody=(s:unknown,max:number):s is string=>typeof s==='string'&&s.trim().length>0&&s.length<=max&&!s.includes('\0');
+export function buildReplyPayload(to:string,reply:Reply){
+ if(!phone.test(to)||!reply||!validBody(reply.body,reply.type==='text'?4096:1024))throw Error('M12_REPLY_INVALID');
+ const base={messaging_product:'whatsapp',recipient_type:'individual',to};
+ if(reply.type==='text')return {...base,type:'text',text:{preview_url:false,body:reply.body}};
+ if(reply.type!=='buttons'||!Array.isArray(reply.buttons)||reply.buttons.length<1||reply.buttons.length>3)throw Error('M12_REPLY_INVALID');
+ const ids=new Set<string>(),titles=new Set<string>();
+ const buttons=reply.buttons.map(b=>{
+  if(!b||!/^food\.[a-z_]{1,40}$/.test(b.id)||!validBody(b.title,20)||ids.has(b.id)||titles.has(b.title))throw Error('M12_REPLY_INVALID');
+  ids.add(b.id);titles.add(b.title);
+  return {type:'reply',reply:{id:b.id,title:b.title}};
+ });
+ return {...base,type:'interactive',interactive:{type:'button',body:{text:reply.body},action:{buttons}}};
+}
+export function serviceWindowOpen(timestamp:string,nowMs=Date.now()){
+ if(!/^[0-9]{10}$/.test(timestamp)||!Number.isFinite(nowMs))return false;
+ const age=nowMs-Number(timestamp)*1000;
+ // Conservative 24h since the particular triggering message, never extend on a replay.
+ return age>=0&&age<24*60*60*1000;
+}
+export function chooseLabReply(m:InboundText):Reply{
+ const text=m.text.trim().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'');
+ if((m.kind==='button'&&m.text==='food.catalog')||(!m.kind&&/^(menu|restaurantes|comida)$/.test(text)))
+  return {type:'text',body:'Estamos preparando el catálogo de restaurantes de Tala. Aún no puedo consultar disponibilidad ni aceptar pedidos en esta prueba.'};
+ if(m.kind==='button'&&m.text==='food.orders')
+  return {type:'text',body:'El seguimiento de pedidos todavía no está conectado. No compartiré información de pedidos sin verificar tu identidad.'};
+ if(m.kind==='button'&&m.text==='food.help')
+  return {type:'text',body:'Soy el asistente de prueba de TALA EATS. Por ahora no puedo realizar compras ni gestionar pagos.'};
+ return {type:'buttons',body:'¡Hola! Soy el asistente de TALA EATS. Estamos en una prueba del servicio. ¿En qué te puedo ayudar?',
+  buttons:[{id:'food.catalog',title:'Ver restaurantes'},{id:'food.orders',title:'Mis pedidos'},{id:'food.help',title:'Ayuda'}]};
+}
+/** Graph request contract only. No network call or access token in LAB2. */
+export function graphMessageRequest(phoneNumberId:string,version:string,to:string,reply:Reply){
+ if(!/^[0-9]{8,20}$/.test(phoneNumberId)||!/^v[1-9][0-9]?\.[0-9]$/.test(version))throw Error('M12_GRAPH_CONFIG_INVALID');
+ return {url:'https://graph.facebook.com/'+version+'/'+phoneNumberId+'/messages',
+  method:'POST' as const,body:buildReplyPayload(to,reply)};
+}

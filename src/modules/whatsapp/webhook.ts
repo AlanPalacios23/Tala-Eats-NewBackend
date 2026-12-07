@@ -53,12 +53,19 @@ export function parseInbound(raw:Buffer,config:Pick<WebhookConfig,'wabaId'|'phon
     const msg=obj(item);
     if(typeof msg.from!=='string'||!phone.test(msg.from))return deny();
     if(!config.allowedSenders.includes(msg.from))continue;
-    if(msg.type!=='text')continue; // unsupported media/interactive types not processed in LAB1
-    const text=obj(msg.text).body;
+    let text:unknown,kind:'button'|undefined;
+    if(msg.type==='text')text=obj(msg.text).body;
+    else if(msg.type==='interactive'){
+     const interactive=obj(msg.interactive);
+     if(interactive.type!=='button_reply')continue;
+     text=obj(interactive.button_reply).id;
+     if(typeof text!=='string'||!/^food\.[a-z_]{1,40}$/.test(text))continue;
+     kind='button';
+    }else continue; // media, lists and status handling are future work
     if(typeof msg.id!=='string'||!/^wamid\.[A-Za-z0-9_+/=-]{1,240}$/.test(msg.id)||
        typeof msg.timestamp!=='string'||!/^[0-9]{10}$/.test(msg.timestamp)||
        typeof text!=='string'||text.length<1||text.length>4096||text.includes('\0'))return deny();
-    result.push({providerId:msg.id,sender:msg.from,timestamp:msg.timestamp,text});
+    result.push({providerId:msg.id,sender:msg.from,timestamp:msg.timestamp,text,...(kind?{kind}:{})});
     if(result.length>100)return deny();
    }
   }
