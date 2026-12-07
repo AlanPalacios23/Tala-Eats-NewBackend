@@ -2,7 +2,8 @@
 import {createCipheriv,createHmac,randomBytes} from 'node:crypto';
 import type {Pool} from 'pg';
 import type {NativeOrder} from './native-order.ts';
-export type InboundText={providerId:string,sender:string,timestamp:string,text:string,kind?:'button'|'order',order?:NativeOrder};
+import type {ModifierFlowResult} from './flow-reply.ts';
+export type InboundText={providerId:string,sender:string,timestamp:string,text:string,kind?:'button'|'order'|'flow',order?:NativeOrder,flow?:ModifierFlowResult};
 export type InboxConfig={pool:Pool,inboxKey:Buffer};
 export async function persistInbound(config:InboxConfig,messages:readonly InboundText[]){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||
@@ -13,7 +14,7 @@ export async function persistInbound(config:InboxConfig,messages:readonly Inboun
  const encryptionKey=createHmac('sha256',config.inboxKey).update('m12/encryption/v1').digest();
  const rows=messages.map(m=>{
   const id=hmac('m12/id/v1',m.providerId);
-  const payload=JSON.stringify({providerId:m.providerId,sender:m.sender,timestamp:m.timestamp,text:m.text,...(m.kind?{kind:m.kind}:{}),...(m.order?{order:m.order}:{})});
+  const payload=JSON.stringify({providerId:m.providerId,sender:m.sender,timestamp:m.timestamp,text:m.text,...(m.kind?{kind:m.kind}:{}),...(m.order?{order:m.order}:{}),...(m.flow?{flow:m.flow}:{})});
   const digest=hmac('m12/payload/v1',payload);
   const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',encryptionKey,iv);
   cipher.setAAD(Buffer.from(id,'hex'));

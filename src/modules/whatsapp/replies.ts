@@ -1,12 +1,21 @@
 /** M12 LAB2: deterministic reply contract, not AI or commerce execution. */
 import type {InboundText} from './inbox.ts';
-export type Reply={type:'text',body:string}|{type:'buttons',body:string,buttons:readonly {id:string,title:string}[]}|{type:'products',body:string,catalogId:string,retailerIds:readonly string[]};
+export type Reply={type:'text',body:string}|{type:'buttons',body:string,buttons:readonly {id:string,title:string}[]}|{type:'products',body:string,catalogId:string,retailerIds:readonly string[]}|{type:'modifier_flow',body:string,flowId:string,token:string,product:string,group:string,options:readonly {id:string,title:string}[]};
 const phone=/^[1-9][0-9]{7,14}$/;
 const validBody=(s:unknown,max:number):s is string=>typeof s==='string'&&s.trim().length>0&&s.length<=max&&!s.includes('\0');
 export function buildReplyPayload(to:string,reply:Reply){
  if(!phone.test(to)||!reply||!validBody(reply.body,reply.type==='text'?4096:1024))throw Error('M12_REPLY_INVALID');
  const base={messaging_product:'whatsapp',recipient_type:'individual',to};
  if(reply.type==='text')return {...base,type:'text',text:{preview_url:false,body:reply.body}};
+ if(reply.type==='modifier_flow'){
+  if(!/^[0-9]{8,20}$/.test(reply.flowId)||!/^[a-f0-9]{48}$/.test(reply.token)||
+     !validBody(reply.product,120)||!validBody(reply.group,100)||!Array.isArray(reply.options)||reply.options.length<1||reply.options.length>8||
+     new Set(reply.options.map(x=>x.id)).size!==reply.options.length||
+     !reply.options.every(x=>/^[a-z][a-z0-9_]{0,23}$/.test(x.id)&&validBody(x.title,30)))throw Error('M12_REPLY_INVALID');
+  return {...base,type:'interactive',interactive:{type:'flow',body:{text:reply.body},action:{name:'flow',
+   parameters:{flow_message_version:'3',flow_id:reply.flowId,flow_token:reply.token,flow_cta:'Personalizar',mode:'draft',
+    flow_action:'navigate',flow_action_payload:{screen:'CUSTOMIZE',data:{product:reply.product,group:reply.group,options:reply.options}}}}}};
+ }
  if(reply.type==='products'){
   if(!/^[0-9]{8,20}$/.test(reply.catalogId)||!Array.isArray(reply.retailerIds)||reply.retailerIds.length<1||reply.retailerIds.length>30||
      new Set(reply.retailerIds).size!==reply.retailerIds.length||!reply.retailerIds.every(id=>/^te-food-[a-f0-9]{40}$/.test(id)))throw Error('M12_REPLY_INVALID');

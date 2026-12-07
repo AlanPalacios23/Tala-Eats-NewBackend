@@ -336,3 +336,71 @@ test('M12 native product list builds the official interactive message shape',()=
  assert.deepEqual(message.interactive.action.sections[0].product_items,ids.map(id=>({product_retailer_id:id})));
  assert.throws(()=>buildReplyPayload(cfg.allowedSenders[0],{...reply,retailerIds:[ids[0],ids[0]]}));
 });
+
+test('M12 modifier definitions and Flow response contracts reject untrusted options',async()=>{
+ const {validateModifierGroups,applyModifierGroup,priceModifiers}=await import('../src/modules/whatsapp/modifiers.ts');
+ const {parseModifierFlowResponse}=await import('../src/modules/whatsapp/flow-reply.ts');
+ const groups=validateModifierGroups([{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'},{id:'roja',title:'Roja',extraMinor:'0'}]},{id:'extras',title:'Extras',min:0,max:1,options:[{id:'queso',title:'Queso',extraMinor:'1500'}]}]);
+ assert.equal(priceModifiers(groups).valid,false);
+ assert.throws(()=>applyModifierGroup(groups,undefined,'salsa',[]));
+ assert.throws(()=>applyModifierGroup(groups,undefined,'salsa',['verde','roja']));
+ assert.throws(()=>applyModifierGroup(groups,undefined,'extras',['fake']));
+ assert.throws(()=>validateModifierGroups([{...groups[0],options:[{id:'bad',title:'Bad',extraMinor:'-1'}]}]));
+ const selected=applyModifierGroup(groups,applyModifierGroup(groups,undefined,'salsa',['verde']),'extras',['queso']);
+ assert.equal(priceModifiers(groups,selected).extraMinor,1500n);
+ assert.equal(priceModifiers(groups,selected).valid,true);
+ assert.equal(priceModifiers(validateModifierGroups([{...groups[0],title:'Salsa nueva'},groups[1]]),selected).valid,false);
+ const token='a'.repeat(48);
+ assert.deepEqual(parseModifierFlowResponse(JSON.stringify({flow_token:token,options:['queso']})),{flowToken:token,options:['queso']});
+ assert.throws(()=>parseModifierFlowResponse(JSON.stringify({flow_token:token,options:['queso'],price:0})));
+ const p=payload();const m=p.entry[0].changes[0].value.messages[0];m.type='interactive';m.interactive={type:'nfm_reply',nfm_reply:{response_json:JSON.stringify({flow_token:token,options:['queso']})}};
+ assert.equal(parseInbound(raw(p),cfg)[0].kind,'flow');
+ const built=buildReplyPayload(cfg.allowedSenders[0],{type:'modifier_flow',body:'Personaliza',flowId:'12345678901',token,product:'Tacos',group:'Extras',options:[{id:'queso',title:'Queso (+$15.00)'}]});
+ assert.equal(built.interactive.action.parameters.mode,'draft');
+ assert.equal(built.interactive.action.parameters.flow_action_payload.screen,'CUSTOMIZE');
+});
+test('M12 modifiers and draft Flow integrate with cart V4, one-time token and stale schema',{skip:!enabled,timeout:90000},async()=>{
+ const {setModifierGroupsLab}=await import('../src/modules/whatsapp/modifiers.ts');
+ const pool=new pg.Pool({connectionString:url,max:8});
+ const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'],before=keys.map(k=>process.env[k]);
+ process.env.NODE_ENV='test';process.env.CORE_V2_INTEGRATION_RUNTIME='isolated-lab';process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ const id=()=>randomUUID(),sender='5212345678951',other='5212345678952';
+ const offer={storeId:id(),branchId:id(),variantId:id(),storeName:'LAB',branchName:'Centro',name:'Tacos',label:'Orden',priceMinor:'25000',version:1,stock:5,tracked:true};
+ const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'},{id:'roja',title:'Roja',extraMinor:'0'}]},{id:'extras',title:'Extras',min:0,max:1,options:[{id:'queso',title:'Queso',extraMinor:'1500'}]}];
+ const config={...cfg,pool,inboxKey:randomBytes(32),allowedSenders:[sender,other],graphVersion:'v25.0',modifierFlowId:'12345678901',
+ foodCatalog:{discover:async()=>[],search:async()=>[offer],read:async()=>offer}};
+ const responses=[],transport=async req=>{responses.push(req.body);return {providerId:'wamid.'+id().replaceAll('-','')}};
+ async function talk(text,who=sender,flow){
+  const m={providerId:'wamid.'+id().replaceAll('-',''),sender:who,timestamp:String(Math.floor(Date.now()/1000)),text,...(flow?{kind:'flow',flow}:{})};
+  await persistInbound(config,[m,m]);await enqueueLabReplies(config);
+  assert.equal(await sendOneLabReply(config,transport),'accepted');
+  const result=responses.at(-1);
+  return result.type==='text'?result.text.body:result;
+ }
+ try{
+  await setModifierGroupsLab(config,offer,groups);
+  const list=await talk('buscar tacos'),ref=list.match(/^([a-f0-9]{8}) · /m)[1];
+  await talk('agregar '+ref+' 2');
+  assert.match(await talk('revisar carrito'),/Completa o actualiza/);
+  assert.match(await talk('personalizar '+ref),/salsa/);
+  const form=await talk('personalizar '+ref+' salsa');
+  const token=form.interactive.action.parameters.flow_token;
+  assert.match(await talk('modifier_flow',other,{flowToken:token,options:['verde']}),/caducó o tu carrito cambió/);
+  assert.match(await talk('modifier_flow',sender,{flowToken:token,options:[]}),/Selecciona opciones válidas/);
+  assert.match(await talk('modifier_flow',sender,{flowToken:token,options:['verde']}),/Guardé tus opciones/);
+  assert.match(await talk('modifier_flow',sender,{flowToken:token,options:['verde']}),/caducó o tu carrito cambió/);
+  const review=await talk('revisar carrito'),code=review.match(/confirmar carrito ([a-f0-9]{16})/)[1];
+  const extra=await talk('personalizar '+ref+' extras');
+  const extraToken=extra.interactive.action.parameters.flow_token;
+  assert.match(await talk('modifier_flow',sender,{flowToken:extraToken,options:['queso']}),/Extras por unidad: \$15\.00/);
+  assert.match(await talk('carrito'),/Total estimado: \$555\.00 MXN/);
+  assert.match(await talk('confirmar carrito '+code),/no es válida/);
+  const stale=await talk('personalizar '+ref+' extras');
+  await setModifierGroupsLab(config,offer,[groups[0],{...groups[1],options:[{id:'queso',title:'Queso',extraMinor:'2000'}]}]);
+  assert.match(await talk('modifier_flow',sender,{flowToken:stale.interactive.action.parameters.flow_token,options:['queso']}),/Las opciones cambiaron/);
+  assert.match(await talk('revisar carrito'),/Completa o actualiza/);
+  assert.match(await talk('opciones '+ref+' salsa verde'),/Guardé tus opciones/);
+  assert.match(await talk('opciones '+ref+' extras queso'),/Extras por unidad: \$20\.00/);
+  assert.match(await talk('carrito'),/Total estimado: \$565\.00 MXN/);
+ }finally{await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
+});

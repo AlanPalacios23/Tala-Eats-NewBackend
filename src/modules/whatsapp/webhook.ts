@@ -5,6 +5,7 @@ import {persistInbound,type InboxConfig,type InboundText} from './inbox.ts';
 
 import {parseNativeOrder,type NativeOrder} from './native-order.ts';
 
+import {parseModifierFlowResponse,type ModifierFlowResult} from './flow-reply.ts';
 export const WHATSAPP_PATH='/api/v1/webhooks/whatsapp';
 const MAX_BYTES=256*1024;
 const digits=/^[0-9]{8,20}$/;
@@ -55,14 +56,19 @@ export function parseInbound(raw:Buffer,config:Pick<WebhookConfig,'wabaId'|'phon
     const msg=obj(item);
     if(typeof msg.from!=='string'||!phone.test(msg.from))return deny();
     if(!config.allowedSenders.includes(msg.from))continue;
-    let text:unknown,kind:'button'|'order'|undefined,order:NativeOrder|undefined;
+    let text:unknown,kind:'button'|'order'|'flow'|undefined,order:NativeOrder|undefined,flow:ModifierFlowResult|undefined;
     if(msg.type==='text')text=obj(msg.text).body;
     else if(msg.type==='interactive'){
      const interactive=obj(msg.interactive);
-     if(interactive.type!=='button_reply')continue;
-     text=obj(interactive.button_reply).id;
-     if(typeof text!=='string'||!/^food\.[a-z_]{1,40}$/.test(text))continue;
-     kind='button';
+     if(interactive.type==='nfm_reply'){
+      try{flow=parseModifierFlowResponse(obj(interactive.nfm_reply).response_json);}catch{return deny();}
+      kind='flow';text='modifier_flow';
+     }else{
+      if(interactive.type!=='button_reply')continue;
+      text=obj(interactive.button_reply).id;
+      if(typeof text!=='string'||!/^food\.[a-z_]{1,40}$/.test(text))continue;
+      kind='button';
+     }
     }else if(msg.type==='order'){
      try{order=parseNativeOrder(msg.order);}catch{return deny();}
      kind='order';text='native_cart';
@@ -70,7 +76,7 @@ export function parseInbound(raw:Buffer,config:Pick<WebhookConfig,'wabaId'|'phon
     if(typeof msg.id!=='string'||!/^wamid\.[A-Za-z0-9_+/=-]{1,240}$/.test(msg.id)||
        typeof msg.timestamp!=='string'||!/^[0-9]{10}$/.test(msg.timestamp)||
        typeof text!=='string'||text.length<1||text.length>4096||text.includes('\0'))return deny();
-    result.push({providerId:msg.id,sender:msg.from,timestamp:msg.timestamp,text,...(kind?{kind}:{}),...(order?{order}:{})});
+    result.push({providerId:msg.id,sender:msg.from,timestamp:msg.timestamp,text,...(kind?{kind}:{}),...(order?{order}:{}),...(flow?{flow}:{})});
     if(result.length>100)return deny();
    }
   }
