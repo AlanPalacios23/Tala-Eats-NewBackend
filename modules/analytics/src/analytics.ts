@@ -2,6 +2,7 @@
  * Trusted issuer events are input; source-of-truth remains in M1/M2/M8/M3.
  */
 import type {Pool,PoolClient} from 'pg';
+import {analyticsTransaction as transaction} from './db.js';
 import {AnalyticsError,verifySignedEvent,
  type Issuer,type IssuerKeys,type AnalyticsEvent} from './contract.js';
 
@@ -11,7 +12,6 @@ export type AnalyticsActor={
  merchantId?:string,canReadMerchantAnalytics?:boolean,
  canReadPlatformAnalytics?:boolean
 };
-const LAB_DBS=['tala_analytics_v2_test','tala_analytics_v2_lab'];
 type Counters={
  ordersCompleted:string,ordersCanceled:string,deliveriesCompleted:string,
  paymentsConfirmed:string,refundsConfirmed:string,orderGmvCents:string,
@@ -23,22 +23,6 @@ function dbStr(v:unknown):string{
  const n=String(v);
  if(!/^-?\d+$/.test(n))throw new AnalyticsError('M10_DB_VALUE_INVALID');
  return n;
-}
-async function transaction<T>(pool:Pool,readOnly:boolean,
- fn:(client:PoolClient)=>Promise<T>){
- const client=await pool.connect();
- try{
-  await client.query(readOnly?'BEGIN READ ONLY':'BEGIN');
-  await client.query("SET LOCAL statement_timeout='12000ms'");
-  await client.query("SET LOCAL lock_timeout='3000ms'");
-  const db=await client.query<{dbname:string}>('SELECT current_database() AS dbname');
-  if(!LAB_DBS.includes(db.rows[0]?.dbname??''))
-   throw new AnalyticsError('M10_LAB_ONLY');
-  const value=await fn(client);
-  await client.query('COMMIT');
-  return value;
- }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;
- }finally{client.release();}
 }
 async function eventLock(c:PoolClient,eventId:string){
  // Take the event lock before the order lock in every ingestion.

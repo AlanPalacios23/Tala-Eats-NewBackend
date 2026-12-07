@@ -73,9 +73,10 @@
     {
       "id": "M10",
       "domain": "analytics",
-      "source": "feat/core-v2-analitica-foundation",
+      "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/analytics",
-      "tree": "5e46d4a906111142c9fd97ca726adb4450969d21"
+      "tree": "090e095b01c4449a17233924e3584c1d6b26839e",
+      "note": "RC5 shared bounded rollback-confirmed contention retries for analytics ingestion and reconciliation; regression verifies no double counting under forced day lock timeout."
     }
   ],
   "restrictions": {
