@@ -230,6 +230,10 @@ test('M12 real M6 Food discovery, isolated carts, V4 quote and stale offer rejec
   assert.match(await talk(senders[0],'agregar '+refs[0]+' 2'),/Agregué 2/);
   assert.match(await talk(senders[0],'agregar '+refs[1]+' 1'),/otra|otro/);
   assert.match(await talk(senders[0],'carrito'),/Total estimado: \$525\.00 MXN/);
+  assert.match(await talk(senders[0],'cantidad '+refs[0]+' 1'),/Cantidad actualizada a 1/);
+  assert.match(await talk(senders[0],'carrito'),/Total estimado: \$267\.50 MXN/);
+  assert.match(await talk(senders[0],'cantidad '+refs[0]+' 10'),/disponibilidad cambió/);
+  assert.match(await talk(senders[0],'cantidad '+refs[0]+' 2'),/Cantidad actualizada a 2/);
   assert.match(await talk(senders[1],'carrito'),/vacío/);
   const current=found.find(x=>x.variantId===found[0].variantId);
   const chosen=current.branchId===a.branch.id?a:b;

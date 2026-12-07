@@ -30,6 +30,8 @@ export function foodCommand(m:InboundText,topic:string){
  if(search&&search[1]!.trim().length>=2&&!/[\u0000-\u001f]/.test(search[1]!))return {kind:'search' as const,query:search[1]!.trim()};
  const add=lower.match(/^agregar\s+([a-f0-9]{8})\s+([1-9]|10)$/);
  if(add)return {kind:'add' as const,ref:add[1]!,quantity:Number(add[2])};
+ const set=lower.match(/^cantidad\s+([a-f0-9]{8})\s+([1-9]|10)$/);
+ if(set)return {kind:'quantity' as const,ref:set[1]!,quantity:Number(set[2])};
  const remove=lower.match(/^quitar\s+([a-f0-9]{8})$/);
  if(remove)return {kind:'remove' as const,ref:remove[1]!};
  if(lower==='carrito'||lower==='ver carrito'||(topic==='catalog'&&lower==='cuanto cuesta'))return {kind:'cart' as const};
@@ -62,6 +64,16 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
   if(!state.lines.some(x=>x.ref===command.ref))return text('No encontré ese código en tu carrito.');
   state.lines=state.lines.filter(x=>x.ref!==command.ref);await save(false,true);return text('Producto eliminado. Escribe carrito para revisar.');
  }
+ if(command.kind==='quantity'){
+  const line=state.lines.find(x=>x.ref===command.ref);
+  if(!line)return text('No encontré ese código en tu carrito.');
+  const current=await port.read(line);
+  if(!current||!stable(line,current)||!available(current,command.quantity))
+   return text('El precio o la disponibilidad cambió. Quita el producto y búscalo nuevamente.');
+  line.quantity=command.quantity;
+  await save(false,true);
+  return text('Cantidad actualizada a '+command.quantity+'. Escribe carrito para revisar el total.');
+ }
  if(command.kind==='add'){
   const selected=state.choices.find(x=>x.ref===command.ref);
   if(!selected)return text('Ese código no está disponible en tu búsqueda actual. Busca el producto de nuevo.');
@@ -83,5 +95,5 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
  }
  const quote=quoteOrder({lines:state.lines.map(x=>({unitMinor:BigInt(x.priceMinor),quantity:x.quantity})),
  fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
- return text('Carrito de prueba — recoger en tienda:\n'+state.lines.map(x=>x.ref+' · '+x.quantity+' × '+label(x.name)+' / '+label(x.label)+' = '+money(BigInt(x.priceMinor)*BigInt(x.quantity))).join('\n')+'\nProductos: '+money(quote.itemsMinor)+'\nServicio: '+money(quote.serviceFeeMinor)+'\nTotal estimado: '+money(quote.totalMinor)+' MXN\nSin reserva ni pago. Envío todavía no cotizado.');
+ return text('Carrito de prueba — recoger en tienda:\n'+state.lines.map(x=>x.ref+' · '+x.quantity+' × '+label(x.name)+' / '+label(x.label)+' = '+money(BigInt(x.priceMinor)*BigInt(x.quantity))).join('\n')+'\nPara cambiar unidades: cantidad CÓDIGO 2.\nProductos: '+money(quote.itemsMinor)+'\nServicio: '+money(quote.serviceFeeMinor)+'\nTotal estimado: '+money(quote.totalMinor)+' MXN\nSin reserva ni pago. Envío todavía no cotizado.');
 }
