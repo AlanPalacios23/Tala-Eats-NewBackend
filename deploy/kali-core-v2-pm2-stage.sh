@@ -93,7 +93,7 @@ test_modules(){
   assert_sha "$1"
   approve "$2"
   local scope="${3:-all}"
-  [[ "$scope" == all || "$scope" == m5 ]] || fail "INVALID_TEST_SCOPE"
+  [[ "$scope" == all || "$scope" == m5 || "$scope" == m6 ]] || fail "INVALID_TEST_SCOPE"
   for bin in initdb pg_ctl psql pg_isready; do
     [[ -x "$PG_BIN/$bin" ]] || fail "POSTGRES18_BIN_MISSING_$bin"
   done
@@ -120,6 +120,9 @@ test_modules(){
   if [[ "$scope" == m5 ]]; then
     require npm
     npm --prefix "$ROOT/modules/notifications" install --ignore-scripts --no-audit --no-fund
+  elif [[ "$scope" == m6 ]]; then
+    require npm
+    npm --prefix "$ROOT/modules/restaurants" install --ignore-scripts --no-audit --no-fund
   else
     install_dependencies
   fi
@@ -148,6 +151,7 @@ test_modules(){
   )
   local modules=(finance users notifications restaurants locations payments security analytics integration)
   if [[ "$scope" == m5 ]]; then modules=(notifications); fi
+  if [[ "$scope" == m6 ]]; then modules=(restaurants); fi
   for module in "${modules[@]}"; do
     database="${DB[$module]}"
     "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE $database"
@@ -165,6 +169,13 @@ test_modules(){
   fi
   "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d tala_restaurants_v2_test \
     -f "$ROOT/modules/integration/m6-extension/008_order_stock_holds.sql"
+  if [[ "$scope" == m6 ]]; then
+    export NODE_ENV=test RESTAURANTS_CI_URL="$rooturl/tala_restaurants_v2_test"
+    npm --prefix "$ROOT/modules/restaurants" run check
+    echo "RC5_M6_TARGETED_SUITE=PASS"
+    echo "RC5_LIVE_RELEASE=NO_GO"
+    return 0
+  fi
   # Core orders and logistics have their own disposable QA database.
   "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE tala_core_v2_test"
   for sql in "$ROOT/migrations/"*.sql; do
@@ -271,8 +282,9 @@ case "${1:---plan}" in
   --plan) plan ;;
   --test) [[ $# -eq 3 ]] || fail "USAGE_TEST_SHA_APPROVAL";test_modules "$2" "$3" ;;
   --test-m5) [[ $# -eq 3 ]] || fail "USAGE_TEST_M5_SHA_APPROVAL";test_modules "$2" "$3" m5 ;;
+  --test-m6) [[ $# -eq 3 ]] || fail "USAGE_TEST_M6_SHA_APPROVAL";test_modules "$2" "$3" m6 ;;
   --start) [[ $# -eq 3 ]] || fail "USAGE_START_SHA_APPROVAL";start_stage "$2" "$3" ;;
   --status) status_stage ;;
   --stop) [[ $# -eq 2 ]] || fail "USAGE_STOP_APPROVAL";stop_stage "$2" ;;
-  *) fail "USAGE=--plan|--test SHA TOKEN|--test-m5 SHA TOKEN|--start SHA TOKEN|--status|--stop TOKEN" ;;
+  *) fail "USAGE=--plan|--test SHA TOKEN|--test-m5 SHA TOKEN|--test-m6 SHA TOKEN|--start SHA TOKEN|--status|--stop TOKEN" ;;
 esac
