@@ -120,3 +120,52 @@ test('M13 ordinal proposals are scoped to search and require explicit confirmati
  assert.equal(parseCartProposal('cobrar 2 del primero'),null);
  assert.equal(parseCartProposal('Quiero 99 del primero'),null);
 }));
+
+test('M14 synthetic digital delivery from verified payment to PIN and guarded release',{skip:!/\/tala_core_v2_test$/.test(dbUrl),timeout:90000},()=>lab(async()=>{
+ const {default:pg}=await import('pg');
+ const {openSyntheticCheckout,ingestSyntheticCheckoutEvent}=await import('../src/modules/whatsapp/stripe-simulation.ts');
+ const {startDigitalDeliveryLab,offerDigitalDeliveryLab,advanceDigitalDeliveryLab,issueDigitalPinLab,finishDigitalDeliveryLab,readDigitalDeliveryLab,releaseDeliveredFixtureLab}=await import('../src/modules/whatsapp/digital-delivery-simulation.ts');
+ const {whatsappDeliveryNoticeLab,telegramDeliveryNoticeLab}=await import('../src/modules/whatsapp/delivery-notification-contract.ts');
+ const pool=new pg.Pool({connectionString:dbUrl,max:8});
+ const config={pool,inboxKey:randomBytes(32),phoneNumberId:'12345678901',graphVersion:'v25.0',allowedSenders:['5212345678901']};
+ const fixtureId=randomUUID(),snapshot=snap(true),buyerId=randomUUID(),merchantId=randomUUID(),driverId=randomUUID(),other=randomUUID(),secret=randomBytes(32);
+ const start={fixtureId,snapshot,buyerId,merchantId};
+ const merchant={id:'acct_demo123',country:'MX',transfersActive:true,payoutsEnabled:true},driver={...merchant,id:'acct_driver123'};
+ const release={fixtureId,snapshot,merchant,driver,proof:{synthetic:true,fulfilled:true,ledgerChecked:true,approved:true}};
+ const advance=(actorId,expectedVersion,target)=>advanceDigitalDeliveryLab(config,{fixtureId,actorId,expectedVersion,target});
+ try{
+  const checkout=await openSyntheticCheckout(config,{fixtureId,snapshot,method:'checkout'});
+  await assert.rejects(startDigitalDeliveryLab(config,start),/M14_PAYMENT_UNVERIFIED/);
+  const raw=Buffer.from(JSON.stringify({id:'evt_'+randomUUID().replaceAll('-',''),fixtureId,sessionId:checkout.sessionId,kind:'completed',amountMinor:snapshot.totalMinor,currency:'MXN',paid:true,synthetic:true}));
+  await ingestSyntheticCheckoutEvent(config,{raw,signature:'lab-v1='+createHmac('sha256',secret).update(raw).digest('hex'),secret});
+  assert.equal((await startDigitalDeliveryLab(config,start)).status,'received');
+  assert.equal((await startDigitalDeliveryLab(config,start)).replayed,true);
+  await assert.rejects(advance(other,1,'confirmed'),/M14_ACTOR_DENIED/);
+  await advance(merchantId,1,'confirmed');await advance(merchantId,2,'preparing');await advance(merchantId,3,'ready');
+  await assert.rejects(advance(driverId,4,'assigned'),/M14_ACTOR_DENIED/);
+  await offerDigitalDeliveryLab(config,{fixtureId,driverId,online:true,approved:true});
+  await assert.rejects(advance(other,4,'assigned'),/M14_ACTOR_DENIED/);
+  const accepted=await Promise.allSettled(Array.from({length:3},()=>advance(driverId,4,'assigned')));
+  assert.equal(accepted.filter(x=>x.status==='fulfilled').length,1);
+  await advance(driverId,5,'picked_up');await advance(driverId,6,'on_the_way');
+  await assert.rejects(issueDigitalPinLab(config,{fixtureId,buyerId:other}),/M14_PIN_DENIED/);
+  await assert.rejects(releaseDeliveredFixtureLab(config,release),/M14_DELIVERY_NOT_COMPLETED/);
+  const {pin}=await issueDigitalPinLab(config,{fixtureId,buyerId});
+  await assert.rejects(issueDigitalPinLab(config,{fixtureId,buyerId}),/M14_PIN_DENIED/);
+  const wrong=pin==='11111111'?'22222222':'11111111';
+  assert.equal((await finishDigitalDeliveryLab(config,{fixtureId,driverId,pin:wrong})).status,'invalid_pin');
+  await assert.rejects(finishDigitalDeliveryLab(config,{fixtureId,driverId:other,pin}),/M14_PIN_DENIED/);
+  assert.equal((await finishDigitalDeliveryLab(config,{fixtureId,driverId,pin})).status,'delivered');
+  await assert.rejects(finishDigitalDeliveryLab(config,{fixtureId,driverId,pin}),/M14_PIN_DENIED/);
+  await assert.rejects(readDigitalDeliveryLab(config,{fixtureId,buyerId:other}),/M14_ACTOR_DENIED/);
+  const track=await readDigitalDeliveryLab(config,{fixtureId,buyerId});
+  assert.equal(track.history.length,8);assert.equal(track.status,'delivered');
+  const notice={fixtureId,version:8,status:track.status,synthetic:true};
+  const host={phoneNumberId:config.phoneNumberId,graphVersion:config.graphVersion,to:config.allowedSenders[0],lastInboundTimestamp:String(Math.floor(Date.now()/1000))};
+  assert.equal(whatsappDeliveryNoticeLab(notice,host).state,'prepared');
+  assert.equal(whatsappDeliveryNoticeLab(notice,{...host,lastInboundTimestamp:String(Math.floor(Date.now()/1000)-90000)}).state,'template_required');
+  assert.equal(telegramDeliveryNoticeLab(notice,{chatId:'123456789',approved:true}).executable,false);
+  assert.equal((await releaseDeliveredFixtureLab(config,release)).transferAuthorized,false);
+  assert.equal((await releaseDeliveredFixtureLab(config,release)).replayed,true);
+ }finally{await pool.end();}
+}));

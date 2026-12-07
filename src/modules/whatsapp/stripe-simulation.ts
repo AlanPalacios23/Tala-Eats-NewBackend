@@ -4,7 +4,7 @@ import {whatsappTx,type WhatsAppLabConfig} from './db.ts';
 import {hostedCheckoutLabRequest,connectAllocationLab,type CheckoutSnapshot,type ConnectAccount} from './stripe-checkout-contract.ts';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const sha=(value:string)=>createHash('sha256').update(value).digest('hex');
-function fixtureHash(s:CheckoutSnapshot){
+export function fixtureHash(s:CheckoutSnapshot){
  const request=hostedCheckoutLabRequest(s,'https://checkout.example.test');
  return sha(JSON.stringify([request.body,s.policyVersion,s.quote.fulfillment,s.quote.deliveryFeeMinor.toString(),s.quote.driverBaseMinor.toString(),s.quote.tipMinor.toString(),s.quote.lines.map(l=>[l.unitMinor.toString(),l.quantity])]));
 }
