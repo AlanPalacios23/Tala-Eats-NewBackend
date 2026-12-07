@@ -44,9 +44,10 @@
     {
       "id": "M6",
       "domain": "restaurants",
-      "source": "feat/core-v2-restaurantes-foundation",
+      "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/restaurants",
-      "tree": "8ef8580b88ff24748167d0948c6968390e435bc2"
+      "tree": "ef525e3ecfa61afabcf0c5737c8829a42bad572c",
+      "note": "RC5 opt-in bounded rollback-confirmed retry for idempotent catalog stock adjustments; regression tests verify history and audit exactly once after lock timeout."
     },
     {
       "id": "M7",

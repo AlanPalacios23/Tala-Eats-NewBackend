@@ -1,21 +1,35 @@
 import type {Pool,PoolClient} from 'pg';
 import {RestaurantError,uuid,type Role} from './domain.js';
+import {randomInt} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
+const RETRYABLE=new Set(['55P03','40P01','40001']);
 export async function tx<T>(pool:Pool,fn:(c:PoolClient)=>Promise<T>,
- readonly=false):Promise<T>{
-  const c=await pool.connect();
-  try{
-    await c.query(readonly?'BEGIN READ ONLY':'BEGIN');
-    await c.query("SET LOCAL statement_timeout='12000ms'");
-    await c.query("SET LOCAL lock_timeout='3000ms'");
-    const db=await c.query<{name:string}>('SELECT current_database() AS name');
-    if(!['tala_restaurants_v2_lab','tala_restaurants_v2_test']
-      .includes(db.rows[0]?.name??''))
-      throw new RestaurantError('M6_LAB_ONLY');
-    const value=await fn(c);
-    await c.query('COMMIT');
-    return value;
-  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
-  finally{c.release();}
+ readonly=false,retryContention=false):Promise<T>{
+  for(let attempt=1;;attempt++){
+    const c=await pool.connect();
+    let committing=false,discard=false;
+    try{
+      await c.query(readonly?'BEGIN READ ONLY':'BEGIN');
+      await c.query("SET LOCAL statement_timeout='12000ms'");
+      await c.query("SET LOCAL lock_timeout='3000ms'");
+      const db=await c.query<{name:string}>('SELECT current_database() AS name');
+      if(!['tala_restaurants_v2_lab','tala_restaurants_v2_test']
+        .includes(db.rows[0]?.name??''))
+        throw new RestaurantError('M6_LAB_ONLY');
+      const value=await fn(c);
+      committing=true;
+      await c.query('COMMIT');
+      return value;
+    }catch(e){
+      try{await c.query('ROLLBACK');}catch{discard=true;}
+      const code=e&&typeof e==='object'?(e as {code?:unknown}).code:undefined;
+      // Only opted-in DB-only operations may retry after confirmed rollback.
+      // Never replay an uncertain COMMIT or a typed business denial.
+      if(!retryContention||readonly||committing||discard||attempt>=5||
+         e instanceof RestaurantError||typeof code!=='string'||!RETRYABLE.has(code))throw e;
+    }finally{c.release(discard);}
+    await delay(Math.min(400,25*2**(attempt-1))+randomInt(0,50));
+  }
 }
 export async function access(c:PoolClient,storeId:string,actorId:string,
   allowed:readonly Role[]=['owner','manager','editor'],lock=false){

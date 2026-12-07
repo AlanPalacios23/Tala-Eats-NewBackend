@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import pg from 'pg';
 import {RestaurantError} from '../src/domain.js';
 import {createStore,createBranch,setBranchHours,changeStoreStatus,
@@ -100,8 +101,10 @@ test('M6 stock ledger: idempotent operation, negative prevention and 18-way conc
     const adjusts=Array.from({length:18},(_,i)=>
       adjustStock(pool,owner,{storeId:store.id,variantId:variant.id,
         operationId:id(),delta:1,reason:i%2===0?'restock':'correction'}));
-    const completed=await Promise.all(adjusts);
-    assert.equal(completed.filter(x=>!x.replayed).length,18);
+    const completed=await Promise.allSettled(adjusts);
+    const rejected=completed.filter(x=>x.status==='rejected');
+    assert.equal(rejected.length,0,rejected.map(x=>String(x.reason)).join('; '));
+    assert.equal(completed.filter(x=>x.status==='fulfilled'&&!x.value.replayed).length,18);
     const catalog=await readCatalog(pool,owner,store.id);
     assert.equal(catalog.variants[0]?.stock_quantity,25);
     const rows=await pool.query(
@@ -120,6 +123,43 @@ test('M6 stock ledger: idempotent operation, negative prevention and 18-way conc
       ['hack.change',store.id]),
       (e:unknown)=>e instanceof Error&&e.message.includes('RESTAURANTS_AUDIT_IMMUTABLE'));
   }finally{await pool.end();}
+});
+test('M6 stock adjustment recovers from store lock timeout exactly once',
+ {skip:!enabled,timeout:40000},async()=>{
+  const pool=db(),owner={actorId:id()};
+  let blocker:pg.PoolClient|undefined,pending:Promise<unknown>|undefined;
+  try{
+    const store=await storeFor(pool,owner,'retry');
+    const product=await createProduct(pool,owner,{storeId:store.id,
+      operationId:id(),name:'Papa blanca',category:'Verduras'});
+    const variant=await createVariant(pool,owner,{storeId:store.id,
+      productId:product.id,operationId:id(),label:'1 kg',priceCents:4900,
+      stockQuantity:10,trackStock:true});
+    const input={storeId:store.id,variantId:variant.id,operationId:id(),
+      delta:-3,reason:'waste' as const};
+    blocker=await pool.connect();
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT id FROM tala_restaurants_v2.stores WHERE id=$1::uuid FOR UPDATE',[store.id]);
+    const operation=adjustStock(pool,owner,input);
+    pending=operation.catch(()=>{});
+    await delay(3700);
+    await blocker.query('COMMIT');
+    const result=await operation;
+    assert.deepEqual([result.before,result.after,result.replayed],[10,7,false]);
+    const replay=await adjustStock(pool,owner,input);
+    assert.equal(replay.id,result.id);
+    assert.equal(replay.replayed,true);
+    const catalog=await readCatalog(pool,owner,store.id);
+    assert.equal(catalog.variants[0]?.stock_quantity,7);
+    const history=await pool.query('SELECT count(*)::int AS n FROM tala_restaurants_v2.stock_adjustments WHERE store_id=$1',[store.id]);
+    assert.equal(history.rows[0]?.n,1);
+    const audit=await pool.query("SELECT count(*)::int AS n FROM tala_restaurants_v2.audit WHERE store_id=$1 AND action='stock.adjust'",[store.id]);
+    assert.equal(audit.rows[0]?.n,1);
+  }finally{
+    if(blocker){await blocker.query('ROLLBACK').catch(()=>{});blocker.release();}
+    await pending;
+    await pool.end();
+  }
 });
 test('M6 offer snapshot is available only for ready store and correct branch/variant tenant',
  {skip:!enabled,timeout:70000},async()=>{

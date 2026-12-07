@@ -179,7 +179,7 @@ export async function adjustStock(pool:Pool,actor:Actor,input:{
     await audit(c,store,user,'stock.adjust',id);
     await complete(c,user,op,historyId);
     return {id:historyId,replayed:false,before,after:next.stock_quantity};
-  });
+  },false,true);
 }
 export async function readCatalog(pool:Pool,actor:Actor,storeId:string){
   const user=person(actor),store=uuid(storeId);
