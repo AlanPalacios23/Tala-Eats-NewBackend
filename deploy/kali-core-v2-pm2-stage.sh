@@ -92,6 +92,8 @@ test_modules(){
   assert_source
   assert_sha "$1"
   approve "$2"
+  local scope="${3:-all}"
+  [[ "$scope" == all || "$scope" == m5 ]] || fail "INVALID_TEST_SCOPE"
   for bin in initdb pg_ctl psql pg_isready; do
     [[ -x "$PG_BIN/$bin" ]] || fail "POSTGRES18_BIN_MISSING_$bin"
   done
@@ -110,11 +112,17 @@ test_modules(){
   logfile="$(mktemp "$EVIDENCE_DIR/rc5-qa-${1:0:12}-XXXXXXXX.log")"
   exec > >(tee -a "$logfile") 2>&1
   echo "RC5_QA_GIT_SHA=$1"
+  echo "RC5_QA_SCOPE=$scope"
   echo "RC5_LOGFILE=$logfile"
   echo "RC5_LIVE_POSTGRES_UNTOUCHED=TRUE"
   node "$ROOT/modules/integration/scripts/verify-snapshots.mjs"
   node --test "$ROOT/tests/release-gates.test.mjs"
-  install_dependencies
+  if [[ "$scope" == m5 ]]; then
+    require npm
+    npm --prefix "$ROOT/modules/notifications" install --ignore-scripts --no-audit --no-fund
+  else
+    install_dependencies
+  fi
   local pgpass
   pgpass="$(openssl rand -hex 24)"
   printf '%s\n' "$pgpass" > "$LAB_DIR/password"
@@ -138,7 +146,9 @@ test_modules(){
     [analytics]=tala_analytics_v2_test
     [integration]=tala_integration_v2_test
   )
-  for module in finance users notifications restaurants locations payments security analytics integration; do
+  local modules=(finance users notifications restaurants locations payments security analytics integration)
+  if [[ "$scope" == m5 ]]; then modules=(notifications); fi
+  for module in "${modules[@]}"; do
     database="${DB[$module]}"
     "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE $database"
     for sql in "$ROOT/modules/$module/migrations/"*.sql; do
@@ -146,6 +156,13 @@ test_modules(){
       "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d "$database" -f "$sql"
     done
   done
+  if [[ "$scope" == m5 ]]; then
+    export NODE_ENV=test NOTIFICATIONS_CI_URL="$rooturl/tala_notifications_v2_test"
+    npm --prefix "$ROOT/modules/notifications" run check
+    echo "RC5_M5_TARGETED_SUITE=PASS"
+    echo "RC5_LIVE_RELEASE=NO_GO"
+    return 0
+  fi
   "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d tala_restaurants_v2_test \
     -f "$ROOT/modules/integration/m6-extension/008_order_stock_holds.sql"
   # Core orders and logistics have their own disposable QA database.
@@ -253,8 +270,9 @@ stop_stage(){
 case "${1:---plan}" in
   --plan) plan ;;
   --test) [[ $# -eq 3 ]] || fail "USAGE_TEST_SHA_APPROVAL";test_modules "$2" "$3" ;;
+  --test-m5) [[ $# -eq 3 ]] || fail "USAGE_TEST_M5_SHA_APPROVAL";test_modules "$2" "$3" m5 ;;
   --start) [[ $# -eq 3 ]] || fail "USAGE_START_SHA_APPROVAL";start_stage "$2" "$3" ;;
   --status) status_stage ;;
   --stop) [[ $# -eq 2 ]] || fail "USAGE_STOP_APPROVAL";stop_stage "$2" ;;
-  *) fail "USAGE=--plan|--test SHA TOKEN|--start SHA TOKEN|--status|--stop TOKEN" ;;
+  *) fail "USAGE=--plan|--test SHA TOKEN|--test-m5 SHA TOKEN|--start SHA TOKEN|--status|--stop TOKEN" ;;
 esac

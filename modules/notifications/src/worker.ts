@@ -77,14 +77,14 @@ export async function claimDueDeliveries(pool:Pool,{limit=10}:{limit?:number}={}
     }
     const result=await c.query<Claim>(`
       WITH due AS (
-        SELECT id FROM tala_notifications_v2.deliveries
+        SELECT id,priority,next_attempt_at,updated_at FROM tala_notifications_v2.deliveries
         WHERE attempts<$1 AND (
           (status IN ('queued','retry') AND next_attempt_at<=clock_timestamp())
           OR (status='leased' AND lease_until<=clock_timestamp()
               AND id=ANY($3::uuid[])))
         ORDER BY priority DESC,next_attempt_at,updated_at,id
         FOR UPDATE SKIP LOCKED LIMIT $2
-      )
+      ), claimed AS (
       UPDATE tala_notifications_v2.deliveries d
       SET status='leased',attempts=d.attempts+1,
         lease_token=gen_random_uuid(),
@@ -92,7 +92,10 @@ export async function claimDueDeliveries(pool:Pool,{limit=10}:{limit?:number}={}
         updated_at=clock_timestamp()
       FROM due WHERE d.id=due.id
       RETURNING d.id,d.notification_id,d.channel,d.device_id,
-        d.attempts,d.retry_cycle,d.lease_token`,
+        d.attempts,d.retry_cycle,d.lease_token
+      )
+      SELECT claimed.* FROM claimed JOIN due ON due.id=claimed.id
+      ORDER BY due.priority DESC,due.next_attempt_at,due.updated_at,due.id`,
         [MAX_ATTEMPTS,limit,expiredIds]);
     return result.rows.map(x=>Object.freeze(x));
   });

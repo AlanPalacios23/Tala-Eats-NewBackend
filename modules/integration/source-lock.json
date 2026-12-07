@@ -38,8 +38,8 @@
       "domain": "notifications",
       "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/notifications",
-      "tree": "33d73cad5177815c60bdfa27bbccba39fa1e5cfe",
-      "note": "RC5 bounded rollback-confirmed retries for DB-only publication and registration; retains original tests and adds contention regression."
+      "tree": "8a1f162ce00e32456c2600c12d54e318a4ff17b3",
+      "note": "RC5 bounded rollback-confirmed retry, post-commit best-effort inbox hints, deterministic priority claim return order, drained concurrent load tests."
     },
     {
       "id": "M6",
