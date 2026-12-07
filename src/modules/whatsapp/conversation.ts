@@ -2,6 +2,7 @@
 import {createHmac,randomBytes} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import type {InboundText} from './inbox.ts';
+import {foodCommand,handleFoodCommand} from './food-catalog.ts';
 import {chooseLabReply,type Reply} from './replies.ts';
 import {whatsappTx,type WhatsAppLabConfig} from './db.ts';
 
@@ -36,9 +37,14 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  const previous=existing.rows[0];
  if(previous&&BigInt(previous.last_provider_second)>BigInt(m.timestamp))return null;
  const prior=previous?.active?previous.topic:'home';
- const next=intent(m,prior);
+ const command=config.foodCatalog?foodCommand(m,prior):null;
+ const next=command?'catalog':intent(m,prior);
  await c.query("INSERT INTO tala_whatsapp_v2.conversations(sender_hash,topic,last_provider_second,last_message_hash,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET topic=excluded.topic,last_provider_second=excluded.last_provider_second,last_message_hash=excluded.last_message_hash,expires_at=excluded.expires_at,updated_at=clock_timestamp()",
   [sender,next,m.timestamp,messageHash]);
+ if(command&&config.foodCatalog){
+  const reply=await handleFoodCommand(c,sender,m,prior,config.foodCatalog);
+  if(reply)return reply;
+ }
  if(next==='link'){
   const linked=await c.query('SELECT 1 FROM tala_whatsapp_v2.customer_links WHERE sender_hash=$1',[sender]);
   if(linked.rowCount)return {type:'text',body:'Este número ya tiene un registro de vinculación. Una revisión de identidad es necesaria para modificarlo.'};

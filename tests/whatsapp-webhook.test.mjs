@@ -180,3 +180,72 @@ test('M12 contextual guest memory, M4 session pairing, replay and revocation', {
   keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});
  }
 });
+
+test('M12 real M6 Food discovery, isolated carts, V4 quote and stale offer rejection',{skip:!enabled||!process.env.RESTAURANTS_CI_URL,timeout:120000},async()=>{
+ const {createWhatsAppFoodCatalogLab}=await import('../modules/integration/adapters/whatsapp-food-catalog-lab.ts');
+ const {createStore,createBranch,setBranchHours,changeStoreStatus}=await import('../modules/restaurants/src/stores.ts');
+ const {createProduct,createVariant,setVariantPrice,adjustStock}=await import('../modules/restaurants/src/catalog.ts');
+ const pool=new pg.Pool({connectionString:url,max:8});
+ const restaurants=new pg.Pool({connectionString:process.env.RESTAURANTS_CI_URL,max:4});
+ const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'];
+ const previous=keys.map(k=>process.env[k]);
+ process.env.NODE_ENV='test';process.env.CORE_V2_INTEGRATION_RUNTIME='isolated-lab';process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ const senders=['5212345678921','5212345678922'];
+ const foodCatalog=createWhatsAppFoodCatalogLab(restaurants);
+ const config={...cfg,pool,inboxKey:randomBytes(32),allowedSenders:senders,graphVersion:'v25.0',foodCatalog};
+ const id=()=>randomUUID(),tag='taco'+id().slice(0,8);
+ async function merchant(kind='restaurant',city='tala',stock=5){
+  const actor={actorId:id()};
+  const store=await createStore(restaurants,actor,{operationId:id(),slug:'wa-'+id().slice(0,15),name:'Restaurante '+tag,kind});
+  const branch=await createBranch(restaurants,actor,{storeId:store.id,operationId:id(),name:'Sucursal Centro',address:'Calle de prueba 123',city,pickupEnabled:true,deliveryEnabled:false});
+  await setBranchHours(restaurants,actor,{storeId:store.id,branchId:branch.id,expectedVersion:1,days:Array.from({length:7},(_,weekday)=>({weekday,closed:false,openMinute:0,closeMinute:1440}))});
+  const product=await createProduct(restaurants,actor,{storeId:store.id,operationId:id(),name:tag,category:'Comida'});
+  const variant=await createVariant(restaurants,actor,{storeId:store.id,productId:product.id,operationId:id(),label:'Orden familiar',priceCents:25000,stockQuantity:stock,trackStock:true});
+  await changeStoreStatus(restaurants,actor,{storeId:store.id,expectedVersion:1,status:'ready'});
+  if(stock===0)throw Error('fixture uses stocked merchant');
+  return {actor,store,branch,variant};
+ }
+ const sent=[];
+ const transport=async req=>{sent.push(req.body);return {providerId:'wamid.'+id().replaceAll('-','')}};
+ async function talk(sender,text){
+  const input={providerId:'wamid.'+id().replaceAll('-',''),sender,timestamp:String(Math.floor(Date.now()/1000)),text};
+  await persistInbound(config,[input,input]);await enqueueLabReplies(config);
+  const n=sent.length;
+  assert.equal(await sendOneLabReply(config,transport),'accepted');
+  assert.equal(sent.length,n+1);
+  return sent[n].text.body;
+ }
+ try{
+  const a=await merchant(),b=await merchant();
+  await merchant('grocery');await merchant('restaurant','tequila');
+  const found=await foodCatalog.search(tag);
+  assert.equal(found.length,2);
+  assert.ok(found.every(x=>[a.branch.id,b.branch.id].includes(x.branchId)));
+  assert.ok(!JSON.stringify(found).includes(a.actor.actorId));
+  assert.match(await talk(senders[0],'restaurantes'),/Restaurantes de prueba abiertos/);
+  const listing=await talk(senders[0],'buscar '+tag);
+  const refs=[...listing.matchAll(/^([a-f0-9]{8}) · /gm)].map(x=>x[1]);
+  assert.equal(refs.length,2);
+  assert.match(await talk(senders[1],'agregar '+refs[0]+' 2'),/no está disponible/);
+  assert.match(await talk(senders[0],'agregar '+refs[0]+' 2'),/Agregué 2/);
+  assert.match(await talk(senders[0],'agregar '+refs[1]+' 1'),/otra|otro/);
+  assert.match(await talk(senders[0],'carrito'),/Total estimado: \$525\.00 MXN/);
+  assert.match(await talk(senders[1],'carrito'),/vacío/);
+  const current=found.find(x=>x.variantId===found[0].variantId);
+  const chosen=current.branchId===a.branch.id?a:b;
+  await setVariantPrice(restaurants,chosen.actor,{storeId:chosen.store.id,variantId:chosen.variant.id,expectedVersion:1,priceCents:26000});
+  assert.match(await talk(senders[0],'carrito'),/carrito cambió/);
+  assert.match(await talk(senders[0],'agregar '+refs[0]+' 1'),/precio o la disponibilidad cambió/);
+  assert.match(await talk(senders[0],'quitar '+refs[0]),/eliminado/);
+  const soldOut=chosen===a?b:a;
+  await adjustStock(restaurants,soldOut.actor,{storeId:soldOut.store.id,variantId:soldOut.variant.id,operationId:id(),delta:-5,reason:'waste'});
+  assert.equal((await foodCatalog.search(tag)).length,1);
+  assert.equal((await foodCatalog.read({storeId:soldOut.store.id,branchId:soldOut.branch.id,variantId:soldOut.variant.id})),null);
+  assert.match(await talk(senders[0],'vaciar carrito'),/Vacié/);
+  const stock=await foodCatalog.read({storeId:chosen.store.id,branchId:chosen.branch.id,variantId:chosen.variant.id});
+  assert.equal(stock.stock,5,'drafts never reserve stock');
+ }finally{
+  await Promise.all([pool.end(),restaurants.end()]);
+  keys.forEach((k,i)=>{if(previous[i]===undefined)delete process.env[k];else process.env[k]=previous[i]});
+ }
+});

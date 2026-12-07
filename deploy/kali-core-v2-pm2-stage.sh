@@ -132,6 +132,7 @@ test_modules(){
     npm --prefix "$ROOT" install --ignore-scripts --no-audit --no-fund
     npm --prefix "$ROOT/modules/integration" install --ignore-scripts --no-audit --no-fund
     npm --prefix "$ROOT/modules/users" install --ignore-scripts --no-audit --no-fund
+    npm --prefix "$ROOT/modules/restaurants" install --ignore-scripts --no-audit --no-fund
   else
     install_dependencies
   fi
@@ -157,9 +158,14 @@ test_modules(){
     for sql in "$ROOT/modules/users/migrations/"*.sql; do
       "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d tala_users_v2_test -f "$sql"
     done
+    "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE tala_restaurants_v2_test"
+    for sql in "$ROOT/modules/restaurants/migrations/"*.sql; do
+      "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d tala_restaurants_v2_test -f "$sql"
+    done
+    export RESTAURANTS_CI_URL="$rooturl/tala_restaurants_v2_test"
     export USERS_CI_URL="$rooturl/tala_users_v2_test"
     export PG_CI_URL="$rooturl/tala_core_v2_test"
-    (cd "$ROOT" && npm run build && "$ROOT/modules/integration/node_modules/.bin/tsx" --test tests/whatsapp-webhook.test.mjs) || fail "M12_TARGETED_CHECK_FAILED"
+    (cd "$ROOT" && npm run build && "$ROOT/modules/integration/node_modules/.bin/tsx" --test tests/whatsapp-*.test.mjs) || fail "M12_TARGETED_CHECK_FAILED"
     echo "RC5_M12_TARGETED_SUITE=PASS"
     echo "RC5_LIVE_RELEASE=NO_GO"
     return 0
