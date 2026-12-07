@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
 import {retailerId,projectMetaProduct,catalogDigest,metaUpsertRequest} from '../src/modules/whatsapp/meta-catalog.ts';
-import {stageCatalogItem,simulateOneCatalogSync,quarantineStaleCatalogSync,reconcileCatalogPage} from '../src/modules/whatsapp/meta-sync.ts';
+import {stageCatalogItem,simulateOneCatalogSync,quarantineStaleCatalogSync,reconcileCatalogPage,reconcileSimulatedReadback} from '../src/modules/whatsapp/meta-sync.ts';
+import {runCatalogCycleLab} from '../src/modules/whatsapp/meta-cycle.ts';
 const origin='https://catalog.example.test';
 const ref={storeId:randomUUID(),branchId:randomUUID(),variantId:randomUUID()};
 const offer={...ref,storeName:'Restaurante de prueba',branchName:'Centro',name:'Tacos',label:'Orden',priceMinor:'25000',version:1,stock:5,tracked:true};
@@ -81,5 +82,39 @@ test('M12 reconciliation bounds and checks candidates without duplicating desire
   assert.equal((await reconcileCatalogPage(config,{candidates:[ref]})).counts.unchanged,1);
   await assert.rejects(reconcileCatalogPage(config,{candidates:Array(51).fill(ref)}),/M12_META_PAGE_INVALID/);
   await assert.rejects(reconcileCatalogPage(config,{candidates:[],after:'invalid'}),/M12_META_PAGE_INVALID/);
+ }finally{await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
+});
+
+test('M12 cycle lease, due interval, fresh source before send and exact simulated readback',{skip:!/\/tala_core_v2_test$/.test(dbUrl),timeout:90000},async()=>{
+ const pool=new pg.Pool({connectionString:dbUrl,max:8});
+ const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'];
+ const before=keys.map(k=>process.env[k]);
+ process.env.NODE_ENV='test';process.env.CORE_V2_INTEGRATION_RUNTIME='isolated-lab';process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ let current={...offer},approved=true;
+ const config={pool,inboxKey:randomBytes(32),phoneNumberId:'12345678902',graphVersion:'v25.0',allowedSenders:['5212345678901'],catalogId:'12345678906',assetOrigin:origin,
+ approvedAsset:async()=>approved?asset:null,foodCatalog:{discover:async()=>[],search:async()=>[],read:async()=>current}};
+ const calls=[],transport=async request=>{calls.push(request.body);return {id:'12345678903'}};
+ const sku=retailerId(ref);
+ try{
+  const cycles=await Promise.all(Array.from({length:4},()=>runCatalogCycleLab(config,{candidates:[ref],transport,intervalSeconds:10})));
+  assert.equal(cycles.filter(x=>x.state==='completed').length,1);
+  assert.equal(calls.length,1);
+  assert.equal((await runCatalogCycleLab(config,{candidates:[ref],transport})).state,'not_due');
+  current={...offer,priceMinor:'26000',version:2};
+  await stageCatalogItem(config,ref);
+  current={...current,priceMinor:'27000',version:3};
+  assert.equal(await simulateOneCatalogSync(config,transport),'simulated');
+  assert.equal(calls.at(-1).price,27000);
+  assert.equal(await reconcileSimulatedReadback(config,sku,async()=>null),'uncertain');
+  assert.equal(await stageCatalogItem(config,ref),'blocked');
+  assert.equal(await reconcileSimulatedReadback(config,sku,async()=>({...calls.at(-1),price:26000})),'uncertain');
+  assert.equal(await reconcileSimulatedReadback(config,sku,async()=>calls.at(-1)),'matched');
+  approved=false;
+  await pool.query("UPDATE tala_whatsapp_v2.meta_sync_cycles SET next_run_at=clock_timestamp()-interval '1 second' WHERE catalog_id=$1",[config.catalogId]);
+  const sweep=await runCatalogCycleLab(config,{candidates:[],transport});
+  assert.equal(sweep.state,'completed');
+  assert.equal(calls.at(-1).availability,'out of stock');
+  const checkpoint=await pool.query("SELECT lease_id,completed_pages::int AS n FROM tala_whatsapp_v2.meta_sync_cycles WHERE catalog_id=$1",[config.catalogId]);
+  assert.deepEqual(checkpoint.rows,[{lease_id:null,n:2}]);
  }finally{await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
 });

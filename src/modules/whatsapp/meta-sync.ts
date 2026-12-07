@@ -37,13 +37,19 @@ export async function stageCatalogItem(config:MetaSyncConfig,ref:OfferRef){
 export async function simulateOneCatalogSync(config:MetaSyncConfig,transport:CatalogLabTransport){
  gate(config);
  const claimed=await whatsappTx(config,async c=>{
-  const result=await c.query<{retailer_id:string,desired:MetaProduct,desired_digest:string}>(
-   "SELECT retailer_id,desired,desired_digest FROM tala_whatsapp_v2.meta_catalog_items WHERE catalog_id=$1 AND state='pending' ORDER BY updated_at,retailer_id LIMIT 1 FOR UPDATE SKIP LOCKED",[config.catalogId]);
+  const result=await c.query<{retailer_id:string,desired:MetaProduct,desired_digest:string,store_id:string,branch_id:string,variant_id:string}>(
+   "SELECT retailer_id,desired,desired_digest,store_id,branch_id,variant_id FROM tala_whatsapp_v2.meta_catalog_items WHERE catalog_id=$1 AND state='pending' ORDER BY updated_at,retailer_id LIMIT 1 FOR UPDATE SKIP LOCKED",[config.catalogId]);
   const row=result.rows[0];if(!row)return null;
   if(catalogDigest(row.desired)!==row.desired_digest)throw Error('M12_META_DIGEST_MISMATCH');
+  const ref={storeId:row.store_id,branchId:row.branch_id,variantId:row.variant_id};
+  const asset=await config.approvedAsset(ref);
+  const offer=asset?await config.foodCatalog!.read(ref):null;
+  const current=offer&&asset?projectMetaProduct(offer,asset,config.assetOrigin):{...row.desired,availability:'out of stock' as const};
+  if(current.retailer_id!==row.retailer_id)throw Error('M12_META_REF_MISMATCH');
+  row.desired=current;row.desired_digest=catalogDigest(current);
   const claim=randomUUID();
   const request=metaUpsertRequest(config.catalogId,config.graphVersion,row.desired);
-  await c.query("UPDATE tala_whatsapp_v2.meta_catalog_items SET state='sending',claim_id=$3,claimed_at=clock_timestamp() WHERE catalog_id=$1 AND retailer_id=$2",[config.catalogId,row.retailer_id,claim]);
+  await c.query("UPDATE tala_whatsapp_v2.meta_catalog_items SET state='sending',claim_id=$3,claimed_at=clock_timestamp(),desired=$4::jsonb,desired_digest=$5 WHERE catalog_id=$1 AND retailer_id=$2",[config.catalogId,row.retailer_id,claim,JSON.stringify(row.desired),row.desired_digest]);
   return {row,claim,request};
  });
  if(!claimed)return 'empty' as const;
@@ -73,4 +79,22 @@ export async function reconcileCatalogPage(config:MetaSyncConfig,input:{candidat
  const counts={pending:0,unchanged:0,not_eligible:0,blocked:0};
  for(const ref of all.values())counts[await stageCatalogItem(config,ref)]++;
  return {counts,nextAfter:page.length>50?page[49]!.retailer_id:null};
+}
+
+/** Simulated read-back can resolve uncertainty only with exact evidence.
+ * The caller is a trusted host adapter, not a client or webhook body.
+ * Missing/mismatched records never permit a blind retry. */
+export async function reconcileSimulatedReadback(config:MetaSyncConfig,sku:string,read:(catalogId:string,sku:string)=>Promise<MetaProduct|null>){
+ gate(config);
+ if(!/^te-food-[a-f0-9]{40}$/.test(sku))throw Error('M12_META_REF_INVALID');
+ const previous=await whatsappTx(config,async c=>(await c.query<{desired_digest:string,state:string,claim_id:string}>(
+  "SELECT desired_digest,state,claim_id FROM tala_whatsapp_v2.meta_catalog_items WHERE catalog_id=$1 AND retailer_id=$2 AND state IN ('uncertain','simulated')",[config.catalogId,sku])).rows[0]);
+ if(!previous)return 'not_eligible' as const;
+ const observed=await read(config.catalogId,sku);
+ const matches=!!observed&&observed.retailer_id===sku&&catalogDigest(observed)===previous.desired_digest;
+ return whatsappTx(config,async c=>{
+  const r=await c.query("UPDATE tala_whatsapp_v2.meta_catalog_items SET state=$6,simulated_digest=CASE WHEN $6='simulated' THEN desired_digest ELSE NULL END,updated_at=clock_timestamp() WHERE catalog_id=$1 AND retailer_id=$2 AND desired_digest=$3 AND state=$4 AND claim_id=$5::uuid",
+   [config.catalogId,sku,previous.desired_digest,previous.state,previous.claim_id,matches?'simulated':'uncertain']);
+  return r.rowCount!==1?'changed' as const:matches?'matched' as const:'uncertain' as const;
+ });
 }

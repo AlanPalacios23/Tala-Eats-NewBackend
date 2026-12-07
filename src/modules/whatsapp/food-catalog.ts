@@ -1,5 +1,5 @@
 /** Trusted host read port. No checkout, external provider or stock mutation. */
-import {randomBytes} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import type {InboundText} from './inbox.ts';
 import type {Reply} from './replies.ts';
@@ -27,7 +27,9 @@ export function foodCommand(m:InboundText,topic:string){
  if(m.kind==='button'&&m.text==='food.catalog')return {kind:'discover' as const};
  if(m.kind)return null;
  const value=m.text.trim(),lower=value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'');
- if(lower==='catalogo whatsapp')return {kind:'native_catalog' as const};
+ if(lower==='catalogo whatsapp')return {kind:'native_catalog' as const,query:''};
+ const nativeSearch=lower.match(/^catalogo whatsapp\s+(.{2,80})$/);
+ if(nativeSearch)return {kind:'native_catalog' as const,query:nativeSearch[1]!.trim()};
  if(/^(restaurantes|menu|catalogo|comida)$/.test(lower))return {kind:'discover' as const};
  const search=value.match(/^buscar\s+(.{2,80})$/iu);
  if(search&&search[1]!.trim().length>=2&&!/[\u0000-\u001f]/.test(search[1]!))return {kind:'search' as const,query:search[1]!.trim()};
@@ -37,6 +39,9 @@ export function foodCommand(m:InboundText,topic:string){
  if(set)return {kind:'quantity' as const,ref:set[1]!,quantity:Number(set[2])};
  const remove=lower.match(/^quitar\s+([a-f0-9]{8})$/);
  if(remove)return {kind:'remove' as const,ref:remove[1]!};
+ if(lower==='revisar carrito')return {kind:'review' as const};
+ const confirm=lower.match(/^confirmar carrito ([a-f0-9]{16})$/);
+ if(confirm)return {kind:'confirm' as const,code:confirm[1]!};
  if(lower==='carrito'||lower==='ver carrito'||(topic==='catalog'&&lower==='cuanto cuesta'))return {kind:'cart' as const};
  if(lower==='vaciar carrito')return {kind:'clear' as const};
  return null;
@@ -44,26 +49,31 @@ export function foodCommand(m:InboundText,topic:string){
 export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText,prior:string,port:FoodCatalogPort,catalogId?:string):Promise<Reply|null>{
  const command=foodCommand(m,prior);if(!command)return null;
  // Caller already owns the per-sender advisory transaction lock.
- const result=await c.query<{choices:Selection[],lines:Line[],choices_active:boolean,cart_active:boolean}>(
- 'SELECT choices,lines,choices_until>clock_timestamp() AS choices_active,cart_until>clock_timestamp() AS cart_active FROM tala_whatsapp_v2.food_drafts WHERE sender_hash=$1',[sender]);
+ const result=await c.query<{choices:Selection[],lines:Line[],choices_active:boolean,cart_active:boolean,review_hash:string|null,review_digest:string|null,review_active:boolean,reviewed_at:Date|null}>(
+ 'SELECT choices,lines,choices_until>clock_timestamp() AS choices_active,cart_until>clock_timestamp() AS cart_active,review_hash,review_digest,review_until>clock_timestamp() AS review_active,reviewed_at FROM tala_whatsapp_v2.food_drafts WHERE sender_hash=$1',[sender]);
  const saved=result.rows[0];
  const state:State={choices:saved?.choices_active?saved.choices:[],lines:saved?.cart_active?saved.lines:[]};
  const save=async(renewChoices=false,renewCart=false)=>{
-  await c.query("INSERT INTO tala_whatsapp_v2.food_drafts(sender_hash,choices,lines,choices_until,cart_until) VALUES($1,$2::jsonb,$3::jsonb,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET choices=excluded.choices,lines=excluded.lines,choices_until=CASE WHEN $4 THEN excluded.choices_until ELSE tala_whatsapp_v2.food_drafts.choices_until END,cart_until=CASE WHEN $5 THEN excluded.cart_until ELSE tala_whatsapp_v2.food_drafts.cart_until END",[sender,JSON.stringify(state.choices),JSON.stringify(state.lines),renewChoices,renewCart]);
+  await c.query("INSERT INTO tala_whatsapp_v2.food_drafts(sender_hash,choices,lines,choices_until,cart_until) VALUES($1,$2::jsonb,$3::jsonb,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET choices=excluded.choices,lines=excluded.lines,choices_until=CASE WHEN $4 THEN excluded.choices_until ELSE tala_whatsapp_v2.food_drafts.choices_until END,cart_until=CASE WHEN $5 THEN excluded.cart_until ELSE tala_whatsapp_v2.food_drafts.cart_until END,review_hash=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_hash END,review_digest=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_digest END,review_until=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_until END,reviewed_at=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.reviewed_at END",[sender,JSON.stringify(state.choices),JSON.stringify(state.lines),renewChoices,renewCart]);
  };
  if(command.kind==='native_catalog'){
   if(!catalogId)return text('El catálogo de WhatsApp aún no está conectado.');
   const r=await c.query<{retailer_id:string,store_id:string,branch_id:string,variant_id:string,desired:MetaProduct,desired_digest:string}>(
    "SELECT retailer_id,store_id,branch_id,variant_id,desired,desired_digest FROM tala_whatsapp_v2.meta_catalog_items WHERE catalog_id=$1 AND state='simulated' AND simulated_digest=desired_digest AND desired->>'availability'='in stock' ORDER BY retailer_id LIMIT 30",[catalogId]);
   const ids:string[]=[];
+  let selected:FoodOffer|undefined;
   for(const row of r.rows){
    if(catalogDigest(row.desired)!==row.desired_digest)continue;
    const current=await port.read({storeId:row.store_id,branchId:row.branch_id,variantId:row.variant_id});
-   if(current&&retailerId(current)===row.retailer_id&&current.priceMinor===String(row.desired.price)&&available(current,1))ids.push(row.retailer_id);
+   if(!current||retailerId(current)!==row.retailer_id||current.priceMinor!==String(row.desired.price)||!available(current,1))continue;
+   const name=(current.storeName+' '+current.branchName).toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'');
+   if(command.query&&!name.includes(command.query))continue;
+   if(selected&&(selected.storeId!==current.storeId||selected.branchId!==current.branchId))continue;
+   selected??=current;ids.push(row.retailer_id);
    if(ids.length===8)break;
   }
-  if(!ids.length)return text('No hay productos sincronizados de prueba disponibles.');
-  return {type:'products',body:'Elige los productos de un mismo restaurante y sucursal. En esta prueba no se realizan compras.',catalogId,retailerIds:ids};
+  if(!ids.length||!selected)return text('No hay productos sincronizados de prueba disponibles.');
+  return {type:'products',body:label(selected.storeName)+' / '+label(selected.branchName)+'. Elige tus productos. Para ver otro restaurante escribe catálogo WhatsApp y su nombre. En esta prueba no se realizan compras.',catalogId,retailerIds:ids};
  }
  if(command.kind==='native'){
   const order=m.order;
@@ -135,5 +145,24 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
  }
  const quote=quoteOrder({lines:state.lines.map(x=>({unitMinor:BigInt(x.priceMinor),quantity:x.quantity})),
  fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
- return text('Carrito de prueba — recoger en tienda:\n'+state.lines.map(x=>x.ref+' · '+x.quantity+' × '+label(x.name)+' / '+label(x.label)+' = '+money(BigInt(x.priceMinor)*BigInt(x.quantity))).join('\n')+'\nPara cambiar unidades: cantidad CÓDIGO 2.\nProductos: '+money(quote.itemsMinor)+'\nServicio: '+money(quote.serviceFeeMinor)+'\nTotal estimado: '+money(quote.totalMinor)+' MXN\nSin reserva ni pago. Envío todavía no cotizado.');
+ const digest=createHash('sha256').update(JSON.stringify({
+  policy:quote.policyVersion,items:quote.itemsMinor.toString(),service:quote.serviceFeeMinor.toString(),total:quote.totalMinor.toString(),
+  lines:state.lines.map(x=>[x.storeId,x.branchId,x.variantId,x.version,x.priceMinor,x.quantity,x.name,x.label])
+ })).digest('hex');
+ if(command.kind==='confirm'){
+  const proof=createHash('sha256').update(sender+'|'+command.code).digest('hex');
+  if(!saved?.review_active||saved.review_hash!==proof||saved.review_digest!==digest||saved.reviewed_at)
+   return text('La confirmación no es válida o ya fue utilizada. Escribe revisar carrito para generar otra.');
+  const confirmed=await c.query("UPDATE tala_whatsapp_v2.food_drafts SET reviewed_at=clock_timestamp() WHERE sender_hash=$1 AND review_hash=$2 AND review_digest=$3 AND review_until>clock_timestamp() AND cart_until>clock_timestamp() AND reviewed_at IS NULL",[sender,proof,digest]);
+  if(confirmed.rowCount!==1)return text('La confirmación caducó. Escribe revisar carrito.');
+  return text('Confirmaste el contenido de tu carrito de prueba. Total estimado: '+money(quote.totalMinor)+' MXN. No es un pedido, no se reservó inventario ni se realizó un pago.');
+ }
+ if(command.kind==='review'){
+  const code=randomBytes(8).toString('hex');
+  const proof=createHash('sha256').update(sender+'|'+code).digest('hex');
+  const created=await c.query("UPDATE tala_whatsapp_v2.food_drafts SET review_hash=$2,review_digest=$3,review_until=LEAST(cart_until,clock_timestamp()+interval '5 minutes'),reviewed_at=NULL WHERE sender_hash=$1 AND cart_until>clock_timestamp()",[sender,proof,digest]);
+  if(created.rowCount!==1)return text('Tu carrito caducó. Busca productos nuevamente.');
+  return text('Revisa tu carrito de prueba:\n'+state.lines.map(x=>x.quantity+' × '+label(x.name)+' / '+label(x.label)+' = '+money(BigInt(x.priceMinor)*BigInt(x.quantity))).join('\n')+'\nProductos: '+money(quote.itemsMinor)+'\nServicio: '+money(quote.serviceFeeMinor)+'\nTotal estimado: '+money(quote.totalMinor)+' MXN\nPara confirmar solo el contenido escribe: confirmar carrito '+code+'\nCaduca en 5 minutos o al cambiar el carrito. Sin reserva ni cobro.');
+ }
+ return text('Carrito de prueba — recoger en tienda:\n'+state.lines.map(x=>x.ref+' · '+x.quantity+' × '+label(x.name)+' / '+label(x.label)+' = '+money(BigInt(x.priceMinor)*BigInt(x.quantity))).join('\n')+'\nPara cambiar unidades: cantidad CÓDIGO 2.\nPara confirmar contenido: revisar carrito.\nProductos: '+money(quote.itemsMinor)+'\nServicio: '+money(quote.serviceFeeMinor)+'\nTotal estimado: '+money(quote.totalMinor)+' MXN\nSin reserva ni pago. Envío todavía no cotizado.');
 }
