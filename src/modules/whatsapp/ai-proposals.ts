@@ -1,0 +1,38 @@
+/** M13 LAB2: refer to the current search, ask before any cart mutation. */
+import {createHash,randomBytes} from 'node:crypto';
+import type {PoolClient} from 'pg';
+import type {InboundText} from './inbox.ts';
+import type {Reply} from './replies.ts';
+import {cartModifierDigest} from './modifiers.ts';
+type Draft={choices:{ref:string,name:string,label:string}[],lines:unknown[],choices_active:boolean,cart_active:boolean};
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+export function parseCartProposal(message:string){
+ const value=message.trim().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'');
+ const m=value.match(/^(?:quiero|agregame|ponme|dame)\s+(uno|una|dos|tres|cuatro|cinco|[1-9]|10)\s+(?:del|de la|de los|de las)\s+(primero|primera|segundo|segunda|tercero|tercera|cuarto|cuarta)[.!]?$/);
+ if(!m)return null;
+ const quantities:Record<string,number>={uno:1,una:1,dos:2,tres:3,cuatro:4,cinco:5};
+ const positions:Record<string,number>={primero:0,primera:0,segundo:1,segunda:1,tercero:2,tercera:2,cuarto:3,cuarta:3};
+ return {quantity:quantities[m[1]!]??Number(m[1]),index:positions[m[2]!]!};
+}
+type Result={reply:Reply}|{message:InboundText}|null;
+export async function prepareAiProposal(c:PoolClient,sender:string,m:InboundText):Promise<Result>{
+ if(m.kind)return null;
+ const confirmation=m.text.trim().toLowerCase().match(/^aceptar propuesta ([a-f0-9]{24})$/);
+ const proposal=parseCartProposal(m.text);
+ if(!confirmation&&!proposal)return null;
+ const r=await c.query<Draft>("SELECT choices,lines,choices_until>clock_timestamp() AS choices_active,cart_until>clock_timestamp() AS cart_active FROM tala_whatsapp_v2.food_drafts WHERE sender_hash=$1",[sender]);
+ const draft=r.rows[0];
+ if(!draft?.choices_active)return {reply:{type:'text',body:'Tu búsqueda anterior caducó. ¿Qué platillo quieres buscar?'}};
+ const digest=cartModifierDigest([draft.choices,draft.cart_active?draft.lines:[]]);
+ if(confirmation){
+  const used=await c.query<{line_ref:string,quantity:number}>("UPDATE tala_whatsapp_v2.ai_cart_proposals SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND proof_hash=$2 AND draft_hash=$3 AND expires_at>clock_timestamp() AND consumed_at IS NULL RETURNING line_ref,quantity",[sender,hash(sender+'|'+confirmation[1]),digest]);
+  const row=used.rows[0];
+  if(!row)return {reply:{type:'text',body:'La propuesta cambió, caducó o ya fue utilizada. Vuelve a elegir un producto.'}};
+  return {message:{...m,text:'agregar '+row.line_ref+' '+row.quantity}};
+ }
+ const chosen=draft.choices[proposal!.index];
+ if(!chosen)return {reply:{type:'text',body:'No encontré esa posición en tu última búsqueda. Elige una de las opciones disponibles.'}};
+ const code=randomBytes(12).toString('hex');
+ await c.query("INSERT INTO tala_whatsapp_v2.ai_cart_proposals(sender_hash,proof_hash,draft_hash,line_ref,quantity,expires_at) VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '2 minutes') ON CONFLICT(sender_hash) DO UPDATE SET proof_hash=excluded.proof_hash,draft_hash=excluded.draft_hash,line_ref=excluded.line_ref,quantity=excluded.quantity,expires_at=excluded.expires_at,consumed_at=NULL",[sender,hash(sender+'|'+code),digest,chosen.ref,proposal!.quantity]);
+ return {reply:{type:'text',body:'¿Agrego '+proposal!.quantity+' × '+chosen.name.slice(0,70)+' / '+chosen.label.slice(0,70)+'? Si estás de acuerdo, escribe aceptar propuesta '+code+'. La propuesta caduca en 2 minutos. No es un pedido ni un cobro.'}};
+}

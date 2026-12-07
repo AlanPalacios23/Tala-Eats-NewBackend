@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,randomBytes,createHmac} from 'node:crypto';
 import {naturalFoodIntent,validateReadIntent,readIntentCommand,classifySyntheticLab} from '../src/modules/whatsapp/intelligence.ts';
 import {hostedCheckoutLabRequest,verifyCheckoutLabResponse,connectAllocationLab} from '../src/modules/whatsapp/stripe-checkout-contract.ts';
 import {quoteOrder,PRICING_POLICY_VERSION} from '../src/modules/orders/pricing.ts';
@@ -60,4 +60,63 @@ test('M13 Connect allocations preserve 17%, capped 7%, full delivery and tip; ne
  assert.throws(()=>connectAllocationLab(snap(),merchant,driver));
  const s=snap(true);s.quote.driverBaseMinor=3000n;
  assert.throws(()=>connectAllocationLab(s,merchant,driver),/M13_DELIVERY_SPLIT_MISMATCH/);
+}));
+
+test('M13 onboarding contract is non-executable and checks account capabilities',()=>lab(async()=>{
+ const {connectAccountLinkLab,readConnectAccountLab}=await import('../src/modules/whatsapp/connect-onboarding.ts');
+ const link=connectAccountLinkLab('acct_demo123','https://connect.example.test');
+ assert.equal(link.executable,false);
+ assert.equal(new URLSearchParams(link.body).get('type'),'account_onboarding');
+ assert.throws(()=>connectAccountLinkLab('acct_demo123','http://connect.example.test'));
+ assert.deepEqual(readConnectAccountLab({id:'acct_demo123',object:'account',country:'MX',capabilities:{transfers:'active'},payouts_enabled:true},'acct_demo123'),{id:'acct_demo123',country:'MX',transfersActive:true,payoutsEnabled:true});
+ assert.throws(()=>readConnectAccountLab({id:'acct_other',object:'account',country:'MX',payouts_enabled:true},'acct_demo123'));
+}));
+const dbUrl=process.env.PG_CI_URL??'';
+test('M13 synthetic checkout lifecycle, duplicate method prevention and release exactly once',{skip:!/\/tala_core_v2_test$/.test(dbUrl),timeout:90000},()=>lab(async()=>{
+ const {default:pg}=await import('pg');
+ const {openSyntheticCheckout,ingestSyntheticCheckoutEvent,simulateConnectRelease}=await import('../src/modules/whatsapp/stripe-simulation.ts');
+ const pool=new pg.Pool({connectionString:dbUrl,max:8});
+ const config={pool,inboxKey:randomBytes(32),phoneNumberId:'12345678901',graphVersion:'v25.0',allowedSenders:['5212345678901']};
+ const secret=randomBytes(32),fixtureId=randomUUID(),snapshot=snap(true);
+ const merchant={id:'acct_demo123',country:'MX',transfersActive:true,payoutsEnabled:true},driver={...merchant,id:'acct_driver123'};
+ const proof={synthetic:true,fulfilled:true,ledgerChecked:true,approved:true};
+ const input={fixtureId,snapshot,method:'checkout'};
+ const release={fixtureId,snapshot,merchant,driver,proof};
+ const send=async e=>{
+  const raw=Buffer.from(JSON.stringify(e));
+  return ingestSyntheticCheckoutEvent(config,{raw,signature:'lab-v1='+createHmac('sha256',secret).update(raw).digest('hex'),secret});
+ };
+ try{
+  const results=await Promise.all(Array.from({length:6},()=>openSyntheticCheckout(config,input)));
+  assert.equal(new Set(results.map(x=>x.sessionId)).size,1);
+  assert.equal(results[0].executable,false);
+  await assert.rejects(openSyntheticCheckout(config,{...input,method:'standalone'}),/M13_FIXTURE_CONFLICT/);
+  await assert.rejects(openSyntheticCheckout(config,{...input,fixtureId:randomUUID()}),/M13_FIXTURE_CONFLICT/);
+  await assert.rejects(simulateConnectRelease(config,release),/M13_SIM_RELEASE_DENIED/);
+  const event={id:'evt_'+randomUUID().replaceAll('-',''),fixtureId,sessionId:results[0].sessionId,kind:'completed',amountMinor:snapshot.totalMinor,currency:'MXN',paid:true,synthetic:true};
+  await assert.rejects(send({...event,amountMinor:'1'}),/M13_SIM_EVENT_MISMATCH/);
+  await assert.rejects(ingestSyntheticCheckoutEvent(config,{raw:Buffer.from(JSON.stringify(event)),signature:'lab-v1='+'0'.repeat(64),secret}),/M13_SIM_SIGNATURE_INVALID/);
+  const evidence=await Promise.all(Array.from({length:4},()=>send(event)));
+  assert.equal(evidence.filter(x=>!x.replayed).length,1);
+  assert.equal(evidence[0].outcome,'paid_simulated');
+  await assert.rejects(simulateConnectRelease(config,{...release,proof:{...proof,approved:false}}),/M13_SIM_RELEASE_DENIED/);
+  const releases=await Promise.all(Array.from({length:4},()=>simulateConnectRelease(config,release)));
+  assert.equal(releases.filter(x=>!x.replayed).length,1);
+  assert.ok(releases.every(x=>x.transferAuthorized===false));
+  await assert.rejects(simulateConnectRelease(config,{...release,merchant:{...merchant,id:'acct_other123'}}),/M13_SIM_RELEASE_CONFLICT/);
+  const rows=await pool.query('SELECT role,amount_minor::text FROM tala_whatsapp_v2.sim_connect_release WHERE fixture_id=$1 ORDER BY role',[fixtureId]);
+  assert.deepEqual(rows.rows,[{role:'driver',amount_minor:'5000'},{role:'merchant',amount_minor:'41500'}]);
+  const expiredId=randomUUID(),expiredSnapshot=snap();
+  const expired=await openSyntheticCheckout(config,{fixtureId:expiredId,snapshot:expiredSnapshot,method:'checkout'});
+  await pool.query("UPDATE tala_whatsapp_v2.sim_checkout SET expires_at=clock_timestamp()-interval '1 second' WHERE fixture_id=$1",[expiredId]);
+  const late=await send({...event,id:'evt_'+randomUUID().replaceAll('-',''),fixtureId:expiredId,sessionId:expired.sessionId,amountMinor:expiredSnapshot.totalMinor});
+  assert.equal(late.outcome,'review');
+ }finally{await pool.end();}
+}));
+test('M13 ordinal proposals are scoped to search and require explicit confirmation',()=>lab(async()=>{
+ const {parseCartProposal}=await import('../src/modules/whatsapp/ai-proposals.ts');
+ assert.deepEqual(parseCartProposal('Quiero dos del primero'),{quantity:2,index:0});
+ assert.deepEqual(parseCartProposal('Ponme 3 de la segunda'),{quantity:3,index:1});
+ assert.equal(parseCartProposal('cobrar 2 del primero'),null);
+ assert.equal(parseCartProposal('Quiero 99 del primero'),null);
 }));

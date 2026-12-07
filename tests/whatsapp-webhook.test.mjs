@@ -471,3 +471,32 @@ test('M12 merchant modifier adapter rejects unauthenticated and nonmerchant sess
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_whatsapp_v2.food_modifier_schemas WHERE store_id=$1',[ref.storeId])).rows[0].n,0);
  }finally{await Promise.all([pool.end(),usersPool.end(),restaurantsPool.end()]);keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
 });
+
+test('M13 natural search and ordinal cart proposal require one-use scoped confirmation',{skip:!enabled,timeout:90000},async()=>{
+ const pool=new pg.Pool({connectionString:url,max:8});
+ const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'],before=keys.map(k=>process.env[k]);
+ process.env.NODE_ENV='test';process.env.CORE_V2_INTEGRATION_RUNTIME='isolated-lab';process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ const id=()=>randomUUID(),sender='5212345678971',other='5212345678972';
+ const offer={storeId:id(),branchId:id(),variantId:id(),storeName:'LAB',branchName:'Centro',name:'Tacos',label:'Orden',priceMinor:'25000',version:1,stock:5,tracked:true};
+ const config={...cfg,pool,inboxKey:randomBytes(32),allowedSenders:[sender,other],graphVersion:'v25.0',intelligenceEnabled:true,foodCatalog:{discover:async()=>[],search:async()=>[offer],read:async()=>offer}};
+ let response;
+ const transport=async req=>{response=req.body;return {providerId:'wamid.'+id().replaceAll('-','')}};
+ async function talk(text,who=sender){
+  const m={providerId:'wamid.'+id().replaceAll('-',''),sender:who,timestamp:String(Math.floor(Date.now()/1000)),text};
+  await persistInbound(config,[m,m]);await enqueueLabReplies(config);
+  assert.equal(await sendOneLabReply(config,transport),'accepted');
+  return response.text.body;
+ }
+ try{
+  assert.match(await talk('Se me antojan tacos'),/Productos de prueba disponibles/);
+  const proposal=await talk('Quiero dos del primero'),code=proposal.match(/aceptar propuesta ([a-f0-9]{24})/)[1];
+  assert.match(await talk('carrito'),/vacío/);
+  assert.match(await talk('aceptar propuesta '+code,other),/caducó/);
+  assert.match(await talk('aceptar propuesta '+code),/Agregué 2/);
+  assert.match(await talk('aceptar propuesta '+code),/ya fue utilizada/);
+  assert.match(await talk('carrito'),/Total estimado: \$525\.00 MXN/);
+  const next=(await talk('Quiero uno del primero')).match(/aceptar propuesta ([a-f0-9]{24})/)[1];
+  await talk('vaciar carrito');
+  assert.match(await talk('aceptar propuesta '+next),/La propuesta cambió/);
+ }finally{await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
+});
