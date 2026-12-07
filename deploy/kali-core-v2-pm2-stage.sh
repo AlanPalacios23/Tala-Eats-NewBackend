@@ -93,7 +93,7 @@ test_modules(){
   assert_sha "$1"
   approve "$2"
   local scope="${3:-all}"
-  [[ "$scope" == all || "$scope" == m5 || "$scope" == m6 || "$scope" == m9 || "$scope" == m10 ]] || fail "INVALID_TEST_SCOPE"
+  [[ "$scope" == all || "$scope" == m5 || "$scope" == m6 || "$scope" == m9 || "$scope" == m10 || "$scope" == m11 ]] || fail "INVALID_TEST_SCOPE"
   for bin in initdb pg_ctl psql pg_isready; do
     [[ -x "$PG_BIN/$bin" ]] || fail "POSTGRES18_BIN_MISSING_$bin"
   done
@@ -219,6 +219,18 @@ test_modules(){
   export SECURITY_CI_URL="$rooturl/tala_security_v2_test"
   export ANALYTICS_CI_URL="$rooturl/tala_analytics_v2_test"
   export INTEGRATION_CI_URL="$rooturl/tala_integration_v2_test"
+  if [[ "$scope" == m11 ]]; then
+    (cd "$ROOT" &&
+      npm --prefix modules/integration run probe:imports &&
+      npm run build &&
+      (cd modules/finance && node --test tests/*.test.mjs) &&
+      npm --prefix modules/integration run check &&
+      node scripts/verify-core-v2-preprod.mjs) || fail "M11_TARGETED_CHECK_FAILED"
+    echo "RC5_M11_TARGETED_SUITE=PASS"
+    echo "RC5_STRIPE_TEST_REMOTE=NOT_TESTED"
+    echo "RC5_LIVE_RELEASE=NO_GO"
+    return 0
+  fi
   (cd "$ROOT" &&
     npm --prefix modules/integration run probe:imports &&
     # Use the existing integration tsx loader on Debian Node builds without native TS.
@@ -230,7 +242,7 @@ test_modules(){
     done &&
     (cd modules/finance && node --test tests/*.test.mjs) &&
     npm --prefix modules/integration run check &&
-    node scripts/verify-core-v2-preprod.mjs)
+    node scripts/verify-core-v2-preprod.mjs) || fail "FULL_QA_CHECK_FAILED"
   echo "RC5_ALL_10_MODULE_LAB_SUITES=PASS"
   echo "RC5_STRIPE_TEST_REMOTE=NOT_TESTED"
   echo "RC5_LIVE_RELEASE=NO_GO"
@@ -306,8 +318,9 @@ case "${1:---plan}" in
   --test-m6) [[ $# -eq 3 ]] || fail "USAGE_TEST_M6_SHA_APPROVAL";test_modules "$2" "$3" m6 ;;
   --test-m9) [[ $# -eq 3 ]] || fail "USAGE_TEST_M9_SHA_APPROVAL";test_modules "$2" "$3" m9 ;;
   --test-m10) [[ $# -eq 3 ]] || fail "USAGE_TEST_M10_SHA_APPROVAL";test_modules "$2" "$3" m10 ;;
+  --test-m11) [[ $# -eq 3 ]] || fail "USAGE_TEST_M11_SHA_APPROVAL";test_modules "$2" "$3" m11 ;;
   --start) [[ $# -eq 3 ]] || fail "USAGE_START_SHA_APPROVAL";start_stage "$2" "$3" ;;
   --status) status_stage ;;
   --stop) [[ $# -eq 2 ]] || fail "USAGE_STOP_APPROVAL";stop_stage "$2" ;;
-  *) fail "USAGE=--plan|--test SHA TOKEN|--test-m5 SHA TOKEN|--test-m6 SHA TOKEN|--test-m9 SHA TOKEN|--test-m10 SHA TOKEN|--start SHA TOKEN|--status|--stop TOKEN" ;;
+  *) fail "USAGE=--plan|--test SHA TOKEN|--test-m5 SHA TOKEN|--test-m6 SHA TOKEN|--test-m9 SHA TOKEN|--test-m10 SHA TOKEN|--test-m11 SHA TOKEN|--start SHA TOKEN|--status|--stop TOKEN" ;;
 esac
