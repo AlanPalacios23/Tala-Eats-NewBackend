@@ -93,7 +93,7 @@ test_modules(){
   assert_sha "$1"
   approve "$2"
   local scope="${3:-all}"
-  [[ "$scope" == all || "$scope" == m5 || "$scope" == m6 || "$scope" == m9 || "$scope" == m10 || "$scope" == m11 ]] || fail "INVALID_TEST_SCOPE"
+  [[ "$scope" == all || "$scope" == m5 || "$scope" == m6 || "$scope" == m9 || "$scope" == m10 || "$scope" == m11 || "$scope" == m12 ]] || fail "INVALID_TEST_SCOPE"
   for bin in initdb pg_ctl psql pg_isready; do
     [[ -x "$PG_BIN/$bin" ]] || fail "POSTGRES18_BIN_MISSING_$bin"
   done
@@ -128,6 +128,9 @@ test_modules(){
     npm --prefix "$ROOT/modules/security" install --ignore-scripts --no-audit --no-fund
   elif [[ "$scope" == m10 ]]; then
     npm --prefix "$ROOT/modules/analytics" install --ignore-scripts --no-audit --no-fund
+  elif [[ "$scope" == m12 ]]; then
+    npm --prefix "$ROOT" install --ignore-scripts --no-audit --no-fund
+    npm --prefix "$ROOT/modules/integration" install --ignore-scripts --no-audit --no-fund
   else
     install_dependencies
   fi
@@ -143,6 +146,16 @@ test_modules(){
   LAB_RUNNING=1
   export PGHOST=127.0.0.1 PGPORT="$PG_PORT" PGUSER=integration_ci PGPASSWORD="$pgpass"
   local rooturl="postgresql://integration_ci:$pgpass@127.0.0.1:$PG_PORT"
+  if [[ "$scope" == m12 ]]; then
+    "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE tala_core_v2_test"
+    "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d tala_core_v2_test -f "$ROOT/migrations/010_whatsapp_inbox_lab.sql"
+    export NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false
+    export PG_CI_URL="$rooturl/tala_core_v2_test"
+    (cd "$ROOT" && npm run build && "$ROOT/modules/integration/node_modules/.bin/tsx" --test tests/whatsapp-webhook.test.mjs) || fail "M12_TARGETED_CHECK_FAILED"
+    echo "RC5_M12_TARGETED_SUITE=PASS"
+    echo "RC5_LIVE_RELEASE=NO_GO"
+    return 0
+  fi
   local database module sql
   declare -A DB=(
     [finance]=tala_finance_v2_test [users]=tala_users_v2_test
@@ -319,8 +332,9 @@ case "${1:---plan}" in
   --test-m9) [[ $# -eq 3 ]] || fail "USAGE_TEST_M9_SHA_APPROVAL";test_modules "$2" "$3" m9 ;;
   --test-m10) [[ $# -eq 3 ]] || fail "USAGE_TEST_M10_SHA_APPROVAL";test_modules "$2" "$3" m10 ;;
   --test-m11) [[ $# -eq 3 ]] || fail "USAGE_TEST_M11_SHA_APPROVAL";test_modules "$2" "$3" m11 ;;
+  --test-m12) [[ $# -eq 3 ]] || fail "USAGE_TEST_M12_SHA_APPROVAL";test_modules "$2" "$3" m12 ;;
   --start) [[ $# -eq 3 ]] || fail "USAGE_START_SHA_APPROVAL";start_stage "$2" "$3" ;;
   --status) status_stage ;;
   --stop) [[ $# -eq 2 ]] || fail "USAGE_STOP_APPROVAL";stop_stage "$2" ;;
-  *) fail "USAGE=--plan|--test SHA TOKEN|--test-m5 SHA TOKEN|--test-m6 SHA TOKEN|--test-m9 SHA TOKEN|--test-m10 SHA TOKEN|--test-m11 SHA TOKEN|--start SHA TOKEN|--status|--stop TOKEN" ;;
+  *) fail "USAGE=--plan|--test SHA TOKEN|--test-m5 SHA TOKEN|--test-m6 SHA TOKEN|--test-m9 SHA TOKEN|--test-m10 SHA TOKEN|--test-m11 SHA TOKEN|--test-m12 SHA TOKEN|--start SHA TOKEN|--status|--stop TOKEN" ;;
 esac
