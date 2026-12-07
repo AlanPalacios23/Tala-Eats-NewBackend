@@ -65,9 +65,10 @@
     {
       "id": "M9",
       "domain": "security",
-      "source": "feat/core-v2-seguridad-foundation",
+      "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/security",
-      "tree": "c5332c7243d4f0c4e4d18ee5e6c9f31e101b9c36"
+      "tree": "efbe2927854506a8a5ad0ad4b7821c239a7fc422",
+      "note": "RC5: bounded retry of authorization transactions after confirmed rollback; recheck expiry under lock and preserve anti-replay; add lock-timeout regression."
     },
     {
       "id": "M10",

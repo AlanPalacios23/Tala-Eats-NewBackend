@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHmac,randomBytes,randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import pg from 'pg';
 import {signHostGrant,type HostGrant,type KeyRing,type SecurityAction,
  SecurityError} from '../src/grants.js';
@@ -84,6 +85,31 @@ test('M9 LAB signed grant cannot be consumed more than once under 18 concurrent 
   assert.equal(Object.hasOwn(metrics,'subjectId'),false);
   await failed(readSecurityMetrics(pool,{}),'M9_FORBIDDEN');
  }finally{await pool.end();}
+});
+test('M9 LAB recovers from subject lock timeout without allowing grant replay',
+ {skip:!enabled,timeout:30000},async()=>{
+ const pool=new pg.Pool({connectionString:url,max:4});
+ const blocker=await pool.connect();
+ const subject=id(),resource=id(),action='orders.cancel';
+ const grant=makeGrant(subject,resource,action);
+ const hash=createHmac('sha256',rateSecret).update('subject|'+subject).digest('hex');
+ let pending:Promise<unknown>|undefined;
+ try{
+  await blocker.query('BEGIN');
+  await blocker.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text,0))',[hash]);
+  const attempt=authorizeSecurityAction(conf(pool),{grant,action,resourceId:resource});
+  // Attach rejection handler immediately; release the lock after its 3s budget.
+  pending=attempt.catch(()=>{});
+  await delay(3600);
+  await blocker.query('COMMIT');
+  assert.deepEqual(await attempt,{allowed:true,code:'M9_ALLOW'});
+  assert.equal((await authorizeSecurityAction(conf(pool),{grant,action,resourceId:resource})).code,'M9_GRANT_REPLAYED');
+ }finally{
+  await blocker.query('ROLLBACK').catch(()=>{});
+  blocker.release();
+  await pending;
+  await pool.end();
+ }
 });
 test('M9 LAB distributed rate limiting blocks 4th approved high-risk operation',
  {skip:!enabled,timeout:90000},async()=>{

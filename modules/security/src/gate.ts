@@ -1,7 +1,8 @@
 /** M9 independent PostgreSQL rate-limits, one-use anti-replay and audit.
  * No raw IP, email, browser identifier, passwords or access tokens persisted.
  */
-import {createHmac} from 'node:crypto';
+import {createHmac,randomInt} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import type {Pool,PoolClient} from 'pg';
 import {ACTIONS,SecurityError,validUuid,verifyHostGrant,
  type KeyRing,type SecurityAction} from './grants.js';
@@ -11,19 +12,32 @@ type Decision={allowed:boolean,code:'M9_ALLOW'|'M9_GRANT_SCOPE_MISMATCH'|
  'M9_GRANT_REVOKED',
  retryAfterSeconds?:number};
 const DB=['tala_security_v2_test','tala_security_v2_lab'];
-async function tx<T>(pool:Pool,run:(c:PoolClient)=>Promise<T>,readonly=false):Promise<T>{
- const c=await pool.connect();
- try{
-  await c.query(readonly?'BEGIN READ ONLY':'BEGIN');
-  await c.query("SET LOCAL statement_timeout='12000ms'");
-  await c.query("SET LOCAL lock_timeout='3000ms'");
-  const database=await c.query<{database:string}>('SELECT current_database() AS database');
-  if(!DB.includes(database.rows[0]?.database??''))
-   throw new SecurityError('M9_LAB_ONLY');
-  const result=await run(c);
-  await c.query('COMMIT');return result;
- }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
- finally{c.release();}
+const RETRYABLE_SQLSTATES=new Set(['55P03','40P01','40001']);
+async function tx<T>(pool:Pool,run:(c:PoolClient)=>Promise<T>,readonly=false,
+ retryContention=false):Promise<T>{
+ for(let attempt=1;;attempt++){
+  const c=await pool.connect();
+  let committing=false,discard=false;
+  try{
+   await c.query(readonly?'BEGIN READ ONLY':'BEGIN');
+   await c.query("SET LOCAL statement_timeout='12000ms'");
+   await c.query("SET LOCAL lock_timeout='3000ms'");
+   const database=await c.query<{database:string}>('SELECT current_database() AS database');
+   if(!DB.includes(database.rows[0]?.database??''))
+    throw new SecurityError('M9_LAB_ONLY');
+   const result=await run(c);
+   committing=true;
+   await c.query('COMMIT');return result;
+  }catch(e){
+   try{await c.query('ROLLBACK');}catch{discard=true;}
+   const code=e&&typeof e==='object'?(e as {code?:unknown}).code:undefined;
+   // Never replay an ambiguous commit or a domain denial. All opted-in
+   // callbacks are DB-only and recheck grant expiry under the subject lock.
+   if(!retryContention||readonly||committing||discard||attempt>=5||
+      e instanceof SecurityError||typeof code!=='string'||!RETRYABLE_SQLSTATES.has(code))throw e;
+  }finally{c.release(discard);}
+  await delay(Math.min(400,25*2**(attempt-1))+randomInt(0,50));
+ }
 }
 function pseudonym(secret:Buffer,tag:string,value:string){
  if(!Buffer.isBuffer(secret)||secret.length<32)
@@ -172,7 +186,7 @@ export async function authorizeSecurityAction(config:SecurityConfig,input:{
   }
   await audit(c,subjectHash,action,'allow');
   return Object.freeze({allowed:true,code:'M9_ALLOW' as const});
- });
+ },false,true);
 }
 export async function readSecurityMetrics(pool:Pool,hostAccess:{canMonitorSecurity?:boolean}){
  if(hostAccess?.canMonitorSecurity!==true)
