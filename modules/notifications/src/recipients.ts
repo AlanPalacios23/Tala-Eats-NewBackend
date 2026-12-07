@@ -109,7 +109,7 @@ export async function registerDevice(pool:Pool,{
         [row.id,sealed.tokenIv,sealed.tokenCipher,sealed.tokenTag]);
     }
     return Object.freeze({id:row!.id,recipientId:id,app:scope,platform:pl,registered:true});
-  });
+  },false,true);
 }
 export async function listRecipientDevices(pool:Pool,{
   recipientId,app

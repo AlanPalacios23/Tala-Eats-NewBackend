@@ -36,9 +36,10 @@
     {
       "id": "M5",
       "domain": "notifications",
-      "source": "feat/core-v2-notificaciones-foundation",
+      "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/notifications",
-      "tree": "47d40eb6a5a2234f5063950f02b88a91b561b60c"
+      "tree": "33d73cad5177815c60bdfa27bbccba39fa1e5cfe",
+      "note": "RC5 bounded rollback-confirmed retries for DB-only publication and registration; retains original tests and adds contention regression."
     },
     {
       "id": "M6",

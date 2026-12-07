@@ -105,7 +105,7 @@ export async function publishNotification(pool:Pool,input:PublishInput){
         recipientId:n.recipientId,app:n.app})]);
     return Object.freeze({notification:publicItem(row),replayed:false,
       suppressed:false,deliveriesQueued:queued});
-  });
+  },false,true);
 }
 export async function readInbox(pool:Pool,{
   recipientId,app,limit=20,beforeId
