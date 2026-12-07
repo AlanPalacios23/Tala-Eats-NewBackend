@@ -31,7 +31,9 @@ test('P0 order snapshots, lines, SKU references and handoff amount are immutable
     const reject=async(label,query,args,check)=>{
       await db.query('SAVEPOINT '+label);
       await assert.rejects(db.query(query,args),error=>
-        error.code===check.code&&(!check.message||error.message.includes(check.message)));
+        (Array.isArray(check.code)?check.code.includes(error.code):error.code===check.code)&&
+        (!check.constraint||error.constraint===check.constraint)&&
+        (!check.message||error.message.includes(check.message)));
       await db.query('ROLLBACK TO SAVEPOINT '+label);
     };
     await reject('immutable_line_update',`UPDATE tala_core_v2.order_lines
@@ -63,7 +65,7 @@ test('P0 order snapshots, lines, SKU references and handoff amount are immutable
       SET pin_consumed_at=NULL WHERE order_id=$1`,[id],
       {code:'23514',message:'ORDER_HANDOFF_PROOF_IMMUTABLE'});
     await reject('catalog_fk',`DELETE FROM tala_core_v2.catalog_products
-      WHERE id=$1::uuid`,[product],{code:'23503'});
+      WHERE id=$1::uuid`,[product],{code:['23503','23001'],constraint:'order_lines_catalog_product_fk'});
     const progress=await db.query(`UPDATE tala_core_v2.orders
       SET status='confirmed',version=version+1 WHERE id=$1
       RETURNING status,version,total_minor`,[id]);
