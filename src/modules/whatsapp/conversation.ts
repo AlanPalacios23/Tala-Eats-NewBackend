@@ -42,7 +42,7 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  await c.query("INSERT INTO tala_whatsapp_v2.conversations(sender_hash,topic,last_provider_second,last_message_hash,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET topic=excluded.topic,last_provider_second=excluded.last_provider_second,last_message_hash=excluded.last_message_hash,expires_at=excluded.expires_at,updated_at=clock_timestamp()",
   [sender,next,m.timestamp,messageHash]);
  if(command&&config.foodCatalog){
-  const reply=await handleFoodCommand(c,sender,m,prior,config.foodCatalog);
+  const reply=await handleFoodCommand(c,sender,m,prior,config.foodCatalog,config.nativeCatalogId);
   if(reply)return reply;
  }
  if(next==='link'){

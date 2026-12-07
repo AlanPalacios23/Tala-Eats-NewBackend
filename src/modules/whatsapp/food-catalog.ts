@@ -4,6 +4,7 @@ import type {PoolClient} from 'pg';
 import type {InboundText} from './inbox.ts';
 import type {Reply} from './replies.ts';
 import {quoteOrder} from '../orders/pricing.ts';
+import {retailerId,catalogDigest,type MetaProduct} from './meta-catalog.ts';
 export type OfferRef={storeId:string,branchId:string,variantId:string};
 export type FoodOffer=OfferRef&{storeName:string,branchName:string,name:string,label:string,
  priceMinor:string,version:number,stock:number,tracked:boolean};
@@ -22,9 +23,11 @@ const same=(a:OfferRef,b:OfferRef)=>a.storeId===b.storeId&&a.branchId===b.branch
 const stable=(a:FoodOffer,b:FoodOffer)=>same(a,b)&&a.priceMinor===b.priceMinor&&a.version===b.version&&a.name===b.name&&a.label===b.label;
 const available=(offer:FoodOffer,n:number)=>!offer.tracked||offer.stock>=n;
 export function foodCommand(m:InboundText,topic:string){
+ if(m.kind==='order')return {kind:'native' as const};
  if(m.kind==='button'&&m.text==='food.catalog')return {kind:'discover' as const};
  if(m.kind)return null;
  const value=m.text.trim(),lower=value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'');
+ if(lower==='catalogo whatsapp')return {kind:'native_catalog' as const};
  if(/^(restaurantes|menu|catalogo|comida)$/.test(lower))return {kind:'discover' as const};
  const search=value.match(/^buscar\s+(.{2,80})$/iu);
  if(search&&search[1]!.trim().length>=2&&!/[\u0000-\u001f]/.test(search[1]!))return {kind:'search' as const,query:search[1]!.trim()};
@@ -38,7 +41,7 @@ export function foodCommand(m:InboundText,topic:string){
  if(lower==='vaciar carrito')return {kind:'clear' as const};
  return null;
 }
-export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText,prior:string,port:FoodCatalogPort):Promise<Reply|null>{
+export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText,prior:string,port:FoodCatalogPort,catalogId?:string):Promise<Reply|null>{
  const command=foodCommand(m,prior);if(!command)return null;
  // Caller already owns the per-sender advisory transaction lock.
  const result=await c.query<{choices:Selection[],lines:Line[],choices_active:boolean,cart_active:boolean}>(
@@ -48,6 +51,43 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
  const save=async(renewChoices=false,renewCart=false)=>{
   await c.query("INSERT INTO tala_whatsapp_v2.food_drafts(sender_hash,choices,lines,choices_until,cart_until) VALUES($1,$2::jsonb,$3::jsonb,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET choices=excluded.choices,lines=excluded.lines,choices_until=CASE WHEN $4 THEN excluded.choices_until ELSE tala_whatsapp_v2.food_drafts.choices_until END,cart_until=CASE WHEN $5 THEN excluded.cart_until ELSE tala_whatsapp_v2.food_drafts.cart_until END",[sender,JSON.stringify(state.choices),JSON.stringify(state.lines),renewChoices,renewCart]);
  };
+ if(command.kind==='native_catalog'){
+  if(!catalogId)return text('El catálogo de WhatsApp aún no está conectado.');
+  const r=await c.query<{retailer_id:string,store_id:string,branch_id:string,variant_id:string,desired:MetaProduct,desired_digest:string}>(
+   "SELECT retailer_id,store_id,branch_id,variant_id,desired,desired_digest FROM tala_whatsapp_v2.meta_catalog_items WHERE catalog_id=$1 AND state='simulated' AND simulated_digest=desired_digest AND desired->>'availability'='in stock' ORDER BY retailer_id LIMIT 30",[catalogId]);
+  const ids:string[]=[];
+  for(const row of r.rows){
+   if(catalogDigest(row.desired)!==row.desired_digest)continue;
+   const current=await port.read({storeId:row.store_id,branchId:row.branch_id,variantId:row.variant_id});
+   if(current&&retailerId(current)===row.retailer_id&&current.priceMinor===String(row.desired.price)&&available(current,1))ids.push(row.retailer_id);
+   if(ids.length===8)break;
+  }
+  if(!ids.length)return text('No hay productos sincronizados de prueba disponibles.');
+  return {type:'products',body:'Elige los productos de un mismo restaurante y sucursal. En esta prueba no se realizan compras.',catalogId,retailerIds:ids};
+ }
+ if(command.kind==='native'){
+  const order=m.order;
+  if(!order||!catalogId||order.catalogId!==catalogId||order.items.length<1||order.items.length>20)return text('No puedo importar ese catálogo. Busca productos de TALA EATS.');
+  const next:Line[]=[];const refs=new Set<string>();const ids=new Set<string>();
+  for(const item of order.items){
+   if(ids.has(item.retailerId)||!Number.isSafeInteger(item.quantity)||item.quantity<1||item.quantity>10)return text('El carrito contiene cantidades no válidas.');
+   ids.add(item.retailerId);
+   const r=await c.query<{store_id:string,branch_id:string,variant_id:string,desired:MetaProduct,desired_digest:string}>(
+    "SELECT store_id,branch_id,variant_id,desired,desired_digest FROM tala_whatsapp_v2.meta_catalog_items WHERE catalog_id=$1 AND retailer_id=$2 AND state='simulated' AND simulated_digest=desired_digest AND desired->>'availability'='in stock'",[catalogId,item.retailerId]);
+   const row=r.rows[0];
+   if(!row||catalogDigest(row.desired)!==row.desired_digest)return text('Hay productos no disponibles o pendientes de sincronización. Actualiza el catálogo.');
+   const current=await port.read({storeId:row.store_id,branchId:row.branch_id,variantId:row.variant_id});
+   if(!current||retailerId(current)!==item.retailerId||!available(current,item.quantity))return text('Un producto ya no está disponible. Actualiza el catálogo.');
+   if(current.priceMinor!==item.displayMinor||current.priceMinor!==String(row.desired.price))return text('El precio del catálogo cambió. Actualiza el catálogo antes de enviar tu carrito.');
+   if(next.some(x=>x.storeId!==current.storeId||x.branchId!==current.branchId))return text('Envía un carrito por restaurante y sucursal.');
+   let ref:string;do{ref=randomBytes(4).toString('hex');}while(refs.has(ref));refs.add(ref);
+   next.push({...current,ref,quantity:item.quantity});
+  }
+  if(state.lines.length)return text('Ya tienes un carrito activo. Escribe vaciar carrito y vuelve a enviar la selección de WhatsApp si deseas reemplazarlo.');
+  const quote=quoteOrder({lines:next.map(x=>({unitMinor:BigInt(x.priceMinor),quantity:x.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  state.lines=next;state.choices=[];await save(true,true);
+  return text('Importé tu carrito de WhatsApp (prueba, recoger):\n'+next.map(x=>x.ref+' · '+x.quantity+' × '+label(x.name)+' / '+label(x.label)).join('\n')+'\nProductos: '+money(quote.itemsMinor)+'\nServicio: '+money(quote.serviceFeeMinor)+'\nTotal estimado: '+money(quote.totalMinor)+' MXN\nNo se creó un pedido ni se realizó un cobro.');
+ }
  if(command.kind==='discover'){
   const stores=await port.discover();
   return text(stores.length?'Restaurantes de prueba abiertos en Tala (recoger):\n'+stores.slice(0,10).map(x=>'- '+label(x.name)+' / '+label(x.branchName)).join('\n')+'\nEscribe buscar tacos (o el producto que quieras).':'No encontré restaurantes abiertos para recoger en el catálogo de prueba.');

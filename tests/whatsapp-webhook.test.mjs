@@ -253,3 +253,72 @@ test('M12 real M6 Food discovery, isolated carts, V4 quote and stale offer rejec
   keys.forEach((k,i)=>{if(previous[i]===undefined)delete process.env[k];else process.env[k]=previous[i]});
  }
 });
+
+test('M12 native order webhook accepts MXN decimal display prices and rejects invalid or duplicate lines',async()=>{
+ const {parseNativeOrder}=await import('../src/modules/whatsapp/native-order.ts');
+ const sku='te-food-'+'a'.repeat(40);
+ const order={catalog_id:'12345678901',product_items:[{product_retailer_id:sku,quantity:'2',item_price:'250.50',currency:'MXN'}]};
+ assert.deepEqual(parseNativeOrder(order),{catalogId:order.catalog_id,items:[{retailerId:sku,quantity:2,displayMinor:'25050'}]});
+ const p=payload();const m=p.entry[0].changes[0].value.messages[0];m.type='order';m.order=order;
+ assert.equal(parseInbound(raw(p),cfg)[0].kind,'order');
+ assert.equal(parseInbound(raw(p),cfg)[0].order.items[0].displayMinor,'25050');
+ for(const patch of [{currency:'USD'},{quantity:'0'},{quantity:11},{item_price:'250.001'},{item_price:-1},{product_retailer_id:'fake'}]){
+  assert.throws(()=>parseNativeOrder({...order,product_items:[{...order.product_items[0],...patch}]}));
+ }
+ assert.throws(()=>parseNativeOrder({...order,product_items:[order.product_items[0],order.product_items[0]]}));
+});
+test('M12 native cart imports atomically through simulated catalog and live LAB offer checks',{skip:!enabled,timeout:90000},async()=>{
+ const {retailerId}=await import('../src/modules/whatsapp/meta-catalog.ts');
+ const {stageCatalogItem,simulateOneCatalogSync}=await import('../src/modules/whatsapp/meta-sync.ts');
+ const {parseNativeOrder}=await import('../src/modules/whatsapp/native-order.ts');
+ const pool=new pg.Pool({connectionString:url,max:8});
+ const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'],before=keys.map(k=>process.env[k]);
+ process.env.NODE_ENV='test';process.env.CORE_V2_INTEGRATION_RUNTIME='isolated-lab';process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ const id=()=>randomUUID(),sender='5212345678941',catalogId='12345678991',origin='https://catalog.example.test';
+ const offer={storeId:id(),branchId:id(),variantId:id(),storeName:'Restaurante LAB',branchName:'Centro',name:'Tacos',label:'Orden',priceMinor:'25000',version:1,stock:5,tracked:true};
+ const other={...offer,branchId:id(),variantId:id()};
+ let current={...offer};
+ const config={...cfg,pool,inboxKey:randomBytes(32),graphVersion:'v25.0',allowedSenders:[sender],nativeCatalogId:catalogId,catalogId,assetOrigin:origin,
+ approvedAsset:async()=>({imageUrl:origin+'/image.webp',productUrl:origin+'/food',description:'Orden de tacos',brand:'LAB'}),
+ foodCatalog:{discover:async()=>[],search:async()=>[],read:async ref=>ref.variantId===offer.variantId?current:ref.variantId===other.variantId?other:null}};
+ const sku=retailerId(offer),sku2=retailerId(other);
+ const item=(s=sku,price='250.00')=>({product_retailer_id:s,quantity:2,item_price:price,currency:'MXN'});
+ const received=[];
+ const transport=async req=>{received.push(req.body.text.body);return {providerId:'wamid.'+id().replaceAll('-','')}};
+ async function talk(data,kind='order',providerId='wamid.'+id().replaceAll('-','')){
+  const m={providerId,sender,timestamp:String(Math.floor(Date.now()/1000)),text:kind==='order'?'native_cart':data,...(kind==='order'?{kind,order:parseNativeOrder(data)}:{})};
+  await persistInbound(config,[m,m]);await enqueueLabReplies(config);
+  assert.equal(await sendOneLabReply(config,transport),'accepted');return received.at(-1);
+ }
+ const order=(items=[item()],catalog_id=catalogId)=>({catalog_id,product_items:items});
+ try{
+  await stageCatalogItem(config,offer);await stageCatalogItem(config,other);
+  assert.match(await talk(order()),/pendientes de sincronización/);
+  await simulateOneCatalogSync(config,async()=>({id:'12345678993'}));
+  await simulateOneCatalogSync(config,async()=>({id:'12345678994'}));
+  assert.match(await talk(order([item()],'12345678992')),/No puedo importar/);
+  assert.match(await talk(order([item(sku,'1.00')])),/precio del catálogo cambió/);
+  assert.match(await talk(order([item(),item(sku2)])),/por restaurante y sucursal/);
+  assert.match(await talk('carrito','text'),/vacío/);
+  assert.match(await talk(order()),/Total estimado: \$525\.00 MXN/);
+  assert.match(await talk(order()),/carrito activo/);
+  assert.match(await talk('carrito','text'),/Total estimado: \$525\.00 MXN/);
+  assert.match(await talk('vaciar carrito','text'),/Vacié/);
+  current={...offer,stock:1};
+  assert.match(await talk(order()),/ya no está disponible/);
+  assert.match(await talk('carrito','text'),/vacío/);
+  current={...offer,priceMinor:'26000',version:2};
+  assert.match(await talk(order()),/precio del catálogo cambió/);
+ }finally{await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
+});
+
+test('M12 native product list builds the official interactive message shape',()=>{
+ const ids=['te-food-'+'a'.repeat(40),'te-food-'+'b'.repeat(40)];
+ const reply={type:'products',body:'Elige productos de prueba',catalogId:'12345678901',retailerIds:ids};
+ const message=buildReplyPayload(cfg.allowedSenders[0],reply);
+ assert.equal(message.type,'interactive');
+ assert.equal(message.interactive.type,'product_list');
+ assert.equal(message.interactive.action.catalog_id,reply.catalogId);
+ assert.deepEqual(message.interactive.action.sections[0].product_items,ids.map(id=>({product_retailer_id:id})));
+ assert.throws(()=>buildReplyPayload(cfg.allowedSenders[0],{...reply,retailerIds:[ids[0],ids[0]]}));
+});

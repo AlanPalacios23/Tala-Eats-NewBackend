@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
 import {retailerId,projectMetaProduct,catalogDigest,metaUpsertRequest} from '../src/modules/whatsapp/meta-catalog.ts';
-import {stageCatalogItem,simulateOneCatalogSync,quarantineStaleCatalogSync} from '../src/modules/whatsapp/meta-sync.ts';
+import {stageCatalogItem,simulateOneCatalogSync,quarantineStaleCatalogSync,reconcileCatalogPage} from '../src/modules/whatsapp/meta-sync.ts';
 const origin='https://catalog.example.test';
 const ref={storeId:randomUUID(),branchId:randomUUID(),variantId:randomUUID()};
 const offer={...ref,storeName:'Restaurante de prueba',branchName:'Centro',name:'Tacos',label:'Orden',priceMinor:'25000',version:1,stock:5,tracked:true};
@@ -51,7 +51,7 @@ test('M12 catalog durable simulated sync: approval, update, no duplicates, withd
   assert.equal(calls[1].body.price,26000);
   assert.equal(calls[1].body.retailer_id,calls[0].body.retailer_id);
   approved=false;
-  assert.equal(await stageCatalogItem(config,ref),'pending');
+  assert.equal((await reconcileCatalogPage(config,{candidates:[]})).counts.pending,1);
   assert.equal(await simulateOneCatalogSync(config,transport),'simulated');
   assert.equal(calls[2].body.availability,'out of stock');
   approved=true;
@@ -67,5 +67,19 @@ test('M12 catalog durable simulated sync: approval, update, no duplicates, withd
   await pool.query("UPDATE tala_whatsapp_v2.meta_catalog_items SET state='sending',claim_id=gen_random_uuid(),claimed_at=clock_timestamp()-interval '6 minutes' WHERE catalog_id=$1",[other.catalogId]);
   assert.equal(await quarantineStaleCatalogSync(other),1);
   assert.equal(await simulateOneCatalogSync(other,transport),'empty');
+ }finally{await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
+});
+
+test('M12 reconciliation bounds and checks candidates without duplicating desired items',{skip:!/\/tala_core_v2_test$/.test(dbUrl),timeout:30000},async()=>{
+ const pool=new pg.Pool({connectionString:dbUrl,max:4});
+ const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'],before=keys.map(k=>process.env[k]);
+ process.env.NODE_ENV='test';process.env.CORE_V2_INTEGRATION_RUNTIME='isolated-lab';process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ const config={pool,inboxKey:randomBytes(32),phoneNumberId:'12345678902',graphVersion:'v25.0',allowedSenders:['5212345678901'],
+ catalogId:'12345678905',assetOrigin:origin,approvedAsset:async()=>asset,foodCatalog:{discover:async()=>[],search:async()=>[],read:async()=>offer}};
+ try{
+  assert.equal((await reconcileCatalogPage(config,{candidates:[ref,ref]})).counts.pending,1);
+  assert.equal((await reconcileCatalogPage(config,{candidates:[ref]})).counts.unchanged,1);
+  await assert.rejects(reconcileCatalogPage(config,{candidates:Array(51).fill(ref)}),/M12_META_PAGE_INVALID/);
+  await assert.rejects(reconcileCatalogPage(config,{candidates:[],after:'invalid'}),/M12_META_PAGE_INVALID/);
  }finally{await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});}
 });

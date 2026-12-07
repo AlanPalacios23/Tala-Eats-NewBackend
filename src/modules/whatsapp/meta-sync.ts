@@ -3,16 +3,16 @@ import {randomUUID} from 'node:crypto';
 import {whatsappTx,type WhatsAppLabConfig} from './db.ts';
 import {catalogDigest,metaUpsertRequest,projectMetaProduct,retailerId,type CatalogAsset,type MetaProduct} from './meta-catalog.ts';
 import type {OfferRef} from './food-catalog.ts';
-type Config=WhatsAppLabConfig&{catalogId:string,assetOrigin:string,
+export type MetaSyncConfig=WhatsAppLabConfig&{catalogId:string,assetOrigin:string,
  // Trusted internal host checks merchant approval and verified assets.
  approvedAsset:(ref:OfferRef)=>Promise<CatalogAsset|null>};
 type Request=ReturnType<typeof metaUpsertRequest>;
 export type CatalogLabTransport=(request:Request)=>Promise<{id:string}>;
-function gate(config:Config){
+function gate(config:MetaSyncConfig){
  if(!/^[0-9]{8,20}$/.test(config.catalogId)||typeof config.approvedAsset!=='function'||!config.foodCatalog)
   throw Error('M12_META_CONFIG_INVALID');
 }
-export async function stageCatalogItem(config:Config,ref:OfferRef){
+export async function stageCatalogItem(config:MetaSyncConfig,ref:OfferRef){
  gate(config);
  const id=retailerId(ref);
  return whatsappTx(config,async c=>{
@@ -34,7 +34,7 @@ export async function stageCatalogItem(config:Config,ref:OfferRef){
   return 'pending' as const;
  });
 }
-export async function simulateOneCatalogSync(config:Config,transport:CatalogLabTransport){
+export async function simulateOneCatalogSync(config:MetaSyncConfig,transport:CatalogLabTransport){
  gate(config);
  const claimed=await whatsappTx(config,async c=>{
   const result=await c.query<{retailer_id:string,desired:MetaProduct,desired_digest:string}>(
@@ -55,7 +55,22 @@ export async function simulateOneCatalogSync(config:Config,transport:CatalogLabT
   return ok&&r.rowCount===1?'simulated' as const:'uncertain' as const;
  });
 }
-export async function quarantineStaleCatalogSync(config:Config){
+export async function quarantineStaleCatalogSync(config:MetaSyncConfig){
  gate(config);
  return whatsappTx(config,async c=>(await c.query("UPDATE tala_whatsapp_v2.meta_catalog_items SET state='uncertain',updated_at=clock_timestamp() WHERE catalog_id=$1 AND state='sending' AND claimed_at<clock_timestamp()-interval '5 minutes'",[config.catalogId])).rowCount??0);
+}
+
+/** Bounded sweep: host passes approved inventory pages; existing SKUs are
+ * independently revisited to catch withdrawals. No timer or external I/O. */
+export async function reconcileCatalogPage(config:MetaSyncConfig,input:{candidates:readonly OfferRef[],after?:string}){
+ gate(config);
+ if(input.candidates.length>50||(input.after!==undefined&&!/^te-food-[a-f0-9]{40}$/.test(input.after)))throw Error('M12_META_PAGE_INVALID');
+ const page=await whatsappTx(config,async c=>(await c.query<{store_id:string,branch_id:string,variant_id:string,retailer_id:string}>(
+  "SELECT store_id,branch_id,variant_id,retailer_id FROM tala_whatsapp_v2.meta_catalog_items WHERE catalog_id=$1 AND retailer_id>$2 ORDER BY retailer_id LIMIT 51",[config.catalogId,input.after??''])).rows);
+ const all=new Map<string,OfferRef>();
+ for(const x of input.candidates)all.set(retailerId(x),x);
+ for(const x of page.slice(0,50))all.set(x.retailer_id,{storeId:x.store_id,branchId:x.branch_id,variantId:x.variant_id});
+ const counts={pending:0,unchanged:0,not_eligible:0,blocked:0};
+ for(const ref of all.values())counts[await stageCatalogItem(config,ref)]++;
+ return {counts,nextAfter:page.length>50?page[49]!.retailer_id:null};
 }
