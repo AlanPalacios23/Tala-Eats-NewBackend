@@ -1,0 +1,75 @@
+/** M12 LAB3: bounded context; never treats WhatsApp identity as authorization. */
+import {createHmac,randomBytes} from 'node:crypto';
+import type {PoolClient} from 'pg';
+import type {InboundText} from './inbox.ts';
+import {chooseLabReply,type Reply} from './replies.ts';
+import {whatsappTx,type WhatsAppLabConfig} from './db.ts';
+
+type Topic='home'|'catalog'|'orders'|'help'|'link';
+const hash=(key:Buffer,label:string,value:string)=>createHmac('sha256',key).update(label+'\0'+value).digest('hex');
+const senderHash=(config:WhatsAppLabConfig,sender:string)=>hash(config.inboxKey,'m12/sender/v1',sender);
+const lockSender=(c:PoolClient,sender:string)=>c.query("SELECT pg_advisory_xact_lock(hashtextextended($1,1212))",[sender]);
+const normalized=(s:string)=>s.trim().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'');
+function intent(m:InboundText,prior:Topic):Topic{
+ const value=normalized(m.text);
+ if(m.kind==='button'){
+  if(value==='food.catalog')return 'catalog';
+  if(value==='food.orders')return 'orders';
+  if(value==='food.help')return 'help';
+  if(value==='food.link')return 'link';
+  return 'home';
+ }
+ if(/^(hola|inicio|menu principal|cancelar)$/.test(value))return 'home';
+ if(/^(vincular cuenta|vincular mi cuenta)$/.test(value))return 'link';
+ if(/\b(restaurantes?|menu|comida|catalogo)\b/.test(value))return 'catalog';
+ if(/\b(pedido|pedidos|seguimiento)\b/.test(value))return 'orders';
+ if(/\b(ayuda|soporte)\b/.test(value))return 'help';
+ if(/^(si|no|ok|y eso|cuanto cuesta|cuales|cual)$/.test(value))return prior;
+ return 'home';
+}
+/** Called only inside the same transaction as the exclusive outbox claim. */
+export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,messageHash:string,m:InboundText):Promise<Reply|null>{
+ const sender=senderHash(config,m.sender);
+ await lockSender(c,sender);
+ const existing=await c.query<{topic:Topic,last_provider_second:string,active:boolean}>(
+  'SELECT topic,last_provider_second::text,expires_at>clock_timestamp() AS active FROM tala_whatsapp_v2.conversations WHERE sender_hash=$1',[sender]);
+ const previous=existing.rows[0];
+ if(previous&&BigInt(previous.last_provider_second)>BigInt(m.timestamp))return null;
+ const prior=previous?.active?previous.topic:'home';
+ const next=intent(m,prior);
+ await c.query("INSERT INTO tala_whatsapp_v2.conversations(sender_hash,topic,last_provider_second,last_message_hash,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET topic=excluded.topic,last_provider_second=excluded.last_provider_second,last_message_hash=excluded.last_message_hash,expires_at=excluded.expires_at,updated_at=clock_timestamp()",
+  [sender,next,m.timestamp,messageHash]);
+ if(next==='link'){
+  const linked=await c.query('SELECT 1 FROM tala_whatsapp_v2.customer_links WHERE sender_hash=$1',[sender]);
+  if(linked.rowCount)return {type:'text',body:'Este número ya tiene un registro de vinculación. Una revisión de identidad es necesaria para modificarlo.'};
+  const code=randomBytes(16).toString('hex');
+  const codeHash=hash(config.inboxKey,'m12/pair/v1',code);
+  await c.query("INSERT INTO tala_whatsapp_v2.pairing_challenges(sender_hash,code_hash,expires_at) VALUES($1,$2,clock_timestamp()+interval '10 minutes') ON CONFLICT(sender_hash) DO UPDATE SET code_hash=excluded.code_hash,expires_at=excluded.expires_at,consumed_at=NULL",[sender,codeHash]);
+  return {type:'text',body:'Código de vinculación de prueba: '+code+'. Caduca en 10 minutos. Úsalo únicamente en una sesión autenticada de TALA EATS. No envíes tu contraseña por WhatsApp.'};
+ }
+ if(next==='orders')return {type:'buttons',body:'Para consultar tus pedidos necesitaré verificar tu cuenta. Todavía no está habilitada la consulta de pedidos desde WhatsApp.',buttons:[{id:'food.link',title:'Vincular cuenta'},{id:'food.help',title:'Ayuda'}]};
+ if(next==='catalog')return chooseLabReply({...m,kind:'button',text:'food.catalog'});
+ if(next==='help')return chooseLabReply({...m,kind:'button',text:'food.help'});
+ return chooseLabReply({...m,text:'hola'});
+}
+/** Internal boundary: ONLY call from the M4 authenticated host adapter. No HTTP. */
+export async function consumePairingForVerifiedCustomer(config:WhatsAppLabConfig,code:string,verifiedCustomerId:string){
+ if(!/^[a-f0-9]{32}$/.test(code)||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(verifiedCustomerId))throw Error('M12_PAIRING_DENIED');
+ const digest=hash(config.inboxKey,'m12/pair/v1',code);
+ return whatsappTx(config,async c=>{
+  const find=await c.query<{sender_hash:string}>('SELECT sender_hash FROM tala_whatsapp_v2.pairing_challenges WHERE code_hash=$1',[digest]);
+  const sender=find.rows[0]?.sender_hash;if(!sender)throw Error('M12_PAIRING_DENIED');
+  await lockSender(c,sender);
+  const consumed=await c.query("UPDATE tala_whatsapp_v2.pairing_challenges SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND code_hash=$2 AND consumed_at IS NULL AND expires_at>clock_timestamp() RETURNING sender_hash",[sender,digest]);
+  if(consumed.rowCount!==1)throw Error('M12_PAIRING_DENIED');
+  const inserted=await c.query('INSERT INTO tala_whatsapp_v2.customer_links(sender_hash,m4_customer_id) VALUES($1,$2::uuid) ON CONFLICT DO NOTHING RETURNING sender_hash',[sender,verifiedCustomerId]);
+  if(inserted.rowCount!==1)throw Error('M12_PAIRING_CONFLICT');
+  return Object.freeze({linked:true as const,authorizationGranted:false as const});
+ });
+}
+export async function revokeVerifiedCustomerLink(config:WhatsAppLabConfig,verifiedCustomerId:string){
+ return whatsappTx(config,async c=>{
+  const r=await c.query('UPDATE tala_whatsapp_v2.customer_links SET revoked_at=clock_timestamp() WHERE m4_customer_id=$1::uuid AND revoked_at IS NULL',[verifiedCustomerId]);
+  return {revoked:r.rowCount===1,authorizationGranted:false as const};
+ });
+}

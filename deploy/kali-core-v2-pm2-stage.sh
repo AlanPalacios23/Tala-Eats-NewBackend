@@ -131,6 +131,7 @@ test_modules(){
   elif [[ "$scope" == m12 ]]; then
     npm --prefix "$ROOT" install --ignore-scripts --no-audit --no-fund
     npm --prefix "$ROOT/modules/integration" install --ignore-scripts --no-audit --no-fund
+    npm --prefix "$ROOT/modules/users" install --ignore-scripts --no-audit --no-fund
   else
     install_dependencies
   fi
@@ -152,6 +153,11 @@ test_modules(){
       "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d tala_core_v2_test -f "$sql"
     done
     export NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false
+    "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE tala_users_v2_test"
+    for sql in "$ROOT/modules/users/migrations/"*.sql; do
+      "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d tala_users_v2_test -f "$sql"
+    done
+    export USERS_CI_URL="$rooturl/tala_users_v2_test"
     export PG_CI_URL="$rooturl/tala_core_v2_test"
     (cd "$ROOT" && npm run build && "$ROOT/modules/integration/node_modules/.bin/tsx" --test tests/whatsapp-webhook.test.mjs) || fail "M12_TARGETED_CHECK_FAILED"
     echo "RC5_M12_TARGETED_SUITE=PASS"

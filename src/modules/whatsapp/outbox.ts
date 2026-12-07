@@ -1,29 +1,11 @@
 /** M12 LAB2 worker. Never retries ambiguous external sends. No real network transport. */
 import {createDecipheriv,createHmac,randomUUID} from 'node:crypto';
-import type {PoolClient} from 'pg';
-import type {InboxConfig,InboundText} from './inbox.ts';
-import {chooseLabReply,graphMessageRequest,serviceWindowOpen} from './replies.ts';
-type Config=InboxConfig&{phoneNumberId:string,graphVersion:string,allowedSenders:readonly string[]};
+import type {InboundText} from './inbox.ts';
+import {graphMessageRequest,serviceWindowOpen} from './replies.ts';
+import {whatsappTx as tx,type WhatsAppLabConfig as Config} from './db.ts';
+import {prepareContextReply} from './conversation.ts';
 type Request=ReturnType<typeof graphMessageRequest>;
 export type LabTransport=(request:Request)=>Promise<{providerId:string}>;
-function gate(c:Config){
- if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||
- process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||!Buffer.isBuffer(c.inboxKey)||c.inboxKey.length!==32||
- !/^[0-9]{8,20}$/.test(c.phoneNumberId)||!/^v[1-9][0-9]?\.[0-9]$/.test(c.graphVersion)||
- c.allowedSenders.length<1||c.allowedSenders.length>20||!c.allowedSenders.every(s=>/^[1-9][0-9]{7,14}$/.test(s)))throw Error('M12_LAB_ONLY');
-}
-async function tx<T>(config:Config,fn:(c:PoolClient)=>Promise<T>){
- gate(config);const c=await config.pool.connect();let discard=false;
- try{
-  await c.query('BEGIN');
-  await c.query("SET LOCAL statement_timeout='12000ms'");
-  await c.query("SET LOCAL lock_timeout='3000ms'");
-  const db=await c.query<{name:string,local:boolean}>("SELECT current_database() AS name, inet_server_addr()=inet '127.0.0.1' AS local");
-  if(db.rows[0]?.name!=='tala_core_v2_test'||db.rows[0]?.local!==true)throw Error('M12_LAB_DB_ONLY');
-  const result=await fn(c);await c.query('COMMIT');return result;
- }catch(error){try{await c.query('ROLLBACK');}catch{discard=true;}throw error;}
- finally{c.release(discard);}
-}
 function decode(config:Config,hash:string,bytes:Buffer):InboundText{
  const key=createHmac('sha256',config.inboxKey).update('m12/encryption/v1').digest();
  const decipher=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));
@@ -54,7 +36,12 @@ export async function sendOneLabReply(config:Config,transport:LabTransport){
    return {state:'expired' as const};
   }
   const claimId=randomUUID();
-  const request=graphMessageRequest(config.phoneNumberId,config.graphVersion,message.sender,chooseLabReply(message));
+  const reply=await prepareContextReply(c,config,row.message_hash,message);
+  if(!reply){
+   await c.query("UPDATE tala_whatsapp_v2.outbox SET state='expired' WHERE message_hash=$1",[row.message_hash]);
+   return {state:'expired' as const};
+  }
+  const request=graphMessageRequest(config.phoneNumberId,config.graphVersion,message.sender,reply);
   await c.query("UPDATE tala_whatsapp_v2.outbox SET state='sending',claim_id=$2,claimed_at=clock_timestamp() WHERE message_hash=$1",[row.message_hash,claimId]);
   return {state:'sending' as const,hash:row.message_hash,claimId,request,timestamp:message.timestamp};
  });

@@ -123,3 +123,60 @@ test('M12 durable reply queue claims once, quarantines uncertainty and expires o
   await pool.end();keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});
  }
 });
+
+test('M12 contextual guest memory, M4 session pairing, replay and revocation', {skip:!enabled||!process.env.USERS_CI_URL,timeout:120000},async()=>{
+ const {linkWhatsAppCustomerLab,revokeWhatsAppCustomerLab}=await import('../modules/integration/adapters/whatsapp-identity-lab.ts');
+ const {registerCredentialedPendingUser,loginLabUser,logoutLabSession}=await import('../modules/users/src/auth.ts');
+ const {issueLabEmailChallenge,verifyLabEmailChallenge}=await import('../modules/users/src/store.ts');
+ const pool=new pg.Pool({connectionString:url,max:8});
+ const usersPool=new pg.Pool({connectionString:process.env.USERS_CI_URL,max:4});
+ const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'];
+ const before=keys.map(k=>process.env[k]);
+ process.env.NODE_ENV='test';process.env.CORE_V2_INTEGRATION_RUNTIME='isolated-lab';process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ const senders=['5212345678911','5212345678912'];
+ const whatsapp={...cfg,inboxKey:randomBytes(32),pool,graphVersion:'v25.0',allowedSenders:senders};
+ const pepper=randomBytes(32),mailSecret=randomBytes(32),config={whatsapp,usersPool,usersPasswordPepper:pepper};
+ const id=()=>randomUUID();
+ const msg=(sender,text,age=0)=>({providerId:'wamid.'+id().replaceAll('-',''),sender,timestamp:String(Math.floor(Date.now()/1000)-age),text});
+ const captured=[];
+ const transport=async req=>{captured.push(req.body);return {providerId:'wamid.'+id().replaceAll('-','')}};
+ async function talk(sender,text,age=0){
+  await persistInbound(whatsapp,[msg(sender,text,age)]);
+  await enqueueLabReplies(whatsapp);
+  const count=captured.length;
+  const result=await sendOneLabReply(whatsapp,transport);
+  return {result,body:captured[count]};
+ }
+ const email='wa.'+id()+'@example.test',password='TalaM12-Lab#2026Clave Segura';
+ try{
+  const first=await talk(senders[0],'restaurantes');
+  assert.equal(first.result,'accepted');assert.match(first.body.text.body,/catálogo/);
+  assert.match((await talk(senders[0],'cuanto cuesta')).body.text.body,/catálogo/);
+  assert.equal((await talk(senders[1],'cuanto cuesta')).body.type,'interactive');
+  assert.equal((await talk(senders[0],'ayuda',60)).result,'expired');
+  await pool.query("UPDATE tala_whatsapp_v2.conversations SET expires_at=clock_timestamp()-interval '1 second' WHERE sender_hash=$1",[createHmac('sha256',whatsapp.inboxKey).update('m12/sender/v1\0'+senders[0]).digest('hex')]);
+  assert.equal((await talk(senders[0],'cuanto cuesta')).body.type,'interactive');
+  const pair=await talk(senders[0],'vincular cuenta');
+  const code=pair.body.text.body.match(/\b[a-f0-9]{32}\b/)[0];
+  await assert.rejects(linkWhatsAppCustomerLab(config,{sessionToken:'invalid',code}));
+  const created=await registerCredentialedPendingUser(usersPool,{email,displayName:'Prueba WhatsApp',password,secret:pepper,idempotencyKey:id()});
+  const proof=await issueLabEmailChallenge(usersPool,{userId:created.user.id,secret:mailSecret});
+  await verifyLabEmailChallenge(usersPool,{userId:created.user.id,actorId:created.user.id,token:proof.token,secret:mailSecret,expectedVersion:1,idempotencyKey:id()});
+  const login=await loginLabUser(usersPool,{email,password,secret:pepper});
+  const expired=(await talk(senders[1],'vincular cuenta')).body.text.body.match(/\b[a-f0-9]{32}\b/)[0];
+  await pool.query("UPDATE tala_whatsapp_v2.pairing_challenges SET expires_at=clock_timestamp()-interval '1 second' WHERE code_hash=$1",[createHmac('sha256',whatsapp.inboxKey).update('m12/pair/v1\0'+expired).digest('hex')]);
+  await assert.rejects(linkWhatsAppCustomerLab(config,{sessionToken:login.sessionToken,code:expired}),/M12_PAIRING_DENIED/);
+  const results=await Promise.allSettled(Array.from({length:4},()=>linkWhatsAppCustomerLab(config,{sessionToken:login.sessionToken,code})));
+  assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+  assert.deepEqual(results.find(x=>x.status==='fulfilled').value,{linked:true,authorizationGranted:false});
+  const links=await pool.query('SELECT sender_hash,m4_customer_id FROM tala_whatsapp_v2.customer_links WHERE m4_customer_id=$1',[created.user.id]);
+  assert.equal(links.rowCount,1);assert.notEqual(links.rows[0].sender_hash,senders[0]);
+  assert.equal((await revokeWhatsAppCustomerLab(config,{sessionToken:login.sessionToken})).revoked,true);
+  assert.equal((await revokeWhatsAppCustomerLab(config,{sessionToken:login.sessionToken})).revoked,false);
+  await logoutLabSession(usersPool,{sessionToken:login.sessionToken,secret:pepper});
+  await assert.rejects(revokeWhatsAppCustomerLab(config,{sessionToken:login.sessionToken}));
+ }finally{
+  await Promise.all([pool.end(),usersPool.end()]);
+  keys.forEach((k,i)=>{if(before[i]===undefined)delete process.env[k];else process.env[k]=before[i]});
+ }
+});
