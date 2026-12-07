@@ -20,8 +20,8 @@ export function validatePreproductionGateManifest(raw){
   deny('COMMERCIAL_ACTIVATION_FORBIDDEN');
  const p=raw.commercialPolicy;
  if(!p||p.merchantCommissionBps!==1700||p.customerServiceBps!==700||
-    p.serviceFeeCapMinor!==null||p.tipCommissionBps!==0||
-    p.policyVersion!=='pilot-2026-11-v3-17pct-7pct-uncapped')
+    p.serviceFeeCapMinor!==2500||p.tipCommissionBps!==0||
+    p.policyVersion!=='pilot-2026-12-v4-17pct-7pct-cap2500')
   deny('COMMERCIAL_POLICY_MISMATCH');
  if(!Array.isArray(raw.gateEvidence)||raw.gateEvidence.length!==9)
   deny('GATE_COUNT_MISMATCH');

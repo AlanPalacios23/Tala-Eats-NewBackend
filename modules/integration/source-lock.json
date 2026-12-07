@@ -1,16 +1,16 @@
 {
   "version": 2,
-  "purpose": "Ten-module isolated M11 CI snapshot pins; M1 pricing 17/7 version v3 deliberately upgraded in RC1 without merging upstream PRs",
+  "purpose": "Ten-module isolated M11 CI snapshot pins; RC5 current pricing v4 capped, historical v3 retained for validation only.",
   "rootSource": "feat/core-v2-logistica-lab1",
   "rootTree": "43774c0f6cada4582fe4dce2d88952bcdae2afec",
   "origins": [
     {
       "id": "M1",
       "domain": "orders",
-      "source": "feat/core-v2-m11-rc1-pricing-and-gates",
+      "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "src/modules/orders",
-      "tree": "bf748011e6288f1d8c7b16afb0932fd8fb72dc9d",
-      "note": "M1 core pricing changed intentionally in RC1 to 17% merchant, uncapped 7% service; pin tree verified in CI. M2 logistics tree remains unchanged."
+      "tree": "8baaaefd95ad1ee4775494626def6eefddca7ea6",
+      "note": "RC5 new-order v4 17% merchant / 7% customer capped at 2500 MXN cents; historical snapshots unchanged."
     },
     {
       "id": "M2",

@@ -18,7 +18,7 @@ import {reserveM6BranchStock,inspectM6StockHold,
 import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Pickup,
  type CatalogLabConfig,type LinkedPickupCart} from './catalog-checkout-lab.js';
 import {IntegrationError,validUuid} from '../src/events.js';
-import {requireApprovedV3Snapshot} from '../src/policy-v3.js';
+import {requireApprovedV4Snapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 
 export type StripeTestLabConfig=CatalogLabConfig&{paymentsPool:Pool};
@@ -264,7 +264,7 @@ export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,
       p.currency!=='MXN'||String(p.amountCents)!==row.total_minor)
     throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
    // M1's 17/7 immutable snapshot must agree with the verified M8 amount.
-   requireApprovedV3Snapshot(row.price_snapshot,'pickup',row.total_minor);
+   requireApprovedV4Snapshot(row.price_snapshot,'pickup',row.total_minor);
    await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
    const proof=p.stripeTestFacts.some(x=>
     x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&
