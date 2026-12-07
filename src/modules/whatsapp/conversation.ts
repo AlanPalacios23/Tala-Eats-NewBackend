@@ -6,6 +6,8 @@ import {foodCommand,handleFoodCommand} from './food-catalog.ts';
 import {chooseLabReply,type Reply} from './replies.ts';
 import {whatsappTx,type WhatsAppLabConfig} from './db.ts';
 
+import {naturalReadMessage,naturalFoodIntent} from './intelligence.ts';
+
 type Topic='home'|'catalog'|'orders'|'help'|'link';
 const hash=(key:Buffer,label:string,value:string)=>createHmac('sha256',key).update(label+'\0'+value).digest('hex');
 const senderHash=(config:WhatsAppLabConfig,sender:string)=>hash(config.inboxKey,'m12/sender/v1',sender);
@@ -37,14 +39,17 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  const previous=existing.rows[0];
  if(previous&&BigInt(previous.last_provider_second)>BigInt(m.timestamp))return null;
  const prior=previous?.active?previous.topic:'home';
- const command=config.foodCatalog?foodCommand(m,prior):null;
+ const explicit=config.foodCatalog?foodCommand(m,prior):null;
+ const effective=!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?naturalReadMessage(m)??m:m;
+ const command=config.foodCatalog?foodCommand(effective,prior):null;
  const next=command?'catalog':intent(m,prior);
  await c.query("INSERT INTO tala_whatsapp_v2.conversations(sender_hash,topic,last_provider_second,last_message_hash,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET topic=excluded.topic,last_provider_second=excluded.last_provider_second,last_message_hash=excluded.last_message_hash,expires_at=excluded.expires_at,updated_at=clock_timestamp()",
   [sender,next,m.timestamp,messageHash]);
  if(command&&config.foodCatalog){
-  const reply=await handleFoodCommand(c,sender,m,prior,config.foodCatalog,config.nativeCatalogId,config.modifierFlowId,config.reviewFlowId);
+  const reply=await handleFoodCommand(c,sender,effective,prior,config.foodCatalog,config.nativeCatalogId,config.modifierFlowId,config.reviewFlowId);
   if(reply)return reply;
  }
+ if(!command&&!m.kind&&config.intelligenceEnabled===true&&naturalFoodIntent(m.text)?.kind==='clarify')return {type:'text',body:'¿Qué platillo te gustaría buscar primero? Puedo mostrarte opciones y después personalizar tu carrito.'};
  if(next==='link'){
   const linked=await c.query('SELECT 1 FROM tala_whatsapp_v2.customer_links WHERE sender_hash=$1',[sender]);
   if(linked.rowCount)return {type:'text',body:'Este número ya tiene un registro de vinculación. Una revisión de identidad es necesaria para modificarlo.'};
