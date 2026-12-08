@@ -1,5 +1,6 @@
 // Channel presentation only; M6 remains the authority for search/availability.
 import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
+import {rememberCatalogOffers} from './catalog-cart.mjs';
 import {serviceTopic} from '../whatsapp/service-guidance.ts';
 const clean=s=>typeof s==='string'?s.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,80):'';
 const money=minor=>{const n=BigInt(minor);return '$'+(n/100n)+'.'+String(n%100n).padStart(2,'0');};
@@ -14,15 +15,18 @@ export async function catalogReply(raw,session,port){
  if(!intent||!['discover','search'].includes(intent.kind))return null;
  try{
   if(intent.kind==='discover'){
+   delete session.catalogChoices;
    const rows=await port.discover();
    if(!Array.isArray(rows))throw Error('INVALID_CATALOG');
    const lines=rows.slice(0,8).map(x=>[clean(x.name),clean(x.branchName)].filter(Boolean).join(' · ')).filter(Boolean);
    return {text:lines.length?'Restaurantes del catálogo de prueba de Tala:\n'+lines.join('\n')+'\n¿Qué se te antoja?':'Por ahora no hay restaurantes disponibles para recoger en el catálogo de prueba.'};
   }
   if(!/^[\p{L}\p{N} ,'-]{2,80}$/u.test(intent.query))return null;
+  delete session.catalogChoices;
   const rows=await port.search(intent.query);
   if(!Array.isArray(rows))throw Error('INVALID_CATALOG');
-  const lines=rows.slice(0,8).filter(x=>x&&clean(x.name)&&clean(x.storeName)&&typeof x.priceMinor==='string'&&/^[0-9]{1,10}$/.test(x.priceMinor)&&(!x.tracked||Number.isSafeInteger(x.stock)&&x.stock>0)).map(x=>clean(x.name)+' · '+money(x.priceMinor)+' MXN · '+clean(x.storeName));
-  return {text:lines.length?'Encontré estas opciones en el catálogo de prueba:\n'+lines.join('\n')+'\nPrecios de productos; sujetos a revalidación. Esta consulta no agrega productos ni hace pedidos.':'No encontré ese platillo en el catálogo de prueba. ¿Se te antoja otra cosa?'};
+  const offers=rememberCatalogOffers(session,rows);
+  const lines=offers.map((x,i)=>(i+1)+'. '+x.name+' · '+money(x.priceMinor)+' MXN · '+x.storeName+' ('+x.label+')');
+  return {text:lines.length?'Encontré estas opciones en el catálogo de prueba:\n'+lines.join('\n')+'\nPrecios sujetos a revalidación. ¿Cuál prefieres? Puedes decir «quiero dos del primero». Aún no se crea ningún pedido.':'No encontré ese platillo en el catálogo de prueba. ¿Se te antoja otra cosa?'};
  }catch{return {text:'El catálogo de prueba no está disponible en este momento. No puedo confirmar precios ni disponibilidad; podemos intentarlo después.'};}
 }
