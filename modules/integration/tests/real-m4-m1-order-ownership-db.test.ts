@@ -333,7 +333,7 @@ test('Telegram LAB: dual proof, owned order tracking, account isolation and revo
   const other=await makeM1Customer(lab.config.ordersPool,'other.'+uid()+'@example.test');
   const otherOrder=await makeM1Order(lab.config.ordersPool,other.id);
   const botToken='123456:'+randomBytes(32).toString('base64url');
-  const config={...lab.config,restaurantsPool:lab.config.ordersPool,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321'])};
+  const config={...lab.config,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321'])};
   const signed=(id:number)=>{
    const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
    const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
