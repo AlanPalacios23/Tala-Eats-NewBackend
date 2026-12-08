@@ -1,0 +1,35 @@
+// Single conversational entrypoint for runtime and acceptance tests.
+import {route,navigationRequest} from './pilot.mjs';
+import {conversationalReply} from './conversational.mjs';
+import {pilotJourney} from './food-journey.mjs';
+import {catalogCartReply} from './catalog-cart.mjs';
+import {catalogReply} from './catalog-reader.mjs';
+import {miniAppButton} from './miniapp-auth.mjs';
+export async function respondToPilot(text,session,{port,assistant,mini}={}){
+ const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();
+ const nav=navigationRequest(text);
+ if(nav||/^\/start(?: |$)/.test(text)||/^(cambiar perfil|cambiar espacio|ver opciones|que puedes hacer|ayuda)$/.test(t)){
+  const answer=route(text,session);
+  if(nav==='customer'&&port)return {text:'¡Perfecto! Cuéntame qué se te antoja y consulto nuestro catálogo de prueba.'};
+  return answer;
+ }
+ if(/^(?:abrir|ver|mostrar)(?: mi| el)? (?:espacio|panel|mini app|aplicacion)$/.test(t)){
+  const markup=miniAppButton(mini,session.role??'customer');
+  return markup?{text:'Aquí tienes tu espacio de prueba en TALA EATS.',reply_markup:markup}:{text:'Tu espacio todavía no está disponible en este piloto. Podemos seguir por aquí.'};
+ }
+ const customer=!session.role||session.role==='customer';
+ if(!customer&&/^(?:quiero probar (?:un )?pedido|probar pedido|quiero (?:hacer |realizar )?(?:un )?pedido de prueba)$/.test(t))return {text:'Podemos hacerlo desde el espacio de cliente. Dime «quiero pedir comida» y retomamos la prueba.'};
+ if(customer){
+  const demo=pilotJourney(text,session);
+  if(demo)return demo;
+  const cart=await catalogCartReply(text,session,port);
+  if(cart)return cart;
+  const result=await catalogReply(text,session,port);
+  if(result)return result;
+  if(/^(?:hola[, ]+)?(?:tengo hambre|no se que comer|no se que pedir|que me recomiendas)$/.test(t)){
+   session.welcomed=true;session.role='customer';
+   return {text:'¡Vamos a encontrar algo rico! ¿Se te antojan tacos, una hamburguesa o prefieres algo más ligero?'+(port?' Puedo buscar opciones del catálogo de prueba.':' Si quieres ver cómo funciona un pedido, podemos hacer una demostración.')};
+  }
+ }
+ return conversationalReply(text,session,route,assistant);
+}
