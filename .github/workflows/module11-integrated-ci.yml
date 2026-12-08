@@ -21,14 +21,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-          POSTGRES_USER: integration_ci
-          POSTGRES_PASSWORD: integration_ci_local_only
-          POSTGRES_DB: tala_core_v2_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U integration_ci -d tala_core_v2_test"
-          --health-interval 3s --health-timeout 3s --health-retries 20
-    env:
       PG_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_core_v2_test
       CORE_V2_INTEGRATION_RUNTIME: isolated-lab
       CORE_V2_INTEGRATION_WRITES_ENABLED: 'false'
