@@ -13,6 +13,14 @@ export function parseUpdate(u,allowed){
  if(typeof text!=='string'||!text.trim()||text.length>500||/[\u0000-\u001f\u007f]/.test(text))return null;
  return {updateId:u.update_id,chatId:m.chat.id,text,callbackId:q?.id,date:m.date};
 }
+export function navigationRequest(text){
+ const t=normalized(text).replace(/^[¿¡]+|[?!.]+$/g,'').trim();
+ const request=t.replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches|hey)[,!. ]+/,'');
+ return request.match(/^role:(customer|merchant|driver)$/)?.[1]
+  ?? (/^(?:soy cliente|quiero pedir comida|quiero comprar comida|quiero cambiar a cliente|me gustaria pedir comida|quiero volver a pedir comida)$/.test(request)?'customer':null)
+  ?? (/^(?:soy (?:un )?(?:restaurante|dueno de (?:un |mi )?restaurante)|tengo (?:un |mi )?(?:restaurante|negocio)|quiero (?:afiliar|registrar|dar de alta) (?:mi |un )?(?:restaurante|negocio))$/.test(request)?'merchant':null)
+  ?? (/^(?:soy repartidor|quiero (?:ser repartidor|repartir|trabajar como repartidor))$/.test(request)?'driver':null);
+}
 export function route(text,session={}){
  const t=normalized(text).replace(/^[¿¡]+|[?!.]+$/g,'').trim();
  // Telegram emits /start when the user taps its native Start button or opens a QR deep link.
@@ -20,17 +28,14 @@ export function route(text,session={}){
  const start=text.match(/^\/start(?: ([A-Za-z0-9_-]{1,64}))?$/);
  if(start?.[1]&&!session.source)session.source=start[1];
  const say=text=>({text});
- const welcome=()=>menu('¡Hola! Soy el asistente de TALA EATS. 😊 Cuéntame, ¿qué se te antoja hoy? También puedo orientarte si tienes un restaurante o quieres repartir. Estamos en piloto privado, sin compras reales.');
+ const welcome=()=>menu('¡Hola! Soy el asistente de TALA EATS. 😊 Cuéntame, ¿qué se te antoja hoy? También puedo orientarte si tienes un restaurante o quieres repartir. Estamos en piloto privado, sin compras reales. Si quieres recorrer una compra simulada, dime «quiero probar un pedido».');
  if(start||/^(hola|buenas|buenos dias|buenas tardes|buenas noches|hey|inicio)$/.test(t)){
   if(!session.welcomed){session.welcomed=true;return welcome();}
   return say(session.role==='merchant'?'¡Hola de nuevo! ¿En qué te ayudo con tu restaurante?':session.role==='driver'?'¡Hola de nuevo! ¿Qué necesitas saber sobre las entregas?':'¡Hola de nuevo! ¿Qué se te antoja hoy?');
  }
  if(/^(cambiar perfil|cambiar espacio|ver opciones|que puedes hacer|ayuda)$/.test(t))return menu('Puedo ayudarte a explorar comida, conocer la afiliación de restaurantes o resolver dudas de repartidores. ¿Qué necesitas?');
  const request=t.replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches|hey)[,!. ]+/,'');
- const role=request.match(/^role:(customer|merchant|driver)$/)?.[1]
-  ?? (/^(?:soy cliente|quiero pedir comida|quiero comprar comida|quiero cambiar a cliente)$/.test(request)?'customer':null)
-  ?? (/^(?:soy (?:un )?(?:restaurante|dueno de (?:un |mi )?restaurante)|tengo (?:un |mi )?(?:restaurante|negocio)|quiero (?:afiliar|registrar|dar de alta) (?:mi |un )?(?:restaurante|negocio))$/.test(request)?'merchant':null)
-  ?? (/^(?:soy repartidor|quiero (?:ser repartidor|repartir|trabajar como repartidor))$/.test(request)?'driver':null);
+ const role=navigationRequest(text);
  if(role){session.role=role;session.welcomed=true;return say(role==='customer'?'¡Perfecto! Dime qué se te antoja. El catálogo real aún no está conectado.':role==='merchant'?'¡Qué gusto! Puedo explicarte cómo será la afiliación de tu negocio, la comisión y los beneficios. ¿Qué te interesa saber?':'¡Excelente! Puedo orientarte sobre los requisitos y cómo funcionarán las entregas. ¿Qué te gustaría saber?');}
  const topic=serviceTopic({providerId:'',sender:'',timestamp:'',text:request},session.role??null);
  if(topic){const reply=serviceReply(topic);return say(reply.body.replace(/por WhatsApp/g,'por Telegram').replace(/este número/gi,'este bot').replace(/en este número/gi,'en este bot'));}
