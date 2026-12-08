@@ -1,0 +1,23 @@
+name: Telegram Food pilot
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/modules/telegram/**'
+      - 'src/modules/whatsapp/intelligence.ts'
+      - 'src/modules/whatsapp/service-guidance.ts'
+      - 'tests/telegram-pilot.test.mjs'
+      - 'deploy/kali-telegram-bot.sh'
+      - '.github/workflows/telegram-food-pilot.yml'
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --experimental-strip-types --test tests/telegram-pilot.test.mjs
+      - run: bash -n deploy/kali-telegram-bot.sh
