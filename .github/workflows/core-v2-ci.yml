@@ -11,12 +11,9 @@ permissions:
 
 jobs:
   orders-foundation:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16
-        env:
+    env:
           POSTGRES_DB: tala_core_v2_test
           POSTGRES_USER: core_v2_ci
           POSTGRES_PASSWORD: ci_password_not_for_production
@@ -32,6 +29,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Start isolated native PostgreSQL 16
+        run: bash scripts/ci-native-postgres.sh 15450 core_v2_ci ci_password_not_for_production
       - name: Install dependencies (isolated, no production secrets)
         run: npm install --ignore-scripts --no-audit --no-fund
       - name: Apply isolated PostgreSQL migration
