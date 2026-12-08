@@ -7,7 +7,7 @@ import {parseBatchRequest,parseKitchenPreference} from './multi-selection.ts';
 import {discoveryPreference} from './discovery-preferences.ts';
 import {naturalFoodIntent} from './intelligence.ts';
 export type BotSpace='customer'|'merchant'|'driver';
-type Result={space:BotSpace|null,reply:Reply}|{space:BotSpace,message:InboundText};
+type Result={space:BotSpace|null,reply:Reply,unresolved?:boolean}|{space:BotSpace,message:InboundText};
 const button=(id:string,title:string)=>({id:'food.'+id,title});
 const menu=(body:string,buttons:{id:string,title:string}[]):Reply=>({type:'buttons',body,buttons});
 const text=(body:string):Reply=>({type:'text',body});
@@ -37,7 +37,7 @@ export function navigateBot(space:BotSpace|null,m:InboundText,natural=false):Res
   if(/\b(?:ser|trabajar|registrarme|inscribirme)\b.*\brepartidor\b/.test(key))return {space:'driver',reply:menu('¡Claro! Para repartir con TALA EATS necesitas solicitar tu registro y completar las verificaciones. ¿Empezamos?', [button('nav_register_driver','Solicitar registro'),button('nav_help','Ayuda'),button('nav_switch','Cambiar perfil')])};
   if(parseTasteAction(food)||parseBatchRequest(food)||parseKitchenPreference(food)||discoveryPreference(food)||naturalFoodIntent(food)||/^(restaurantes|menu|catalogo|comida|buscar\s+.{2,80}|carrito)$/.test(food))return {space:'customer',message:{...m,text:food}};
  }
- if(!space&&natural)return {space:null,reply:text(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches|que tal)[.!? ]*$/.test(key)?'¡Hola! Soy el asistente de TALA EATS. 😊 ¿Qué se te antoja hoy? También puedo ayudarte a afiliar tu negocio o a repartir.':'¡Claro! Cuéntame un poquito más: ¿buscas algo de comer o necesitas ayuda con TALA EATS?')};
+ if(!space&&natural){const greeting=/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches|que tal)[.!? ]*$/.test(key);return {space:null,unresolved:!greeting,reply:text(greeting?'¡Hola! Soy el asistente de TALA EATS. 😊 ¿Qué se te antoja hoy? También puedo ayudarte a afiliar tu negocio o a repartir.':'¡Claro! Cuéntame un poquito más: ¿buscas algo de comer o necesitas ayuda con TALA EATS?')};}
  if(!space)return {space:null,reply:botHome(null)};
  if(['hola','buenas','buenos dias','buenas tardes','buenas noches','inicio','menu principal','food.nav_home'].includes(key))return {space,reply:botHome(space)};
  if(key==='food.nav_more'||key==='mas opciones'){
@@ -55,7 +55,7 @@ export function navigateBot(space:BotSpace|null,m:InboundText,natural=false):Res
  const gated=space==='merchant'?['food.nav_orders','pedidos','food.nav_business','mi negocio','food.nav_finance','finanzas']:['food.nav_offers','entregas','food.nav_available','disponibilidad','food.nav_finance','ganancias'];
  if(gated.includes(key))return {space,reply:menu('Esta acción requiere una cuenta verificada y una integración autorizada. En esta prueba no puedo mostrar datos privados ni modificar pedidos, disponibilidad o saldos.',[button('nav_home','Volver al menú'),button('nav_switch','Cambiar perfil')])};
  if(key==='food.nav_help'||key==='ayuda'||key==='soporte')return {space,reply:text('Puedo orientarte sobre este espacio. No envíes contraseñas, documentos ni datos bancarios al chat. Escribe inicio para volver al menú o cambiar perfil para elegir otro espacio.')};
- return {space,reply:botHome(space)};
+ return {space,reply:botHome(space),unresolved:natural&&!m.kind};
 }
 /** Runs under the existing per-sender transaction lock and ordering guard. */
 export async function prepareBotNavigation(c:PoolClient,sender:string,m:InboundText,natural=false){

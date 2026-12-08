@@ -38,3 +38,10 @@ test('combined public policy reply uses no cart mutation or external model',asyn
  const r=await prepareContextReply(db,{inboxKey:Buffer.alloc(32,1),conversationalUx:true,advancedTurnsEnabled:true,foodCatalog:{}},'hash',m('Cuál es la tarifa de servicio y aceptan efectivo'));
  assert.match(r.body,/7%/);assert.match(r.body,/Stripe/);assert.equal(calls.length,4);
 });
+
+test('unresolved guest and professional turns are marked for adaptive recovery',()=>{
+ assert.equal(navigateBot(null,m('eso no era lo que buscaba'),true).unresolved,true);
+ assert.equal(navigateBot(null,m('hola'),true).unresolved,false);
+ assert.equal(navigateBot('merchant',m('no era eso'),true).unresolved,true);
+ assert.notEqual(recoveryReply('customer',['other','clarification'],true),recoveryReply('customer',['other','clarification','other'],true));
+});

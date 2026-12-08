@@ -90,15 +90,21 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
   const canceled=await c.query("UPDATE tala_whatsapp_v2.batch_proposals SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND consumed_at IS NULL AND expires_at>clock_timestamp()",[sender]);
   if(canceled.rowCount){await c.query("UPDATE tala_whatsapp_v2.ai_cart_proposals SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND consumed_at IS NULL",[sender]);navReply={type:'text',body:'Claro, cancelé la selección pendiente. No agregué nada. Tu carrito sigue igual.'};}
  }
+ const unresolved=config.advancedTurnsEnabled===true&&!!nav&&'reply' in nav&&nav.unresolved===true;
+ if(unresolved){
+  const recent=config.semanticMemoryEnabled===true?await readSemanticMemory(c,sender):[];
+  const cart=await c.query("SELECT 1 FROM tala_whatsapp_v2.food_drafts WHERE sender_hash=$1 AND cart_until>clock_timestamp() AND jsonb_array_length(lines)>0",[sender]);
+  navReply={type:'text',body:recoveryReply(nav!.space,recent,!!cart.rowCount)};
+ }
  const routed=nav&&'message' in nav?nav.message:suggested;
  const explicit=!navReply&&config.foodCatalog?foodCommand(routed,prior):null;
  const proposal=!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?await prepareAiProposal(c,sender,routed,config.conversationalUx===true):null;
  const effective=proposal&&'message' in proposal?proposal.message:!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?naturalReadMessage(routed)??routed:routed;
  const command=!navReply&&config.foodCatalog?foodCommand(effective,prior):null;
- const next=guidance||social?prior:navReply?'home':command||proposal?'catalog':intent(routed,prior);
+ const next=guidance||social||unresolved?prior:navReply?'home':command||proposal?'catalog':intent(routed,prior);
  await c.query("INSERT INTO tala_whatsapp_v2.conversations(sender_hash,topic,last_provider_second,last_message_hash,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET topic=excluded.topic,last_provider_second=excluded.last_provider_second,last_message_hash=excluded.last_message_hash,expires_at=excluded.expires_at,updated_at=clock_timestamp()",
   [sender,next,m.timestamp,messageHash]);
- if(config.semanticMemoryEnabled===true)await recordSemanticEvent(c,sender,eventFor(command?.kind,!!proposal,!!registration,!!guidance,!!navReply,!!social));
+ if(config.semanticMemoryEnabled===true)await recordSemanticEvent(c,sender,eventFor(command?.kind,!!proposal,!!registration,!!guidance,!!navReply,!!social||unresolved));
  if(navReply)return navReply;
  if(proposal&&'reply' in proposal)return proposal.reply;
  if(command&&config.foodCatalog){
