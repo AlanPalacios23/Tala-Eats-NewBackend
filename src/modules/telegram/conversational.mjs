@@ -20,6 +20,7 @@ export function foodContext(text,session){
  if(/\b(?:olvida|borra|reinicia)\b.*\b(?:preferencias|memoria|conversacion)\b/.test(t)){
   delete session.food;return {text:'Claro, olvidé las preferencias de esta sesión. ¿Qué se te antoja ahora?'};
  }
+ if(/^(?:ya no quiero (?:eso|lo anterior)|cambie de opinion|ya no se me antoja)$/.test(t)){delete session.food;return {text:'Entendido, dejamos atrás esa preferencia. ¿Se te antoja algo diferente?'};}
  if(/\b(?:ya no quiero|cancela|cancelar|pagar|comprar|confirmar|pedido|reembolso)\b/.test(t))return null;
  const food=t.includes('al pastor')?'tacos al pastor':t.match(foodWords)?.[0];
  const modifier=t.match(/\bsin (cebolla|cilantro|queso|chile|salsa|mayonesa|jitomate)\b/)?.[1];
@@ -53,7 +54,7 @@ export function createGroqAssistant(key,fetcher=fetch){
    const c=JSON.parse(Buffer.concat(chunks).toString()).choices?.[0];
    if(c?.finish_reason!=='stop'||c.message?.role!=='assistant'||c.message.tool_calls?.length)return null;
    const v=JSON.parse(c.message.content);
-   return v&&Object.keys(v).length===1&&Object.hasOwn(styles,v.style)?{text:styles[v.style]}:null;
+   return v&&Object.keys(v).length===1&&typeof v.style==='string'&&Object.hasOwn(styles,v.style)?{text:styles[v.style]}:null;
   }catch{return null;}
  };
 }
