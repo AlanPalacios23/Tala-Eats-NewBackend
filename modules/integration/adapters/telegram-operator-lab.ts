@@ -100,3 +100,30 @@ export async function changeTelegramDriverPresenceLab(c:Config,p:Proof&{online:b
  const result=await changeDriverPresence(c.ordersPool,id,{online:p.online,expectedVersion:BigInt(p.expectedVersion),commandKey:p.commandKey});
  return Object.freeze({...result,dispatchEnabled:false as const,testOnly:true as const,commercialReady:false as const});
 }
+
+/** Bounded operator queue. Never reveals unpaid orders, customer details,
+ * exact address or coordinates. Each row must pass canonical M6/M8 evidence. */
+export async function listTelegramOperatorOrdersLab(c:MerchantConfig,p:Proof){
+ const s=await association(c,p,'read');
+ const rows=await c.ordersPool.query<{id:string}>(`SELECT o.id
+ FROM tala_core_v2.orders o
+ WHERE o.payment_method='stripe' AND o.payment_status='paid'
+ AND (
+  ($2::text='merchant' AND o.status IN ('received','confirmed','preparing','ready') AND EXISTS(
+   SELECT 1 FROM tala_core_v2.restaurant_memberships m
+   WHERE m.restaurant_id=o.restaurant_id AND m.member_id=$1::uuid AND m.is_active=true))
+  OR ($2::text='driver' AND o.status IN ('assigned','picked_up','on_the_way') AND EXISTS(
+   SELECT 1 FROM tala_core_v2.order_driver_assignments d
+   JOIN tala_core_v2.driver_profiles p ON p.account_id=d.driver_id
+   JOIN tala_core_v2.accounts a ON a.id=d.driver_id
+   WHERE d.order_id=o.id AND d.driver_id=$1::uuid AND p.approved AND a.is_active AND a.role='driver'))
+ ) ORDER BY o.created_at DESC,o.id LIMIT 10`,[s.id,s.role]);
+ const orders=[];
+ for(const row of rows.rows){
+  const timeline=await readOrderTimeline(c.ordersPool,s.id,s.role,row.id);
+  await requireVerifiedOrder(c,row.id);
+  if(s.role==='merchant'&&!['received','confirmed','preparing','ready'].includes(timeline.status)||s.role==='driver'&&!['assigned','picked_up','on_the_way'].includes(timeline.status))continue;
+  orders.push(Object.freeze({orderId:timeline.orderId,status:timeline.status,version:timeline.version}));
+ }
+ return Object.freeze({role:s.role,orders:Object.freeze(orders),testOnly:true as const,commercialReady:false as const});
+}
