@@ -1,8 +1,10 @@
 import {parseConfig,parseUpdate,route,telegramApi} from '../src/modules/telegram/pilot.mjs';
+import {conversationalReply,createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
 import {setTimeout as sleep} from 'node:timers/promises';
 async function main(){
  const {token,allowed}=parseConfig(process.env);
  const api=telegramApi(token);
+ const assistant=groqEnabled(process.env)?createGroqAssistant(process.env.TELEGRAM_GROQ_API_KEY):null;
  const me=await api('getMe');
  if(!me?.is_bot)throw Error('TELEGRAM_BOT_INVALID');
  const hook=await api('getWebhookInfo');
@@ -12,6 +14,7 @@ async function main(){
  const started=Math.floor(Date.now()/1000);
  process.once('SIGTERM',()=>{running=false;});process.once('SIGINT',()=>{running=false;});
  console.log('TELEGRAM_PRIVATE_PILOT=READY; COMMERCE=DISABLED');
+ console.log('TELEGRAM_GROQ='+Boolean(assistant));
  while(running){
   try{
    const updates=await api('getUpdates',{...(offset===undefined?{}:{offset}),timeout:25,allowed_updates:['message','callback_query'],limit:50});
@@ -22,11 +25,12 @@ async function main(){
     if(offset!==undefined&&u.update_id<offset)continue;
     offset=u.update_id+1;
     const m=parseUpdate(u,allowed);
-    if(!m||!Number.isSafeInteger(m.date)||m.date<started||m.date>Math.floor(Date.now()/1000)+60)continue;
+    if(!m||(!m.callbackId&&(!Number.isSafeInteger(m.date)||m.date<started||m.date>Math.floor(Date.now()/1000)+60)))continue;
     const session=sessions.get(m.chatId)??{};
     sessions.set(m.chatId,session);
     if(m.callbackId)await api('answerCallbackQuery',{callback_query_id:m.callbackId}).catch(()=>{});
-    const reply=route(m.text,session);
+    await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
+    const reply=await conversationalReply(m.text,session,route,assistant);
     try{await api('sendMessage',{chat_id:m.chatId,...reply});}catch{console.error('TELEGRAM_REPLY_FAILED');}
    }
    failures=0;
