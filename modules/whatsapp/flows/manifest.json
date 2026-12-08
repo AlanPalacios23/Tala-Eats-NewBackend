@@ -1,0 +1,134 @@
+{
+  "channel": "whatsapp",
+  "publication": "disabled",
+  "flows": [
+    {
+      "name": "tala_eats_customer_register_v1",
+      "role": "customer",
+      "category": "SIGN_UP",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_customer_profile_v1",
+      "role": "customer",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_customer_customize_food_v1",
+      "role": "customer",
+      "category": "OTHER",
+      "asset": "customize-food.lab.json",
+      "state": "draft_candidate"
+    },
+    {
+      "name": "tala_eats_customer_review_cart_v1",
+      "role": "customer",
+      "category": "OTHER",
+      "asset": "review-cart.lab.json",
+      "state": "draft_candidate"
+    },
+    {
+      "name": "tala_eats_customer_delivery_details_v1",
+      "role": "customer",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_customer_order_history_v1",
+      "role": "customer",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_customer_support_v1",
+      "role": "customer",
+      "category": "CUSTOMER_SUPPORT",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_merchant_register_v1",
+      "role": "merchant",
+      "category": "SIGN_UP",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_merchant_profile_v1",
+      "role": "merchant",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_merchant_products_v1",
+      "role": "merchant",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_merchant_hours_v1",
+      "role": "merchant",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_merchant_orders_v1",
+      "role": "merchant",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_merchant_finance_v1",
+      "role": "merchant",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_merchant_support_v1",
+      "role": "merchant",
+      "category": "CUSTOMER_SUPPORT",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_driver_register_v1",
+      "role": "driver",
+      "category": "SIGN_UP",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_driver_profile_v1",
+      "role": "driver",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_driver_availability_v1",
+      "role": "driver",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_driver_accept_delivery_v1",
+      "role": "driver",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_driver_pickup_v1",
+      "role": "driver",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_driver_handoff_v1",
+      "role": "driver",
+      "category": "OTHER",
+      "state": "pending_backend"
+    },
+    {
+      "name": "tala_eats_driver_earnings_v1",
+      "role": "driver",
+      "category": "OTHER",
+      "state": "pending_backend"
+    }
+  ]
+}
