@@ -251,3 +251,51 @@ test('catalog reader reuses authoritative prices and refuses unsafe or out-of-st
  assert.equal(calls,1);
  assert.match((await catalogReply('quiero tacos',{}, {search:async()=>{throw Error('db secret');}})).text,/no está disponible/);
 });
+
+test('delivery DEMO quote changes invalidate review; guarded PIN completes only ordered delivery',()=>{
+ const s={};pilotJourney('quiero probar un pedido',s);
+ pilotJourney('quiero dos tacos al pastor',s);
+ pilotJourney('revisar carrito',s,100);
+ assert.match(pilotJourney('a domicilio',s).text,/\$35\.00/);
+ assert.match(pilotJourney('confirmo',s,101).text,/revisemos primero/);
+ const q=pilotJourney('revisar carrito',s,102).text;
+ assert.match(q,/Envío DEMO: \$35\.00/);assert.match(q,/Total: \$174\.10/);
+ pilotJourney('confirmo',s,103);
+ assert.match(pilotJourney('simula en camino',s).text,/No se puede saltar/);
+ assert.match(pilotJourney('1234',s).text,/no está disponible/);
+ for(const step of ['aceptado','preparando','listo','asignado'])pilotJourney('simula '+step,s);
+ const msg=pilotJourney('simula en camino',s).text,pin=msg.match(/demostración: (\d{4})/)[1];
+ assert.match(pilotJourney('simula entregado',s).text,/PIN/);
+ const wrong=pin==='1111'?'2222':'1111';
+ assert.match(pilotJourney(wrong,s).text,/incorrecto/);
+ assert.equal(s.journey.order.status,'en camino');
+ assert.match(pilotJourney('es '+pin,s).text,/Entrega DEMO completada/);
+ assert.equal(s.journey.order.status,'entregado');
+ assert.equal(s.journey.order.pinDigest,undefined);
+ assert.match(pilotJourney('cancelar mi pedido',s).text,/finalizó/);
+ assert.doesNotMatch(JSON.stringify(pilotView('customer',s)),/pinDigest|pinAttempts/);
+});
+test('delivery DEMO state restores without plain PIN; attempts persist and cap after three failures',()=>{
+ const directory=mkdtempSync(join(tmpdir(),'tala-delivery-'));
+ try{
+  chmodSync(directory,0o700);
+  const cfg={directory,botId:300,token:'synthetic-token',allowed:new Set(['123456789'])};
+  const s={},id=123456789;
+  pilotJourney('probar pedido',s);pilotJourney('quiero hamburguesa',s);pilotJourney('a domicilio',s);
+  pilotJourney('revisar carrito',s);pilotJourney('confirmo',s);
+  for(const step of ['aceptado','preparando','listo','asignado'])pilotJourney('simula '+step,s);
+  const pin=pilotJourney('simula en camino',s).text.match(/demostración: (\d{4})/)[1];
+  const wrong=pin==='1111'?'2222':'1111';
+  pilotJourney(wrong,s);
+  const state=openPilotState(cfg);state.commit(id,1,s);
+  const next=openPilotState(cfg),restored=next.get(id);
+  assert.equal(restored.journey.mode,'delivery');assert.equal(restored.journey.order.pinAttempts,1);
+  assert.equal(restored.journey.order.pin,undefined);
+  pilotJourney(wrong,restored);pilotJourney(wrong,restored);
+  next.commit(id,2,restored);
+  const after=openPilotState(cfg),locked=after.get(id);
+  assert.match(pilotJourney(pin,locked).text,/no está disponible/);
+  assert.equal(locked.journey.order.status,'en camino');
+  assert.equal(locked.journey.order.pinAttempts,3);
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
