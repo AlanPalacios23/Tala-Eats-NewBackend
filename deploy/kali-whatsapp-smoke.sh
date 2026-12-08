@@ -5,7 +5,7 @@ set -Eeuo pipefail
 umask 077
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 BRANCH=release/core-v2-rc5-pm2-single-stage
-APP=tala-whatsapp-smoke
+APP=tala-eats-whatsapp
 PORT=18287
 PM2DIR="$HOME/.pm2-tala-whatsapp-smoke"
 DIR="$HOME/.config/tala-whatsapp-smoke"
@@ -62,21 +62,24 @@ run_private(){
 }
 check(){
  source_guard; private_env
- node --experimental-transform-types --test "$ROOT/tests/whatsapp-bot-navigation.test.mjs" "$ROOT/tests/whatsapp-real-smoke.test.mjs" "$ROOT/tests/whatsapp-smoke-preflight.test.mjs"
+ node --experimental-transform-types --test "$ROOT/tests/whatsapp-bot-navigation.test.mjs" "$ROOT/tests/whatsapp-real-smoke.test.mjs" "$ROOT/tests/whatsapp-smoke-preflight.test.mjs" "$ROOT/tests/whatsapp-meta-transport.test.mjs"
  run_private meta
  echo 'WHATSAPP_SMOKE_CHECK=PASS'
 }
 start(){
- source_guard; private_env; require pm2; require curl; require ss
+ source_guard; private_env; require pm2; require curl; require ss; require npm; require openssl
+ [[ -z "$(ss -H -ltn 'sport = :18433')" ]] || fail PILOT_PG_PORT_BUSY
  [[ "${1:-}" == "$APPROVAL" ]] || fail EXPLICIT_TEST_ONLY_APPROVAL_REQUIRED
  [[ -z "$(ss -H -ltn "sport = :$PORT")" ]] || fail PORT_ALREADY_IN_USE
  check
  export PM2_HOME="$PM2DIR"
- if pm2 describe "$APP" >/dev/null 2>&1; then fail EXISTING_SMOKE_PROCESS_STOP_FIRST; fi
- TALA_WHATSAPP_SMOKE_APPROVAL="$APPROVAL" TALA_WHATSAPP_SMOKE_UNTIL="$(fresh_until)" TALA_WHATSAPP_SMOKE_PORT="$PORT" pm2 start "$(command -v node)" --name "$APP" --interpreter none --no-autorestart --cwd "$ROOT" -- --env-file="$ENVFILE" --experimental-transform-types "$ROOT/scripts/whatsapp-real-smoke.mjs"
+ if pm2 describe "$APP" >/dev/null 2>&1 || pm2 describe tala-whatsapp-smoke >/dev/null 2>&1; then fail EXISTING_PROCESS_STOP_FIRST; fi
+ for module in "$ROOT" "$ROOT/modules/integration" "$ROOT/modules/restaurants"; do npm --prefix "$module" install --ignore-scripts --no-audit --no-fund; done
+ [[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]] || fail INSTALL_CHANGED_TRACKED_FILES
+ TALA_WHATSAPP_SMOKE_APPROVAL="$APPROVAL" TALA_WHATSAPP_SMOKE_UNTIL="$(fresh_until)" TALA_WHATSAPP_SMOKE_PORT="$PORT" pm2 start "$(command -v bash)" --name "$APP" --interpreter none --no-autorestart --kill-timeout 30000 --cwd "$ROOT" -- "$ROOT/deploy/kali-whatsapp-bot-runtime.sh" "$ENVFILE"
  local ready=0
- for i in {1..20}; do
-  if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/health" | grep -Fxq 'TALA EATS WhatsApp test only'; then ready=1;break;fi
+ for i in {1..90}; do
+  if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/health" | grep -Fq '"service":"tala-eats-whatsapp"'; then ready=1;break;fi
   sleep 1
  done
  if [[ "$ready" != 1 ]] || ! run_private local; then

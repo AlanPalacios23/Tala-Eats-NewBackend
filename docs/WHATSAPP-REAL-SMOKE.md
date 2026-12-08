@@ -1,3 +1,7 @@
+# Historical diagnostic only — superseded by canonical bot
+
+The SQLite smoke entrypoint is retained only for focused transport diagnostics and regression tests. Do not deploy it as a separate bot. Use [WHATSAPP-KALI-QUICKSTART.md](WHATSAPP-KALI-QUICKSTART.md) and deploy/kali-whatsapp-bot.sh for the same actual M12/M13 engine running in test-number mode.
+
 # WhatsApp real transport smoke test — NOT commercial deployment
 
 Temporary operator entrypoint from same repository. Real incoming signed webhook and real Graph text/buttons, a single pre-authorized Meta test recipient only. No M1–M14 commerce writes, no LLM, no catalog, no location or payment. Node 24, local SQLite smoke state outside checkout, no additional database service, no incoming text persisted. Explicit 24-hour maximum expiry, no automatic startup or public ingress configuration. State directory must be protected and removed after test ends; keep one operator process only. Reuses navigation and message contracts. Failed/ambiguous Graph sends are quarantined; no blind retry. This is not production durability, rate-limit certification or a substitute for M12 integration QA.
