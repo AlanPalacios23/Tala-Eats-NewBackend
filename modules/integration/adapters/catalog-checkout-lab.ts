@@ -273,7 +273,7 @@ export async function previewLinkedM6M1Pickup(config:CatalogQuoteLabConfig,
    m6StockReserved:false as const,paymentConfirmed:false as const});
  },true);
 }
-export async function resolveLinkedBuyer(config:CatalogLabConfig,
+export async function resolveLinkedBuyer(config:Pick<CatalogLabConfig,'usersPool'|'ordersPool'|'usersPasswordPepper'>,
  sessionToken:string,c:PoolClient){
  const user=await readAuthenticatedProfile(config.usersPool,{
   sessionToken,secret:config.usersPasswordPepper
