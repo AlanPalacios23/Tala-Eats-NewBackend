@@ -5,6 +5,9 @@ on:
     paths:
       - 'src/modules/telegram/**'
       - 'modules/integration/adapters/telegram-catalog-runtime.ts'
+      - 'modules/integration/adapters/catalog-checkout-lab.ts'
+      - 'modules/integration/adapters/telegram-identity-lab.ts'
+      - 'modules/integration/migrations/008_telegram_customer_links_lab.sql'
       - 'src/modules/whatsapp/intelligence.ts'
       - 'src/modules/whatsapp/service-guidance.ts'
       - 'scripts/telegram-bot-runtime.mjs'
