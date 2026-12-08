@@ -1,12 +1,13 @@
 /** Bounded semantic memory. Never expose database references, phone, notes or identity to the model. */
-export type ModelContext={topic:'home'|'catalog',space:'customer'|'merchant'|'driver'|null,choices:readonly string[],cart:readonly {name:string,quantity:number}[]};
+import {validEvents,type SemanticEvent} from './semantic-memory.ts';
+export type ModelContext={topic:'home'|'catalog',space:'customer'|'merchant'|'driver'|null,choices:readonly string[],cart:readonly {name:string,quantity:number}[],recent?:readonly SemanticEvent[]};
 const safeName=(s:unknown):s is string=>typeof s==='string'&&s.length<=70&&/^[\p{L}\p{M}][\p{L}\p{M} '-]* DEMO$/u.test(s);
-export function modelContext(topic:unknown,space:unknown,draft:unknown):ModelContext{
+export function modelContext(topic:unknown,space:unknown,draft:unknown,recent?:unknown):ModelContext{
  const d=draft&&typeof draft==='object'?draft as Record<string,unknown>:{};
  const choices=d.choices_active===true&&Array.isArray(d.choices)?d.choices.slice(0,4).map(x=>x?.name):[];
  // Preserve ordinal positions: if any name is not from a synthetic fixture, withhold the entire list.
  const cart=d.cart_active===true&&Array.isArray(d.lines)?d.lines.slice(0,8).map(x=>({name:x?.name,quantity:x?.quantity})):[];
- return {topic:topic==='catalog'?'catalog':'home',space:space==='customer'||space==='merchant'||space==='driver'?space:null,choices:choices.every(safeName)?choices:[],cart:cart.every(x=>safeName(x.name)&&Number.isInteger(x.quantity)&&x.quantity>=1&&x.quantity<=10)?cart:[]};
+ return {topic:topic==='catalog'?'catalog':'home',space:space==='customer'||space==='merchant'||space==='driver'?space:null,choices:choices.every(safeName)?choices:[],cart:cart.every(x=>safeName(x.name)&&Number.isInteger(x.quantity)&&x.quantity>=1&&x.quantity<=10)?cart:[],...(recent===undefined?{}:{recent:validEvents(recent)})};
 }
 export const socialReplies={
  thanks:'¡Con gusto! ¿Te ayudo con algo más?',

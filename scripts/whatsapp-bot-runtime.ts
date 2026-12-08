@@ -6,6 +6,8 @@ import {randomUUID} from 'node:crypto';
 import pg from 'pg';
 import {createWhatsAppLabHandler,WHATSAPP_PATH} from '../src/modules/whatsapp/webhook.ts';
 import {enqueueLabReplies,sendOneLabReply,quarantineStaleLabSends} from '../src/modules/whatsapp/outbox.ts';
+import {createMetaPresence} from '../src/modules/whatsapp/meta-presence.ts';
+import {resilientGroqFetch} from '../src/modules/whatsapp/groq-resilience.ts';
 import {createGroqPresenter} from '../src/modules/whatsapp/groq-presenter.ts';
 import {createGroqReadModel} from '../src/modules/whatsapp/groq-model.ts';
 import {createMetaTestTransport} from '../src/modules/whatsapp/meta-transport.ts';
@@ -28,14 +30,15 @@ async function main(){
  if(!/^[a-f0-9]{64}$/.test(key)||cfg.port!==18287)fail('BOT_CONFIG_DENIED');
  const pool=new pg.Pool({connectionString:dbUrl(process.env.TALA_WHATSAPP_CORE_DB,'tala_core_v2_test'),max:4});
  const restaurants=new pg.Pool({connectionString:dbUrl(process.env.TALA_WHATSAPP_RESTAURANTS_DB,'tala_restaurants_v2_test'),max:4});
- const config:WhatsAppLabConfig={pool,inboxKey:Buffer.from(key,'hex'),phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,allowedSenders:[cfg.tester],foodCatalog:createWhatsAppFoodCatalogLab(restaurants),botNavigationEnabled:true,intelligenceEnabled:true,conversationalUx:true,batchConversationEnabled:true,serviceGuidanceEnabled:true};
- if(process.env.TALA_WHATSAPP_GROQ_APPROVAL==='I_APPROVE_GROQ_SYNTHETIC_TEST_TEXT_ONLY'&&process.env.GROQ_API_KEY){config.groqReadModel=createGroqReadModel(process.env.GROQ_API_KEY);config.groqPresenter=createGroqPresenter(process.env.GROQ_API_KEY);}
+ const config:WhatsAppLabConfig={pool,inboxKey:Buffer.from(key,'hex'),phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,allowedSenders:[cfg.tester],foodCatalog:createWhatsAppFoodCatalogLab(restaurants),botNavigationEnabled:true,intelligenceEnabled:true,conversationalUx:true,batchConversationEnabled:true,serviceGuidanceEnabled:true,semanticMemoryEnabled:true};
+ if(process.env.TALA_WHATSAPP_GROQ_APPROVAL==='I_APPROVE_GROQ_SYNTHETIC_TEST_TEXT_ONLY'&&process.env.GROQ_API_KEY){const provider=resilientGroqFetch();config.groqReadModel=createGroqReadModel(process.env.GROQ_API_KEY,provider);config.groqPresenter=createGroqPresenter(process.env.GROQ_API_KEY,provider);}
   // Bounded diagnostic categories only: no content, IDs, tokens, or arbitrary provider data.
   let logWindow=Date.now(),logCount=0;
   const diagnostic=(event:string)=>{
    const now=Date.now();if(now-logWindow>=60000){logWindow=now;logCount=0;}
    if(logCount++<120)console.log('BOT_DIAG='+event);
   };
+ config.metaPresence=createMetaPresence({phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,recipient:cfg.tester,token:cfg.token,expiresAt:cfg.expiresAt});
  const transport=createMetaTestTransport({phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,recipient:cfg.tester,token:cfg.token,expiresAt:cfg.expiresAt,diagnostic});
  let busy=false,closing=false,timer:ReturnType<typeof setInterval>|undefined,server:ReturnType<typeof createServer>|undefined;
  async function stop(){
@@ -47,8 +50,8 @@ async function main(){
  try{
   await verifyMetaSmokeAccount(cfg,process.env.META_TEST_DISPLAY_PHONE);
   await whatsappTx(config,async c=>{
-   const r=await c.query("SELECT to_regclass('tala_whatsapp_v2.bot_navigation') AS nav,to_regclass('tala_whatsapp_v2.food_drafts') AS cart");
-   if(!r.rows[0]?.nav||!r.rows[0]?.cart)fail('BOT_MIGRATIONS_REQUIRED');
+   const r=await c.query("SELECT to_regclass('tala_whatsapp_v2.bot_navigation') AS nav,to_regclass('tala_whatsapp_v2.food_drafts') AS cart,to_regclass('tala_whatsapp_v2.semantic_memory') AS memory");
+   if(!r.rows[0]?.nav||!r.rows[0]?.cart||!r.rows[0]?.memory)fail('BOT_MIGRATIONS_REQUIRED');
    if((await c.query('SELECT 1 FROM tala_whatsapp_v2.inbox LIMIT 1')).rowCount)fail('BOT_FRESH_DB_REQUIRED');
   });
   const db=await restaurants.query<{name:string,local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local");

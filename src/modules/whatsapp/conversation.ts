@@ -7,6 +7,7 @@ import {chooseLabReply,type Reply} from './replies.ts';
 import {whatsappTx,type WhatsAppLabConfig} from './db.ts';
 
 import {socialReplies,type ModelSuggestion} from './conversation-context.ts';
+import {eventFor,recordSemanticEvent} from './semantic-memory.ts';
 import {serviceTopic,serviceReply} from './service-guidance.ts';
 import {registrationInterest} from './registration-interest.ts';
 import {prepareBotNavigation} from './bot-navigation.ts';
@@ -69,6 +70,7 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  const next=guidance||social?prior:navReply?'home':command||proposal?'catalog':intent(routed,prior);
  await c.query("INSERT INTO tala_whatsapp_v2.conversations(sender_hash,topic,last_provider_second,last_message_hash,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET topic=excluded.topic,last_provider_second=excluded.last_provider_second,last_message_hash=excluded.last_message_hash,expires_at=excluded.expires_at,updated_at=clock_timestamp()",
   [sender,next,m.timestamp,messageHash]);
+ if(config.semanticMemoryEnabled===true)await recordSemanticEvent(c,sender,eventFor(command?.kind,!!proposal,!!registration,!!guidance,!!navReply,!!social));
  if(navReply)return navReply;
  if(proposal&&'reply' in proposal)return proposal.reply;
  if(command&&config.foodCatalog){
