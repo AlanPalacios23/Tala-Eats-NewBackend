@@ -28,7 +28,7 @@ export async function quarantineStaleLabSends(config:Config){
 export async function sendOneLabReply(config:Config,transport:LabTransport){
  // Read a bounded candidate and release the connection before model inference.
  let inferred:{hash:string,command:string}|null=null;
- if(config.localReadModel){
+ if(config.groqReadModel){
   const candidate=await tx(config,async c=>{
    const r=await c.query<{message_hash:string,encrypted_payload:Buffer}>("SELECT o.message_hash,i.encrypted_payload FROM tala_whatsapp_v2.outbox o JOIN tala_whatsapp_v2.inbox i USING(message_hash) WHERE o.state='queued' ORDER BY o.created_at,o.message_hash LIMIT 1");
    const row=r.rows[0];if(!row)return null;
@@ -38,7 +38,7 @@ export async function sendOneLabReply(config:Config,transport:LabTransport){
    const ctx=await c.query<{topic:string}>("SELECT topic FROM tala_whatsapp_v2.conversations WHERE sender_hash=$1 AND expires_at>clock_timestamp()",[sender]);
    return {hash:row.message_hash,message,topic:ctx.rows[0]?.topic==='catalog'?'catalog' as const:'home' as const};
   });
-  if(candidate){const command=await config.localReadModel(candidate.message,candidate.topic);if(command&&/^(?:restaurantes|carrito|ayuda|buscar [\p{L}\p{N}][\p{L}\p{N} ,'-]{1,79})$/u.test(command))inferred={hash:candidate.hash,command};}
+  if(candidate){const command=await config.groqReadModel(candidate.message,candidate.topic);if(command&&/^(?:restaurantes|carrito|ayuda|buscar [\p{L}\p{N}][\p{L}\p{N} ,'-]{1,79})$/u.test(command))inferred={hash:candidate.hash,command};}
  }
  const claim=await tx(config,async c=>{
   const r=await c.query<{message_hash:string,encrypted_payload:Buffer}>(
