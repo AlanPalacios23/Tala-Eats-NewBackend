@@ -64,14 +64,17 @@ export async function sendOneLabReply(config:Config,transport:LabTransport){
   }
   const request=graphMessageRequest(config.phoneNumberId,config.graphVersion,message.sender,reply);
   await c.query("UPDATE tala_whatsapp_v2.outbox SET state='sending',claim_id=$2,claimed_at=clock_timestamp() WHERE message_hash=$1",[row.message_hash,claimId]);
-  return {state:'sending' as const,hash:row.message_hash,claimId,request,timestamp:message.timestamp};
+  return {state:'sending' as const,hash:row.message_hash,claimId,request,reply,sender:message.sender,timestamp:message.timestamp};
  });
  if(!claim||claim.state==='expired')return claim?.state??'empty';
  let providerHash:string|null=null;
  // Check the window again immediately before the simulated provider call.
  if(serviceWindowOpen(claim.timestamp)){
   try{
-   const result=await transport(claim.request);
+   const rendered=config.groqPresenter?await config.groqPresenter(claim.reply):claim.reply;
+   const request=rendered===claim.reply?claim.request:graphMessageRequest(config.phoneNumberId,config.graphVersion,claim.sender,rendered);
+   if(!serviceWindowOpen(claim.timestamp))throw Error('M12_WINDOW_EXPIRED');
+   const result=await transport(request);
    if(!result||typeof result.providerId!=='string'||!/^wamid\.[A-Za-z0-9_+/=-]{1,240}$/.test(result.providerId))throw Error('M12_PROVIDER_RESULT_INVALID');
    providerHash=createHmac('sha256',config.inboxKey).update('m12/outbound/v1\0'+result.providerId).digest('hex');
   }catch{/* Unknown outcome: never resend automatically. */}
