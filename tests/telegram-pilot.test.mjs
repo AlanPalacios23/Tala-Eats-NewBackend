@@ -349,3 +349,22 @@ test('M6 cart survives restart but previous search cannot be replayed',async()=>
   assert.match((await catalogCartReply('quiero el primero',restored,port)).text,/caducaron/);
  }finally{rmSync(directory,{recursive:true,force:true});}
 });
+
+test('mapped M6/M1 pickup quote checks authoritative snapshot and natural follow-up',async()=>{
+ const s={},o=catalogFixture();
+ const expected={storeId:o.storeId,branchId:o.branchId,lines:[{variantId:o.variantId,quantity:2,expectedVariantVersion:1}]};
+ const mapped={source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:o.storeId,branchId:o.branchId,lines:[{variantId:o.variantId,expectedVersion:1,unitMinor:'6500',quantity:2,name:'Tacos DEMO — Orden'}],quote:{policyVersion:'pilot-2026-12-v4-17pct-7pct-cap2500',itemsMinor:'13000',serviceFeeMinor:'910',deliveryFeeMinor:'0',tipMinor:'0',totalMinor:'13910'}};
+ let result=mapped,calls=0;
+ const port={read:async()=>o,preview:async cart=>{assert.deepEqual(cart,expected);calls++;return result;}};
+ rememberCatalogOffers(s,[o]);await catalogCartReply('quiero dos del primero',s,port);
+ assert.match((await catalogCartReply('Sí, ¿cuánto llevo?',s,port)).text,/Cotización M6\/M1 conciliada/);
+ assert.equal(calls,1);
+ assert.match((await catalogCartReply('quiero pagar',s,port)).text,/no está habilitado/);
+ for(const tampered of [{...mapped,paymentConfirmed:true},{...mapped,quote:{...mapped.quote,totalMinor:'13911'}},{...mapped,lines:[{...mapped.lines[0],expectedVersion:2}]},{...mapped,lines:[{...mapped.lines[0],unitMinor:'6000'}]},{...mapped,quote:{...mapped.quote,policyVersion:'legacy'}},{...mapped,branchId:'wrong'}]){
+  result=tampered;
+  const response=await catalogCartReply('revisar carrito',s,port);
+  assert.match(response.text,/No pude conciliar/);
+  assert.doesNotMatch(response.text,/139\.10/);
+  assert.equal(s.catalogCart[0].quantity,2);
+ }
+});
