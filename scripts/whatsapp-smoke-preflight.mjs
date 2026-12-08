@@ -2,6 +2,12 @@
 import {readSmokeConfig} from './whatsapp-real-smoke.mjs';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
+// Only bounded numeric metadata is logged; never print Graph error messages,
+ // request URLs, token, response payloads, or arbitrary provider strings.
+const safeNumber=v=>Number.isSafeInteger(v)&&v>=0&&v<=999999999?String(v):'UNKNOWN';
+export function metaDenialCode(response,data){
+ return 'SMOKE_META_READ_DENIED_HTTP_'+safeNumber(response.status)+'_CODE_'+safeNumber(data?.error?.code)+'_SUBCODE_'+safeNumber(data?.error?.error_subcode);
+}
 const digits=s=>typeof s==='string'?s.replace(/[\s()+-]/g,''):'';
 export async function verifyMetaSmokeAccount(cfg,expectedDisplay,transport=fetch){
  if(!/^[1-9][0-9]{7,14}$/.test(expectedDisplay??''))throw Error('SMOKE_TEST_DISPLAY_REQUIRED');
@@ -12,7 +18,7 @@ export async function verifyMetaSmokeAccount(cfg,expectedDisplay,transport=fetch
   let response,data;
   try{response=await transport(url,{headers:{Authorization:'Bearer '+cfg.token},redirect:'error',signal:AbortSignal.timeout(12000)});data=await response.json();}
   catch{throw Error('SMOKE_META_READ_FAILED');}
-  if(!response.ok||!Array.isArray(data.data)||data.error)throw Error('SMOKE_META_READ_DENIED');
+  if(!response.ok||!Array.isArray(data?.data)||data?.error)throw Error(metaDenialCode(response,data));
   const match=data.data.find(x=>x.id===cfg.phoneNumberId);
   if(match){
    if(digits(match.display_phone_number)!==expectedDisplay)throw Error('SMOKE_PHONE_DISPLAY_MISMATCH');
@@ -47,4 +53,4 @@ async function main(){
   console.log(cfg.verifyToken);
  }else throw Error('SMOKE_MODE_INVALID');
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)main().catch(e=>{console.error(/^SMOKE_[A-Z_]+$/.test(e.message)?e.message:'SMOKE_PREFLIGHT_FAILED');process.exitCode=1;});
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)main().catch(e=>{console.error(/^SMOKE_[A-Z0-9_]+$/.test(e.message)?e.message:'SMOKE_PREFLIGHT_FAILED');process.exitCode=1;});

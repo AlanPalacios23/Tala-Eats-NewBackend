@@ -103,9 +103,10 @@ start(){
 case "${1:---help}" in
  --configure) configure ;;
  --check) check ;;
+ --meta-check) source_guard; private_env; ensure_tsx; run_private meta ;;
  --start) start "${2:-}" ;;
  --verify-token) source_guard; private_env; ensure_tsx; run_private verify-token ;;
  --status) require curl; curl -fsS --max-time 3 "http://127.0.0.1:$PORT/health"; echo ;;
  --stop) require pm2; [[ -d "$PM2DIR" ]] || fail NO_SMOKE_NAMESPACE; PM2_HOME="$PM2DIR" pm2 delete "$APP" ;;
- *) echo 'Usage: --configure | --check | --start I_APPROVE_TEST_NUMBER_ONLY_NO_COMMERCE | --verify-token | --status | --stop' ;;
+ *) echo 'Usage: --configure | --check | --meta-check | --start I_APPROVE_TEST_NUMBER_ONLY_NO_COMMERCE | --verify-token | --status | --stop' ;;
 esac

@@ -16,3 +16,9 @@ test('read-only preflight checks WABA membership and expected test display, neve
  await assert.rejects(verifyMetaSmokeAccount(cfg,'15550000000',async()=>({ok:true,json:async()=>({data:[{id:cfg.phoneNumberId,display_phone_number:'+1 (555) 173-8225'}]})})),/SMOKE_PHONE_DISPLAY_MISMATCH/);
  await assert.rejects(verifyMetaSmokeAccount(cfg,'15551738225',async()=>({ok:true,json:async()=>({data:[]})})),/SMOKE_PHONE_NOT_IN_WABA/);
 });
+
+test('Meta denial exposes only numeric error diagnostics, not provider secrets',async()=>{
+ const secret='EAAb_secret_do_not_log';
+ await assert.rejects(verifyMetaSmokeAccount(cfg,'15551738225',async()=>({ok:false,status:400,json:async()=>({error:{code:190,error_subcode:463,message:secret}})})),e=>e.message==='SMOKE_META_READ_DENIED_HTTP_400_CODE_190_SUBCODE_463'&&!e.message.includes(secret));
+ await assert.rejects(verifyMetaSmokeAccount(cfg,'15551738225',async()=>({ok:false,status:403,json:async()=>({error:{code:'malicious',error_subcode:secret}})})),e=>e.message==='SMOKE_META_READ_DENIED_HTTP_403_CODE_UNKNOWN_SUBCODE_UNKNOWN');
+});
