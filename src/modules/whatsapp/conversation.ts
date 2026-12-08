@@ -7,6 +7,7 @@ import {chooseLabReply,type Reply} from './replies.ts';
 import {whatsappTx,type WhatsAppLabConfig} from './db.ts';
 
 import {socialReplies,type ModelSuggestion} from './conversation-context.ts';
+import {serviceTopic,serviceReply} from './service-guidance.ts';
 import {registrationInterest} from './registration-interest.ts';
 import {prepareBotNavigation} from './bot-navigation.ts';
 import {prepareAiProposal} from './ai-proposals.ts';
@@ -43,12 +44,19 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  const previous=existing.rows[0];
  if(previous&&BigInt(previous.last_provider_second)>BigInt(m.timestamp))return null;
  const prior=previous?.active?previous.topic:'home';
- const registration=config.conversationalUx===true?await registrationInterest(c,sender,m):null;
- const proposalFromModel=!registration&&!m.kind&&readSuggestion&&readSuggestion.priorHash===(previous?.active?previous.last_message_hash:null)?readSuggestion.suggestion:null;
+ const guidance=config.serviceGuidanceEnabled===true&&config.conversationalUx===true?await (async()=>{
+  const direct=serviceTopic(m);if(direct)return serviceReply(direct);
+  if(m.kind)return null;
+  const selected=await c.query<{selected_space:'customer'|'merchant'|'driver'}>("SELECT selected_space FROM tala_whatsapp_v2.bot_navigation WHERE sender_hash=$1 AND expires_at>clock_timestamp()",[sender]);
+  const contextual=serviceTopic(m,selected.rows[0]?.selected_space??null);
+  return contextual?serviceReply(contextual):null;
+ })():null;
+ const registration=!guidance&&config.conversationalUx===true?await registrationInterest(c,sender,m):null;
+ const proposalFromModel=!guidance&&!registration&&!m.kind&&readSuggestion&&readSuggestion.priorHash===(previous?.active?previous.last_message_hash:null)?readSuggestion.suggestion:null;
  const suggested=proposalFromModel?.kind==='command'?{...m,text:proposalFromModel.command}:m;
  const social=proposalFromModel?.kind==='social'?{type:'text' as const,body:socialReplies[proposalFromModel.style]}:null;
- const nav=!registration&&!social&&config.botNavigationEnabled===true?await prepareBotNavigation(c,sender,suggested,config.conversationalUx===true):null;
- let navReply=registration??social??(nav&&'reply' in nav?nav.reply:null);
+ const nav=!guidance&&!registration&&!social&&config.botNavigationEnabled===true?await prepareBotNavigation(c,sender,suggested,config.conversationalUx===true):null;
+ let navReply=guidance??registration??social??(nav&&'reply' in nav?nav.reply:null);
  if(!navReply&&config.batchConversationEnabled===true&&config.conversationalUx===true&&!m.kind&&/^(?:no|no gracias|mejor no|dejalo|no lo agregues|no los agregues)[.!? ]*$/.test(normalized(m.text))){
   const canceled=await c.query("UPDATE tala_whatsapp_v2.batch_proposals SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND consumed_at IS NULL AND expires_at>clock_timestamp()",[sender]);
   if(canceled.rowCount){await c.query("UPDATE tala_whatsapp_v2.ai_cart_proposals SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND consumed_at IS NULL",[sender]);navReply={type:'text',body:'Claro, cancelé la selección pendiente. No agregué nada. Tu carrito sigue igual.'};}
@@ -58,7 +66,7 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  const proposal=!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?await prepareAiProposal(c,sender,routed,config.conversationalUx===true):null;
  const effective=proposal&&'message' in proposal?proposal.message:!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?naturalReadMessage(routed)??routed:routed;
  const command=!navReply&&config.foodCatalog?foodCommand(effective,prior):null;
- const next=social?prior:navReply?'home':command||proposal?'catalog':intent(routed,prior);
+ const next=guidance||social?prior:navReply?'home':command||proposal?'catalog':intent(routed,prior);
  await c.query("INSERT INTO tala_whatsapp_v2.conversations(sender_hash,topic,last_provider_second,last_message_hash,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET topic=excluded.topic,last_provider_second=excluded.last_provider_second,last_message_hash=excluded.last_message_hash,expires_at=excluded.expires_at,updated_at=clock_timestamp()",
   [sender,next,m.timestamp,messageHash]);
  if(navReply)return navReply;

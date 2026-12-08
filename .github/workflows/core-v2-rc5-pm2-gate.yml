@@ -55,7 +55,7 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          modules/integration/node_modules/.bin/tsx --test tests/whatsapp-bot-navigation.test.mjs tests/whatsapp-natural-ux.test.mjs tests/whatsapp-registration-interest.test.mjs tests/whatsapp-groq-model.test.mjs tests/whatsapp-groq-presenter.test.mjs tests/whatsapp-followups.test.mjs tests/whatsapp-discovery-preferences.test.mjs tests/whatsapp-multi-selection.test.mjs tests/whatsapp-guest-tastes.test.mjs tests/whatsapp-meta-transport.test.mjs tests/whatsapp-ingress-diagnostics.test.mjs tests/whatsapp-real-smoke.test.mjs tests/whatsapp-smoke-preflight.test.mjs tests/whatsapp-meta-admin.test.mjs tests/whatsapp-official-preflight.test.mjs
+          modules/integration/node_modules/.bin/tsx --test tests/whatsapp-bot-navigation.test.mjs tests/whatsapp-natural-ux.test.mjs tests/whatsapp-registration-interest.test.mjs tests/whatsapp-groq-model.test.mjs tests/whatsapp-groq-presenter.test.mjs tests/whatsapp-followups.test.mjs tests/whatsapp-discovery-preferences.test.mjs tests/whatsapp-multi-selection.test.mjs tests/whatsapp-guest-tastes.test.mjs tests/whatsapp-service-guidance.test.mjs tests/whatsapp-meta-transport.test.mjs tests/whatsapp-ingress-diagnostics.test.mjs tests/whatsapp-real-smoke.test.mjs tests/whatsapp-smoke-preflight.test.mjs tests/whatsapp-meta-admin.test.mjs tests/whatsapp-official-preflight.test.mjs
       - name: PM2 stage must respond 200 health, 503 ready and 503 checkout
         shell: bash
         run: |
