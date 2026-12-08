@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {loadManifest,createGraph,planFlows,applyDrafts,inventory} from '../scripts/meta-admin.mjs';
 test('M15 manifest is WhatsApp only and incomplete forms cannot be created',()=>{
- const m=loadManifest();assert.equal(m.length,21);assert.equal(m.filter(f=>f.state==='draft_candidate').length,2);
+ const m=loadManifest();assert.equal(m.length,21);assert.equal(m.filter(f=>f.state==='draft_candidate').length,5);
  const plan=planFlows({waba:'12345678901',phone:'12345678902',version:'v25.0'},m,[]);
- assert.equal(plan.actions.filter(a=>a.action==='create_draft').length,2);
- assert.equal(plan.actions.filter(a=>a.action==='pending_backend').length,19);
+ assert.equal(plan.actions.filter(a=>a.action==='create_draft').length,5);
+ assert.equal(plan.actions.filter(a=>a.action==='pending_backend').length,16);
 });
 test('M15 drafts require exact plan approval, journal before write and never overwrite',async()=>{
  const m=loadManifest(),rows=[],journal={},calls=[];
@@ -15,7 +15,7 @@ test('M15 drafts require exact plan approval, journal before write and never ove
  const p=planFlows(g,m,rows,journal);
  await assert.rejects(applyDrafts(g,m,p,'bad',()=>{}),/M15_APPROVAL_REQUIRED/);
  await applyDrafts(g,m,p,p.approval,(k,v)=>journal[k]=v);
- assert.deepEqual(calls,['create','upload','create','upload']);
+ assert.deepEqual(calls,Array.from({length:5},()=>['create','upload']).flat());
  assert.equal(Object.values(journal).every(x=>x.phase==='validated_draft'),true);
  assert.equal(planFlows(g,m,rows,journal).actions.filter(x=>x.action==='create_draft').length,0);
 });

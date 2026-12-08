@@ -15,7 +15,7 @@ export function loadManifest(){
  return manifest.flows.map(f=>{
   if(!/^tala_eats_(customer|merchant|driver)_[a-z_]+_v1$/.test(f.name)||names.has(f.name))fail('M15_MANIFEST_INVALID');names.add(f.name);
   if(f.state==='pending_backend')return f;
-  if(f.state!=='draft_candidate'||!['customize-food.lab.json','review-cart.lab.json'].includes(f.asset))fail('M15_ASSET_INVALID');
+  if(f.state!=='draft_candidate'||!['customize-food.lab.json','review-cart.lab.json','registration-designs/customer.json','registration-designs/merchant.json','registration-designs/driver.json'].includes(f.asset))fail('M15_ASSET_INVALID');
   const json=readFileSync(join(root,f.asset),'utf8'),parsed=JSON.parse(json);
   if(parsed.version!=='7.3'||!Array.isArray(parsed.screens)||!parsed.screens.length||Buffer.byteLength(json)>100000||parsed.data_api_version!==undefined)fail('M15_ASSET_INVALID');
   return {...f,json,digest:hash(json)};

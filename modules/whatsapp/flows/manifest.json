@@ -6,7 +6,9 @@
       "name": "tala_eats_customer_register_v1",
       "role": "customer",
       "category": "SIGN_UP",
-      "state": "pending_backend"
+      "state": "draft_candidate",
+      "asset": "registration-designs/customer.json",
+      "backendAdmission": "blocked"
     },
     {
       "name": "tala_eats_customer_profile_v1",
@@ -50,7 +52,9 @@
       "name": "tala_eats_merchant_register_v1",
       "role": "merchant",
       "category": "SIGN_UP",
-      "state": "pending_backend"
+      "state": "draft_candidate",
+      "asset": "registration-designs/merchant.json",
+      "backendAdmission": "blocked"
     },
     {
       "name": "tala_eats_merchant_profile_v1",
@@ -92,7 +96,9 @@
       "name": "tala_eats_driver_register_v1",
       "role": "driver",
       "category": "SIGN_UP",
-      "state": "pending_backend"
+      "state": "draft_candidate",
+      "asset": "registration-designs/driver.json",
+      "backendAdmission": "blocked"
     },
     {
       "name": "tala_eats_driver_profile_v1",
