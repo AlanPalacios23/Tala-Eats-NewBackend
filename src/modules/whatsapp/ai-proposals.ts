@@ -27,7 +27,7 @@ export async function prepareAiProposal(c:PoolClient,sender:string,m:InboundText
  if(!confirmation&&!proposal&&m.kind)return null;
  const r=await c.query<Draft>("SELECT choices,lines,choices_until>clock_timestamp() AS choices_active,cart_until>clock_timestamp() AS cart_active FROM tala_whatsapp_v2.food_drafts WHERE sender_hash=$1",[sender]);
  const draft=r.rows[0];
- if(!draft?.choices_active||!draft.choices.length){if(!confirmation&&!proposal&&!followup)return null;return {reply:{type:'text',body:'¿De qué platillo quieres las órdenes? Dime el nombre y busco las opciones disponibles.'}};}
+ if(!draft?.choices_active||!draft.choices.length){if(confirmation)return {reply:{type:'text',body:'La propuesta cambió, caducó o ya fue utilizada. Vuelve a elegir un producto.'}};if(!proposal&&!followup)return null;return {reply:{type:'text',body:'¿De qué platillo quieres las órdenes? Dime el nombre y busco las opciones disponibles.'}};}
  const digest=cartModifierDigest([draft.choices,draft.cart_active?draft.lines:[]]);
  if(confirmation){
   const used=await c.query<{line_ref:string,quantity:number}>("UPDATE tala_whatsapp_v2.ai_cart_proposals SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND proof_hash=$2 AND draft_hash=$3 AND expires_at>clock_timestamp() AND consumed_at IS NULL RETURNING line_ref,quantity",[sender,hash(sender+'|'+confirmation[1]),digest]);
