@@ -132,3 +132,58 @@ test('canonical service cap and session isolation',()=>{
  assert.match(pilotJourney('salir de la demostracion',a).text,/cerramos/);
  assert.equal(a.journey,undefined);
 });
+
+import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
+import {mkdtempSync,chmodSync,rmSync,readFileSync,statSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+test('private durable state restores cart and order; review is invalidated on restart',()=>{
+ const directory=mkdtempSync(join(tmpdir(),'tala-pilot-'));
+ try{
+  chmodSync(directory,0o700);
+  const cfg={directory,botId:100,token:'synthetic-token',allowed:new Set(['123456789','987654321']),clock:()=>1000};
+  const state=openPilotState(cfg),id=123456789,s={source:'private-qr',rawText:'sensitive-test'};
+  pilotJourney('probar pedido',s);
+  pilotJourney('quiero dos tacos al pastor sin cebolla',s);
+  pilotJourney('revisar carrito',s,1000);
+  assert.equal(state.commit(id,1,s),true);
+  assert.ok(state.get(id).journey.review);
+  assert.equal(state.commit(id,1,{}),false);
+  const next=openPilotState(cfg),restored=next.get(id);
+  assert.equal(restored.journey.review,null);
+  assert.equal(restored.journey.lines[0].quantity,2);
+  assert.equal(restored.journey.lines[0].without,'cebolla');
+  assert.equal(next.seen(id,1),true);
+  assert.deepEqual(next.get(987654321),{});
+  assert.throws(()=>next.get(99),/UNAUTHORIZED/);
+  assert.match(pilotJourney('confirmo',restored,1001).text,/revisemos primero/);
+  pilotJourney('revisar carrito',restored,1002);
+  pilotJourney('confirmo',restored,1003);
+  next.commit(id,2,restored);
+  const after=openPilotState(cfg);
+  assert.equal(after.get(id).journey.order.id,restored.journey.order.id);
+  const path=join(directory,'state-100.json');
+  assert.equal(statSync(path).mode&0o777,0o600);
+  assert.doesNotMatch(readFileSync(path,'utf8'),/123456789|synthetic-token|private-qr|sensitive-test/);
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
+test('state fails closed for unsafe permissions and malformed data; expires old state',()=>{
+ const directory=mkdtempSync(join(tmpdir(),'tala-pilot-'));
+ try{
+  chmodSync(directory,0o700);
+  let now=1000;
+  const cfg={directory,botId:200,token:'test-token',allowed:new Set(['123456789']),clock:()=>now};
+  const state=openPilotState(cfg);
+  state.commit(123456789,1,{role:'customer'});
+  now+=8*86400000;
+  const fresh=openPilotState(cfg);
+  assert.deepEqual(fresh.get(123456789),{});
+  assert.equal(fresh.seen(123456789,1),false);
+  const path=join(directory,'state-200.json');
+  chmodSync(path,0o644);
+  assert.throws(()=>openPilotState(cfg),/LOAD_FAILED/);
+  chmodSync(path,0o600);
+  writeFileSync(path,'corrupt');
+  assert.throws(()=>openPilotState(cfg),/LOAD_FAILED/);
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
