@@ -34,7 +34,7 @@ function intent(m:InboundText,prior:Topic):Topic{
  return 'home';
 }
 /** Called only inside the same transaction as the exclusive outbox claim. */
-export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,messageHash:string,m:InboundText):Promise<Reply|null>{
+export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,messageHash:string,m:InboundText,readSuggestion?:string):Promise<Reply|null>{
  const sender=senderHash(config,m.sender);
  await lockSender(c,sender);
  const existing=await c.query<{topic:Topic,last_provider_second:string,active:boolean}>(
@@ -43,9 +43,10 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  if(previous&&BigInt(previous.last_provider_second)>BigInt(m.timestamp))return null;
  const prior=previous?.active?previous.topic:'home';
  const registration=config.conversationalUx===true?await registrationInterest(c,sender,m):null;
- const nav=!registration&&config.botNavigationEnabled===true?await prepareBotNavigation(c,sender,m,config.conversationalUx===true):null;
+ const suggested=!registration&&!m.kind&&readSuggestion?{...m,text:readSuggestion}:m;
+ const nav=!registration&&config.botNavigationEnabled===true?await prepareBotNavigation(c,sender,suggested,config.conversationalUx===true):null;
  const navReply=registration??(nav&&'reply' in nav?nav.reply:null);
- const routed=nav&&'message' in nav?nav.message:m;
+ const routed=nav&&'message' in nav?nav.message:suggested;
  const explicit=!navReply&&config.foodCatalog?foodCommand(routed,prior):null;
  const proposal=!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?await prepareAiProposal(c,sender,routed,config.conversationalUx===true):null;
  const effective=proposal&&'message' in proposal?proposal.message:!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?naturalReadMessage(routed)??routed:routed;

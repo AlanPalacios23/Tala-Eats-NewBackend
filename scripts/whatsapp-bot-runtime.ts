@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import pg from 'pg';
 import {createWhatsAppLabHandler,WHATSAPP_PATH} from '../src/modules/whatsapp/webhook.ts';
 import {enqueueLabReplies,sendOneLabReply,quarantineStaleLabSends} from '../src/modules/whatsapp/outbox.ts';
+import {createLocalReadModel} from '../src/modules/whatsapp/local-model.ts';
 import {createMetaTestTransport} from '../src/modules/whatsapp/meta-transport.ts';
 import {createWhatsAppFoodCatalogLab} from '../modules/integration/adapters/whatsapp-food-catalog-lab.ts';
 import {createStore,createBranch,setBranchHours,changeStoreStatus} from '../modules/restaurants/src/stores.ts';
@@ -27,6 +28,7 @@ async function main(){
  const pool=new pg.Pool({connectionString:dbUrl(process.env.TALA_WHATSAPP_CORE_DB,'tala_core_v2_test'),max:4});
  const restaurants=new pg.Pool({connectionString:dbUrl(process.env.TALA_WHATSAPP_RESTAURANTS_DB,'tala_restaurants_v2_test'),max:4});
  const config:WhatsAppLabConfig={pool,inboxKey:Buffer.from(key,'hex'),phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,allowedSenders:[cfg.tester],foodCatalog:createWhatsAppFoodCatalogLab(restaurants),botNavigationEnabled:true,intelligenceEnabled:true,conversationalUx:true};
+ if(process.env.TALA_WHATSAPP_LOCAL_AI_APPROVAL==='I_APPROVE_LOCAL_TEST_INFERENCE'&&process.env.TALA_WHATSAPP_LOCAL_AI_MODEL)config.localReadModel=createLocalReadModel(process.env.TALA_WHATSAPP_LOCAL_AI_MODEL);
   // Bounded diagnostic categories only: no content, IDs, tokens, or arbitrary provider data.
   let logWindow=Date.now(),logCount=0;
   const diagnostic=(event:string)=>{
@@ -65,7 +67,7 @@ async function main(){
   server=createServer({requestTimeout:10000,headersTimeout:5000},async(req,res)=>{
    if(closing||Date.now()>=cfg.expiresAt){res.writeHead(503);res.end('Test expired');return;}
    if(req.method==='GET'&&req.url==='/health'){
-    res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({service:'tala-eats-whatsapp',mode:'test-number',commercialEnabled:false,catalog:'demo',engine:'M12-M13'}));return;
+    res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({service:'tala-eats-whatsapp',mode:'test-number',commercialEnabled:false,catalog:'demo',engine:config.localReadModel?'M12-M13-local-intent':'M12-M13'}));return;
    }
    if(!req.url?.startsWith(WHATSAPP_PATH)){res.writeHead(404);res.end();return;}
    await handler(req,res);

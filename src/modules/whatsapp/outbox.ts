@@ -26,6 +26,20 @@ export async function quarantineStaleLabSends(config:Config){
  return tx(config,async c=>(await c.query("UPDATE tala_whatsapp_v2.outbox SET state='uncertain' WHERE state='sending' AND claimed_at<clock_timestamp()-interval '5 minutes'")).rowCount??0);
 }
 export async function sendOneLabReply(config:Config,transport:LabTransport){
+ // Read a bounded candidate and release the connection before model inference.
+ let inferred:{hash:string,command:string}|null=null;
+ if(config.localReadModel){
+  const candidate=await tx(config,async c=>{
+   const r=await c.query<{message_hash:string,encrypted_payload:Buffer}>("SELECT o.message_hash,i.encrypted_payload FROM tala_whatsapp_v2.outbox o JOIN tala_whatsapp_v2.inbox i USING(message_hash) WHERE o.state='queued' ORDER BY o.created_at,o.message_hash LIMIT 1");
+   const row=r.rows[0];if(!row)return null;
+   const message=decode(config,row.message_hash,row.encrypted_payload);
+   if(!config.allowedSenders.includes(message.sender)||!serviceWindowOpen(message.timestamp))return null;
+   const sender=createHmac('sha256',config.inboxKey).update('m12/sender/v1\0'+message.sender).digest('hex');
+   const ctx=await c.query<{topic:string}>("SELECT topic FROM tala_whatsapp_v2.conversations WHERE sender_hash=$1 AND expires_at>clock_timestamp()",[sender]);
+   return {hash:row.message_hash,message,topic:ctx.rows[0]?.topic==='catalog'?'catalog' as const:'home' as const};
+  });
+  if(candidate){const command=await config.localReadModel(candidate.message,candidate.topic);if(command&&/^(?:restaurantes|carrito|ayuda|buscar [\p{L}\p{N}][\p{L}\p{N} ,'-]{1,79})$/u.test(command))inferred={hash:candidate.hash,command};}
+ }
  const claim=await tx(config,async c=>{
   const r=await c.query<{message_hash:string,encrypted_payload:Buffer}>(
    "SELECT o.message_hash,i.encrypted_payload FROM tala_whatsapp_v2.outbox o JOIN tala_whatsapp_v2.inbox i USING(message_hash) WHERE o.state='queued' ORDER BY o.created_at,o.message_hash LIMIT 1 FOR UPDATE OF o SKIP LOCKED");
@@ -36,7 +50,7 @@ export async function sendOneLabReply(config:Config,transport:LabTransport){
    return {state:'expired' as const};
   }
   const claimId=randomUUID();
-  const reply=await prepareContextReply(c,config,row.message_hash,message);
+  const reply=await prepareContextReply(c,config,row.message_hash,message,inferred?.hash===row.message_hash?inferred.command:undefined);
   if(!reply){
    await c.query("UPDATE tala_whatsapp_v2.outbox SET state='expired' WHERE message_hash=$1",[row.message_hash]);
    return {state:'expired' as const};
