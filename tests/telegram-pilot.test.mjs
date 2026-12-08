@@ -368,3 +368,43 @@ test('mapped M6/M1 pickup quote checks authoritative snapshot and natural follow
   assert.equal(s.catalogCart[0].quantity,2);
  }
 });
+
+test('mapped checkout consent is explicit, cart-bound, short-lived and never charges',async()=>{
+ const s={},o=catalogFixture();
+ const mapped={source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:o.storeId,branchId:o.branchId,lines:[{variantId:o.variantId,expectedVersion:1,unitMinor:'6500',quantity:2,name:'Tacos DEMO — Orden'}],quote:{policyVersion:'pilot-2026-12-v4-17pct-7pct-cap2500',itemsMinor:'13000',serviceFeeMinor:'910',deliveryFeeMinor:'0',tipMinor:'0',totalMinor:'13910'}};
+ let result=mapped;const port={read:async()=>o,preview:async()=>result};
+ rememberCatalogOffers(s,[o],100);await catalogCartReply('quiero dos del primero',s,port,101);
+ assert.match((await catalogCartReply('confirmo',s,port,102)).text,/Primero revisemos/);
+ await catalogCartReply('revisar carrito',s,port,103);
+ assert.equal(s.catalogReview.status,'reviewed');
+ assert.equal(await catalogCartReply('si',s,port,104),null);
+ assert.match((await catalogCartReply('sí, confirmo',s,port,105)).text,/Aún no se crea un pedido/);
+ assert.equal(s.catalogReview.status,'confirmed');
+ const reviewId=s.catalogReview.id;
+ await catalogCartReply('confirmo',s,port,106);assert.equal(s.catalogReview.id,reviewId);
+ assert.match((await catalogCartReply('quiero pagar',s,port,107)).text,/no está habilitado/);
+ assert.match((await catalogCartReply('confirmo',s,port,300103)).text,/Primero revisemos/);
+ await catalogCartReply('revisar carrito',s,port,300104);
+ result={...mapped,quote:{...mapped.quote,totalMinor:'13911'}};
+ assert.match((await catalogCartReply('confirmo',s,port,300105)).text,/No pude conciliar/);
+ assert.equal(s.catalogReview,undefined);
+ result=mapped;await catalogCartReply('revisar carrito',s,port,300106);
+ await catalogCartReply('quita el producto 1 del carrito',s,port,300107);
+ assert.equal(s.catalogReview,undefined);
+});
+test('mapped checkout review is live-session only and never restored after restart',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'tala-review-'));
+ try{
+  chmodSync(directory,0o700);
+  const cfg={directory,botId:500,token:'synthetic-token',allowed:new Set(['123456789'])};
+  const s={},o=catalogFixture();
+  const port={read:async()=>o,preview:async()=>({source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:o.storeId,branchId:o.branchId,lines:[{variantId:o.variantId,expectedVersion:1,unitMinor:'6500',quantity:1,name:'Tacos DEMO — Orden'}],quote:{policyVersion:'pilot-2026-12-v4-17pct-7pct-cap2500',itemsMinor:'6500',serviceFeeMinor:'455',deliveryFeeMinor:'0',tipMinor:'0',totalMinor:'6955'}})};
+  rememberCatalogOffers(s,[o]);await catalogCartReply('quiero el primero',s,port);
+  await catalogCartReply('revisar carrito',s,port);
+  const state=openPilotState(cfg);state.commit(123456789,1,s);
+  assert.equal(state.get(123456789).catalogReview.status,'reviewed');
+  const restored=openPilotState(cfg).get(123456789);
+  assert.equal(restored.catalogReview,undefined);
+  assert.match((await catalogCartReply('confirmo',restored,port)).text,/Primero revisemos/);
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
