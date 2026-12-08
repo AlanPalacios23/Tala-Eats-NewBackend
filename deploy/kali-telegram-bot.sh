@@ -76,6 +76,24 @@ case "${1:---help}" in
   unset db
   echo TELEGRAM_CATALOG_CONFIG=READY
   ;;
+ --configure-quote)
+  check_source; private_config
+  [[ -t 0 && -t 1 ]] || fail PRIVATE_TERMINAL_REQUIRED
+  [[ "${2:-}" == I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY ]] || fail QUOTE_APPROVAL_REQUIRED
+  grep -q '^TELEGRAM_CATALOG_DB_URL=' "$CFG" || fail CATALOG_CONFIG_REQUIRED
+  if grep -Eq '^(TELEGRAM_(ORDERS|INTEGRATION)_QUOTE_DB_URL|TALA_TELEGRAM_QUOTE_APPROVAL)=' "$CFG"; then fail QUOTE_ALREADY_CONFIGURED; fi
+  read -rs -p 'URL PostgreSQL M1 de prueba (oculta): ' orders; echo
+  read -rs -p 'URL PostgreSQL M11 de prueba (oculta): ' integration; echo
+  [[ "$orders" =~ ^postgresql://[^[:space:]#?]+@127\.0\.0\.1:[0-9]+/tala_core_v2_test$ ]] || fail QUOTE_DB_INVALID
+  [[ "$integration" =~ ^postgresql://[^[:space:]#?]+@127\.0\.0\.1:[0-9]+/tala_integration_v2_test$ ]] || fail QUOTE_DB_INVALID
+  tmp="$(mktemp "$DIR/.pilot.XXXXXXXX")"
+  trap 'rm -f -- "$tmp"' EXIT
+  cat "$CFG" > "$tmp"
+  printf '\n%s\n' "TELEGRAM_ORDERS_QUOTE_DB_URL=$orders" "TELEGRAM_INTEGRATION_QUOTE_DB_URL=$integration" "TALA_TELEGRAM_QUOTE_APPROVAL=I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY" >> "$tmp"
+  mv -T -- "$tmp" "$CFG"
+  unset orders integration
+  echo TELEGRAM_QUOTE_CONFIG=READY
+  ;;
  --check)
   check_source
   node --experimental-strip-types --test tests/telegram-pilot.test.mjs
@@ -102,5 +120,5 @@ case "${1:---help}" in
  --stop)
   PM2_HOME="$PM2DIR" pm2 delete "$APP"
   ;;
- *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --configure-miniapp | --configure-catalog I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
+ *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --configure-miniapp | --configure-catalog I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY | --configure-quote I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
 esac
