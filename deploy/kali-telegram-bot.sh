@@ -33,6 +33,21 @@ case "${1:---help}" in
   unset token
   echo TELEGRAM_CONFIG=READY
   ;;
+ --configure-groq)
+  check_source; private_config
+  [[ -t 0 && -t 1 ]] || fail PRIVATE_TERMINAL_REQUIRED
+  [[ "${2:-}" == I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY ]] || fail SYNTHETIC_APPROVAL_REQUIRED
+  if grep -Eq '^(TELEGRAM_GROQ_API_KEY|TALA_TELEGRAM_GROQ_APPROVAL)=' "$CFG"; then fail GROQ_ALREADY_CONFIGURED; fi
+  read -rs -p 'Clave Groq dedicada al piloto (oculta): ' key; echo
+  [[ "$key" =~ ^gsk_[A-Za-z0-9_-]{16,200}$ ]] || fail GROQ_KEY_INVALID
+  tmp="$(mktemp "$DIR/.pilot.XXXXXXXX")"
+  trap 'rm -f -- "$tmp"' EXIT
+  cat "$CFG" > "$tmp"
+  printf '\n%s\n' "TELEGRAM_GROQ_API_KEY=$key" "TALA_TELEGRAM_GROQ_APPROVAL=I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY" >> "$tmp"
+  mv -T -- "$tmp" "$CFG"
+  unset key
+  echo TELEGRAM_GROQ_CONFIG=READY
+  ;;
  --check)
   check_source
   node --experimental-strip-types --test tests/telegram-pilot.test.mjs
@@ -53,5 +68,5 @@ case "${1:---help}" in
  --stop)
   PM2_HOME="$PM2DIR" pm2 delete "$APP"
   ;;
- *) echo 'Usage: --configure | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
+ *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
 esac
