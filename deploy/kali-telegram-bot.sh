@@ -48,6 +48,19 @@ case "${1:---help}" in
   unset key
   echo TELEGRAM_GROQ_CONFIG=READY
   ;;
+ --configure-miniapp)
+  check_source; private_config
+  [[ -t 0 && -t 1 ]] || fail PRIVATE_TERMINAL_REQUIRED
+  if grep -Eq '^TELEGRAM_MINIAPP_(URL|PORT)=' "$CFG"; then fail MINIAPP_ALREADY_CONFIGURED; fi
+  read -r -p 'URL HTTPS de la Mini App (termina en /telegram/): ' url
+  [[ "$url" =~ ^https://[a-zA-Z0-9.-]+/telegram/$ ]] || fail MINIAPP_URL_INVALID
+  tmp="$(mktemp "$DIR/.pilot.XXXXXXXX")"
+  trap 'rm -f -- "$tmp"' EXIT
+  cat "$CFG" > "$tmp"
+  printf '\n%s\n' "TELEGRAM_MINIAPP_URL=$url" "TELEGRAM_MINIAPP_PORT=18288" >> "$tmp"
+  mv -T -- "$tmp" "$CFG"
+  echo TELEGRAM_MINIAPP_CONFIG=READY
+  ;;
  --check)
   check_source
   node --experimental-strip-types --test tests/telegram-pilot.test.mjs
@@ -68,5 +81,5 @@ case "${1:---help}" in
  --stop)
   PM2_HOME="$PM2DIR" pm2 delete "$APP"
   ;;
- *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
+ *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --configure-miniapp | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
 esac
