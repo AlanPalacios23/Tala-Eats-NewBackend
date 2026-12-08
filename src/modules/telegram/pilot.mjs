@@ -1,7 +1,6 @@
 // Transport-neutral read-only pilot; no commerce, identities or payment writes.
 import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
 import {serviceTopic,serviceReply} from '../whatsapp/service-guidance.ts';
-const roles={customer:'Cliente',merchant:'Restaurante',driver:'Repartidor'};
 const buttons=[[{text:'Pedir comida',callback_data:'role:customer'}],[{text:'Mi restaurante',callback_data:'role:merchant'},{text:'Soy repartidor',callback_data:'role:driver'}]];
 const menu=(text)=>({text,reply_markup:{inline_keyboard:buttons}});
 const normalized=s=>s.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim();
@@ -15,21 +14,37 @@ export function parseUpdate(u,allowed){
  return {updateId:u.update_id,chatId:m.chat.id,text,callbackId:q?.id,date:m.date};
 }
 export function route(text,session={}){
- const t=normalized(text);
+ const t=normalized(text).replace(/^[¿¡]+|[?!.]+$/g,'').trim();
+ // Telegram emits /start when the user taps its native Start button or opens a QR deep link.
+ // Consume it silently as an entry event. Never ask people to type a command.
  const start=text.match(/^\/start(?: ([A-Za-z0-9_-]{1,64}))?$/);
- if(start||t==='/menu'||/^(hola|buenas|inicio)$/.test(t)){
-  if(start?.[1])session.source=start[1]; // opaque attribution only; no authorization
-  return menu('¡Hola! Soy TALA EATS. ¿Quieres pedir comida, afiliar tu restaurante o repartir con nosotros? Estamos en piloto privado, sin compras reales.');
+ if(start?.[1]&&!session.source)session.source=start[1];
+ const say=text=>({text});
+ const welcome=()=>menu('¡Hola! Soy el asistente de TALA EATS. 😊 Cuéntame, ¿qué se te antoja hoy? También puedo orientarte si tienes un restaurante o quieres repartir. Estamos en piloto privado, sin compras reales.');
+ if(start||/^(hola|buenas|buenos dias|buenas tardes|buenas noches|hey|inicio)$/.test(t)){
+  if(!session.welcomed){session.welcomed=true;return welcome();}
+  return say(session.role==='merchant'?'¡Hola de nuevo! ¿En qué te ayudo con tu restaurante?':session.role==='driver'?'¡Hola de nuevo! ¿Qué necesitas saber sobre las entregas?':'¡Hola de nuevo! ¿Qué se te antoja hoy?');
  }
- const role=t.match(/^role:(customer|merchant|driver)$/)?.[1];
- if(role){session.role=role;return menu(role==='customer'?'¡Perfecto! Dime qué se te antoja y te oriento. El catálogo real aún no está conectado.':role==='merchant'?'¡Bienvenido! Pregúntame por afiliación, comisión o beneficios. Aún no registramos negocios reales.':'¡Bienvenido! Pregúntame por requisitos, entregas o ganancias. Aún no asignamos pedidos reales.');}
- const topic=serviceTopic({providerId:'',sender:'',timestamp:'',text},session.role??null);
- if(topic){const reply=serviceReply(topic);return menu(reply.body.replace(/por WhatsApp/g,'por Telegram').replace(/este número de prueba/gi,'este bot de prueba'));}
- if(/^(gracias|muchas gracias)[.! ]*$/.test(t))return menu('¡Con gusto! ¿En qué más te ayudo?');
- const intent=naturalFoodIntent(text);
- if(intent?.kind==='search'||intent?.kind==='discover'||/^(menu|restaurantes|comida)$/.test(t))return menu('Entiendo que quieres explorar comida. Estamos conectando el catálogo de TALA EATS; todavía no puedo confirmar productos, precios ni disponibilidad.');
- if(intent?.kind==='cart'||/^(carrito|mis pedidos|pagar|comprar)$/.test(t))return menu('Aún no están habilitados el carrito comercial, los pedidos ni los cobros. No compartas datos bancarios.');
- return menu('¿Qué necesitas? Puedo orientarte sobre comida, afiliación, repartidores y tarifas durante esta prueba.');
+ if(/^(cambiar perfil|cambiar espacio|ver opciones|que puedes hacer|ayuda)$/.test(t))return menu('Puedo ayudarte a explorar comida, conocer la afiliación de restaurantes o resolver dudas de repartidores. ¿Qué necesitas?');
+ const request=t.replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches|hey)[,!. ]+/,'');
+ const role=request.match(/^role:(customer|merchant|driver)$/)?.[1]
+  ?? (/^(?:soy cliente|quiero pedir comida|quiero comprar comida|quiero cambiar a cliente)$/.test(request)?'customer':null)
+  ?? (/^(?:soy (?:un )?(?:restaurante|dueno de (?:un |mi )?restaurante)|tengo (?:un |mi )?(?:restaurante|negocio)|quiero (?:afiliar|registrar|dar de alta) (?:mi |un )?(?:restaurante|negocio))$/.test(request)?'merchant':null)
+  ?? (/^(?:soy repartidor|quiero (?:ser repartidor|repartir|trabajar como repartidor))$/.test(request)?'driver':null);
+ if(role){session.role=role;session.welcomed=true;return say(role==='customer'?'¡Perfecto! Dime qué se te antoja. El catálogo real aún no está conectado.':role==='merchant'?'¡Qué gusto! Puedo explicarte cómo será la afiliación de tu negocio, la comisión y los beneficios. ¿Qué te interesa saber?':'¡Excelente! Puedo orientarte sobre los requisitos y cómo funcionarán las entregas. ¿Qué te gustaría saber?');}
+ const topic=serviceTopic({providerId:'',sender:'',timestamp:'',text:request},session.role??null);
+ if(topic){const reply=serviceReply(topic);return say(reply.body.replace(/por WhatsApp/g,'por Telegram').replace(/este número/gi,'este bot').replace(/en este número/gi,'en este bot'));}
+ if(/^(gracias|muchas gracias)$/.test(t))return say('¡Con gusto! Aquí estoy si necesitas algo más.');
+ if(/^(adios|hasta luego|nos vemos)$/.test(t))return say('¡Hasta pronto! 😊');
+ const intent=naturalFoodIntent(request);
+ if(intent?.kind==='search'||intent?.kind==='discover'||/^(menu|restaurantes|comida|tengo hambre)$/.test(request)){
+  session.role??='customer';session.welcomed=true;
+  return say('¡Vamos a buscar algo rico! Estamos conectando el catálogo de TALA EATS; todavía no puedo confirmar productos, precios ni disponibilidad.');
+ }
+ if(intent?.kind==='cart'||/^(carrito|mis pedidos|pagar|comprar)$/.test(request))return say('Aún no están habilitados el carrito comercial, los pedidos ni los cobros. No compartas datos bancarios.');
+ if(/^\//.test(text))return say('Puedes hablarme directamente, como en cualquier chat. ¿En qué te ayudo?');
+ if(!session.welcomed){session.welcomed=true;return welcome();}
+ return say(session.role==='merchant'?'¿Tu duda es sobre la afiliación, las comisiones o los beneficios de tu restaurante?':session.role==='driver'?'¿Quieres saber sobre los requisitos, las entregas o las ganancias?':'Cuéntame un poco más. ¿Buscas algún platillo o necesitas ayuda con TALA EATS?');
 }
 export function parseConfig(env){
  if(env.TALA_TELEGRAM_APPROVAL!=='I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE')throw Error('TELEGRAM_APPROVAL_REQUIRED');
