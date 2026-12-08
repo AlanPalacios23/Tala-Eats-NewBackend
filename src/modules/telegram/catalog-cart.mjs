@@ -50,7 +50,7 @@ const quantity=x=>x?(counts[x]??Number(x)):1;
 const index=x=>indexWords[x]??Number(x);
 export async function catalogCartReply(raw,session,port,now=Date.now()){
  if(session.journey||['merchant','driver'].includes(session.role)||typeof raw!=='string'||raw.length>240)return null;
- const t=norm(raw).replace(/^si,?\s+(?=cuanto llevo|cuanto es|revisar)/,'').replace(/^[¿¡]+/,'').trim(),cart=cleanCatalogCart(session.catalogCart??[])??[];
+ const t=norm(raw).replace(/^si,?\s+¿?(?=cuanto llevo|cuanto es|revisar)/,'').replace(/^[¿¡]+/,'').trim(),cart=cleanCatalogCart(session.catalogCart??[])??[];
  const pick=t.match(/^(?:quiero|agrega|agregame|ponme|dame) (?:(un|una|uno|dos|tres|cuatro|cinco|[1-9]|10) (?:del |de la |de el )?)?(?:(?:el |la )?(primero|primera|segundo|segunda|tercero|tercera|cuarto|cuarta|quinto|quinta)|(?:opcion |numero )([1-8]))$/);
  const remove=t.match(/^(?:quita|elimina) (?:la |el )?(?:opcion |producto )([1-8]) (?:del carrito)$/);
  const viewing=/^(?:carrito|ver (?:mi |el )?carrito|cuanto llevo|cuanto es|revisar (?:mi |el )?carrito|revisar pedido)$/.test(t);
