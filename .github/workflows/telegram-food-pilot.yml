@@ -5,6 +5,9 @@ on:
     paths:
       - 'src/modules/telegram/**'
       - 'modules/integration/adapters/telegram-catalog-runtime.ts'
+      - 'modules/integration/adapters/telegram-pg-state.mjs'
+      - 'modules/integration/migrations/009_telegram_pilot_state_lab.sql'
+      - 'modules/integration/tests/telegram-pg-state.test.mjs'
       - 'modules/integration/adapters/catalog-checkout-lab.ts'
       - 'modules/integration/adapters/telegram-identity-lab.ts'
       - 'modules/integration/adapters/telegram-checkout-plan-lab.ts'
@@ -29,3 +32,4 @@ jobs:
       - run: node --experimental-strip-types --test tests/telegram-pilot.test.mjs
       - run: bash -n deploy/kali-telegram-bot.sh
       - run: node --check scripts/telegram-bot-runtime.mjs
+      - run: node --check modules/integration/adapters/telegram-pg-state.mjs
