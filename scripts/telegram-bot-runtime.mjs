@@ -1,11 +1,9 @@
-import {parseConfig,parseUpdate,route,telegramApi} from '../src/modules/telegram/pilot.mjs';
-import {conversationalReply,createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
-import {pilotJourney} from '../src/modules/telegram/food-journey.mjs';
+import {parseConfig,parseUpdate,telegramApi} from '../src/modules/telegram/pilot.mjs';
+import {createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
+import {respondToPilot} from '../src/modules/telegram/respond.mjs';
 import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
-import {miniAppConfig,miniAppButton} from '../src/modules/telegram/miniapp-auth.mjs';
+import {miniAppConfig} from '../src/modules/telegram/miniapp-auth.mjs';
 import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
-import {catalogCartReply} from '../src/modules/telegram/catalog-cart.mjs';
-import {catalogReply} from '../src/modules/telegram/catalog-reader.mjs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -44,9 +42,7 @@ async function main(){
     const session=state.get(m.chatId);
     if(m.callbackId)await api('answerCallbackQuery',{callback_query_id:m.callbackId}).catch(()=>{});
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
-    const wantsSpace=/^(?:abrir|ver|mostrar)(?: mi| el)? (?:espacio|panel|mini app|aplicacion|aplicación)[.!? ]*$/iu.test(m.text.trim());
-    const markup=wantsSpace?miniAppButton(mini,session.role??'customer'):null;
-    const reply=wantsSpace?(markup?{text:'Aquí tienes tu espacio de prueba en TALA EATS.',reply_markup:markup}:{text:'Tu espacio todavía no está disponible en este piloto. Podemos seguir por aquí.'}):pilotJourney(m.text,session)??await catalogCartReply(m.text,session,catalog?.port)??await catalogReply(m.text,session,catalog?.port)??await conversationalReply(m.text,session,route,assistant);
+    const reply=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini});
     // Persist before sending; if the process dies, do not apply the same mutation twice.
     try{if(!await state.commit(m.chatId,m.updateId,session)){offset=u.update_id+1;continue;}}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
     offset=u.update_id+1;
