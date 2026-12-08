@@ -26,4 +26,12 @@ Say «quiero probar un pedido» to opt into the synthetic restaurant catalog. Ad
 
 The local state file is a temporary pilot adapter, not a second database or a production architecture. PostgreSQL/Redis integration remains pending; rotating the bot token invalidates the HMAC keys and discards prior state at startup. Do not copy or upload the private state file. QR attribution currently stays in memory.
 
+## Mini Apps (optional, read-only)
+
+The existing Telegram worker can serve a private Mini App on loopback port 18288. Configure later using `--configure-miniapp` with an HTTPS route ending in `/telegram/` and separately configure the existing Cloudflare Tunnel. Do not expose other routes. The bot opens the view when the tester asks to see their space. The backend validates Telegram initData HMAC, freshness (5 minutes), and tester allowlist for every view. Customers can inspect their simulated cart, order, and preferences. Merchant/driver screens contain demo information only and confer no authorization. No real merchant/driver account, payment or mutation endpoint exists. The app must be opened from Telegram with fresh initData. No public tunnel has been activated.
+
+## Existing M6 read-only catalog (optional)
+
+`--configure-catalog I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY` accepts a dedicated local test DB connection URL privately; never use production credentials or real customer data. Requires the existing integration dependencies, and an already provisioned synthetic `tala_restaurants_v2_test` database on 127.0.0.1. The worker reuses the existing M6 catalog adapter under its isolated-lab guards, with read-only connections; no new catalog database or payment writes. Search results are explicitly test-only and are not yet linked to the simulated checkout. If the configured database fails validation the worker refuses startup; if a query fails, the assistant reports unavailability. Without this configuration the prior synthetic journey still works. No real DB connection was tested by this change.
+
 Next: channel-neutral durable inbox/outbox and domain identity mapping; real catalog read adapter; explicit consent and bounded Groq context; authenticated Telegram Mini Apps and QR campaign persistence; checkout test and operational delivery integration. Preserve Core v2 financial guards, do not spoof WhatsApp identifiers or flags.
