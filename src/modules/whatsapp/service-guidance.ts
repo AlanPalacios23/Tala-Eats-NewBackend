@@ -14,7 +14,7 @@ export function serviceTopic(m:InboundText,space:'customer'|'merchant'|'driver'|
  if(/\b(?:comision|comisiones|porcentaje|cuanto (?:me )?cobran)\b/.test(t)&&(space==='merchant'||/\b(?:restaurante|negocio|afiliado|vender|ventas)\b/.test(t)))return 'merchant_fee';
  if(/\b(?:requisitos|como|que necesito)\b/.test(t)&&/\b(?:afiliar|afiliarme|afiliacion|registrar|registrarme|dar de alta)\b/.test(t)&&(space==='merchant'||/\b(?:restaurante|negocio)\b/.test(t)))return 'merchant_setup';
  if(/\b(?:requisitos|como|que necesito)\b/.test(t)&&/\b(?:repartidor|repartir|entregas|registrarme)\b/.test(t)&&(space==='driver'||/\b(?:repartidor|repartir)\b/.test(t)))return 'driver_setup';
- if(/\b(?:cuanto|ganancias|ganar|pagan|ingresos|liquidaciones)\b/.test(t)&&(space==='driver'||/\b(?:repartidor|repartir|por entrega)\b/.test(t)))return 'driver_earnings';
+ if(/\b(?:cuanto|ganancias|ganar|ganaria|ganare|pagan|ingresos|liquidaciones)\b/.test(t)&&(space==='driver'||/\b(?:repartidor|repartir|por entrega)\b/.test(t)))return 'driver_earnings';
  if(/\b(?:tarifa de servicio|comision del cliente|cuanto cobran por usar|cargo de servicio)\b/.test(t))return 'customer_fee';
  if(/\b(?:formas de pago|metodos de pago|como pago|aceptan efectivo|aceptan tarjeta|pagar en efectivo|pagar con tarjeta)\b/.test(t))return 'payment_methods';
  if(/\b(?:no me entiendes|no entiendes|no me ayudas|pesimo servicio|muy mal servicio|no funciona el bot)\b/.test(t))return 'frustration';
