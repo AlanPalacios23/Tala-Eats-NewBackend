@@ -10,7 +10,8 @@ export function createMetaPresence(config:{phoneNumberId:string,graphVersion:str
   try{
    const r=await fetcher(endpoint,{method:'POST',headers:{Authorization:'Bearer '+config.token,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',status:'read',message_id:m.providerId,typing_indicator:{type:'text'}}),redirect:'error',signal:AbortSignal.timeout(1500)});
    if(!r.ok){await r.body?.cancel().catch(()=>{});return false;}
-   return (await r.json()).success===true;
+   const result:unknown=await r.json();
+   return typeof result==='object'&&result!==null&&'success' in result&&result.success===true;
   }catch{return false;}
  };
 }
