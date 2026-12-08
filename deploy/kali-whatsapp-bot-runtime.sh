@@ -10,9 +10,13 @@ LAB=""
 CHILD=""
 STARTED=0
 fail(){ echo "WHATSAPP_BOT_RUNTIME_DENIED=$*" >&2; exit 1; }
-[[ "$#" == 1 && "$1" == "$HOME/.config/tala-whatsapp-smoke/smoke.env" ]] || fail CONFIG_PATH
+[[ "$#" == 1 ]] || fail CONFIG_PATH
+case "${TALA_WHATSAPP_SMOKE_APPROVAL:-}" in
+ I_APPROVE_TEST_NUMBER_ONLY_NO_COMMERCE) [[ "$1" == "$HOME/.config/tala-whatsapp-smoke/smoke.env" ]] || fail CONFIG_PATH; MODE=test-number ;;
+ I_APPROVE_OFFICIAL_NUMBER_PRIVATE_PILOT_NO_COMMERCE) [[ "$1" == "$HOME/.config/tala-whatsapp-smoke/official.env" ]] || fail CONFIG_PATH; MODE=official-private-pilot ;;
+ *) fail APPROVAL ;;
+esac
 [[ -f "$1" && ! -L "$1" && "$(stat -c '%u:%a' "$1")" == "$(id -u):600" ]] || fail CONFIG_PERMISSIONS
-[[ "${TALA_WHATSAPP_SMOKE_APPROVAL:-}" == I_APPROVE_TEST_NUMBER_ONLY_NO_COMMERCE ]] || fail APPROVAL
 [[ "$(node -p 'process.versions.node.split(".")[0]')" == 24 ]] || fail NODE_24
 [[ "$(git -C "$ROOT" branch --show-current)" == release/core-v2-rc5-pm2-single-stage && -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" && ! -e "$ROOT/.env" ]] || fail SOURCE
 for v in DATABASE_URL STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET STRIPE_LIVE_SECRET_KEY PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE PGOPTIONS PGSSLMODE; do
@@ -65,7 +69,7 @@ done
 cat "$1" > "$LAB/runtime.env"
 printf '%s\n' "TALA_WHATSAPP_CORE_DB=postgresql://whatsapp_pilot:$pass@127.0.0.1:$PORT/tala_core_v2_test" "TALA_WHATSAPP_RESTAURANTS_DB=postgresql://whatsapp_pilot:$pass@127.0.0.1:$PORT/tala_restaurants_v2_test" "TALA_WHATSAPP_INBOX_KEY=$(openssl rand -hex 32)" >> "$LAB/runtime.env"
 unset pass PGHOST PGPORT PGUSER PGPASSWORD
-export NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false TALA_WHATSAPP_BOT_MODE=test-number
+export NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false TALA_WHATSAPP_BOT_MODE="$MODE"
 cd "$ROOT"
 "$ROOT/modules/integration/node_modules/.bin/tsx" --env-file="$LAB/runtime.env" "$ROOT/scripts/whatsapp-bot-runtime.ts" &
 CHILD=$!

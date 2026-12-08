@@ -12,6 +12,12 @@ DIR="$HOME/.config/tala-whatsapp-smoke"
 ENVFILE="$DIR/smoke.env"
 APPROVAL=I_APPROVE_TEST_NUMBER_ONLY_NO_COMMERCE
 TSX="$ROOT/modules/integration/node_modules/.bin/tsx"
+case "${1:-}" in
+ --official-check|--official-start)
+  ENVFILE="$DIR/official.env"
+  APPROVAL=I_APPROVE_OFFICIAL_NUMBER_PRIVATE_PILOT_NO_COMMERCE
+  ;;
+esac
 fail(){ echo "WHATSAPP_SMOKE_DENIED=$*" >&2; exit 1; }
 require(){ command -v "$1" >/dev/null || fail "MISSING_$1"; }
 source_guard(){
@@ -23,7 +29,7 @@ source_guard(){
  *) fail WRONG_REPOSITORY ;;
  esac
  [[ ! -e "$ROOT/.env" && -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]] || fail DIRTY_CHECKOUT_OR_ROOT_ENV
- for v in DATABASE_URL STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET STRIPE_LIVE_SECRET_KEY META_ACCESS_TOKEN META_APP_SECRET META_VERIFY_TOKEN META_WABA_ID META_PHONE_NUMBER_ID META_GRAPH_VERSION META_TEST_RECIPIENT META_TEST_DISPLAY_PHONE TALA_WHATSAPP_SMOKE_PORT TALA_WHATSAPP_SMOKE_UNTIL TALA_WHATSAPP_SMOKE_APPROVAL NODE_OPTIONS NODE_ENV; do
+ for v in DATABASE_URL STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET STRIPE_LIVE_SECRET_KEY META_ACCESS_TOKEN META_APP_SECRET META_VERIFY_TOKEN META_WABA_ID META_PHONE_NUMBER_ID META_GRAPH_VERSION META_TEST_RECIPIENT META_TEST_DISPLAY_PHONE TALA_OFFICIAL_TEST_PHONE_ID TALA_OFFICIAL_TEST_WABA_ID TALA_META_APP_ID TALA_WHATSAPP_SMOKE_PORT TALA_WHATSAPP_SMOKE_UNTIL TALA_WHATSAPP_SMOKE_APPROVAL NODE_OPTIONS NODE_ENV; do
   [[ -z "${!v:-}" ]] || fail "UNSET_$v"
  done
 }
@@ -71,7 +77,7 @@ run_private(){
 }
 check(){
  source_guard; private_env; ensure_tsx
- "$TSX" --test "$ROOT/tests/whatsapp-bot-navigation.test.mjs" "$ROOT/tests/whatsapp-real-smoke.test.mjs" "$ROOT/tests/whatsapp-smoke-preflight.test.mjs" "$ROOT/tests/whatsapp-meta-transport.test.mjs" "$ROOT/tests/whatsapp-natural-ux.test.mjs" "$ROOT/tests/whatsapp-registration-interest.test.mjs" "$ROOT/tests/whatsapp-ingress-diagnostics.test.mjs" "$ROOT/tests/whatsapp-groq-model.test.mjs" "$ROOT/tests/whatsapp-groq-presenter.test.mjs" "$ROOT/tests/whatsapp-followups.test.mjs" "$ROOT/tests/whatsapp-discovery-preferences.test.mjs" "$ROOT/tests/whatsapp-multi-selection.test.mjs" "$ROOT/tests/whatsapp-guest-tastes.test.mjs" "$ROOT/tests/whatsapp-service-guidance.test.mjs" "$ROOT/tests/whatsapp-advanced-conversation.test.mjs" "$ROOT/tests/whatsapp-compound-turn.test.mjs"
+ "$TSX" --test "$ROOT/tests/whatsapp-official-pilot.test.mjs" "$ROOT/tests/whatsapp-bot-navigation.test.mjs" "$ROOT/tests/whatsapp-real-smoke.test.mjs" "$ROOT/tests/whatsapp-smoke-preflight.test.mjs" "$ROOT/tests/whatsapp-meta-transport.test.mjs" "$ROOT/tests/whatsapp-natural-ux.test.mjs" "$ROOT/tests/whatsapp-registration-interest.test.mjs" "$ROOT/tests/whatsapp-ingress-diagnostics.test.mjs" "$ROOT/tests/whatsapp-groq-model.test.mjs" "$ROOT/tests/whatsapp-groq-presenter.test.mjs" "$ROOT/tests/whatsapp-followups.test.mjs" "$ROOT/tests/whatsapp-discovery-preferences.test.mjs" "$ROOT/tests/whatsapp-multi-selection.test.mjs" "$ROOT/tests/whatsapp-guest-tastes.test.mjs" "$ROOT/tests/whatsapp-service-guidance.test.mjs" "$ROOT/tests/whatsapp-advanced-conversation.test.mjs" "$ROOT/tests/whatsapp-compound-turn.test.mjs"
  run_private meta
  echo 'WHATSAPP_SMOKE_CHECK=PASS'
 }
@@ -101,6 +107,17 @@ start(){
  echo 'WHATSAPP_SMOKE_COMMERCE=DISABLED'
 }
 case "${1:---help}" in
+ --official-configure)
+  source_guard; private_env; ensure_tsx
+  [[ -t 0 && -t 1 ]] || fail PRIVATE_TERMINAL_REQUIRED
+  read -r -p 'Número oficial mexicano de TALA EATS (10 dígitos): ' number
+  [[ "$number" =~ ^[0-9]{10}$ ]] || fail INVALID_MX_NUMBER
+  read -r -p 'WABA ID oficial (Enter para buscar automáticamente): ' waba
+  [[ -z "$waba" || "$waba" =~ ^[0-9]{8,20}$ ]] || fail INVALID_WABA
+  TALA_OFFICIAL_DISPLAY_PHONE="52$number" TALA_OFFICIAL_WABA_ID="$waba" "$TSX" --env-file="$ENVFILE" "$ROOT/scripts/whatsapp-official-pilot.mjs" configure
+  ;;
+ --official-check) check ;;
+ --official-start) start "${2:-}" ;;
  --configure) configure ;;
  --check) check ;;
  --meta-check) source_guard; private_env; ensure_tsx; run_private meta ;;
@@ -108,5 +125,5 @@ case "${1:---help}" in
  --verify-token) source_guard; private_env; ensure_tsx; run_private verify-token ;;
  --status) require curl; curl -fsS --max-time 3 "http://127.0.0.1:$PORT/health"; echo ;;
  --stop) require pm2; [[ -d "$PM2DIR" ]] || fail NO_SMOKE_NAMESPACE; PM2_HOME="$PM2DIR" pm2 delete "$APP" ;;
- *) echo 'Usage: --configure | --check | --meta-check | --start I_APPROVE_TEST_NUMBER_ONLY_NO_COMMERCE | --verify-token | --status | --stop' ;;
+ *) echo 'Usage: --official-configure | --official-check | --official-start I_APPROVE_OFFICIAL_NUMBER_PRIVATE_PILOT_NO_COMMERCE | --configure | --check | --meta-check | --start I_APPROVE_TEST_NUMBER_ONLY_NO_COMMERCE | --verify-token | --status | --stop' ;;
 esac

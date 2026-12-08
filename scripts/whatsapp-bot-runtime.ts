@@ -14,7 +14,7 @@ import {createMetaTestTransport} from '../src/modules/whatsapp/meta-transport.ts
 import {createWhatsAppFoodCatalogLab} from '../modules/integration/adapters/whatsapp-food-catalog-lab.ts';
 import {createStore,createBranch,setBranchHours,changeStoreStatus} from '../modules/restaurants/src/stores.ts';
 import {createProduct,createVariant} from '../modules/restaurants/src/catalog.ts';
-import {readSmokeConfig} from './whatsapp-real-smoke.mjs';
+import {readPilotConfig,verifyOfficialPilot} from './whatsapp-official-pilot.mjs';
 import {verifyMetaSmokeAccount} from './whatsapp-smoke-preflight.mjs';
 import {whatsappTx,type WhatsAppLabConfig} from '../src/modules/whatsapp/db.ts';
 const fail=(code:string):never=>{throw Error(code);};
@@ -25,9 +25,9 @@ function dbUrl(value:string|undefined,name:string){
  return value;
 }
 async function main(){
- if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_WHATSAPP_BOT_MODE!=='test-number')fail('BOT_MODE_DENIED');
- const cfg=readSmokeConfig(),key=process.env.TALA_WHATSAPP_INBOX_KEY??'';
- if(!/^[a-f0-9]{64}$/.test(key)||cfg.port!==18287)fail('BOT_CONFIG_DENIED');
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||!['test-number','official-private-pilot'].includes(process.env.TALA_WHATSAPP_BOT_MODE??''))fail('BOT_MODE_DENIED');
+ const cfg=readPilotConfig(),key=process.env.TALA_WHATSAPP_INBOX_KEY??'';
+ if(!/^[a-f0-9]{64}$/.test(key)||cfg.port!==18287||cfg.mode!==process.env.TALA_WHATSAPP_BOT_MODE)fail('BOT_CONFIG_DENIED');
  const pool=new pg.Pool({connectionString:dbUrl(process.env.TALA_WHATSAPP_CORE_DB,'tala_core_v2_test'),max:4});
  const restaurants=new pg.Pool({connectionString:dbUrl(process.env.TALA_WHATSAPP_RESTAURANTS_DB,'tala_restaurants_v2_test'),max:4});
  const config:WhatsAppLabConfig={pool,inboxKey:Buffer.from(key,'hex'),phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,allowedSenders:[cfg.tester],foodCatalog:createWhatsAppFoodCatalogLab(restaurants),botNavigationEnabled:true,intelligenceEnabled:true,conversationalUx:true,batchConversationEnabled:true,serviceGuidanceEnabled:true,semanticMemoryEnabled:true,advancedTurnsEnabled:true};
@@ -38,8 +38,8 @@ async function main(){
    const now=Date.now();if(now-logWindow>=60000){logWindow=now;logCount=0;}
    if(logCount++<120)console.log('BOT_DIAG='+event);
   };
- config.metaPresence=createMetaPresence({phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,recipient:cfg.tester,token:cfg.token,expiresAt:cfg.expiresAt});
- const transport=createMetaTestTransport({phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,recipient:cfg.tester,token:cfg.token,expiresAt:cfg.expiresAt,diagnostic});
+ config.metaPresence=createMetaPresence({phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,recipient:cfg.tester,token:cfg.token,expiresAt:cfg.expiresAt,mode:cfg.mode});
+ const transport=createMetaTestTransport({phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,recipient:cfg.tester,token:cfg.token,expiresAt:cfg.expiresAt,diagnostic,mode:cfg.mode});
  let busy=false,closing=false,timer:ReturnType<typeof setInterval>|undefined,server:ReturnType<typeof createServer>|undefined;
  async function stop(){
   if(closing)return;closing=true;if(timer)clearInterval(timer);
@@ -48,7 +48,7 @@ async function main(){
   await Promise.all([pool.end(),restaurants.end()]);
  }
  try{
-  await verifyMetaSmokeAccount(cfg,process.env.META_TEST_DISPLAY_PHONE);
+  if(cfg.mode==='official-private-pilot')await verifyOfficialPilot(cfg);else await verifyMetaSmokeAccount(cfg,process.env.META_TEST_DISPLAY_PHONE);
   await whatsappTx(config,async c=>{
    const r=await c.query("SELECT to_regclass('tala_whatsapp_v2.bot_navigation') AS nav,to_regclass('tala_whatsapp_v2.food_drafts') AS cart,to_regclass('tala_whatsapp_v2.semantic_memory') AS memory");
    if(!r.rows[0]?.nav||!r.rows[0]?.cart||!r.rows[0]?.memory)fail('BOT_MIGRATIONS_REQUIRED');
@@ -71,7 +71,7 @@ async function main(){
   server=createServer({requestTimeout:10000,headersTimeout:5000},async(req,res)=>{
    if(closing||Date.now()>=cfg.expiresAt){res.writeHead(503);res.end('Test expired');return;}
    if(req.method==='GET'&&req.url==='/health'){
-    res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({service:'tala-eats-whatsapp',mode:'test-number',commercialEnabled:false,catalog:'demo',engine:config.groqReadModel?'M12-M13-groq-intent':'M12-M13'}));return;
+    res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({service:'tala-eats-whatsapp',mode:cfg.mode,commercialEnabled:false,catalog:'demo',engine:config.groqReadModel?'M12-M13-groq-intent':'M12-M13'}));return;
    }
    if(!req.url?.startsWith(WHATSAPP_PATH)){res.writeHead(404);res.end();return;}
    await handler(req,res);

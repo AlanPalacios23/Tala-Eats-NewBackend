@@ -1,5 +1,5 @@
 /** Read-only Meta account check and local handshake check. No messages sent. */
-import {readSmokeConfig} from './whatsapp-real-smoke.mjs';
+import {readPilotConfig,verifyOfficialPilot} from './whatsapp-official-pilot.mjs';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 // Only bounded numeric metadata is logged; never print Graph error messages,
@@ -33,10 +33,11 @@ export async function verifyMetaSmokeAccount(cfg,expectedDisplay,transport=fetch
  throw Error('SMOKE_PHONE_NOT_IN_WABA');
 }
 async function main(){
- const cfg=readSmokeConfig();
+ const cfg=readPilotConfig();
  const mode=process.argv[2];
  if(mode==='meta'){
-  await verifyMetaSmokeAccount(cfg,process.env.META_TEST_DISPLAY_PHONE);
+  if(cfg.mode==='official-private-pilot'){await verifyOfficialPilot(cfg);console.log('OFFICIAL_PHONE_VERIFIED_AND_SUBSCRIBED=PASS');}
+  else await verifyMetaSmokeAccount(cfg,process.env.META_TEST_DISPLAY_PHONE);
   console.log('SMOKE_META_PHONE_MEMBERSHIP_AND_DISPLAY=PASS');
   console.log('SMOKE_TEST_NUMBER_CONFIRMATION=OPERATOR_REQUIRED');
  }else if(mode==='local'){
