@@ -11,6 +11,7 @@ PM2DIR="$HOME/.pm2-tala-whatsapp-smoke"
 DIR="$HOME/.config/tala-whatsapp-smoke"
 ENVFILE="$DIR/smoke.env"
 APPROVAL=I_APPROVE_TEST_NUMBER_ONLY_NO_COMMERCE
+TSX="$ROOT/modules/integration/node_modules/.bin/tsx"
 fail(){ echo "WHATSAPP_SMOKE_DENIED=$*" >&2; exit 1; }
 require(){ command -v "$1" >/dev/null || fail "MISSING_$1"; }
 source_guard(){
@@ -56,13 +57,21 @@ configure(){
  unset token secret verify
  echo 'WHATSAPP_SMOKE_PRIVATE_CONFIG=READY'
 }
+ensure_tsx(){
+ require npm
+ if [[ ! -x "$TSX" ]]; then
+  npm --prefix "$ROOT/modules/integration" install --ignore-scripts --no-audit --no-fund --include=dev
+ fi
+ [[ -x "$TSX" ]] || fail TSX_REQUIRED
+ [[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]] || fail INSTALL_CHANGED_TRACKED_FILES
+}
 fresh_until(){ date -u -d '+4 hours' '+%Y-%m-%dT%H:%M:%SZ'; }
 run_private(){
- TALA_WHATSAPP_SMOKE_APPROVAL="$APPROVAL" TALA_WHATSAPP_SMOKE_UNTIL="$(fresh_until)" TALA_WHATSAPP_SMOKE_PORT="$PORT" node --env-file="$ENVFILE" --experimental-transform-types "$ROOT/scripts/whatsapp-smoke-preflight.mjs" "$1"
+ TALA_WHATSAPP_SMOKE_APPROVAL="$APPROVAL" TALA_WHATSAPP_SMOKE_UNTIL="$(fresh_until)" TALA_WHATSAPP_SMOKE_PORT="$PORT" "$TSX" --env-file="$ENVFILE" "$ROOT/scripts/whatsapp-smoke-preflight.mjs" "$1"
 }
 check(){
- source_guard; private_env
- node --experimental-transform-types --test "$ROOT/tests/whatsapp-bot-navigation.test.mjs" "$ROOT/tests/whatsapp-real-smoke.test.mjs" "$ROOT/tests/whatsapp-smoke-preflight.test.mjs" "$ROOT/tests/whatsapp-meta-transport.test.mjs" "$ROOT/tests/whatsapp-natural-ux.test.mjs" "$ROOT/tests/whatsapp-registration-interest.test.mjs"
+ source_guard; private_env; ensure_tsx
+ "$TSX" --test "$ROOT/tests/whatsapp-bot-navigation.test.mjs" "$ROOT/tests/whatsapp-real-smoke.test.mjs" "$ROOT/tests/whatsapp-smoke-preflight.test.mjs" "$ROOT/tests/whatsapp-meta-transport.test.mjs" "$ROOT/tests/whatsapp-natural-ux.test.mjs" "$ROOT/tests/whatsapp-registration-interest.test.mjs"
  run_private meta
  echo 'WHATSAPP_SMOKE_CHECK=PASS'
 }
@@ -95,7 +104,7 @@ case "${1:---help}" in
  --configure) configure ;;
  --check) check ;;
  --start) start "${2:-}" ;;
- --verify-token) source_guard; private_env; run_private verify-token ;;
+ --verify-token) source_guard; private_env; ensure_tsx; run_private verify-token ;;
  --status) require curl; curl -fsS --max-time 3 "http://127.0.0.1:$PORT/health"; echo ;;
  --stop) require pm2; [[ -d "$PM2DIR" ]] || fail NO_SMOKE_NAMESPACE; PM2_HOME="$PM2DIR" pm2 delete "$APP" ;;
  *) echo 'Usage: --configure | --check | --start I_APPROVE_TEST_NUMBER_ONLY_NO_COMMERCE | --verify-token | --status | --stop' ;;

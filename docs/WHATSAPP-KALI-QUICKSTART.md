@@ -12,3 +12,5 @@ One bot codebase, one checkout, WhatsApp only. The previous standalone SQLite sm
 6. bash deploy/kali-whatsapp-bot.sh --stop; remove temporary public route/test subscription when done. Inspect isolated PM2 and PG shutdown. Never clean other PM2 namespaces or data.
 
 Before commercial use: full M6/V4/M12–M15 QA, real authenticated merchant/driver actions, M14 delivery, Meta Flows and catalogs, Checkout/Connect, data retention and incident recovery, deployment/security admission. This is the actual bot engine running with test configuration, not commercial certification. No runtime or Meta tests executed by this commit.
+
+Kali Node builds may lack native TypeScript support (`ERR_NO_TYPESCRIPT`). The launcher now uses the existing integration tsx dependency for all focused tests and preflight commands. It installs that dependency if missing. No native TS flags or Node replacement. The private credential file remains unchanged.
