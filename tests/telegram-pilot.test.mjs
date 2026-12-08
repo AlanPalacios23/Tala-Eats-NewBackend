@@ -187,3 +187,51 @@ test('state fails closed for unsafe permissions and malformed data; expires old 
   assert.throws(()=>openPilotState(cfg),/LOAD_FAILED/);
  }finally{rmSync(directory,{recursive:true,force:true});}
 });
+
+import {createHmac} from 'node:crypto';
+import {verifyInitData,miniAppConfig,miniAppButton} from '../src/modules/telegram/miniapp-auth.mjs';
+import {pilotView,createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
+function signedMiniData(token,id,at=Math.floor(Date.now()/1000),extra={}){
+ const data={auth_date:String(at),user:JSON.stringify({id,first_name:'Synthetic'}),...extra};
+ const check=Object.keys(data).sort().map(k=>k+'='+data[k]).join('\n');
+ const secret=createHmac('sha256','WebAppData').update(token).digest();
+ return new URLSearchParams({...data,hash:createHmac('sha256',secret).update(check).digest('hex')}).toString();
+}
+test('Mini App authenticates signed tester; rejects tamper, expiration, wrong token and duplicate keys',()=>{
+ const token='synthetic-token',id=123456789,now=1700000000000,allowed=new Set([String(id)]);
+ const cfg={token,allowed,now};
+ const raw=signedMiniData(token,id,now/1000,{signature:'synthetic_signature'});
+ assert.deepEqual(verifyInitData(raw,cfg),{id});
+ assert.throws(()=>verifyInitData(raw.replace('Synthetic','Fake'),cfg),/UNAUTHORIZED/);
+ assert.throws(()=>verifyInitData(raw,{...cfg,token:'wrong'}),/UNAUTHORIZED/);
+ assert.throws(()=>verifyInitData(raw,{...cfg,allowed:new Set()}),/UNAUTHORIZED/);
+ assert.throws(()=>verifyInitData(raw,{...cfg,now:now+301000}),/UNAUTHORIZED/);
+ assert.throws(()=>verifyInitData(raw+'&auth_date=1700000000',cfg),/UNAUTHORIZED/);
+ assert.throws(()=>verifyInitData(signedMiniData(token,id,now/1000+31),cfg),/UNAUTHORIZED/);
+});
+test('Mini App role is navigation only and optional URL must be HTTPS',()=>{
+ const cfg=miniAppConfig({TELEGRAM_MINIAPP_URL:'https://example.org/telegram/'});
+ assert.equal(miniAppButton(cfg,'merchant').inline_keyboard[0][0].web_app.url,'https://example.org/telegram/?space=merchant');
+ assert.equal(miniAppButton(cfg,'admin'),null);
+ assert.equal(miniAppConfig({}),null);
+ assert.throws(()=>miniAppConfig({TELEGRAM_MINIAPP_URL:'http://example.org/telegram/'}),/CONFIG/);
+ assert.match(JSON.stringify(pilotView('merchant',{})),/No hay negocio vinculado/);
+ assert.match(JSON.stringify(pilotView('driver',{})),/Sin entregas asignadas/);
+});
+test('Mini App HTTP reads only authenticated tester session; no mutations',async()=>{
+ const token='synthetic-token',allowed=new Set(['123456789','987654321']),sessions=new Map();
+ const s={};pilotJourney('probar pedido',s);pilotJourney('quiero dos tacos al pastor',s);sessions.set(123456789,s);
+ const server=createMiniAppServer({token,allowed,state:{get:id=>sessions.get(id)??{}}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const url='http://127.0.0.1:'+server.address().port;
+  const post=async(data,path='/telegram/api/view')=>fetch(url+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  const page=await fetch(url+'/telegram/');assert.equal(page.status,200);assert.match(await page.text(),/TALA EATS/);
+  assert.equal(page.headers.get('cache-control'),'no-store');
+  const a=await post({initData:signedMiniData(token,123456789),space:'customer'});assert.equal(a.status,200);assert.match(JSON.stringify(await a.json()),/2 × Tacos al pastor/);
+  const b=await post({initData:signedMiniData(token,987654321),space:'customer'});assert.equal(b.status,200);assert.doesNotMatch(JSON.stringify(await b.json()),/2 × Tacos/);
+  assert.equal((await post({initData:'invalid',space:'customer'})).status,401);
+  assert.equal((await post({initData:signedMiniData(token,123456789),space:'admin'})).status,400);
+  assert.equal((await post({},'/telegram/api/pay')).status,404);
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});
