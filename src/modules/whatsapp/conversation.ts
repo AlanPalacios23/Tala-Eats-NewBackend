@@ -6,6 +6,7 @@ import {foodCommand,handleFoodCommand} from './food-catalog.ts';
 import {chooseLabReply,type Reply} from './replies.ts';
 import {whatsappTx,type WhatsAppLabConfig} from './db.ts';
 
+import {prepareBotNavigation} from './bot-navigation.ts';
 import {prepareAiProposal} from './ai-proposals.ts';
 import {naturalReadMessage,naturalFoodIntent} from './intelligence.ts';
 
@@ -40,13 +41,17 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  const previous=existing.rows[0];
  if(previous&&BigInt(previous.last_provider_second)>BigInt(m.timestamp))return null;
  const prior=previous?.active?previous.topic:'home';
- const explicit=config.foodCatalog?foodCommand(m,prior):null;
- const proposal=!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?await prepareAiProposal(c,sender,m):null;
- const effective=proposal&&'message' in proposal?proposal.message:!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?naturalReadMessage(m)??m:m;
- const command=config.foodCatalog?foodCommand(effective,prior):null;
- const next=command||proposal?'catalog':intent(m,prior);
+ const nav=config.botNavigationEnabled===true?await prepareBotNavigation(c,sender,m):null;
+ const navReply=nav&&'reply' in nav?nav.reply:null;
+ const routed=nav&&'message' in nav?nav.message:m;
+ const explicit=!navReply&&config.foodCatalog?foodCommand(routed,prior):null;
+ const proposal=!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?await prepareAiProposal(c,sender,routed):null;
+ const effective=proposal&&'message' in proposal?proposal.message:!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?naturalReadMessage(routed)??routed:routed;
+ const command=!navReply&&config.foodCatalog?foodCommand(effective,prior):null;
+ const next=navReply?'home':command||proposal?'catalog':intent(routed,prior);
  await c.query("INSERT INTO tala_whatsapp_v2.conversations(sender_hash,topic,last_provider_second,last_message_hash,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET topic=excluded.topic,last_provider_second=excluded.last_provider_second,last_message_hash=excluded.last_message_hash,expires_at=excluded.expires_at,updated_at=clock_timestamp()",
   [sender,next,m.timestamp,messageHash]);
+ if(navReply)return navReply;
  if(proposal&&'reply' in proposal)return proposal.reply;
  if(command&&config.foodCatalog){
   const reply=await handleFoodCommand(c,sender,effective,prior,config.foodCatalog,config.nativeCatalogId,config.modifierFlowId,config.reviewFlowId,config.delivery);
