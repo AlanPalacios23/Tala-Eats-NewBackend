@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set +x
+set -Eeuo pipefail
+umask 077
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+DIR="$HOME/.config/tala-telegram"
+CFG="$DIR/pilot.env"
+PM2DIR="$HOME/.pm2-tala-telegram"
+APP=tala-eats-telegram
+APPROVAL=I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE
+cd "$ROOT"
+fail(){ echo "TELEGRAM_DEPLOY_DENIED=$*" >&2; exit 1; }
+check_source(){
+ [[ "$(node -p 'process.versions.node.split(".")[0]')" == 24 ]] || fail NODE_24_REQUIRED
+ [[ -z "$(git status --porcelain --untracked-files=no)" && ! -e .env ]] || fail DIRTY_SOURCE
+}
+private_config(){
+ [[ -d "$DIR" && ! -L "$DIR" && "$(stat -c '%u:%a' "$DIR")" == "$(id -u):700" && -f "$CFG" && ! -L "$CFG" && "$(stat -c '%u:%a' "$CFG")" == "$(id -u):600" ]] || fail PRIVATE_CONFIG_REQUIRED
+}
+case "${1:---help}" in
+ --configure)
+  check_source
+  [[ -t 0 && -t 1 ]] || fail PRIVATE_TERMINAL_REQUIRED
+  mkdir -p -m 700 "$DIR"
+  [[ ! -L "$DIR" && "$(stat -c '%u:%a' "$DIR")" == "$(id -u):700" && ! -e "$CFG" && ! -L "$CFG" ]] || fail CONFIG_EXISTS_OR_UNSAFE
+  read -rs -p 'Token del bot de TALA EATS (BotFather): ' token; echo
+  read -r -p 'ID numérico de Telegram del usuario de prueba: ' tester
+  [[ "$token" =~ ^[0-9]{5,16}:[A-Za-z0-9_-]{20,100}$ && "$tester" =~ ^[1-9][0-9]{0,15}$ ]] || fail INVALID_CONFIG
+  tmp="$(mktemp "$DIR/.pilot.XXXXXXXX")"
+  trap 'rm -f -- "$tmp"' EXIT
+  printf '%s\n' "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_TESTER_IDS=$tester" "TALA_TELEGRAM_APPROVAL=$APPROVAL" > "$tmp"
+  ln -- "$tmp" "$CFG" || fail CONFIG_EXISTS
+  unset token
+  echo TELEGRAM_CONFIG=READY
+  ;;
+ --check)
+  check_source
+  node --experimental-strip-types --test tests/telegram-pilot.test.mjs
+  ;;
+ --start)
+  check_source; private_config
+  [[ "${2:-}" == "$APPROVAL" ]] || fail EXPLICIT_APPROVAL_REQUIRED
+  bash "$0" --check
+  export PM2_HOME="$PM2DIR"
+  if pm2 describe "$APP" >/dev/null 2>&1; then fail EXISTING_PROCESS; fi
+  pm2 start "$(command -v node)" --name "$APP" --interpreter none --no-autorestart --kill-timeout 40000 --cwd "$ROOT" -- --experimental-strip-types --env-file="$CFG" "$ROOT/scripts/telegram-bot-runtime.mjs"
+  echo TELEGRAM_START_REQUESTED_CHECK_LOGS
+  ;;
+ --status)
+  PM2_HOME="$PM2DIR" pm2 list
+  PM2_HOME="$PM2DIR" pm2 logs "$APP" --lines 20 --nostream
+  ;;
+ --stop)
+  PM2_HOME="$PM2DIR" pm2 delete "$APP"
+  ;;
+ *) echo 'Usage: --configure | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
+esac
