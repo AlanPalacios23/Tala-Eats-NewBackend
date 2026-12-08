@@ -22,7 +22,7 @@ export function readSmokeConfig(env=process.env){
 }
 const digest=(cfg,value)=>createHmac('sha256',cfg.appSecret).update('tala/smoke/v1|'+value).digest('hex');
 export function initSmokeDb(db){
- db.exec("PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS context (scope TEXT PRIMARY KEY, space TEXT, ts INTEGER NOT NULL, until_ms INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS inbox (id TEXT PRIMARY KEY, scope TEXT NOT NULL, ts INTEGER NOT NULL, reply TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('queued','sending','accepted','uncertain','expired'))); UPDATE inbox SET state='uncertain' WHERE state='sending';");
+ db.exec("PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS context (scope TEXT PRIMARY KEY, space TEXT, ts INTEGER NOT NULL, until_ms INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS inbox (id TEXT PRIMARY KEY, scope TEXT NOT NULL, ts INTEGER NOT NULL, reply TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('queued','sending','accepted','uncertain','expired'))); UPDATE inbox SET state='uncertain' WHERE state='sending'; UPDATE inbox SET state='expired' WHERE state='queued';");
 }
 const staticCustomerReply=m=>{
  const text=m.text.trim().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'');
@@ -41,6 +41,8 @@ export function acceptSmokeBatch(db,cfg,messages,now=Date.now()){
    if(db.prepare('SELECT 1 FROM inbox WHERE id=?').get(key))continue;
    const last=db.prepare('SELECT space,ts,until_ms FROM context WHERE scope=?').get(scope);
    if(last&&last.ts>Number(m.timestamp))continue;
+   const capacity=db.prepare('SELECT count(*) AS n FROM inbox WHERE scope=?').get(scope);
+   if(capacity.n>=2000)deny('SMOKE_CAPACITY_REACHED');
    const nav=navigateBot(last&&last.until_ms>now?last.space:null,m);
    const reply='reply' in nav?nav.reply:staticCustomerReply(nav.message);
    // Only static bot replies and HMAC identifiers are stored. No incoming text or coordinates.

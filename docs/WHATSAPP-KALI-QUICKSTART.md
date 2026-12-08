@@ -1,0 +1,16 @@
+# WhatsApp real-message smoke on Kali
+
+Same checkout as Core v2. No GitHub Secrets, Render, Telegram, new backend checkout, commercial DB or existing PM2 changes. Separate temporary PM2 namespace, no autorestart or pm2 save; four-hour lifetime. This runs only a real connection/navigation smoke, not the full commercial engine.
+
+1. cd "$HOME/tala-core-v2-stage"; git pull --ff-only
+2. bash deploy/kali-whatsapp-smoke.sh --configure
+   Enter the exact test WABA ID, Phone Number ID, Graph version, displayed test business number, registered test recipient, access token and Meta app secret. Hidden token/secret, private file ~/.config/tala-whatsapp-smoke/smoke.env mode 600; new random verification token. Never show the access token, app secret or private env file in screenshots/chat. If credentials need replacing, stop smoke and move the file to a protected location before configuring again; revoke obsolete token.
+3. bash deploy/kali-whatsapp-smoke.sh --start I_APPROVE_TEST_NUMBER_ONLY_NO_COMMERCE
+   Runs focused offline tests and a read-only Graph phone membership/display check before starting. Meta does not thereby certify that it is a test number: operator must confirm it in API Setup. Verifies local handshake positive and negative. PM2 must be installed, Node24. No npm install needed for this standalone entrypoint.
+4. Cloudflare: create separate temporary public HTTPS hostname (suggested whatsapp-test-talaeats.alan-palacios-dev.com, NOT yet registered) routed to http://127.0.0.1:18287 on existing tunnel. Do not alter existing routes. Check public /health; protect against logging sensitive query values.
+5. Meta app TALA EATS / WhatsApp Configuration: set callback https://<actual-test-host>/api/v1/webhooks/whatsapp. Run bash deploy/kali-whatsapp-smoke.sh --verify-token locally and paste that value ONLY into the Meta verify-token field, then Verify and Save. Subscribe to messages. Ensure test WABA subscription and tester recipient registration in API Setup. Do not replace an active production callback.
+6. From the allowed personal WhatsApp, open chat with the Meta test number, send Hola, choose each of three profiles, change profile, send inicio and verify replies. Check delivered status in WhatsApp/Meta, not merely HTTP acceptance. No real purchases, GPS, AI provider or account permissions are tested.
+7. bash deploy/kali-whatsapp-smoke.sh --stop; remove temporary hostname and test webhook subscription if safe; delete test SQLite state only after stopping and retaining non-sensitive QA evidence. No commercial route changes.
+
+--check is independently runnable; --status checks loopback. Existing Core QA M6, V4, M12–M15 still must pass separately. Nothing was deployed from GitHub.
+The launcher uses Node's experimental type transformation because the existing webhook contains a TypeScript parameter property. Startup expires old queued replies; the smoke journal caps each scope at 2000 entries. The local health and challenge checks are not proof of Meta delivery.
