@@ -239,7 +239,7 @@ test('Mini App HTTP reads only authenticated tester session; no mutations',async
 import {catalogReply} from '../src/modules/telegram/catalog-reader.mjs';
 test('catalog reader reuses authoritative prices and refuses unsafe or out-of-stock offers',async()=>{
  let calls=0;
- const port={discover:async()=>[{name:'Restaurante DEMO',branchName:'Tala DEMO'}],search:async q=>{calls++;assert.equal(q,'tacos');return [{name:'Tacos DEMO',storeName:'Restaurante DEMO',priceMinor:'6500',tracked:true,stock:2},{name:'Agotado',storeName:'DEMO',priceMinor:'9000',tracked:true,stock:0},{name:'Inválido',storeName:'DEMO',priceMinor:'-1',tracked:false}];}};
+ const port={discover:async()=>[{name:'Restaurante DEMO',branchName:'Tala DEMO'}],search:async q=>{calls++;assert.equal(q,'tacos');return [catalogFixture(),catalogFixture({name:'Agotado',stock:0}),catalogFixture({name:'Inválido',priceMinor:'-1'})];}};
  assert.match((await catalogReply('ver restaurantes',{},port)).text,/Restaurante DEMO/);
  const found=await catalogReply('quiero tacos',{},port);
  assert.match(found.text,/Tacos DEMO · \$65\.00/);assert.doesNotMatch(found.text,/Agotado|Inválido/);
@@ -297,5 +297,55 @@ test('delivery DEMO state restores without plain PIN; attempts persist and cap a
   assert.match(pilotJourney(pin,locked).text,/no está disponible/);
   assert.equal(locked.journey.order.status,'en camino');
   assert.equal(locked.journey.order.pinAttempts,3);
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+import {catalogCartReply,rememberCatalogOffers} from '../src/modules/telegram/catalog-cart.mjs';
+function catalogFixture(overrides={}){
+ return {storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos DEMO',label:'Orden',storeName:'Restaurante DEMO',branchName:'Tala DEMO',priceMinor:'6500',version:1,tracked:true,stock:10,...overrides};
+}
+test('M6 search, natural selection, canonical quote and no checkout execution',async()=>{
+ const s={},offer=catalogFixture();
+ const port={search:async()=>[offer],read:async ref=>{assert.deepEqual(ref,{storeId:offer.storeId,branchId:offer.branchId,variantId:offer.variantId});return offer;}};
+ assert.match((await catalogReply('quiero tacos',s,port)).text,/1\. Tacos DEMO/);
+ assert.match((await catalogCartReply('quiero dos del primero',s,port)).text,/Agregué 2/);
+ const q=await catalogCartReply('cuanto llevo',s,port);
+ assert.match(q.text,/Total para recoger: \$139\.10/);
+ assert.match(q.text,/no hay reserva, pedido ni pago/);
+ assert.match((await catalogCartReply('confirmo',s,port)).text,/no está habilitado/);
+ assert.match(JSON.stringify(pilotView('customer',s)),/2 × Tacos DEMO/);
+ assert.match((await catalogCartReply('quita el producto 1 del carrito',s,port)).text,/quité/);
+ assert.equal(s.catalogCart.length,0);
+});
+test('M6 cart refuses expired selections, price drift, insufficient stock and mixed branches',async()=>{
+ const s={},offer=catalogFixture();let current=offer;const port={read:async()=>current};
+ rememberCatalogOffers(s,[offer],100);
+ assert.match((await catalogCartReply('quiero el primero',s,port,300100)).text,/caducaron/);
+ rememberCatalogOffers(s,[offer],100);
+ current={...offer,version:2};
+ assert.match((await catalogCartReply('quiero el primero',s,port,101)).text,/cambió/);
+ assert.equal(s.catalogCart,undefined);
+ current=offer;rememberCatalogOffers(s,[offer],100);
+ await catalogCartReply('quiero dos del primero',s,port,101);
+ current={...offer,stock:1};
+ assert.match((await catalogCartReply('carrito',s,port,102)).text,/No puedo confirmar el total/);
+ const other=catalogFixture({branchId:'44444444-4444-4444-8444-444444444444'});
+ current=other;rememberCatalogOffers(s,[other],100);
+ assert.match((await catalogCartReply('quiero el primero',s,port,101)).text,/un solo restaurante/);
+ assert.equal(s.catalogCart.length,1);assert.equal(s.catalogCart[0].quantity,2);
+});
+test('M6 cart survives restart but previous search cannot be replayed',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'tala-m6-cart-'));
+ try{
+  chmodSync(directory,0o700);
+  const cfg={directory,botId:400,token:'synthetic-token',allowed:new Set(['123456789'])};
+  const s={},offer=catalogFixture(),port={read:async()=>offer};
+  rememberCatalogOffers(s,[offer]);await catalogCartReply('quiero dos del primero',s,port);
+  const state=openPilotState(cfg);state.commit(123456789,1,s);
+  const restored=openPilotState(cfg).get(123456789);
+  assert.equal(restored.catalogChoices,undefined);
+  assert.equal(restored.catalogCart[0].quantity,2);
+  assert.match((await catalogCartReply('carrito',restored,port)).text,/139\.10/);
+  assert.match((await catalogCartReply('quiero el primero',restored,port)).text,/caducaron/);
  }finally{rmSync(directory,{recursive:true,force:true});}
 });
