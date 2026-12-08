@@ -859,3 +859,57 @@ test('Telegram LAB: linked independent merchant may advance only verified Stripe
   await Promise.all([f.close(),paymentsPool.end()]);
  }
 });
+
+import {readTelegramDriverPresenceLab,changeTelegramDriverPresenceLab} from '../adapters/telegram-operator-lab.js';
+test('Telegram LAB: independent approved driver presence, replay, role denial and no dispatch heartbeat',{skip:!enabled,timeout:90000},async()=>{
+ const f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,flags);
+ try{
+  const driver=async(approved:boolean)=>{
+   const account=id();
+   await f.config.ordersPool.query("INSERT INTO tala_core_v2.accounts(id,email,display_name,password_hash,role) VALUES($1::uuid,$2,'Telegram LAB driver',$3,'driver')",[account,'driver.'+id()+'@example.test',await hashPassword(password)]);
+   await f.config.ordersPool.query('INSERT INTO tala_core_v2.driver_profiles(account_id,approved) VALUES($1::uuid,$2)',[account,approved]);
+   return {account,session:await issueSession(f.config.ordersPool,account)};
+  };
+  const a=await driver(true),b=await driver(true),unapproved=await driver(false);
+  const store=await setup(f.config,2),merchant=await merchantM1(f.config,store);
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...f.config,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','111111111','222222222'])};
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789),sessionToken:a.session};
+  const other={initData:signed(987654321),sessionToken:b.session};
+  const merchantProof={initData:signed(222222222),sessionToken:merchant.sessionToken};
+  await assert.rejects(readTelegramDriverPresenceLab(config,proof),/LINK_DENIED/);
+  await assert.rejects(linkTelegramOperatorLab(config,{initData:signed(111111111),sessionToken:unapproved.session}),/ROLE_DENIED/);
+  assert.equal((await linkTelegramOperatorLab(config,proof)).role,'driver');
+  await linkTelegramOperatorLab(config,other);
+  await linkTelegramOperatorLab(config,merchantProof);
+  await assert.rejects(readTelegramDriverPresenceLab(config,merchantProof),/DRIVER_ROLE_REQUIRED/);
+  await assert.rejects(readTelegramDriverPresenceLab(config,{...proof,sessionToken:b.session}),/LINK_DENIED/);
+  const initial=await readTelegramDriverPresenceLab(config,proof);
+  assert.equal(initial.online,false);
+  assert.equal(initial.dispatchEnabled,false);
+  const action={...proof,online:true,expectedVersion:initial.presenceVersion,commandKey:'telegram-driver-'+id()};
+  const changed=await changeTelegramDriverPresenceLab(config,action);
+  assert.equal(changed.online,true);assert.equal(changed.dispatchEnabled,false);
+  assert.equal((await changeTelegramDriverPresenceLab(config,action)).replayed,true);
+  assert.equal((await readTelegramDriverPresenceLab(config,other)).online,false);
+  await assert.rejects(changeTelegramDriverPresenceLab(config,{...action,online:false}),/IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(changeTelegramDriverPresenceLab(config,{...action,commandKey:'telegram-driver-'+id()}),/PRESENCE_VERSION_CONFLICT/);
+  const row=(await f.config.ordersPool.query<{dispatch_heartbeat_at:Date|null}>('SELECT dispatch_heartbeat_at FROM tala_core_v2.driver_profiles WHERE account_id=$1::uuid',[a.account])).rows[0];
+  assert.equal(row?.dispatch_heartbeat_at,null);
+  await changeTelegramDriverPresenceLab(config,{...action,online:false,expectedVersion:changed.presenceVersion,commandKey:'telegram-driver-'+id()});
+  assert.equal((await readTelegramDriverPresenceLab(config,proof)).online,false);
+  await revokeTelegramOperatorLab(config,proof);
+  await assert.rejects(readTelegramDriverPresenceLab(config,proof),/LINK_DENIED/);
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await f.close();
+ }
+});
