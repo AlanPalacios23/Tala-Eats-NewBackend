@@ -37,8 +37,8 @@ export function pilotJourney(raw,session,now=Date.now()){
   return reply(j.order?'Pedido SIMULADO '+j.order.id+': '+j.order.status+'. No corresponde a una operación real.':'Todavía no tienes un pedido simulado. Podemos revisar tu carrito.');
  if(/^(?:cancelar (?:mi |el )?pedido|cancela (?:mi |el )?pedido)$/.test(t)){
   if(!j.order)return reply('No hay ningún pedido simulado que cancelar.');
-  if(terminal.includes(j.order.status))return reply('La demostración ya finalizó; no puedo cancelar una recogida completada.');
-  j.order.status='cancelado';return reply('Cancelé únicamente el pedido simulado. No hubo cobro ni reembolso real.');
+  if(terminal.includes(j.order.status))return reply('La demostración ya finalizó; no se puede volver a cancelar.');
+  j.order.status='cancelado';delete j.order.pinDigest;delete j.order.pinAttempts;return reply('Cancelé únicamente el pedido simulado. No hubo cobro ni reembolso real.');
  }
  if(!j.order&&/^(?:a domicilio|quiero (?:envio|entrega|a domicilio)|entrega a domicilio|enviar a domicilio|para llevar a domicilio)$/.test(t)){
   j.mode='delivery';j.review=null;
@@ -48,7 +48,7 @@ export function pilotJourney(raw,session,now=Date.now()){
   j.mode='pickup';j.review=null;return reply('Perfecto, será una recogida de prueba sin costo de envío.');
  }
  if(j.order&&j.mode==='delivery'){
-  const pin=t.match(/^pin ([0-9]{4})$/)?.[1];
+  const pin=t.match(/^(?:(?:mi )?pin(?: es)? |es |el codigo es )?([0-9]{4})$/)?.[1];
   if(pin){
    const o=j.order;
    if(o.status!=='en camino'||!o.pinDigest||o.pinAttempts>=3)return reply('La validación de entrega DEMO no está disponible. No se completó ninguna entrega.');
@@ -67,7 +67,7 @@ export function pilotJourney(raw,session,now=Date.now()){
   if(requested==='entregado')return reply('Para completar la entrega DEMO hay que verificar el PIN de prueba.');
   if(index<0||steps[index+1]!==requested)return reply('No se puede saltar etapas. Estado simulado actual: '+j.order.status+'.');
   j.order.status=requested;
-  if(requested==='en camino'){const pin=String(randomInt(1000,10000));j.order.pinDigest=pinHash(j.order.id,pin);j.order.pinAttempts=0;return reply('Tu entrega DEMO va en camino. PIN de demostración: '+pin+'. Para comprobar la recepción, escribe PIN seguido de esos cuatro dígitos. Nunca uses un PIN real.');}
+  if(requested==='en camino'){const pin=String(randomInt(1000,10000));j.order.pinDigest=pinHash(j.order.id,pin);j.order.pinAttempts=0;return reply('Tu entrega DEMO va en camino. PIN de demostración: '+pin+'. Para comprobar la recepción, envíame esos cuatro dígitos. Nunca uses un PIN real.');}
   return reply('Simulación actualizada: '+requested+'. No se notificó a ningún restaurante real.');
  }
  if(/^(?:menu|ver menu|ver opciones|que tienen|que hay de comer)$/.test(t))return reply('Menú DEMO — Restaurante ficticio\n'+items.map(x=>x.name+' · '+money(x.price)).join('\n')+'\n¿Qué te gustaría probar?');
