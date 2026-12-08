@@ -2,6 +2,8 @@ import {parseConfig,parseUpdate,route,telegramApi} from '../src/modules/telegram
 import {conversationalReply,createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
 import {pilotJourney} from '../src/modules/telegram/food-journey.mjs';
 import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
+import {miniAppConfig,miniAppButton} from '../src/modules/telegram/miniapp-auth.mjs';
+import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -15,11 +17,14 @@ async function main(){
  if(hook?.url)throw Error('TELEGRAM_EXISTING_WEBHOOK');
  let running=true,offset,failures=0;
  const state=openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
+ const mini=miniAppConfig(process.env);
+ const server=mini?createMiniAppServer({token,allowed,state}):null;
+ if(server){server.requestTimeout=10000;server.headersTimeout=5000;await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(mini.port,'127.0.0.1',resolve);});console.log('TELEGRAM_MINIAPP_LOOPBACK=READY');}
  const started=Math.floor(Date.now()/1000);
- process.once('SIGTERM',()=>{running=false;});process.once('SIGINT',()=>{running=false;});
+ const stop=()=>{running=false;server?.close();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
  console.log('TELEGRAM_PRIVATE_PILOT=READY; COMMERCE=DISABLED');
  console.log('TELEGRAM_GROQ='+Boolean(assistant));
- while(running){
+ try{while(running){
   try{
    const updates=await api('getUpdates',{...(offset===undefined?{}:{offset}),timeout:25,allowed_updates:['message','callback_query'],limit:50});
    if(!Array.isArray(updates))throw Error('TELEGRAM_INVALID_UPDATES');
@@ -33,7 +38,9 @@ async function main(){
     const session=state.get(m.chatId);
     if(m.callbackId)await api('answerCallbackQuery',{callback_query_id:m.callbackId}).catch(()=>{});
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
-    const reply=pilotJourney(m.text,session)??await conversationalReply(m.text,session,route,assistant);
+    const wantsSpace=/^(?:abrir|ver|mostrar)(?: mi| el)? (?:espacio|panel|mini app|aplicacion|aplicación)[.!? ]*$/iu.test(m.text.trim());
+    const markup=wantsSpace?miniAppButton(mini,session.role??'customer'):null;
+    const reply=wantsSpace?(markup?{text:'Aquí tienes tu espacio de prueba en TALA EATS.',reply_markup:markup}:{text:'Tu espacio todavía no está disponible en este piloto. Podemos seguir por aquí.'}):pilotJourney(m.text,session)??await conversationalReply(m.text,session,route,assistant);
     // Persist before sending; if the process dies, do not apply the same mutation twice.
     try{state.commit(m.chatId,m.updateId,session);}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
     offset=u.update_id+1;
@@ -46,6 +53,6 @@ async function main(){
    if(e.message==='TELEGRAM_STATE_COMMIT_FAILED'||e.message==='TELEGRAM_HTTP_409'||e.message==='TELEGRAM_HTTP_401'||failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
    if(running)await sleep(Math.min(30000,1000*2**Math.min(failures,5)));
   }
- }
+ }}finally{server?.close();}
 }
 main().catch(()=>{console.error('TELEGRAM_RUNTIME_STOPPED');process.exitCode=1;});
