@@ -94,6 +94,21 @@ case "${1:---help}" in
   unset orders integration
   echo TELEGRAM_QUOTE_CONFIG=READY
   ;;
+ --configure-state)
+  check_source; private_config
+  [[ -t 0 && -t 1 ]] || fail PRIVATE_TERMINAL_REQUIRED
+  [[ "${2:-}" == I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY ]] || fail STATE_APPROVAL_REQUIRED
+  if grep -Eq '^(TELEGRAM_STATE_DB_URL|TALA_TELEGRAM_STATE_APPROVAL)=' "$CFG"; then fail STATE_ALREADY_CONFIGURED; fi
+  read -rs -p 'URL PostgreSQL M11 de prueba para sesiones (oculta): ' db; echo
+  [[ "$db" =~ ^postgresql://[^[:space:]#?]+@127\.0\.0\.1:[0-9]+/tala_integration_v2_test$ ]] || fail STATE_DB_INVALID
+  tmp="$(mktemp "$DIR/.pilot.XXXXXXXX")"
+  trap 'rm -f -- "$tmp"' EXIT
+  cat "$CFG" > "$tmp"
+  printf '\n%s\n' "TELEGRAM_STATE_DB_URL=$db" "TALA_TELEGRAM_STATE_APPROVAL=I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY" >> "$tmp"
+  mv -T -- "$tmp" "$CFG"
+  unset db
+  echo TELEGRAM_STATE_CONFIG=READY
+  ;;
  --check)
   check_source
   node --experimental-strip-types --test tests/telegram-pilot.test.mjs
@@ -104,7 +119,7 @@ case "${1:---help}" in
   bash "$0" --check
   export PM2_HOME="$PM2DIR"
   if pm2 describe "$APP" >/dev/null 2>&1; then fail EXISTING_PROCESS; fi
-  if grep -q '^TELEGRAM_CATALOG_DB_URL=' "$CFG"; then
+  if grep -Eq '^TELEGRAM_(CATALOG|STATE)_DB_URL=' "$CFG"; then
     [[ -x "$ROOT/modules/integration/node_modules/.bin/tsx" ]] || fail M6_DEPENDENCIES_REQUIRED
     export NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false
     pm2 start "$ROOT/modules/integration/node_modules/.bin/tsx" --name "$APP" --interpreter none --no-autorestart --kill-timeout 40000 --cwd "$ROOT" -- --env-file="$CFG" "$ROOT/scripts/telegram-bot-runtime.mjs"
@@ -120,5 +135,5 @@ case "${1:---help}" in
  --stop)
   PM2_HOME="$PM2DIR" pm2 delete "$APP"
   ;;
- *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --configure-miniapp | --configure-catalog I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY | --configure-quote I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
+ *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --configure-miniapp | --configure-catalog I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY | --configure-quote I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY | --configure-state I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
 esac
