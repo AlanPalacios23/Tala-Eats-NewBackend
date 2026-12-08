@@ -1,5 +1,6 @@
 import {parseConfig,parseUpdate,route,telegramApi} from '../src/modules/telegram/pilot.mjs';
 import {conversationalReply,createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
+import {pilotJourney} from '../src/modules/telegram/food-journey.mjs';
 import {setTimeout as sleep} from 'node:timers/promises';
 async function main(){
  const {token,allowed}=parseConfig(process.env);
@@ -30,7 +31,7 @@ async function main(){
     sessions.set(m.chatId,session);
     if(m.callbackId)await api('answerCallbackQuery',{callback_query_id:m.callbackId}).catch(()=>{});
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
-    const reply=await conversationalReply(m.text,session,route,assistant);
+    const reply=pilotJourney(m.text,session)??await conversationalReply(m.text,session,route,assistant);
     try{await api('sendMessage',{chat_id:m.chatId,...reply});}catch{console.error('TELEGRAM_REPLY_FAILED');}
    }
    failures=0;
