@@ -1,6 +1,7 @@
 /** M12 LAB2: deterministic reply contract, not AI or commerce execution. */
 import type {InboundText} from './inbox.ts';
 export type Reply={type:'text',body:string}|{type:'buttons',body:string,buttons:readonly {id:string,title:string}[]}|{type:'products',body:string,catalogId:string,retailerIds:readonly string[]}|{type:'modifier_flow',body:string,flowId:string,token:string,product:string,group:string,options:readonly {id:string,title:string}[]}|{type:'review_flow',body:string,flowId:string,token:string,summary:string}|{type:'location_request',body:string};
+export const foodButtonId=/^food\.(?:(?!(?:accept_|review_))[a-z_]{1,40}|accept_[a-f0-9]{24}|review_[a-f0-9]{16})$/;
 const phone=/^[1-9][0-9]{7,14}$/;
 const validBody=(s:unknown,max:number):s is string=>typeof s==='string'&&s.trim().length>0&&s.length<=max&&!s.includes('\0');
 export function buildReplyPayload(to:string,reply:Reply){
@@ -32,7 +33,7 @@ export function buildReplyPayload(to:string,reply:Reply){
  if(reply.type!=='buttons'||!Array.isArray(reply.buttons)||reply.buttons.length<1||reply.buttons.length>3)throw Error('M12_REPLY_INVALID');
  const ids=new Set<string>(),titles=new Set<string>();
  const buttons=reply.buttons.map(b=>{
-  if(!b||!/^food\.[a-z_]{1,40}$/.test(b.id)||!validBody(b.title,20)||ids.has(b.id)||titles.has(b.title))throw Error('M12_REPLY_INVALID');
+  if(!b||!foodButtonId.test(b.id)||!validBody(b.title,20)||ids.has(b.id)||titles.has(b.title))throw Error('M12_REPLY_INVALID');
   ids.add(b.id);titles.add(b.title);
   return {type:'reply',reply:{id:b.id,title:b.title}};
  });

@@ -15,9 +15,9 @@ export function parseCartProposal(message:string){
  return {quantity:quantities[m[1]!]??Number(m[1]),index:positions[m[2]!]!};
 }
 type Result={reply:Reply}|{message:InboundText}|null;
-export async function prepareAiProposal(c:PoolClient,sender:string,m:InboundText):Promise<Result>{
- if(m.kind)return null;
- const confirmation=m.text.trim().toLowerCase().match(/^aceptar propuesta ([a-f0-9]{24})$/);
+export async function prepareAiProposal(c:PoolClient,sender:string,m:InboundText,natural=false):Promise<Result>{
+ if(m.kind&&!(natural&&m.kind==='button'&&/^food\.accept_[a-f0-9]{24}$/.test(m.text)))return null;
+ const confirmation=m.kind==='button'?m.text.match(/^food\.accept_([a-f0-9]{24})$/):m.text.trim().toLowerCase().match(/^aceptar propuesta ([a-f0-9]{24})$/);
  const proposal=parseCartProposal(m.text);
  if(!confirmation&&!proposal)return null;
  const r=await c.query<Draft>("SELECT choices,lines,choices_until>clock_timestamp() AS choices_active,cart_until>clock_timestamp() AS cart_active FROM tala_whatsapp_v2.food_drafts WHERE sender_hash=$1",[sender]);
@@ -28,11 +28,13 @@ export async function prepareAiProposal(c:PoolClient,sender:string,m:InboundText
   const used=await c.query<{line_ref:string,quantity:number}>("UPDATE tala_whatsapp_v2.ai_cart_proposals SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND proof_hash=$2 AND draft_hash=$3 AND expires_at>clock_timestamp() AND consumed_at IS NULL RETURNING line_ref,quantity",[sender,hash(sender+'|'+confirmation[1]),digest]);
   const row=used.rows[0];
   if(!row)return {reply:{type:'text',body:'La propuesta cambió, caducó o ya fue utilizada. Vuelve a elegir un producto.'}};
-  return {message:{...m,text:'agregar '+row.line_ref+' '+row.quantity}};
+  const {kind:_,...plain}=m;
+  return {message:{...plain,text:'agregar '+row.line_ref+' '+row.quantity}};
  }
  const chosen=draft.choices[proposal!.index];
  if(!chosen)return {reply:{type:'text',body:'No encontré esa posición en tu última búsqueda. Elige una de las opciones disponibles.'}};
  const code=randomBytes(12).toString('hex');
  await c.query("INSERT INTO tala_whatsapp_v2.ai_cart_proposals(sender_hash,proof_hash,draft_hash,line_ref,quantity,expires_at) VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '2 minutes') ON CONFLICT(sender_hash) DO UPDATE SET proof_hash=excluded.proof_hash,draft_hash=excluded.draft_hash,line_ref=excluded.line_ref,quantity=excluded.quantity,expires_at=excluded.expires_at,consumed_at=NULL",[sender,hash(sender+'|'+code),digest,chosen.ref,proposal!.quantity]);
+ if(natural)return {reply:{type:'buttons',body:'¿Agrego '+proposal!.quantity+' × '+chosen.name.slice(0,70)+' / '+chosen.label.slice(0,70)+'? Puedes confirmar o seguir buscando. No es un pedido ni un cobro.',buttons:[{id:'food.accept_'+code,title:'Agregar al carrito'},{id:'food.catalog',title:'Seguir buscando'}]}};
  return {reply:{type:'text',body:'¿Agrego '+proposal!.quantity+' × '+chosen.name.slice(0,70)+' / '+chosen.label.slice(0,70)+'? Si estás de acuerdo, escribe aceptar propuesta '+code+'. La propuesta caduca en 2 minutos. No es un pedido ni un cobro.'}};
 }

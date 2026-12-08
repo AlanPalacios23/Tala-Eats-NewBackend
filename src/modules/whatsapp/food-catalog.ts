@@ -29,6 +29,8 @@ export function foodCommand(m:InboundText,topic:string){
  if(m.kind==='location')return {kind:'delivery_location' as const};
  if(m.kind==='flow')return {kind:'flow_submit' as const};
  if(m.kind==='order')return {kind:'native' as const};
+ if(m.kind==='button'&&/^food\.review_[a-f0-9]{16}$/.test(m.text))return {kind:'confirm' as const,code:m.text.slice('food.review_'.length)};
+ if(m.kind==='button'&&m.text==='food.nav_review')return {kind:'review' as const};
  if(m.kind==='button'&&m.text==='food.catalog')return {kind:'discover' as const};
  if(m.kind)return null;
  const value=m.text.trim(),lower=value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'');
@@ -63,7 +65,7 @@ export function foodCommand(m:InboundText,topic:string){
  if(lower==='vaciar carrito')return {kind:'clear' as const};
  return null;
 }
-export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText,prior:string,port:FoodCatalogPort,catalogId?:string,modifierFlowId?:string,reviewFlowId?:string,delivery?:DeliveryPort):Promise<Reply|null>{
+export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText,prior:string,port:FoodCatalogPort,catalogId?:string,modifierFlowId?:string,reviewFlowId?:string,delivery?:DeliveryPort,natural=false):Promise<Reply|null>{
  const initialCommand=foodCommand(m,prior);if(!initialCommand)return null;
  // Caller already owns the per-sender advisory transaction lock.
  const result=await c.query<{choices:Selection[],lines:Line[],choices_active:boolean,cart_active:boolean,review_hash:string|null,review_digest:string|null,review_active:boolean,reviewed_at:Date|null}>(
@@ -186,6 +188,7 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
   const refs=new Set(state.lines.map(x=>x.ref));
   state.choices=offers.slice(0,8).map(o=>{let ref:string;do{ref=randomBytes(4).toString('hex');}while(refs.has(ref));refs.add(ref);return {...o,ref};});
   await save(true,false);
+  if(natural)return text(state.choices.length?'Encontré estas opciones del catálogo DEMO:\n'+state.choices.map((x,i)=>(i+1)+'. '+label(x.name)+' · '+money(x.priceMinor)+' MXN · '+label(x.storeName)).join('\n')+'\n¿Cuál se te antoja? Por ejemplo: quiero dos del primero.':'No encontré ese platillo. ¿Te gustaría buscar otra cosa?');
   return text(state.choices.length?'Productos de prueba disponibles:\n'+state.choices.map(x=>x.ref+' · '+label(x.name)+' / '+label(x.label)+' · '+money(x.priceMinor)+' · '+label(x.storeName)+' / '+label(x.branchName)).join('\n')+'\nPara agregar: agregar CÓDIGO 2. Los códigos caducan en 5 minutos.':'No encontré productos disponibles con esa búsqueda.');
  }
  if(command.kind==='clear'){state.lines=[];await save(false,true);return text('Vacié tu carrito de prueba. No se realizó ningún pedido.');}
@@ -218,6 +221,7 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
    state.lines.push({...current,ref,quantity});
   }
   await save(false,true);
+  if(natural)return {type:'buttons',body:'Agregué '+command.quantity+' × '+label(current.name)+' a tu carrito. ¿Te gustaría añadir algo más?',buttons:[{id:'food.nav_cart',title:'Ver mi carrito'},{id:'food.catalog',title:'Seguir buscando'},{id:'food.nav_review',title:'Revisar pedido'}]};
   return text('Agregué '+command.quantity+' × '+label(current.name)+'. Escribe carrito para ver el total estimado. Todavía no se reserva inventario.');
  }
  if(!state.lines.length)return text('Tu carrito de prueba está vacío. Escribe buscar y el nombre del producto.');
@@ -247,6 +251,7 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
    return text('La confirmación no es válida o ya fue utilizada. Escribe revisar carrito para generar otra.');
   const confirmed=await c.query("UPDATE tala_whatsapp_v2.food_drafts SET reviewed_at=clock_timestamp() WHERE sender_hash=$1 AND review_hash=$2 AND review_digest=$3 AND review_until>clock_timestamp() AND cart_until>clock_timestamp() AND reviewed_at IS NULL",[sender,proof,digest]);
   if(confirmed.rowCount!==1)return text('La confirmación caducó. Escribe revisar carrito.');
+  if(natural)return {type:'buttons',body:'¡Listo! Confirmaste tu selección DEMO. Total estimado: '+money(quote.totalMinor)+' MXN. Para una compra real necesitaremos tu cuenta y verificar entrega y pago. No se creó ningún pedido ni cobro.',buttons:[{id:'food.nav_register_customer',title:'Conocer registro'},{id:'food.nav_cart',title:'Ver mi carrito'}]};
   return text('Confirmaste el contenido de tu carrito de prueba. Total estimado: '+money(quote.totalMinor)+' MXN. No es un pedido, no se reservó inventario ni se realizó un pago.');
  }
  if(command.kind==='review'){
@@ -258,7 +263,13 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
   const created=await c.query("UPDATE tala_whatsapp_v2.food_drafts SET review_hash=$2,review_digest=$3,review_until=LEAST(cart_until,clock_timestamp()+interval '5 minutes'),reviewed_at=NULL WHERE sender_hash=$1 AND cart_until>clock_timestamp()",[sender,proof,digest]);
   if(created.rowCount!==1)return text('Tu carrito caducó. Busca productos nuevamente.');
   if(useFlow)return {type:'review_flow',body:'Revisa el contenido de tu carrito. Solo recogida en esta prueba; no se realizará un pedido ni un pago.',flowId:reviewFlowId!,token:code,summary:details+'\nProductos: '+money(quote.itemsMinor)+'\nServicio: '+money(quote.serviceFeeMinor)+'\nTotal estimado: '+money(quote.totalMinor)+' MXN'};
+  if(natural&&details.length<=800)return {type:'buttons',body:'Revisa tu selección de prueba:\n'+details+'\nProductos: '+money(quote.itemsMinor)+'\nServicio: '+money(quote.serviceFeeMinor)+'\nTotal estimado: '+money(quote.totalMinor)+' MXN\nSolo confirmación del contenido, sin cobro.',buttons:[{id:'food.review_'+code,title:'Confirmar selección'},{id:'food.nav_cart',title:'Volver al carrito'}]};
   return text('Revisa tu carrito de prueba:\n'+details+'\nProductos: '+money(quote.itemsMinor)+'\nServicio: '+money(quote.serviceFeeMinor)+'\nTotal estimado: '+money(quote.totalMinor)+' MXN\nPara confirmar solo el contenido escribe: confirmar carrito '+code+'\nCaduca en 5 minutos o al cambiar el carrito. Sin reserva ni cobro.');
+ }
+ if(natural){
+  const summary='Tu carrito DEMO:\n'+state.lines.map((x,i)=>(i+1)+'. '+x.quantity+' × '+label(x.name)+' = '+money(pricedLines[i]!.unitMinor*BigInt(x.quantity))).join('\n')+'\nProductos: '+money(quote.itemsMinor)+'\nServicio: '+money(quote.serviceFeeMinor)+'\nTotal estimado: '+money(quote.totalMinor)+' MXN. Sin cobro ni envío cotizado.';
+  if(summary.length<=1024)return {type:'buttons',body:summary,buttons:[{id:'food.nav_review',title:'Revisar pedido'},{id:'food.catalog',title:'Seguir buscando'}]};
+  return text(summary.slice(0,4096));
  }
  return text('Carrito de prueba — recoger en tienda:\n'+state.lines.map((x,i)=>x.ref+' · '+x.quantity+' × '+label(x.name).slice(0,40)+' / '+label(x.label).slice(0,30)+(pricedLines[i]!.description?' ('+pricedLines[i]!.description.slice(0,35)+')':'')+' = '+money(pricedLines[i]!.unitMinor*BigInt(x.quantity))).join('\n')+'\nPara personalizar: personalizar CÓDIGO.\nPara separar unidades: separar CÓDIGO 1.\nPara instrucciones: nota CÓDIGO sin cebolla.\nPara cambiar unidades: cantidad CÓDIGO 2.\nPara confirmar contenido: revisar carrito.\nProductos: '+money(quote.itemsMinor)+'\nServicio: '+money(quote.serviceFeeMinor)+'\nTotal estimado: '+money(quote.totalMinor)+' MXN\nSin reserva ni pago. Envío todavía no cotizado.');
 }

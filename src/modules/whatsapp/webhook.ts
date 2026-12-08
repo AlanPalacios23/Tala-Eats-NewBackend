@@ -1,4 +1,5 @@
 /** M12 LAB1: signed Meta ingress, no outgoing messages or commerce authority. */
+import {foodButtonId} from './replies.ts';
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import {persistInbound,type InboxConfig,type InboundText} from './inbox.ts';
@@ -67,7 +68,7 @@ export function parseInbound(raw:Buffer,config:Pick<WebhookConfig,'wabaId'|'phon
      }else{
       if(interactive.type!=='button_reply')continue;
       text=obj(interactive.button_reply).id;
-      if(typeof text!=='string'||!/^food\.[a-z_]{1,40}$/.test(text))continue;
+      if(typeof text!=='string'||!foodButtonId.test(text))continue;
       kind='button';
      }
     }else if(msg.type==='order'){

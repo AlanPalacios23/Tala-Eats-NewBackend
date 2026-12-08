@@ -6,6 +6,7 @@ import {foodCommand,handleFoodCommand} from './food-catalog.ts';
 import {chooseLabReply,type Reply} from './replies.ts';
 import {whatsappTx,type WhatsAppLabConfig} from './db.ts';
 
+import {registrationInterest} from './registration-interest.ts';
 import {prepareBotNavigation} from './bot-navigation.ts';
 import {prepareAiProposal} from './ai-proposals.ts';
 import {naturalReadMessage,naturalFoodIntent} from './intelligence.ts';
@@ -41,11 +42,12 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  const previous=existing.rows[0];
  if(previous&&BigInt(previous.last_provider_second)>BigInt(m.timestamp))return null;
  const prior=previous?.active?previous.topic:'home';
- const nav=config.botNavigationEnabled===true?await prepareBotNavigation(c,sender,m):null;
- const navReply=nav&&'reply' in nav?nav.reply:null;
+ const registration=config.conversationalUx===true?await registrationInterest(c,sender,m):null;
+ const nav=!registration&&config.botNavigationEnabled===true?await prepareBotNavigation(c,sender,m,config.conversationalUx===true):null;
+ const navReply=registration??(nav&&'reply' in nav?nav.reply:null);
  const routed=nav&&'message' in nav?nav.message:m;
  const explicit=!navReply&&config.foodCatalog?foodCommand(routed,prior):null;
- const proposal=!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?await prepareAiProposal(c,sender,routed):null;
+ const proposal=!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?await prepareAiProposal(c,sender,routed,config.conversationalUx===true):null;
  const effective=proposal&&'message' in proposal?proposal.message:!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?naturalReadMessage(routed)??routed:routed;
  const command=!navReply&&config.foodCatalog?foodCommand(effective,prior):null;
  const next=navReply?'home':command||proposal?'catalog':intent(routed,prior);
@@ -54,7 +56,7 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  if(navReply)return navReply;
  if(proposal&&'reply' in proposal)return proposal.reply;
  if(command&&config.foodCatalog){
-  const reply=await handleFoodCommand(c,sender,effective,prior,config.foodCatalog,config.nativeCatalogId,config.modifierFlowId,config.reviewFlowId,config.delivery);
+  const reply=await handleFoodCommand(c,sender,effective,prior,config.foodCatalog,config.nativeCatalogId,config.modifierFlowId,config.reviewFlowId,config.delivery,config.conversationalUx===true);
   if(reply)return reply;
  }
  if(!command&&!m.kind&&config.intelligenceEnabled===true&&naturalFoodIntent(m.text)?.kind==='clarify')return {type:'text',body:'¿Qué platillo te gustaría buscar primero? Puedo mostrarte opciones y después personalizar tu carrito.'};
