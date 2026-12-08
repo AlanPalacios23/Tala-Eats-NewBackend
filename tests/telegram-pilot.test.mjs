@@ -235,3 +235,19 @@ test('Mini App HTTP reads only authenticated tester session; no mutations',async
   assert.equal((await post({},'/telegram/api/pay')).status,404);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
+
+import {catalogReply} from '../src/modules/telegram/catalog-reader.mjs';
+test('catalog reader reuses authoritative prices and refuses unsafe or out-of-stock offers',async()=>{
+ let calls=0;
+ const port={discover:async()=>[{name:'Restaurante DEMO',branchName:'Tala DEMO'}],search:async q=>{calls++;assert.equal(q,'tacos');return [{name:'Tacos DEMO',storeName:'Restaurante DEMO',priceMinor:'6500',tracked:true,stock:2},{name:'Agotado',storeName:'DEMO',priceMinor:'9000',tracked:true,stock:0},{name:'Inválido',storeName:'DEMO',priceMinor:'-1',tracked:false}];}};
+ assert.match((await catalogReply('ver restaurantes',{},port)).text,/Restaurante DEMO/);
+ const found=await catalogReply('quiero tacos',{},port);
+ assert.match(found.text,/Tacos DEMO · \$65\.00/);assert.doesNotMatch(found.text,/Agotado|Inválido/);
+ assert.equal(await catalogReply('tengo alergia y quiero tacos',{},port),null);
+ assert.equal(await catalogReply('quiero tacos',{role:'merchant'},port),null);
+ assert.equal(await catalogReply('quiero tacos',{journey:{}},port),null);
+ assert.equal(await catalogReply('no quiero tacos',{},port),null);
+ assert.equal(await catalogReply('quiero tacos',{},null),null);
+ assert.equal(calls,1);
+ assert.match((await catalogReply('quiero tacos',{}, {search:async()=>{throw Error('db secret');}})).text,/no está disponible/);
+});
