@@ -3,6 +3,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import type {InboundText} from './inbox.ts';
 import type {Reply} from './replies.ts';
+import {discoveryPreference,findPreferredOffers,pickupEstimate} from './discovery-preferences.ts';
 import {quoteOrder} from '../orders/pricing.ts';
 import {retailerId,catalogDigest,type MetaProduct} from './meta-catalog.ts';
 import {readModifierGroups,applyModifierGroup,priceModifiers,schemaDigest,cartModifierDigest,flowTokenHash,issueModifierFlow,type ModifierState} from './modifiers.ts';
@@ -26,6 +27,7 @@ const stable=(a:FoodOffer,b:FoodOffer)=>same(a,b)&&a.priceMinor===b.priceMinor&&
 const available=(offer:FoodOffer,n:number)=>!offer.tracked||offer.stock>=n;
 const units=(lines:Line[],offer:OfferRef,except?:string)=>lines.filter(x=>same(x,offer)&&x.ref!==except).reduce((n,x)=>n+x.quantity,0);
 export function foodCommand(m:InboundText,topic:string){
+ if(!m.kind){const preference=discoveryPreference(m.text);if(preference)return {kind:'preferred_search' as const,preference};}
  if(m.kind==='location')return {kind:'delivery_location' as const};
  if(m.kind==='flow')return {kind:'flow_submit' as const};
  if(m.kind==='order')return {kind:'native' as const};
@@ -183,11 +185,17 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
   const stores=await port.discover();
   return text(stores.length?'Restaurantes de prueba abiertos en Tala (recoger):\n'+stores.slice(0,10).map(x=>'- '+label(x.name)+' / '+label(x.branchName)).join('\n')+'\nEscribe buscar tacos (o el producto que quieras).':'No encontré restaurantes abiertos para recoger en el catálogo de prueba.');
  }
- if(command.kind==='search'){
-  const offers=await port.search(command.query);
+ if(command.kind==='search'||command.kind==='preferred_search'){
+  const offers=command.kind==='preferred_search'?await findPreferredOffers(port,command.preference):await port.search(command.query);
   const refs=new Set(state.lines.map(x=>x.ref));
   state.choices=offers.slice(0,8).map(o=>{let ref:string;do{ref=randomBytes(4).toString('hex');}while(refs.has(ref));refs.add(ref);return {...o,ref};});
   await save(true,false);
+  if(command.kind==='preferred_search'){
+   const budget=command.preference.kind==='budget'?command.preference.maxMinor:null;
+   if(!state.choices.length)return text(budget!==null?'No encontré opciones en el catálogo de prueba que entren en ese presupuesto, considerando una orden y el servicio para recoger. ¿Probamos otro presupuesto o platillo?':'Por ahora no encontré esas opciones en el catálogo de prueba. ¿Buscamos otro platillo?');
+   const heading=budget!==null?'Con ese presupuesto encontré estas opciones de prueba (una orden, para recoger):':'Encontré estas opciones de prueba para tus antojos:';
+   return text(heading+'\n'+state.choices.map((x,i)=>(i+1)+'. '+label(x.name)+' · '+money(budget!==null?pickupEstimate(x):x.priceMinor)+' MXN · '+label(x.storeName)).join('\n')+(budget!==null?'\nIncluye tarifa de servicio para una orden. Envío y extras no incluidos.':'\nPrecios de productos; servicio y entrega se calculan al revisar el carrito.')+'\n¿Cuál prefieres? Podemos elegir una opción a la vez.');
+  }
   if(natural)return text(state.choices.length?'Encontré estas opciones del catálogo DEMO:\n'+state.choices.map((x,i)=>(i+1)+'. '+label(x.name)+' · '+money(x.priceMinor)+' MXN · '+label(x.storeName)).join('\n')+'\n¿Cuál se te antoja? Por ejemplo: quiero dos del primero.':'Por ahora no encontré ese platillo en el catálogo de prueba. ¿Qué otra cosa se te antoja?');
   return text(state.choices.length?'Productos de prueba disponibles:\n'+state.choices.map(x=>x.ref+' · '+label(x.name)+' / '+label(x.label)+' · '+money(x.priceMinor)+' · '+label(x.storeName)+' / '+label(x.branchName)).join('\n')+'\nPara agregar: agregar CÓDIGO 2. Los códigos caducan en 5 minutos.':'No encontré productos disponibles con esa búsqueda.');
  }

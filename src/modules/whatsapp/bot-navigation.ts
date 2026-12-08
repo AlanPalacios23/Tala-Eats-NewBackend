@@ -2,6 +2,7 @@
 import type {PoolClient} from 'pg';
 import type {InboundText} from './inbox.ts';
 import type {Reply} from './replies.ts';
+import {discoveryPreference} from './discovery-preferences.ts';
 import {naturalFoodIntent} from './intelligence.ts';
 export type BotSpace='customer'|'merchant'|'driver';
 type Result={space:BotSpace|null,reply:Reply}|{space:BotSpace,message:InboundText};
@@ -28,7 +29,7 @@ export function navigateBot(space:BotSpace|null,m:InboundText,natural=false):Res
   const food=key.replace(/^(?:hola|buenas|buenos dias|buenas tardes)[,!. ]+/, '');
   if(/\b(?:afiliar|registrar|dar de alta)\b.*\b(?:restaurante|negocio)\b/.test(key))return {space:'merchant',reply:menu('¡Qué gusto que quieras sumarte a TALA EATS! La afiliación requiere una solicitud y revisión. Te explico las condiciones antes de pedir tus datos.',[button('nav_register_merchant','Afiliar mi negocio'),button('nav_help','Ayuda'),button('nav_switch','Cambiar perfil')])};
   if(/\b(?:ser|trabajar|registrarme|inscribirme)\b.*\brepartidor\b/.test(key))return {space:'driver',reply:menu('¡Claro! Para repartir con TALA EATS necesitas solicitar tu registro y completar las verificaciones. ¿Empezamos?', [button('nav_register_driver','Solicitar registro'),button('nav_help','Ayuda'),button('nav_switch','Cambiar perfil')])};
-  if(naturalFoodIntent(food)||/^(restaurantes|menu|catalogo|comida|buscar\s+.{2,80}|carrito)$/.test(food))return {space:'customer',message:{...m,text:food}};
+  if(discoveryPreference(food)||naturalFoodIntent(food)||/^(restaurantes|menu|catalogo|comida|buscar\s+.{2,80}|carrito)$/.test(food))return {space:'customer',message:{...m,text:food}};
  }
  if(!space&&natural)return {space:null,reply:text(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches|que tal)[.!? ]*$/.test(key)?'¡Hola! Soy el asistente de TALA EATS. 😊 ¿Qué se te antoja hoy? También puedo ayudarte a afiliar tu negocio o a repartir.':'¡Claro! Cuéntame un poquito más: ¿buscas algo de comer o necesitas ayuda con TALA EATS?')};
  if(!space)return {space:null,reply:botHome(null)};
