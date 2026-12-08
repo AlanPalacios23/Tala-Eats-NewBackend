@@ -53,17 +53,8 @@ export async function linkTelegramOperatorLab(c:Config,p:Proof){
 export async function revokeTelegramOperatorLab(c:Config,p:Proof){
  await association(c,p,'revoke');return {revoked:true as const,testOnly:true as const};
 }
-export async function readTelegramOperatorOrderLab(c:Config,p:Proof&{orderId:string}){
- const s=await association(c,p,'read');
- const row=await readOrderTimeline(c.ordersPool,s.id,s.role,validUuid(p.orderId));
- return {orderId:row.orderId,status:row.status,version:row.version,role:s.role,testOnly:true as const,commercialReady:false as const};
-}
 type MerchantConfig=Config&{restaurantsPool:Pool;paymentsPool:Pool};
-export async function advanceTelegramMerchantLab(c:MerchantConfig,p:Proof&{orderId:string;target:'confirmed'|'preparing'|'ready';expectedVersion:string;commandKey:string}){
- const s=await association(c,p,'read');
- if(s.role!=='merchant'||!['confirmed','preparing','ready'].includes(p.target)||typeof p.expectedVersion!=='string'||!/^[1-9]\d{0,17}$/.test(p.expectedVersion))throw Error('TELEGRAM_MERCHANT_ACTION_DENIED');
- const orderId=validUuid(p.orderId);
- await readOrderTimeline(c.ordersPool,s.id,'merchant',orderId);
+async function requireVerifiedOrder(c:MerchantConfig,orderId:string){
  await Promise.all([check(c.restaurantsPool,'tala_restaurants_v2_test'),check(c.paymentsPool,'tala_payments_v2_test')]);
  const o=(await c.ordersPool.query<{buyer_id:string;restaurant_id:string;total_minor:string;payment_status:string;payment_method:string}>('SELECT buyer_id,restaurant_id,total_minor::text,payment_status,payment_method FROM tala_core_v2.orders WHERE id=$1::uuid',[orderId])).rows[0];
  if(!o||o.payment_method!=='stripe'||o.payment_status!=='paid')throw Error('TELEGRAM_VERIFIED_TEST_PAYMENT_REQUIRED');
@@ -73,6 +64,20 @@ export async function advanceTelegramMerchantLab(c:MerchantConfig,p:Proof&{order
  if(hold?.state!=='confirmed'||hold.orderId!==orderId)throw Error('TELEGRAM_CONFIRMED_HOLD_REQUIRED');
  const payment=await readM8TestPayment(c.paymentsPool,{actorId:i.m4_customer_id,canReadPayments:true},i.m8_payment_id);
  if(payment.provider!=='stripe_test'||payment.state!=='succeeded'||payment.orderRef!==orderId||payment.customerRef!==i.m4_customer_id||payment.currency!=='MXN'||String(payment.amountCents)!==o.total_minor||!payment.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.refundId===null&&x.amountCents===payment.amountCents)||payment.stripeTestFacts.some(x=>x.refundId!==null))throw Error('TELEGRAM_VERIFIED_TEST_PAYMENT_REQUIRED');
+}
+export async function readTelegramOperatorOrderLab(c:MerchantConfig,p:Proof&{orderId:string}){
+ const s=await association(c,p,'read');
+ const orderId=validUuid(p.orderId);
+ const row=await readOrderTimeline(c.ordersPool,s.id,s.role,orderId);
+ await requireVerifiedOrder(c,orderId);
+ return {orderId:row.orderId,status:row.status,version:row.version,role:s.role,testOnly:true as const,commercialReady:false as const};
+}
+export async function advanceTelegramMerchantLab(c:MerchantConfig,p:Proof&{orderId:string;target:'confirmed'|'preparing'|'ready';expectedVersion:string;commandKey:string}){
+ const s=await association(c,p,'read');
+ if(s.role!=='merchant'||!['confirmed','preparing','ready'].includes(p.target)||typeof p.expectedVersion!=='string'||!/^[1-9]\d{0,17}$/.test(p.expectedVersion))throw Error('TELEGRAM_MERCHANT_ACTION_DENIED');
+ const orderId=validUuid(p.orderId);
+ await readOrderTimeline(c.ordersPool,s.id,'merchant',orderId);
+ await requireVerifiedOrder(c,orderId);
  const result=await advanceMerchantOrder(c.ordersPool,{orderId,actorId:s.id,target:p.target,expectedVersion:BigInt(p.expectedVersion),commandKey:p.commandKey});
  return {...result,version:String(result.version),testOnly:true as const,commercialReady:false as const};
 }
