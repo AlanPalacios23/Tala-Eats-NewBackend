@@ -315,3 +315,41 @@ test('M11 RC3: real M4/M9-authorized M1 CASH cancel is idempotent and restocks',
    e=>errorCode(e,'M11_OWNERSHIP_NOT_VERIFIED'));
  }finally{await lab.close();}
 });
+
+import {createHmac} from 'node:crypto';
+import {linkTelegramCustomerLab,readTelegramCustomerLinkLab,revokeTelegramCustomerLab} from '../adapters/telegram-identity-lab.js';
+import {readTelegramOrderTrackingLab} from '../adapters/telegram-tracking-lab.js';
+test('Telegram LAB: dual proof, owned order tracking, account isolation and revocation',{skip:!enabled,timeout:120000},async()=>{
+ const lab=pools();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,flags);
+ try{
+  const email='telegram.'+uid()+'@example.test';
+  const a=await makeM4Account(lab.config.usersPool,email,lab.pepper,lab.emailSecret);
+  const b=await makeM1Customer(lab.config.ordersPool,email);
+  await linkControlledCustomerAccounts(lab.config,{m4SessionToken:a.session,m1SessionToken:b.session});
+  const order=await makeM1Order(lab.config.ordersPool,b.id);
+  const other=await makeM1Customer(lab.config.ordersPool,'other.'+uid()+'@example.test');
+  const otherOrder=await makeM1Order(lab.config.ordersPool,other.id);
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...lab.config,restaurantsPool:lab.config.ordersPool,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321'])};
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789),sessionToken:a.session};
+  await assert.rejects(readTelegramCustomerLinkLab(config,proof),/LINK_DENIED/);
+  assert.equal((await linkTelegramCustomerLab(config,proof)).paymentAuthorized,false);
+  assert.equal((await linkTelegramCustomerLab(config,proof)).linked,true);
+  assert.equal((await readTelegramOrderTrackingLab(config,{...proof,orderId:order})).orderId,order);
+  await assert.rejects(readTelegramOrderTrackingLab(config,{...proof,orderId:otherOrder}));
+  await assert.rejects(linkTelegramCustomerLab(config,{...proof,initData:signed(987654321)}),/LINK_DENIED/);
+  assert.equal((await revokeTelegramCustomerLab(config,proof)).revoked,true);
+  await assert.rejects(readTelegramOrderTrackingLab(config,{...proof,orderId:order}),/LINK_DENIED/);
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await lab.close();
+ }
+});
