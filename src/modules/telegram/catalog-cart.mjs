@@ -1,4 +1,5 @@
 // M6 catalog cart preview only. No order creation, stock reservation or payment.
+import {createHash,randomUUID} from 'node:crypto';
 import {quoteOrder} from '../orders/pricing.ts';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const text=v=>typeof v==='string'?v.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,80):'';
@@ -44,6 +45,17 @@ export function validateMappedQuote(result,lines,expected){
  for(const line of lines){const checked=result.lines.filter(x=>x.variantId===line.variantId);if(checked.length!==1||checked[0].expectedVersion!==line.version||checked[0].unitMinor!==line.priceMinor||checked[0].quantity!==line.quantity||checked[0].name!==line.name+' — '+line.label)throw Error('TELEGRAM_MAPPED_QUOTE_DIVERGENCE');}
  return result.quote;
 }
+// Approval is bound to the exact reviewed cart, not a generic yes or a provider action.
+export function catalogFingerprint(lines){
+ const cart=cleanCatalogCart(lines);
+ if(!cart?.length)throw Error('TELEGRAM_CART_INVALID');
+ return createHash('sha256').update(JSON.stringify(cart.map(l=>({storeId:l.storeId,branchId:l.branchId,variantId:l.variantId,version:l.version,quantity:l.quantity,priceMinor:l.priceMinor,name:l.name,label:l.label})))).digest('hex');
+}
+export function cleanCheckoutReview(v,lines){
+ if(!v||!lines?.length||v.fingerprint!==catalogFingerprint(lines)||!Number.isSafeInteger(v.expires)||!/^\d{1,12}$/.test(v.totalMinor??'')||typeof v.id!=='string'||!uuid.test(v.id))return null;
+ if(!['reviewed','confirmed'].includes(v.status))return null;
+ return {id:v.id,fingerprint:v.fingerprint,expires:v.expires,totalMinor:v.totalMinor,status:v.status};
+}
 const counts={un:1,una:1,uno:1,dos:2,tres:3,cuatro:4,cinco:5};
 const indexWords={primero:1,primera:1,segundo:2,segunda:2,tercero:3,tercera:3,cuarto:4,cuarta:4,quinto:5,quinta:5};
 const quantity=x=>x?(counts[x]??Number(x)):1;
@@ -55,12 +67,13 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
  const remove=t.match(/^(?:quita|elimina) (?:la |el )?(?:opcion |producto )([1-8]) (?:del carrito)$/);
  const viewing=/^(?:carrito|ver (?:mi |el )?carrito|cuanto llevo|cuanto es|revisar (?:mi |el )?carrito|revisar pedido)$/.test(t);
  const clearing=/^(?:vaciar (?:mi |el )?carrito|quita todo)$/.test(t);
- const confirm=/^(?:si,? confirmo|confirmo|confirmar pedido|quiero pagar|pagar|finalizar pedido)$/.test(t);
- if(!pick&&!remove&&!viewing&&!clearing&&!confirm)return null;
+ const confirm=/^(?:si,? confirmo|confirmo|confirmar pedido)$/.test(t);
+ const pay=/^(?:quiero pagar|pagar|finalizar pedido)$/.test(t);
+ if(!pick&&!remove&&!viewing&&!clearing&&!confirm&&!pay)return null;
  if(!session.catalogChoices&&!cart.length&&!session.catalogCart)return null;
- if(clearing){session.catalogCart=[];delete session.catalogChoices;return say('Listo, vacié tu carrito del catálogo de prueba.');}
+ if(clearing){session.catalogCart=[];delete session.catalogChoices;delete session.catalogReview;return say('Listo, vacié tu carrito del catálogo de prueba.');}
  if(!port||typeof port.read!=='function')return say('El catálogo de prueba no está conectado. No puedo validar tu selección en este momento.');
- if(confirm)return say('Tu carrito del catálogo está en fase de revisión. Todavía no está habilitado el pago ni la creación de pedidos desde este recorrido.');
+ if(pay||confirm&&typeof port.preview!=='function')return say('Tu carrito del catálogo está en fase de revisión. Todavía no está habilitado el pago ni la creación de pedidos desde este recorrido.');
  try{
   if(pick){
    const choices=cleanCatalogChoices(session.catalogChoices);
@@ -73,24 +86,34 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
    const current=cleanOffer(await port.read(ref(chosen)));
    if(!current||!equal(current,chosen)||old&&!equal(current,old)||!available(current,total)){delete session.catalogChoices;return say('La disponibilidad o el precio cambió. No agregué nada. Busquemos de nuevo para actualizar tu selección.');}
    session.catalogCart=old?cart.map(x=>same(x,current)?{...current,quantity:total}:x):[...cart,{...current,quantity:qty}];
+   delete session.catalogReview;
    session.role='customer';session.welcomed=true;
    return say('¡Va! Agregué '+qty+' × '+current.name+' ('+current.label+') a tu carrito de prueba. ¿Quieres revisar cuánto llevas?');
   }
   if(remove){
    const i=Number(remove[1])-1;if(!cart[i])return say('No encontré esa línea de tu carrito.');
-   session.catalogCart=cart.filter((_,n)=>n!==i);return say('Listo, quité ese producto de tu carrito de prueba.');
+   session.catalogCart=cart.filter((_,n)=>n!==i);delete session.catalogReview;return say('Listo, quité ese producto de tu carrito de prueba.');
   }
   if(!cart.length)return say('Tu carrito del catálogo de prueba está vacío.');
   for(const line of cart){
    const current=cleanOffer(await port.read(ref(line)));
-   if(!current||!equal(current,line)||!available(current,line.quantity))return say('Uno de tus productos cambió de precio o disponibilidad. No puedo confirmar el total; elimina ese producto o vuelve a elegirlo.');
+   if(!current||!equal(current,line)||!available(current,line.quantity)){delete session.catalogReview;return say('Uno de tus productos cambió de precio o disponibilidad. No puedo confirmar el total; elimina ese producto o vuelve a elegirlo.');}
   }
   const q=quoteOrder({lines:cart.map(l=>({unitMinor:BigInt(l.priceMinor),quantity:l.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
   let verified=false;
   if(typeof port.preview==='function'){
    try{validateMappedQuote(await port.preview(linkedPickupCart(cart)),cart,q);verified=true;}
-   catch{return say('No pude conciliar el carrito con el motor de pedidos M1. No confirmaré un total hasta que coincidan el precio, las existencias y las reglas financieras. Tu selección se conservó.');}
+   catch{delete session.catalogReview;return say('No pude conciliar el carrito con el motor de pedidos M1. No confirmaré un total hasta que coincidan el precio, las existencias y las reglas financieras. Tu selección se conservó.');}
   }
-  return say('Tu carrito de prueba · '+cart[0].storeName+'\n'+cart.map((l,i)=>(i+1)+'. '+l.quantity+' × '+l.name+' ('+l.label+') · '+money(BigInt(l.priceMinor)*BigInt(l.quantity))).join('\n')+'\nProductos: '+money(q.itemsMinor)+'\nServicio: '+money(q.serviceFeeMinor)+'\nTotal para recoger: '+money(q.totalMinor)+' MXN\n'+(verified?'Cotización M6/M1 conciliada en pruebas; ':'Importe estimado; ')+'no hay reserva, pedido ni pago.');
- }catch{return say('No pude verificar tu carrito en el catálogo de prueba. Conservé tu selección; inténtalo de nuevo más tarde.');}
+  if(verified){
+   const prior=cleanCheckoutReview(session.catalogReview,cart);
+   if(confirm){
+    if(!prior||prior.expires<=now||prior.totalMinor!==String(q.totalMinor)){delete session.catalogReview;return say('Primero revisemos el importe actualizado. Todavía no he creado un pedido ni solicitado un pago.');}
+    session.catalogReview={...prior,status:'confirmed'};
+    return say('Tu selección de prueba está confirmada por '+money(q.totalMinor)+' MXN. Aún no se crea un pedido ni se solicita un pago. Stripe TEST no está habilitado desde el chat.');
+   }
+   session.catalogReview=prior&&prior.expires>now&&prior.totalMinor===String(q.totalMinor)?prior:{id:randomUUID(),fingerprint:catalogFingerprint(cart),expires:now+300000,totalMinor:String(q.totalMinor),status:'reviewed'};
+  }
+  return say('Tu carrito de prueba · '+cart[0].storeName+'\n'+cart.map((l,i)=>(i+1)+'. '+l.quantity+' × '+l.name+' ('+l.label+') · '+money(BigInt(l.priceMinor)*BigInt(l.quantity))).join('\n')+'\nProductos: '+money(q.itemsMinor)+'\nServicio: '+money(q.serviceFeeMinor)+'\nTotal para recoger: '+money(q.totalMinor)+' MXN\n'+(verified?'Cotización M6/M1 conciliada en pruebas; ':'Importe estimado; ')+'no hay reserva, pedido ni pago.'+(verified?' Si estás de acuerdo, puedes decir «sí, confirmo».':''));
+ }catch{delete session.catalogReview;return say('No pude verificar tu carrito en el catálogo de prueba. Conservé tu selección; inténtalo de nuevo más tarde.');}
 }
