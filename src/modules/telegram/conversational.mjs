@@ -1,5 +1,5 @@
 // Private pilot only. Bounded semantic state; no raw conversation history or personal identifiers.
-import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
+import {serviceTopic} from '../whatsapp/service-guidance.ts';
 export const GROQ_MODEL='openai/gpt-oss-20b';
 const norm=s=>s.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim();
 const foodWords=/\b(tacos?|pastor|asada|hamburguesas?|pizza|quesadillas?|birria|pozole|enchiladas?|tortas?|sushi|pollo|burritos?|tamales?|ensaladas?|comida)\b/;
@@ -21,7 +21,7 @@ export function foodContext(text,session){
   delete session.food;return {text:'Claro, olvidé las preferencias de esta sesión. ¿Qué se te antoja ahora?'};
  }
  if(/\b(?:ya no quiero|cancela|cancelar|pagar|comprar|confirmar|pedido|reembolso)\b/.test(t))return null;
- const food=t.match(foodWords)?.[0];
+ const food=t.includes('al pastor')?'tacos al pastor':t.match(foodWords)?.[0];
  const modifier=t.match(/\bsin (cebolla|cilantro|queso|chile|salsa|mayonesa|jitomate)\b/)?.[1];
  const budget=/\b(barato|baratos|economico|economicos|economica|economicas|no muy car[oa]s?|no esten muy car[oa]s?)\b/.test(t);
  const portion=t.match(/\b(una orden|dos ordenes|tres ordenes|individuales)\b/)?.[1];
@@ -30,7 +30,7 @@ export function foodContext(text,session){
  const recognized=Boolean(food||modifier||budget||portion);
  if(!recognized||(!food&&!previous.food))return null;
  const next={...(food&&food!==previous.food?{}:previous)};
- if(food){next.food=food; if(t.includes('al pastor'))next.food='tacos al pastor';}
+ if(food)next.food=food;
  if(modifier)next.without=modifier;
  if(budget)next.economical=true;
  if(portion)next.portion=portion;
@@ -61,7 +61,8 @@ export function groqEnabled(env){
  return env.TALA_TELEGRAM_GROQ_APPROVAL==='I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY'&&Boolean(env.TELEGRAM_GROQ_API_KEY);
 }
 export async function conversationalReply(text,session,route,assistant){
- const context=foodContext(text,session);
+ const topic=serviceTopic({providerId:'',sender:'',timestamp:'',text},session.role??null);
+ const context=topic?null:foodContext(text,session);
  if(context)return context;
  const reply=route(text,session);
  // Only the unrecognized fallback can be assisted by Groq; business facts stay deterministic.
