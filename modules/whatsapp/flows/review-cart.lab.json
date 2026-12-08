@@ -1,0 +1,62 @@
+{
+  "version": "7.3",
+  "screens": [
+    {
+      "id": "REVIEW_CART",
+      "title": "Revisa tu carrito",
+      "terminal": true,
+      "success": true,
+      "data": {
+        "summary": {
+          "type": "string",
+          "__example__": "2 × Tacos\nTotal estimado: $525.00 MXN"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextHeading",
+            "text": "Contenido del carrito"
+          },
+          {
+            "type": "TextBody",
+            "text": "${data.summary}"
+          },
+          {
+            "type": "TextBody",
+            "text": "Recoger en sucursal. Confirmar no crea un pedido ni realiza un cobro."
+          },
+          {
+            "type": "Form",
+            "name": "review",
+            "children": [
+              {
+                "type": "CheckboxGroup",
+                "name": "options",
+                "label": "Confirmación",
+                "data-source": [
+                  {
+                    "id": "confirm",
+                    "title": "Confirmo el contenido"
+                  }
+                ],
+                "required": true
+              },
+              {
+                "type": "Footer",
+                "label": "Confirmar contenido",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "options": "${form.options}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

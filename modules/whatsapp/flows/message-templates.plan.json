@@ -1,0 +1,55 @@
+{
+  "state": "local_review_only",
+  "submission": false,
+  "language": "es_MX",
+  "templates": [
+    {
+      "name": "tala_eats_order_received_v1",
+      "category": "UTILITY",
+      "body": "Recibimos tu pedido {{1}} en TALA EATS. Te avisaremos cuando el restaurante lo confirme.",
+      "examples": [
+        "TE-1234"
+      ]
+    },
+    {
+      "name": "tala_eats_order_preparing_v1",
+      "category": "UTILITY",
+      "body": "El restaurante está preparando tu pedido {{1}}.",
+      "examples": [
+        "TE-1234"
+      ]
+    },
+    {
+      "name": "tala_eats_order_on_way_v1",
+      "category": "UTILITY",
+      "body": "Tu pedido {{1}} ya va en camino.",
+      "examples": [
+        "TE-1234"
+      ]
+    },
+    {
+      "name": "tala_eats_order_delivered_v1",
+      "category": "UTILITY",
+      "body": "Tu pedido {{1}} fue marcado como entregado. Si necesitas ayuda, responde a este mensaje.",
+      "examples": [
+        "TE-1234"
+      ]
+    },
+    {
+      "name": "tala_eats_merchant_order_v1",
+      "category": "UTILITY",
+      "body": "Tienes un pedido nuevo {{1}}. Revisa los detalles en TALA EATS.",
+      "examples": [
+        "TE-1234"
+      ]
+    },
+    {
+      "name": "tala_eats_driver_assignment_v1",
+      "category": "UTILITY",
+      "body": "Tienes una entrega disponible {{1}}. Consulta sus detalles en TALA EATS.",
+      "examples": [
+        "TE-1234"
+      ]
+    }
+  ]
+}

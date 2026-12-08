@@ -22,7 +22,11 @@ test('M5 load gate: 160 concurrent publications, 4 apps, 80 distinct events, no 
     })));
     const attempts=all.flatMap(x=>[publishNotification(pool,x),
       publishNotification(pool,x)]);
-    const done=await Promise.all(attempts);
+    // Drain all concurrent attempts even on failure before the next DB suite.
+    const settled=await Promise.allSettled(attempts);
+    const failures=settled.filter(x=>x.status==='rejected');
+    assert.equal(failures.length,0,failures.map(x=>String(x.reason)).join('; '));
+    const done=settled.flatMap(x=>x.status==='fulfilled'?[x.value]:[]);
     assert.equal(done.length,160);
     assert.equal(done.filter(x=>x.replayed).length,80);
     assert.equal(done.filter(x=>!x.replayed).length,80);

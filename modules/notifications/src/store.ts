@@ -17,7 +17,7 @@ const publicItem=(r:InboxRow)=>Object.freeze({
 });
 export async function publishNotification(pool:Pool,input:PublishInput){
   const n=render(input);
-  return transaction(pool,async c=>{
+  const published=await transaction(pool,async c=>{
     // A suppressed message still consumes its source event ID. A later
     // preference change must NOT replay yesterday's promotion.
     // Unique insert also serializes concurrent publishers across processes.
@@ -40,14 +40,14 @@ export async function publishNotification(pool:Pool,input:PublishInput){
          decision.content_fingerprint!==n.contentFingerprint)
         throw new NotificationError('NOTIFICATIONS_IDEMPOTENCY_CONFLICT');
       if(decision.suppressed)return Object.freeze({notification:null,
-        replayed:true,suppressed:true,deliveriesQueued:0});
+        replayed:true,suppressed:true,deliveriesQueued:0,visible:false});
       const row=await c.query<InboxRow>(`
         SELECT * FROM tala_notifications_v2.inbox
         WHERE id=$1::uuid AND recipient_id=$2::uuid`,
         [decision.notification_id,n.recipientId]);
       if(!row.rows[0])throw new NotificationError('NOTIFICATIONS_RECEIPT_INVALID');
       return Object.freeze({notification:publicItem(row.rows[0]),
-        replayed:true,suppressed:false,deliveriesQueued:0});
+        replayed:true,suppressed:false,deliveriesQueued:0,visible:false});
     }
     // Consent is checked INDEPENDENTLY for each channel. An opted-in email
     // must work even when the in-app inbox itself is disabled.
@@ -59,7 +59,7 @@ export async function publishNotification(pool:Pool,input:PublishInput){
       recipientId:n.recipientId,app:n.app,channel:'push',category:n.category});
     if(!inApp&&!viaEmail&&!viaPush)
       return Object.freeze({notification:null,replayed:false,
-        suppressed:true,deliveriesQueued:0});
+        suppressed:true,deliveriesQueued:0,visible:false});
     // Inbox record also owns the durable delivery jobs, but only visible
     // records are returned to the consumer's notification center.
     const created=await c.query<InboxRow>(`
@@ -97,15 +97,25 @@ export async function publishNotification(pool:Pool,input:PublishInput){
         queued++;
       }
     }
-    // Realtime hint is emitted only on COMMIT. Applications must still fetch
-    // the durable inbox; LISTEN/NOTIFY is never the source of truth.
-    if(inApp)await c.query(`
-      SELECT pg_notify('tala_notifications_v2_new_inbox',$1)`,
-      [JSON.stringify({notificationId:row.id,
-        recipientId:n.recipientId,app:n.app})]);
     return Object.freeze({notification:publicItem(row),replayed:false,
-      suppressed:false,deliveriesQueued:queued});
-  });
+      suppressed:false,deliveriesQueued:queued,visible:inApp});
+  },false,true);
+  const {visible,...result}=published;
+  // NOTIFY takes a global lock during COMMIT. Keep it out of the durable
+  // publication transaction so an optional hint cannot roll back an event.
+  // Clients reconcile against the durable inbox, even if a hint is lost.
+  if(visible&&result.notification){
+    const payload=JSON.stringify({notificationId:result.notification.id,
+      recipientId:n.recipientId,app:n.app});
+    try{
+      await transaction(pool,async c=>{
+        await c.query("SELECT pg_notify('tala_notifications_v2_new_inbox',$1)",[payload]);
+      });
+    }catch{
+      // Best effort: no retry of committed publication and no sensitive logs.
+    }
+  }
+  return Object.freeze(result);
 }
 export async function readInbox(pool:Pool,{
   recipientId,app,limit=20,beforeId

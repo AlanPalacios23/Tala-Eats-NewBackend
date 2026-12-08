@@ -1,7 +1,8 @@
 /** M10 derived-read-model integrity repair, entirely inside own schema.
  * This is not financial settlement or a replay of missing producer events.
  */
-import type {Pool,PoolClient} from 'pg';
+import type {Pool} from 'pg';
+import {analyticsTransaction as withClient} from './db.js';
 import {AnalyticsError,uuid} from './contract.js';
 
 export type AnalyticsMaintenanceActor={
@@ -19,21 +20,6 @@ function date(input:string){
  if(!Number.isFinite(ms)||new Date(ms).toISOString().slice(0,10)!==input)
   throw new AnalyticsError('M10_REPORT_RANGE_INVALID');
  return input;
-}
-async function withClient<T>(pool:Pool,readOnly:boolean,
- fn:(c:PoolClient)=>Promise<T>):Promise<T>{
- const c=await pool.connect();
- try{
-  await c.query(readOnly?'BEGIN READ ONLY':'BEGIN');
-  await c.query("SET LOCAL statement_timeout='12000ms'");
-  await c.query("SET LOCAL lock_timeout='3000ms'");
-  const db=await c.query<{database:string}>('SELECT current_database() AS database');
-  if(!['tala_analytics_v2_test','tala_analytics_v2_lab'].includes(
-   db.rows[0]?.database??''))throw new AnalyticsError('M10_LAB_ONLY');
-  const answer=await fn(c);
-  await c.query('COMMIT');return answer;
- }catch(error){await c.query('ROLLBACK').catch(()=>{});throw error;
- }finally{c.release();}
 }
 const zeros=():Values=>Object.fromEntries(FIELDS.map(x=>[x,'0'])) as Values;
 function project(rows:Record<string,unknown>[]):Values{

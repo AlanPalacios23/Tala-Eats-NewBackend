@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {quoteOrder,PRICING_POLICY_VERSION}
  from '../../../src/modules/orders/pricing.js';
 import {IntegrationError} from '../src/events.js';
-import {APPROVED_POLICY_V3,requireApprovedV3Snapshot}
+import {APPROVED_POLICY_V3,APPROVED_POLICY_V4,requireApprovedV3Snapshot,requireApprovedV4Snapshot}
  from '../src/policy-v3.js';
 
 const money=['itemsMinor','merchantCommissionMinor','merchantPayableMinor',
@@ -25,17 +25,18 @@ function priced(subtotal:bigint,fulfillment:Fulfillment='pickup',tip=0n){
  return {q,source};
 }
 const deny=(snapshot:unknown,fulfillment:Fulfillment,total:string)=>
- assert.throws(()=>requireApprovedV3Snapshot(snapshot,fulfillment,total),
+ assert.throws(()=>requireApprovedV4Snapshot(snapshot,fulfillment,total),
   err=>err instanceof IntegrationError&&
   err.code==='M11_PRICING_POLICY_MISMATCH');
 
-test('new version explicit, no reuse of capped v2 historical policy',()=>{
- assert.equal(PRICING_POLICY_VERSION,APPROVED_POLICY_V3);
+test('new capped v4 version explicit; older policies cannot approve new orders',()=>{
+ assert.equal(PRICING_POLICY_VERSION,APPROVED_POLICY_V4);
  const {q,source}=priced(50000n);
  assert.equal(q.merchantCommissionMinor,8500n);
- assert.equal(q.serviceFeeMinor,3500n);
- const snapshot=requireApprovedV3Snapshot(source,'pickup',q.totalMinor.toString());
- assert.equal(snapshot.serviceFeeMinor,'3500');
+ assert.equal(q.serviceFeeMinor,2500n);
+ const snapshot=requireApprovedV4Snapshot(source,'pickup',q.totalMinor.toString());
+ assert.equal(snapshot.serviceFeeMinor,'2500');
+ deny({...source,policyVersion:APPROVED_POLICY_V3},'pickup',q.totalMinor.toString());
  deny({...source,policyVersion:'pilot-2026-11-v2-17pct'},'pickup',
   q.totalMinor.toString());
 });
@@ -43,7 +44,7 @@ test('M1↔M11 integer-cents exact parity across small, middle and large carts',
  for(const subtotal of [1n,2n,3n,9n,10n,99n,100n,101n,999n,
   35714n,35715n,50000n,199999n,500000n]){
   const {q,source}=priced(subtotal);
-  const canonical=requireApprovedV3Snapshot(source,'pickup',q.totalMinor.toString());
+  const canonical=requireApprovedV4Snapshot(source,'pickup',q.totalMinor.toString());
   assert.equal(canonical.merchantCommissionMinor,q.merchantCommissionMinor.toString());
   assert.equal(canonical.serviceFeeMinor,q.serviceFeeMinor.toString());
   assert.equal(canonical.totalMinor,q.totalMinor.toString());
@@ -57,7 +58,7 @@ test('tip is credited in full to courier without increasing platform margin',()=
  assert.equal(withTip.q.platformGrossMinor,without.q.platformGrossMinor);
  assert.equal(withTip.q.driverPayableMinor-without.q.driverPayableMinor,1500n);
  assert.equal(withTip.q.totalMinor-without.q.totalMinor,1500n);
- const approved=requireApprovedV3Snapshot(withTip.source,'delivery',
+ const approved=requireApprovedV4Snapshot(withTip.source,'delivery',
   withTip.q.totalMinor.toString());
  assert.equal(approved.driverPayableMinor,'4700');
 });
@@ -66,7 +67,7 @@ test('tampered commission, 7% service, merchant, driver, or platform fails close
  const total=q.totalMinor.toString();
  const tampered:Array<readonly [string,string]>=[
   ['merchantCommissionMinor','0'],['merchantCommissionMinor','7500'],
-  ['serviceFeeMinor','2500'],['serviceFeeMinor','0'],
+  ['serviceFeeMinor','3500'],['serviceFeeMinor','0'],
   ['merchantPayableMinor','50000'],['driverPayableMinor','500'],
   ['tipMinor','0'],['totalMinor','0'],['platformGrossMinor','1'],
   ['deliveryFeeMinor','0'],['itemsMinor','-1'],
@@ -106,7 +107,7 @@ test('M11 refuses wrong currency or fulfillment when provided by M1',()=>{
  deny({...source,currency:null},'pickup',total);
  deny({...source,fulfillment:'delivery'},'pickup',total);
  deny({...source,fulfillment:'other'},'pickup',total);
- const approved=requireApprovedV3Snapshot({...source,currency:'MXN',
+ const approved=requireApprovedV4Snapshot({...source,currency:'MXN',
   fulfillment:'pickup'},'pickup',total);
  assert.equal(approved.currency,'MXN');
 });
@@ -125,6 +126,15 @@ test('M11 matches M1 multi-line cart with independent cents rounding',()=>{
   currency:'MXN',lines:products,
   ...Object.fromEntries(money.map(key=>[key,q[key].toString()]))};
  assert.equal(q.itemsMinor,535n);
- assert.equal(requireApprovedV3Snapshot(source,'pickup',
+ assert.equal(requireApprovedV4Snapshot(source,'pickup',
   q.totalMinor.toString()).itemsMinor,'535');
+});
+
+test('historical v3 remains verifiable but cannot authorize v4 money operations',()=>{
+ const {source}=priced(50000n);
+ const historical={...source,policyVersion:APPROVED_POLICY_V3,serviceFeeMinor:'3500',totalMinor:'53500',platformGrossMinor:'12000'};
+ assert.equal(requireApprovedV3Snapshot(historical,'pickup','53500').policyVersion,APPROVED_POLICY_V3);
+ deny(historical,'pickup','53500');
+ const forged={...historical,policyVersion:APPROVED_POLICY_V4};
+ deny(forged,'pickup','53500');
 });

@@ -12,7 +12,7 @@ import type {NotificationRecipientResolver}
  from './notifications-lab.js';
 import {IntegrationError,type IntegrationEvent,validUuid}
  from '../src/events.js';
-import {requireApprovedV3Snapshot} from '../src/policy-v3.js';
+import {requireApprovedV4Snapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {proveLabPickupCashDelivery,verifiedM1PickupEvents,
  type PickupLabConfig} from './pickup-lifecycle-lab.js';
@@ -118,7 +118,7 @@ export async function recordRealM1PickupHeldFinance(config:{
  const original=order.price_snapshot;
  if(!original||order.fulfillment!=='pickup')
   throw new IntegrationError('M11_FINANCE_SNAPSHOT_INVALID');
- const snapshot=requireApprovedV3Snapshot(original,'pickup',order.total_minor);
+ const snapshot=requireApprovedV4Snapshot(original,'pickup',order.total_minor);
  await assertStoredM1OrderLines(config.pickup.ordersPool,order.id,original);
  const ledger=await recordLabHeldAllocation(config.financePool,{
   orderId:order.id,restaurantId:order.restaurant_id,

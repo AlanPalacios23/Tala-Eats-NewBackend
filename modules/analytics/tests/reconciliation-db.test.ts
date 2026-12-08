@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,randomBytes} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import pg from 'pg';
 import {AnalyticsError,signAnalyticsEvent,
  type AnalyticsEvent,type IssuerKeys} from '../src/contract.js';
@@ -76,13 +77,44 @@ test('M10 LAB parallel rollup repair and 15 independent events never lose a coun
   const tasks=Array.from({length:15},()=>ingest(pool,event(merchant,id(),1000)));
   const operations=[...tasks,
    reconcileMerchantDay(pool,repaired,merchant,day(),'repair')];
-  const outcomes=await Promise.all(operations);
-  assert.equal(outcomes.length,16);
+  const settled=await Promise.allSettled(operations);
+  assert.equal(settled.length,16);
+  const rejected=settled.filter(x=>x.status==='rejected');
+  assert.equal(rejected.length,0,rejected.map(x=>String(x.reason)).join('; '));
   const clean=await reconcileMerchantDay(pool,audited,merchant,day());
   assert.equal(clean.driftDetected,false);
   assert.equal(clean.expected.orders_completed,'15');
   assert.equal(clean.expected.order_gmv_cents,'15000');
  }finally{await pool.end();}
+});
+test('M10 LAB ingestion and repair recover from day lock timeout without double counting',
+ {skip:!enabled,timeout:40000},async()=>{
+ const pool=new pg.Pool({connectionString:url,max:6});
+ const blocker=await pool.connect();
+ const merchant=id(),e=event(merchant,id(),1800),d=e.occurredAt.slice(0,10);
+ let pending:Promise<unknown>|undefined;
+ try{
+  await blocker.query('BEGIN');
+  await blocker.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text,3030))',[merchant+'|'+d]);
+  const operations=[ingest(pool,e),reconcileMerchantDay(pool,repaired,merchant,d,'repair')];
+  const settled=Promise.allSettled(operations);
+  pending=settled;
+  await delay(3600);
+  await blocker.query('COMMIT');
+  const results=await settled;
+  const rejected=results.filter(x=>x.status==='rejected');
+  assert.equal(rejected.length,0,rejected.map(x=>String(x.reason)).join('; '));
+  assert.equal((await ingest(pool,e)).duplicate,true);
+  const clean=await reconcileMerchantDay(pool,audited,merchant,d);
+  assert.equal(clean.driftDetected,false);
+  assert.equal(clean.expected.orders_completed,'1');
+  assert.equal(clean.expected.order_gmv_cents,'1800');
+ }finally{
+  await blocker.query('ROLLBACK').catch(()=>{});
+  blocker.release();
+  await pending;
+  await pool.end();
+ }
 });
 test('M10 LAB rejects event ID reuse across orders and fragmented merchant attribution',
  {skip:!enabled,timeout:90000},async()=>{

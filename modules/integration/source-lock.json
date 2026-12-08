@@ -1,16 +1,16 @@
 {
   "version": 2,
-  "purpose": "Ten-module isolated M11 CI snapshot pins; M1 pricing 17/7 version v3 deliberately upgraded in RC1 without merging upstream PRs",
+  "purpose": "Ten-module isolated M11 CI snapshot pins; RC5 current pricing v4 capped, historical v3 retained for validation only.",
   "rootSource": "feat/core-v2-logistica-lab1",
   "rootTree": "43774c0f6cada4582fe4dce2d88952bcdae2afec",
   "origins": [
     {
       "id": "M1",
       "domain": "orders",
-      "source": "feat/core-v2-m11-rc1-pricing-and-gates",
+      "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "src/modules/orders",
-      "tree": "bf748011e6288f1d8c7b16afb0932fd8fb72dc9d",
-      "note": "M1 core pricing changed intentionally in RC1 to 17% merchant, uncapped 7% service; pin tree verified in CI. M2 logistics tree remains unchanged."
+      "tree": "8baaaefd95ad1ee4775494626def6eefddca7ea6",
+      "note": "RC5 new-order v4 17% merchant / 7% customer capped at 2500 MXN cents; historical snapshots unchanged."
     },
     {
       "id": "M2",
@@ -36,16 +36,18 @@
     {
       "id": "M5",
       "domain": "notifications",
-      "source": "feat/core-v2-notificaciones-foundation",
+      "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/notifications",
-      "tree": "47d40eb6a5a2234f5063950f02b88a91b561b60c"
+      "tree": "8a1f162ce00e32456c2600c12d54e318a4ff17b3",
+      "note": "RC5 bounded rollback-confirmed retry, post-commit best-effort inbox hints, deterministic priority claim return order, drained concurrent load tests."
     },
     {
       "id": "M6",
       "domain": "restaurants",
-      "source": "feat/core-v2-restaurantes-foundation",
+      "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/restaurants",
-      "tree": "8ef8580b88ff24748167d0948c6968390e435bc2"
+      "tree": "ef525e3ecfa61afabcf0c5737c8829a42bad572c",
+      "note": "RC5 opt-in bounded rollback-confirmed retry for idempotent catalog stock adjustments; regression tests verify history and audit exactly once after lock timeout."
     },
     {
       "id": "M7",
@@ -64,16 +66,18 @@
     {
       "id": "M9",
       "domain": "security",
-      "source": "feat/core-v2-seguridad-foundation",
+      "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/security",
-      "tree": "c5332c7243d4f0c4e4d18ee5e6c9f31e101b9c36"
+      "tree": "efbe2927854506a8a5ad0ad4b7821c239a7fc422",
+      "note": "RC5: bounded retry of authorization transactions after confirmed rollback; recheck expiry under lock and preserve anti-replay; add lock-timeout regression."
     },
     {
       "id": "M10",
       "domain": "analytics",
-      "source": "feat/core-v2-analitica-foundation",
+      "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/analytics",
-      "tree": "5e46d4a906111142c9fd97ca726adb4450969d21"
+      "tree": "090e095b01c4449a17233924e3584c1d6b26839e",
+      "note": "RC5 shared bounded rollback-confirmed contention retries for analytics ingestion and reconciliation; regression verifies no double counting under forced day lock timeout."
     }
   ],
   "restrictions": {

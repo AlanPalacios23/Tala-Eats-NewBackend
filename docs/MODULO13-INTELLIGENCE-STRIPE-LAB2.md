@@ -1,0 +1,9 @@
+# M13 LAB2 — conversational and payments base
+
+M13: deterministic natural language reads plus bounded context of current search/cart. Ordinal add proposals (e.g. quiero dos del primero) require explicit one-time confirmation, expire in two minutes, bind sender and canonical search/cart digest, and delegate to existing M12 validation. No LLM network, no unrestricted memory or payment tools. Provider adapter remains synthetic/read-only.
+
+Checkout: separate synthetic fixtures, single order/payment identity and method, immutable quote digest, synthetic signature verification, duplicate event handling and late payment review. Fixture lifetime 30 minutes is NOT an M6 hold or Stripe real session. No network calls, M1/M8 writes or real Stripe-Signature processing. Existing read-only authenticated plan and standalone PI implementation unchanged. Before connecting actual Checkout: shared M8 method lock, M6 reservation/session expiry compensation, modifier freezing, signed Stripe webhook and remote evidence reconciliation. No actual checkout link.
+
+Connect: onboarding request shape and capability validation, V4 distribution, synthetic release requires simulated payment and explicit fulfillment/ledger/approval fixture evidence. Exactly-once release rows and reject changed beneficiary or allocation. No real M3 evidence, account creation, onboarding URL, payouts, transfers, refunds or bank operations. The fixture is not a settlement ledger. Future authorized M3/M9 release and provider reconciliation required.
+
+New SQL 008 only in disposable core test DB, with synthetic tables separate from M1/M8. Tests written for concurrency, duplicates, late payment, invalid signatures, permission boundaries, proposal isolation, and allocation. Not executed in Kali. All ten M1–M11 pins preserved. Run --test-m12 and full RC5 QA. NO_GO, existing PM2 untouched.

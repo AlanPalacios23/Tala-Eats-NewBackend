@@ -106,14 +106,14 @@ test('17% / 7% + delivery quote uses integer centavos', () => {
   assert.equal(q.platformGrossMinor,5500n);
   assert.equal(q.policyVersion,PRICING_POLICY_VERSION);
 });
-test('service fee remains 7% on high-value orders without hidden cap', () => {
+test('service fee is capped at 2500 cents on high-value orders', () => {
   const q = quoteOrder({
     lines:[{unitMinor:50000n,quantity:1}],
     fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n
   });
-  assert.equal(q.serviceFeeMinor,3500n);
-  assert.equal(q.totalMinor,53500n);
-  assert.equal(q.platformGrossMinor,12000n);
+  assert.equal(q.serviceFeeMinor,2500n);
+  assert.equal(q.totalMinor,52500n);
+  assert.equal(q.platformGrossMinor,11000n);
   assert.equal(q.merchantCommissionMinor,8500n);
 });
 test('tips do not inflate platform gross revenue', () => {
@@ -140,4 +140,12 @@ test('invalid money/quantity cannot be priced', () => {
     lines:[{unitMinor:20000n,quantity:0}],
     fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n
   }),/LINE_INVALID/);
+});
+
+test('v4 service cap uses rounded centavos and never adds a fixed fee',()=>{
+ for(const [subtotal,expected] of [[1n,0n],[10000n,700n],[30000n,2100n],[35707n,2499n],[35708n,2500n],[35714n,2500n],[35722n,2500n],[100000n,2500n]]){
+  const q=quoteOrder({lines:[{unitMinor:subtotal,quantity:1}],fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  assert.equal(q.serviceFeeMinor,expected);
+  assert.equal(q.totalMinor,subtotal+expected);
+ }
 });
