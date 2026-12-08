@@ -61,6 +61,21 @@ case "${1:---help}" in
   mv -T -- "$tmp" "$CFG"
   echo TELEGRAM_MINIAPP_CONFIG=READY
   ;;
+ --configure-catalog)
+  check_source; private_config
+  [[ -t 0 && -t 1 ]] || fail PRIVATE_TERMINAL_REQUIRED
+  [[ "${2:-}" == I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY ]] || fail CATALOG_APPROVAL_REQUIRED
+  if grep -Eq '^(TELEGRAM_CATALOG_DB_URL|TALA_TELEGRAM_CATALOG_APPROVAL)=' "$CFG"; then fail CATALOG_ALREADY_CONFIGURED; fi
+  read -rs -p 'URL de PostgreSQL de prueba M6 (oculta): ' db; echo
+  [[ "$db" =~ ^postgresql://[^[:space:]#?]+@127\.0\.0\.1:[0-9]+/tala_restaurants_v2_test$ ]] || fail CATALOG_DB_INVALID
+  tmp="$(mktemp "$DIR/.pilot.XXXXXXXX")"
+  trap 'rm -f -- "$tmp"' EXIT
+  cat "$CFG" > "$tmp"
+  printf '\n%s\n' "TELEGRAM_CATALOG_DB_URL=$db" "TALA_TELEGRAM_CATALOG_APPROVAL=I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY" >> "$tmp"
+  mv -T -- "$tmp" "$CFG"
+  unset db
+  echo TELEGRAM_CATALOG_CONFIG=READY
+  ;;
  --check)
   check_source
   node --experimental-strip-types --test tests/telegram-pilot.test.mjs
@@ -71,7 +86,13 @@ case "${1:---help}" in
   bash "$0" --check
   export PM2_HOME="$PM2DIR"
   if pm2 describe "$APP" >/dev/null 2>&1; then fail EXISTING_PROCESS; fi
-  pm2 start "$(command -v node)" --name "$APP" --interpreter none --no-autorestart --kill-timeout 40000 --cwd "$ROOT" -- --experimental-strip-types --env-file="$CFG" "$ROOT/scripts/telegram-bot-runtime.mjs"
+  if grep -q '^TELEGRAM_CATALOG_DB_URL=' "$CFG"; then
+    [[ -x "$ROOT/modules/integration/node_modules/.bin/tsx" ]] || fail M6_DEPENDENCIES_REQUIRED
+    export NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false
+    pm2 start "$ROOT/modules/integration/node_modules/.bin/tsx" --name "$APP" --interpreter none --no-autorestart --kill-timeout 40000 --cwd "$ROOT" -- --env-file="$CFG" "$ROOT/scripts/telegram-bot-runtime.mjs"
+  else
+    pm2 start "$(command -v node)" --name "$APP" --interpreter none --no-autorestart --kill-timeout 40000 --cwd "$ROOT" -- --experimental-strip-types --env-file="$CFG" "$ROOT/scripts/telegram-bot-runtime.mjs"
+  fi
   echo TELEGRAM_START_REQUESTED_CHECK_LOGS
   ;;
  --status)
@@ -81,5 +102,5 @@ case "${1:---help}" in
  --stop)
   PM2_HOME="$PM2DIR" pm2 delete "$APP"
   ;;
- *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --configure-miniapp | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
+ *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --configure-miniapp | --configure-catalog I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
 esac
