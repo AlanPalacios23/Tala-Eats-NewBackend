@@ -5,6 +5,7 @@ import type {Pool,PoolClient} from 'pg';
 import {verifyInitData} from '../../../src/modules/telegram/miniapp-auth.mjs';
 import {resolveSession} from '../../../src/modules/orders/lab-auth.ts';
 import {readOrderTimeline} from '../../../src/modules/orders/orders-read.ts';
+import {getDriverLogistics,changeDriverPresence} from '../../../src/modules/logistics/driver-operations.ts';
 import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.ts';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
@@ -80,4 +81,22 @@ export async function advanceTelegramMerchantLab(c:MerchantConfig,p:Proof&{order
  await requireVerifiedOrder(c,orderId);
  const result=await advanceMerchantOrder(c.ordersPool,{orderId,actorId:s.id,target:p.target,expectedVersion:BigInt(p.expectedVersion),commandKey:p.commandKey});
  return {...result,version:String(result.version),testOnly:true as const,commercialReady:false as const};
+}
+
+/** Presence only. Existing dispatch offers are cash-only, so never refresh
+ * dispatch heartbeat, accept an offer, or present dispatch eligibility here. */
+async function driverSubject(c:Config,p:Proof){
+ const s=await association(c,p,'read');
+ if(s.role!=='driver')throw Error('TELEGRAM_DRIVER_ROLE_REQUIRED');
+ return s.id;
+}
+export async function readTelegramDriverPresenceLab(c:Config,p:Proof){
+ const id=await driverSubject(c,p),view=await getDriverLogistics(c.ordersPool,id);
+ return Object.freeze({online:view.online,presenceVersion:view.presenceVersion,activeDeliveries:view.activeDeliveries,capacity:view.capacity,dispatchEnabled:false as const,testOnly:true as const,commercialReady:false as const});
+}
+export async function changeTelegramDriverPresenceLab(c:Config,p:Proof&{online:boolean;expectedVersion:string;commandKey:string}){
+ const id=await driverSubject(c,p);
+ if(typeof p.online!=='boolean'||typeof p.expectedVersion!=='string'||!/^[1-9]\d{0,17}$/.test(p.expectedVersion))throw Error('TELEGRAM_DRIVER_PRESENCE_INVALID');
+ const result=await changeDriverPresence(c.ordersPool,id,{online:p.online,expectedVersion:BigInt(p.expectedVersion),commandKey:p.commandKey});
+ return Object.freeze({...result,dispatchEnabled:false as const,testOnly:true as const,commercialReady:false as const});
 }
