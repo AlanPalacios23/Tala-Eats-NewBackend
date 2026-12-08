@@ -3,6 +3,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import type {InboundText} from './inbox.ts';
 import type {Reply} from './replies.ts';
+import {parseBatchRequest,resolveBatch,parseKitchenPreference} from './multi-selection.ts';
 import {discoveryPreference,findPreferredOffers,pickupEstimate} from './discovery-preferences.ts';
 import {quoteOrder} from '../orders/pricing.ts';
 import {retailerId,catalogDigest,type MetaProduct} from './meta-catalog.ts';
@@ -27,7 +28,8 @@ const stable=(a:FoodOffer,b:FoodOffer)=>same(a,b)&&a.priceMinor===b.priceMinor&&
 const available=(offer:FoodOffer,n:number)=>!offer.tracked||offer.stock>=n;
 const units=(lines:Line[],offer:OfferRef,except?:string)=>lines.filter(x=>same(x,offer)&&x.ref!==except).reduce((n,x)=>n+x.quantity,0);
 export function foodCommand(m:InboundText,topic:string){
- if(!m.kind){const preference=discoveryPreference(m.text);if(preference)return {kind:'preferred_search' as const,preference};}
+ if(!m.kind){const batch=parseBatchRequest(m.text);if(batch)return {kind:'batch_propose' as const,items:batch};const kitchen=parseKitchenPreference(m.text);if(kitchen)return {kind:'kitchen_preference' as const,note:kitchen};const preference=discoveryPreference(m.text);if(preference)return {kind:'preferred_search' as const,preference};}
+ if(m.kind==='button'&&/^food\.batch_[a-f0-9]{24}$/.test(m.text))return {kind:'batch_accept' as const,code:m.text.slice('food.batch_'.length)};
  if(m.kind==='location')return {kind:'delivery_location' as const};
  if(m.kind==='flow')return {kind:'flow_submit' as const};
  if(m.kind==='order')return {kind:'native' as const};
@@ -83,6 +85,53 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
   if(renewCart)await c.query('DELETE FROM tala_whatsapp_v2.delivery_drafts WHERE sender_hash=$1',[sender]);
   await c.query("INSERT INTO tala_whatsapp_v2.food_drafts(sender_hash,choices,lines,choices_until,cart_until) VALUES($1,$2::jsonb,$3::jsonb,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET choices=excluded.choices,lines=excluded.lines,choices_until=CASE WHEN $4 THEN excluded.choices_until ELSE tala_whatsapp_v2.food_drafts.choices_until END,cart_until=CASE WHEN $5 THEN excluded.cart_until ELSE tala_whatsapp_v2.food_drafts.cart_until END,review_hash=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_hash END,review_digest=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_digest END,review_until=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_until END,reviewed_at=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.reviewed_at END",[sender,JSON.stringify(state.choices),JSON.stringify(state.lines),renewChoices,renewCart]);
  };
+ if(command.kind==='batch_propose'){
+  if(!natural)return text('Selecciona los productos individualmente.');
+  const resolved=await resolveBatch(port,command.items);
+  if(!resolved)return text('No pude identificar todas las opciones en un mismo restaurante con existencias. ¿Me dices cuál quieres elegir primero? No agregué nada.');
+  if(state.lines.some(x=>x.storeId!==resolved[0]!.offer.storeId||x.branchId!==resolved[0]!.offer.branchId))return text('Tu carrito es de otro restaurante. No lo cambié; podemos terminarlo primero.');
+  if(resolved.some(x=>units(state.lines,x.offer)+x.quantity>10||!available(x.offer,units(state.lines,x.offer)+x.quantity)))return text('No hay suficiente disponibilidad para toda esa selección. ¿Ajustamos las cantidades?');
+  const refs=new Set(state.lines.map(x=>x.ref));
+  state.choices=resolved.map(({offer})=>{let ref:string;do{ref=randomBytes(4).toString('hex');}while(refs.has(ref));refs.add(ref);return {...offer,ref};});
+  const items=resolved.map((x,i)=>({ref:state.choices[i]!.ref,quantity:x.quantity}));
+  const code=randomBytes(12).toString('hex');
+  const digest=cartModifierDigest([state.choices,state.lines]);
+  await save(true,false);
+  await c.query("INSERT INTO tala_whatsapp_v2.batch_proposals(sender_hash,proof_hash,draft_hash,items,expires_at) VALUES($1,$2,$3,$4::jsonb,clock_timestamp()+interval '2 minutes') ON CONFLICT(sender_hash) DO UPDATE SET proof_hash=excluded.proof_hash,draft_hash=excluded.draft_hash,items=excluded.items,expires_at=excluded.expires_at,consumed_at=NULL",[sender,createHash('sha256').update(sender+'|'+code).digest('hex'),digest,JSON.stringify(items)]);
+  const subtotal=resolved.reduce((sum,x)=>sum+BigInt(x.offer.priceMinor)*BigInt(x.quantity),0n);
+  return {type:'buttons',body:'¡Va! Te encontré esta selección de prueba:\n'+resolved.map(x=>x.quantity+' × '+label(x.offer.name)+' · '+money(BigInt(x.offer.priceMinor)*BigInt(x.quantity))).join('\n')+'\nProductos: '+money(subtotal)+' MXN (sin servicio ni extras). ¿Agrego todo al carrito?',buttons:[{id:'food.batch_'+code,title:'Agregar todo'},{id:'food.nav_cart',title:'Ver mi carrito'}]};
+ }
+ if(command.kind==='batch_accept'){
+  if(!natural||!saved?.choices_active)return text('La selección caducó. Dime de nuevo qué se te antoja.');
+  const digest=cartModifierDigest([state.choices,state.lines]);
+  const r=await c.query<{items:{ref:string,quantity:number}[]}>("SELECT items FROM tala_whatsapp_v2.batch_proposals WHERE sender_hash=$1 AND proof_hash=$2 AND draft_hash=$3 AND expires_at>clock_timestamp() AND consumed_at IS NULL",[sender,createHash('sha256').update(sender+'|'+command.code).digest('hex'),digest]);
+  const items=r.rows[0]?.items;
+  if(!Array.isArray(items)||items.length<2||items.length>3||new Set(items.map(x=>x.ref)).size!==items.length)return text('La selección cambió o ya fue utilizada. No agregué nada.');
+  const next:Line[]=structuredClone(state.lines);
+  for(const item of items){
+   if(!Number.isInteger(item.quantity)||item.quantity<1||item.quantity>10)return text('Hay una cantidad no válida. No agregué nada.');
+   const selected=state.choices.find(x=>x.ref===item.ref);
+   const current=selected?await port.read(selected):null;
+   if(!selected||!current||!stable(selected,current)||next.some(x=>x.storeId!==current.storeId||x.branchId!==current.branchId)||units(next,current)+item.quantity>10||!available(current,units(next,current)+item.quantity))return text('Cambió el precio o la disponibilidad de tu selección. No agregué ningún producto.');
+   const previous=next.find(x=>same(x,current)&&!x.modifiers&&!x.note);
+   if(previous){if(!stable(previous,current))return text('Cambió un producto de tu carrito. No agregué nada.');previous.quantity+=item.quantity;}
+   else{if(next.length>=20)return text('Tu carrito alcanzó el límite. No agregué nada.');let ref=selected.ref;while(next.some(x=>x.ref===ref))ref=randomBytes(4).toString('hex');next.push({...current,ref,quantity:item.quantity});}
+  }
+  const consumed=await c.query("UPDATE tala_whatsapp_v2.batch_proposals SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND proof_hash=$2 AND draft_hash=$3 AND expires_at>clock_timestamp() AND consumed_at IS NULL",[sender,createHash('sha256').update(sender+'|'+command.code).digest('hex'),digest]);
+  if(consumed.rowCount!==1)return text('La selección caducó. No agregué nada.');
+  state.lines=next;await save(false,true);
+  return {type:'buttons',body:'¡Listo! Agregué toda tu selección al carrito de prueba. ¿Revisamos cómo quedó?',buttons:[{id:'food.nav_cart',title:'Ver mi carrito'},{id:'food.nav_review',title:'Revisar pedido'}]};
+ }
+ if(command.kind==='kitchen_preference'){
+  if(!natural)return text('Usa las opciones de personalización.');
+  if(state.lines.length!==1)return text(state.lines.length?'¿A cuál de tus productos quieres aplicar esa instrucción? No cambié el carrito.':'Primero agrega el platillo a tu carrito y luego puedo guardar esa instrucción.');
+  const line=state.lines[0]!;
+  const current=await port.read(line);
+  if(!current||!stable(line,current)||!available(current,units(state.lines,line)))return text('El producto cambió. Vuelve a buscarlo antes de personalizar.');
+  if(line.note&&line.note!==command.note)return text('Ya hay una nota en ese producto. No la reemplacé; podemos revisar tus preferencias.');
+  line.note=command.note;await save(false,true);
+  return text('Anoté «'+command.note+'» para '+label(line.name)+'. Aplica a toda esa línea. El restaurante tendría que confirmar que puede prepararlo así; no es una garantía de ingredientes ni de alérgenos.');
+ }
  if(!delivery&&['delivery_interest','delivery_location','delivery_confirm','delivery_clear'].includes(command.kind))return text('La entrega a domicilio todavía no está cotizada en esta prueba. Tu carrito permanece sin cambios; no se solicitará una dirección hasta habilitar logística.');
  if(command.kind==='delivery_clear'){await c.query('DELETE FROM tala_whatsapp_v2.delivery_drafts WHERE sender_hash=$1',[sender]);return text('Eliminé la cotización de entrega de prueba.');}
  if(command.kind==='split'||command.kind==='note'){

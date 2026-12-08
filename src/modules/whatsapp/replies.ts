@@ -1,7 +1,7 @@
 /** M12 LAB2: deterministic reply contract, not AI or commerce execution. */
 import type {InboundText} from './inbox.ts';
 export type Reply={type:'text',body:string}|{type:'buttons',body:string,buttons:readonly {id:string,title:string}[]}|{type:'products',body:string,catalogId:string,retailerIds:readonly string[]}|{type:'modifier_flow',body:string,flowId:string,token:string,product:string,group:string,options:readonly {id:string,title:string}[]}|{type:'review_flow',body:string,flowId:string,token:string,summary:string}|{type:'location_request',body:string};
-export const foodButtonId=/^food\.(?:(?!(?:accept_|review_))[a-z_]{1,40}|accept_[a-f0-9]{24}|review_[a-f0-9]{16})$/;
+export const foodButtonId=/^food\.(?:(?!(?:accept_|review_|batch_))[a-z_]{1,40}|accept_[a-f0-9]{24}|batch_[a-f0-9]{24}|review_[a-f0-9]{16})$/;
 const phone=/^[1-9][0-9]{7,14}$/;
 const validBody=(s:unknown,max:number):s is string=>typeof s==='string'&&s.trim().length>0&&s.length<=max&&!s.includes('\0');
 export function buildReplyPayload(to:string,reply:Reply){
