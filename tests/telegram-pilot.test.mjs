@@ -97,3 +97,38 @@ test('typing API is allowed and commerce is not',async()=>{
  assert.equal(await api('sendChatAction',{chat_id:123456789,action:'typing'}),true);
  await assert.rejects(api('sendInvoice'),/METHOD_DENIED/);
 });
+
+import {pilotJourney} from '../src/modules/telegram/food-journey.mjs';
+test('synthetic journey uses canonical quote and explicit review before confirmation',()=>{
+ const s={};assert.equal(pilotJourney('quiero tacos',s),null);
+ assert.match(pilotJourney('quiero probar un pedido',s).text,/ficticios/);
+ assert.match(pilotJourney('quiero dos tacos al pastor sin cebolla',s).text,/\$139\.10/);
+ assert.match(pilotJourney('confirmo',s).text,/revisemos primero/);
+ assert.match(pilotJourney('revisar carrito',s,100).text,/139\.10/);
+ assert.match(pilotJourney('si confirmo',s,101).text,/SIMULADA/);
+ const id=s.journey.order.id;
+ pilotJourney('confirmo',s,102);assert.equal(s.journey.order.id,id);
+ assert.match(pilotJourney('simula listo',s).text,/No se puede saltar/);
+ for(const step of ['aceptado','preparando','listo','recogido'])assert.match(pilotJourney('simula '+step,s).text,new RegExp(step));
+ assert.match(pilotJourney('como va mi pedido',s).text,/recogido/);
+});
+test('review expires or is invalidated by edits; no unsafe implicit actions',()=>{
+ const s={};pilotJourney('probar pedido',s);
+ assert.equal(pilotJourney('quiero 0 tacos',s),null);
+ assert.equal(pilotJourney('quiero tacos para pagar',s),null);
+ pilotJourney('quiero hamburguesa',s);pilotJourney('revisar carrito',s,0);
+ assert.match(pilotJourney('confirmo',s,300000).text,/revisemos primero/);
+ pilotJourney('revisar carrito',s,1);pilotJourney('sin cebolla',s);
+ assert.match(pilotJourney('confirmo',s,2).text,/revisemos primero/);
+ assert.equal(s.journey.order,null);
+ pilotJourney('revisar carrito',s,3);pilotJourney('confirmo',s,4);
+ assert.match(pilotJourney('cancelar mi pedido',s).text,/simulado/);
+ assert.equal(s.journey.order.status,'cancelado');
+});
+test('canonical service cap and session isolation',()=>{
+ const a={},b={};pilotJourney('probar pedido',a);pilotJourney('probar pedido',b);
+ assert.match(pilotJourney('quiero 10 hamburguesas',a).text,/Servicio: \$25\.00/);
+ assert.match(pilotJourney('carrito',b).text,/vacío/);
+ assert.match(pilotJourney('salir de la demostracion',a).text,/cerramos/);
+ assert.equal(a.journey,undefined);
+});
