@@ -1,6 +1,9 @@
 import {parseConfig,parseUpdate,route,telegramApi} from '../src/modules/telegram/pilot.mjs';
 import {conversationalReply,createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
 import {pilotJourney} from '../src/modules/telegram/food-journey.mjs';
+import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 async function main(){
  const {token,allowed}=parseConfig(process.env);
@@ -11,7 +14,7 @@ async function main(){
  const hook=await api('getWebhookInfo');
  if(hook?.url)throw Error('TELEGRAM_EXISTING_WEBHOOK');
  let running=true,offset,failures=0;
- const sessions=new Map();
+ const state=openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
  const started=Math.floor(Date.now()/1000);
  process.once('SIGTERM',()=>{running=false;});process.once('SIGINT',()=>{running=false;});
  console.log('TELEGRAM_PRIVATE_PILOT=READY; COMMERCE=DISABLED');
@@ -24,21 +27,23 @@ async function main(){
     if(!running)break;
     if(!Number.isSafeInteger(u?.update_id)||u.update_id<0)continue;
     if(offset!==undefined&&u.update_id<offset)continue;
-    offset=u.update_id+1;
     const m=parseUpdate(u,allowed);
-    if(!m||(!m.callbackId&&(!Number.isSafeInteger(m.date)||m.date<started||m.date>Math.floor(Date.now()/1000)+60)))continue;
-    const session=sessions.get(m.chatId)??{};
-    sessions.set(m.chatId,session);
+    if(!m||(!m.callbackId&&(!Number.isSafeInteger(m.date)||m.date<started||m.date>Math.floor(Date.now()/1000)+60))){offset=u.update_id+1;continue;}
+    if(state.seen(m.chatId,m.updateId)){offset=u.update_id+1;continue;}
+    const session=state.get(m.chatId);
     if(m.callbackId)await api('answerCallbackQuery',{callback_query_id:m.callbackId}).catch(()=>{});
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
     const reply=pilotJourney(m.text,session)??await conversationalReply(m.text,session,route,assistant);
+    // Persist before sending; if the process dies, do not apply the same mutation twice.
+    try{state.commit(m.chatId,m.updateId,session);}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+    offset=u.update_id+1;
     try{await api('sendMessage',{chat_id:m.chatId,...reply});}catch{console.error('TELEGRAM_REPLY_FAILED');}
    }
    failures=0;
   }catch(e){
    failures++;
    console.error(/^TELEGRAM_HTTP_\d+$/.test(e.message)?e.message:'TELEGRAM_POLL_FAILED');
-   if(e.message==='TELEGRAM_HTTP_409'||e.message==='TELEGRAM_HTTP_401'||failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
+   if(e.message==='TELEGRAM_STATE_COMMIT_FAILED'||e.message==='TELEGRAM_HTTP_409'||e.message==='TELEGRAM_HTTP_401'||failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
    if(running)await sleep(Math.min(30000,1000*2**Math.min(failures,5)));
   }
  }
