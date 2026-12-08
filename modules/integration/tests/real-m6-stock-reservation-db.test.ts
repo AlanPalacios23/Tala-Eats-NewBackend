@@ -839,6 +839,7 @@ test('Telegram LAB: linked independent merchant may advance only verified Stripe
   await linkTelegramOperatorLab(config,outsider);
   await assert.rejects(linkTelegramOperatorLab(config,{...proof,sessionToken:other.sessionToken}),/LINK_DENIED/);
   await assert.rejects(readTelegramOperatorOrderLab(config,{...outsider,orderId:first.orderId}));
+  await assert.rejects(readTelegramOperatorOrderLab(config,action),/VERIFIED_TEST_PAYMENT_REQUIRED/);
   await assert.rejects(advanceTelegramMerchantLab(config,action),/VERIFIED_TEST_PAYMENT_REQUIRED/);
   const signedEvent=signedTestStripeWebhook(first.paymentId,gateway.pi,gateway.amount());
   await ingestM8StripeTestWebhook(paymentsPool,signedEvent.secret,signedEvent.raw,signedEvent.signature);
