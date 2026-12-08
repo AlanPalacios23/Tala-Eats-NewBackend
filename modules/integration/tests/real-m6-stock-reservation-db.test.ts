@@ -812,7 +812,7 @@ test('LAB8 M8 remains unverified without a signed webhook and keeps M6 physical 
  }finally{await Promise.all([f.close(),paymentsPool.end()]);}
 });
 
-import {linkTelegramOperatorLab,revokeTelegramOperatorLab,readTelegramOperatorOrderLab,advanceTelegramMerchantLab} from '../adapters/telegram-operator-lab.js';
+import {linkTelegramOperatorLab,revokeTelegramOperatorLab,readTelegramOperatorOrderLab,advanceTelegramMerchantLab,listTelegramOperatorOrdersLab} from '../adapters/telegram-operator-lab.js';
 test('Telegram LAB: linked independent merchant may advance only verified Stripe TEST orders',{skip:!enabled,timeout:150000},async()=>{
  const f=fixture();
  const paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:12});
@@ -839,12 +839,15 @@ test('Telegram LAB: linked independent merchant may advance only verified Stripe
   await linkTelegramOperatorLab(config,outsider);
   await assert.rejects(linkTelegramOperatorLab(config,{...proof,sessionToken:other.sessionToken}),/LINK_DENIED/);
   await assert.rejects(readTelegramOperatorOrderLab(config,{...outsider,orderId:first.orderId}));
+  assert.deepEqual((await listTelegramOperatorOrdersLab(config,proof)).orders,[]);
   await assert.rejects(readTelegramOperatorOrderLab(config,action),/VERIFIED_TEST_PAYMENT_REQUIRED/);
   await assert.rejects(advanceTelegramMerchantLab(config,action),/VERIFIED_TEST_PAYMENT_REQUIRED/);
   const signedEvent=signedTestStripeWebhook(first.paymentId,gateway.pi,gateway.amount());
   await ingestM8StripeTestWebhook(paymentsPool,signedEvent.secret,signedEvent.raw,signedEvent.signature);
   await reconcileStripeTestLabPickup(config,{authenticated:true,canReconcileStripeTest:true},first.intentId);
   assert.equal((await readTelegramOperatorOrderLab(config,action)).status,'received');
+  assert.deepEqual((await listTelegramOperatorOrdersLab(config,proof)).orders,[{orderId:first.orderId,status:'received',version:'2'}]);
+  assert.deepEqual((await listTelegramOperatorOrdersLab(config,outsider)).orders,[]);
   const confirmed=await advanceTelegramMerchantLab(config,action);
   assert.equal(confirmed.status,'confirmed');
   assert.equal((await advanceTelegramMerchantLab(config,action)).replayed,true);
@@ -852,7 +855,9 @@ test('Telegram LAB: linked independent merchant may advance only verified Stripe
   const ready=await advanceTelegramMerchantLab(config,{...action,target:'ready',expectedVersion:preparing.version,commandKey:'telegram-merchant-'+id()});
   assert.equal(ready.status,'ready');
   assert.equal(ready.commercialReady,false);
+  assert.deepEqual((await listTelegramOperatorOrdersLab(config,proof)).orders,[{orderId:first.orderId,status:'ready',version:ready.version}]);
   await revokeTelegramOperatorLab(config,proof);
+  await assert.rejects(listTelegramOperatorOrdersLab(config,proof),/LINK_DENIED/);
   await assert.rejects(readTelegramOperatorOrderLab(config,action),/LINK_DENIED/);
  }finally{
   for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
