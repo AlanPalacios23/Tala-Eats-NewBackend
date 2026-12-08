@@ -408,3 +408,36 @@ test('mapped checkout review is live-session only and never restored after resta
   assert.match((await catalogCartReply('confirmo',restored,port)).text,/Primero revisemos/);
  }finally{rmSync(directory,{recursive:true,force:true});}
 });
+
+import {respondToPilot} from '../src/modules/telegram/respond.mjs';
+test('private pilot conversational entrypoint handles discovery, role navigation and safe delivery demonstration',async()=>{
+ const s={};
+ assert.match((await respondToPilot('Hola, tengo hambre',s)).text,/tacos.*hamburguesa/);
+ assert.match((await respondToPilot('quiero probar un pedido',s)).text,/ficticios/);
+ await respondToPilot('quiero dos tacos al pastor',s);
+ assert.match((await respondToPilot('tengo un restaurante',s)).text,/afiliación/);
+ assert.equal(s.role,'merchant');
+ assert.match((await respondToPilot('cuanto cobran de comision',s)).text,/17%/);
+ const before=JSON.stringify(s.journey);
+ await respondToPilot('quiero hamburguesa',s);
+ assert.equal(JSON.stringify(s.journey),before);
+ await respondToPilot('quiero volver a pedir comida',s);
+ assert.equal(s.role,'customer');
+ assert.match((await respondToPilot('carrito',s)).text,/139\.10/);
+ const app=await respondToPilot('ver mi espacio',s,{mini:{url:'https://example.org/telegram/'}});
+ assert.match(app.reply_markup.inline_keyboard[0][0].web_app.url,/space=customer/);
+ assert.match((await respondToPilot('a domicilio',s)).text,/35\.00/);
+ await respondToPilot('revisar carrito',s);
+ assert.match((await respondToPilot('sí, confirmo',s)).text,/SIMULADA/);
+});
+test('role-aware entrypoint keeps merchant and driver from modifying a customer catalog cart',async()=>{
+ const s={},o=catalogFixture(),port={search:async()=>[o],read:async()=>o};
+ await respondToPilot('quiero tacos',s,{port});
+ await respondToPilot('quiero dos del primero',s,{port});
+ assert.equal(s.catalogCart[0].quantity,2);
+ await respondToPilot('quiero ser repartidor',s,{port});
+ await respondToPilot('vaciar carrito',s,{port});
+ assert.equal(s.catalogCart[0].quantity,2);
+ await respondToPilot('quiero pedir comida',s,{port});
+ assert.match((await respondToPilot('Sí, ¿cuánto llevo?',s,{port})).text,/139\.10/);
+});
