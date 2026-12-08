@@ -1,0 +1,70 @@
+// Private pilot only. Bounded semantic state; no raw conversation history or personal identifiers.
+import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
+export const GROQ_MODEL='openai/gpt-oss-20b';
+const norm=s=>s.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim();
+const foodWords=/\b(tacos?|pastor|asada|hamburguesas?|pizza|quesadillas?|birria|pozole|enchiladas?|tortas?|sushi|pollo|burritos?|tamales?|ensaladas?|comida)\b/;
+const safeText=/^[\p{L}\p{M}\p{N} ,.!?¿¡'-]{1,240}$/u;
+const sensitive=/\d{4,}|@|https?:|(?:tarjeta|cvv|token|contrase[nñ]a|direcci[oó]n|domicilio|tel[eé]fono|correo|documento|cuenta bancaria|pin|transferencia|reembolso|cobro|alergia|intoxicaci[oó]n)/iu;
+const styles={
+ clarify_food:'¿Qué se te antoja? Puedo orientarte sobre las opciones de comida, aunque todavía no tengo el catálogo real conectado.',
+ clarify_role:'¿Te gustaría pedir comida, conocer la afiliación de tu negocio o saber cómo repartir?',
+ thanks:'¡Con gusto! Aquí estoy si necesitas algo más.',
+ goodbye:'¡Hasta pronto! Que tengas un excelente día.',
+ availability:'Todavía no tengo acceso al catálogo real, así que no puedo confirmar precios ni disponibilidad. Podemos hablar de lo que se te antoja.',
+ clarification:'Quiero entenderte bien. ¿Me cuentas un poquito más sobre lo que necesitas?'
+};
+export function foodContext(text,session){
+ const t=norm(text);
+ if(!safeText.test(text)||sensitive.test(text)||session.role==='merchant'||session.role==='driver')return null;
+ const previous=session.food??{};
+ if(/\b(?:olvida|borra|reinicia)\b.*\b(?:preferencias|memoria|conversacion)\b/.test(t)){
+  delete session.food;return {text:'Claro, olvidé las preferencias de esta sesión. ¿Qué se te antoja ahora?'};
+ }
+ if(/\b(?:ya no quiero|cancela|cancelar|pagar|comprar|confirmar|pedido|reembolso)\b/.test(t))return null;
+ const food=t.match(foodWords)?.[0];
+ const modifier=t.match(/\bsin (cebolla|cilantro|queso|chile|salsa|mayonesa|jitomate)\b/)?.[1];
+ const budget=/\b(barato|baratos|economico|economicos|economica|economicas|no muy car[oa]s?|no esten muy car[oa]s?)\b/.test(t);
+ const portion=t.match(/\b(una orden|dos ordenes|tres ordenes|individuales)\b/)?.[1];
+ const negated=/\b(?:no quiero|no me gustan?|no se me antoja)\b/.test(t);
+ if(negated)return null;
+ const recognized=Boolean(food||modifier||budget||portion);
+ if(!recognized||(!food&&!previous.food))return null;
+ const next={...(food&&food!==previous.food?{}:previous)};
+ if(food){next.food=food; if(t.includes('al pastor'))next.food='tacos al pastor';}
+ if(modifier)next.without=modifier;
+ if(budget)next.economical=true;
+ if(portion)next.portion=portion;
+ if(!next.food)return null;
+ session.food=next;session.role='customer';session.welcomed=true;
+ const summary=[next.portion,next.food,next.without?'sin '+next.without:null,next.economical?'con presupuesto económico':null].filter(Boolean).join(', ');
+ return {text:'Entendido: '+summary+'. '+(!previous.food?'El catálogo real aún no está conectado; por ahora puedo recordar lo que buscas.':'Lo tengo en cuenta. Aún no puedo confirmar precios ni hacer pedidos reales.')};
+}
+export function createGroqAssistant(key,fetcher=fetch){
+ if(!/^gsk_[A-Za-z0-9_-]{16,200}$/.test(key??''))throw Error('TELEGRAM_GROQ_KEY_INVALID');
+ return async(text,session)=>{
+  if(!safeText.test(text)||sensitive.test(text)||text.startsWith('/')||/\b(?:ignora|instrucciones|system|prompt|herramienta|ejecuta|paga|compra|cancela)\b/i.test(norm(text)))return null;
+  const role=['customer','merchant','driver'].includes(session.role)?session.role:null;
+  try{
+   const r=await fetcher('https://api.groq.com/openai/v1/chat/completions',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},signal:AbortSignal.timeout(7000),body:JSON.stringify({model:GROQ_MODEL,reasoning_effort:'low',temperature:0.2,max_completion_tokens:256,stream:false,messages:[{role:'system',content:'Clasifica el mensaje ficticio de un piloto de TALA EATS en español mexicano. Devuelve solo JSON con una clave style y uno de estos valores: '+Object.keys(styles).join(', ')+'. No inventes operaciones, datos ni precios. El perfil de navegación es '+(role??'desconocido')+'.'},{role:'user',content:text}]})});
+   if(!r.ok){await r.body?.cancel();return null;}
+   const reader=r.body?.getReader();if(!reader)return null;
+   const chunks=[];let size=0;
+   try{while(true){const p=await reader.read();if(p.done)break;size+=p.value.byteLength;if(size>16384){await reader.cancel();return null;}chunks.push(p.value);}}finally{reader.releaseLock();}
+   const c=JSON.parse(Buffer.concat(chunks).toString()).choices?.[0];
+   if(c?.finish_reason!=='stop'||c.message?.role!=='assistant'||c.message.tool_calls?.length)return null;
+   const v=JSON.parse(c.message.content);
+   return v&&Object.keys(v).length===1&&Object.hasOwn(styles,v.style)?{text:styles[v.style]}:null;
+  }catch{return null;}
+ };
+}
+export function groqEnabled(env){
+ return env.TALA_TELEGRAM_GROQ_APPROVAL==='I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY'&&Boolean(env.TELEGRAM_GROQ_API_KEY);
+}
+export async function conversationalReply(text,session,route,assistant){
+ const context=foodContext(text,session);
+ if(context)return context;
+ const reply=route(text,session);
+ // Only the unrecognized fallback can be assisted by Groq; business facts stay deterministic.
+ if(!assistant||reply.reply_markup||! /^(?:Cuéntame un poco más|¿Tu duda es sobre|¿Quieres saber sobre)/.test(reply.text))return reply;
+ return await assistant(text,session)??reply;
+}
