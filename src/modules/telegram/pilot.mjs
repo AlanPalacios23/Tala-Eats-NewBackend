@@ -54,7 +54,7 @@ export function parseConfig(env){
  return {token:env.TELEGRAM_BOT_TOKEN,allowed:new Set(ids)};
 }
 export function telegramApi(token,fetcher=fetch){
- const methods=new Set(['getMe','getWebhookInfo','getUpdates','sendMessage','answerCallbackQuery']);
+ const methods=new Set(['getMe','getWebhookInfo','getUpdates','sendMessage','answerCallbackQuery','sendChatAction']);
  return async(method,body={})=>{
   if(!methods.has(method))throw Error('TELEGRAM_METHOD_DENIED');
   let r,d;
