@@ -11,7 +11,7 @@ const products=new Set(['tacos','burger','quesadilla']);
 const states=new Set(['confirmado','aceptado','preparando','listo','recogido','asignado','en camino','entregado','cancelado']);
 const DAY=86400000,TTL=7*DAY,MAX=256*1024;
 const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
-function cleanSession(s,restore=false){
+export function cleanSession(s,restore=false){
  if(!plain(s))throw Error('TELEGRAM_STATE_INVALID');
  const out={};
  if(roles.has(s.role))out.role=s.role;
