@@ -5,7 +5,7 @@ import {verifyInitData} from '../../../src/modules/telegram/miniapp-auth.mjs';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {resolveLinkedBuyer,type CatalogLabConfig} from './catalog-checkout-lab.js';
 import {validUuid} from '../src/events.js';
-type Config=CatalogLabConfig&{botToken:string;allowed:Set<string>;subjectKey:Buffer};
+type Config=Omit<CatalogLabConfig,'restaurantsPool'>&{botToken:string;allowed:Set<string>;subjectKey:Buffer};
 type Proof={initData:string;sessionToken:string};
 function gate(c:Config){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB')throw Error('TELEGRAM_IDENTITY_LAB_ONLY');
