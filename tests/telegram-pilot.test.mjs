@@ -34,3 +34,30 @@ test('transport permits only pilot methods and sanitizes provider errors',async(
  const bad=telegramApi('fake',async()=>new Response(JSON.stringify({ok:false,description:'private'}),{status:403}));
  await assert.rejects(bad('getMe'),/^Error: TELEGRAM_HTTP_403$/);
 });
+
+test('natural first message and roles without commands; menus only when useful',()=>{
+ const s={};
+ const greeting=route('¡Hola!',s);
+ assert.match(greeting.text,/qué se te antoja/i);
+ assert.ok(greeting.reply_markup);
+ assert.equal(route('hola',s).reply_markup,undefined);
+ assert.match(route('Hola, tengo un restaurante',s).text,/afiliación/);
+ assert.equal(s.role,'merchant');
+ const commission=route('cuanto cobran de comision',s);
+ assert.match(commission.text,/17%/);
+ assert.equal(commission.reply_markup,undefined);
+ assert.match(route('quiero trabajar como repartidor',s).text,/requisitos/);
+ assert.equal(s.role,'driver');
+ assert.match(route('quiero pedir comida',s).text,/qué se te antoja/);
+ assert.equal(s.role,'customer');
+ assert.ok(route('cambiar perfil',s).reply_markup);
+ assert.doesNotMatch(route('/unknown',s).text,/\/[a-z]+/i);
+});
+test('deep link is an internal entry event, first attribution is retained',()=>{
+ const s={role:'driver'};
+ route('/start campaign_one',s);
+ route('/start campaign_two',s);
+ assert.equal(s.source,'campaign_one');
+ assert.equal(s.role,'driver');
+ assert.match(route('buenas tardes',s).text,/entregas/);
+});
