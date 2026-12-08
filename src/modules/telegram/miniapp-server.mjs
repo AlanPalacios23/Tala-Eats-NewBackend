@@ -12,7 +12,7 @@ export function pilotView(space,session){
  if(space==='merchant')return {panels:[{title:'Tu negocio',lines:['Demostración del espacio comercial','Comisión prevista: 17%','No hay negocio vinculado ni ventas reales.']},{title:'Operación',lines:['Catálogo, pedidos y 27 beneficios: integración pendiente.']}]};
  if(space==='driver')return {panels:[{title:'Tus entregas',lines:['Sin entregas asignadas','Propinas sin comisión','No hay cuenta de repartidor verificada.']}]};
  const j=session?.journey;
- return {panels:[{title:'Tu carrito de prueba',lines:j?.lines?.length?j.lines.map(l=>l.quantity+' × '+names[l.id]+(l.without?' · sin '+l.without:'')):['Aún no tienes productos. Pídelos en el chat.']},{title:'Tu pedido simulado',lines:j?.order?[j.order.id,'Estado: '+j.order.status]:['No tienes un pedido confirmado.']},{title:'Tus preferencias',lines:session?.food?[session.food.food,session.food.without?'Sin '+session.food.without:'Sin cambios adicionales']:['Cuéntame qué se te antoja en el chat.']}]};
+ return {panels:[{title:'Tu carrito de prueba',lines:j?.lines?.length?j.lines.map(l=>l.quantity+' × '+names[l.id]+(l.without?' · sin '+l.without:'')):['Aún no tienes productos. Pídelos en el chat.']},{title:'Tu pedido simulado',lines:j?.order?[j.order.id,'Estado: '+j.order.status,'Modalidad: '+(j.mode==='delivery'?'Entrega a domicilio DEMO':'Recogida DEMO')]:['No tienes un pedido confirmado.']},{title:'Tus preferencias',lines:session?.food?[session.food.food,session.food.without?'Sin '+session.food.without:'Sin cambios adicionales']:['Cuéntame qué se te antoja en el chat.']}]};
 }
 export function createMiniAppServer({token,allowed,state}){
  return createServer(async(req,res)=>{
