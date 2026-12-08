@@ -5,7 +5,7 @@ import type {MetaPresence} from './meta-presence.ts';
 import type {GroqPresenter} from './groq-presenter.ts';
 import type {GroqReadModel} from './groq-model.ts';
 import type {DeliveryPort} from './delivery-quote.ts';
-export type WhatsAppLabConfig=InboxConfig&{phoneNumberId:string,graphVersion:string,allowedSenders:readonly string[],foodCatalog?:FoodCatalogPort,nativeCatalogId?:string,modifierFlowId?:string,reviewFlowId?:string,intelligenceEnabled?:boolean,botNavigationEnabled?:boolean,conversationalUx?:boolean,registrationFlowIds?:Partial<Record<'customer'|'merchant'|'driver',string>>,delivery?:DeliveryPort,groqReadModel?:GroqReadModel,groqPresenter?:GroqPresenter,batchConversationEnabled?:boolean,serviceGuidanceEnabled?:boolean,semanticMemoryEnabled?:boolean,metaPresence?:MetaPresence};
+export type WhatsAppLabConfig=InboxConfig&{phoneNumberId:string,graphVersion:string,allowedSenders:readonly string[],foodCatalog?:FoodCatalogPort,nativeCatalogId?:string,modifierFlowId?:string,reviewFlowId?:string,intelligenceEnabled?:boolean,botNavigationEnabled?:boolean,conversationalUx?:boolean,registrationFlowIds?:Partial<Record<'customer'|'merchant'|'driver',string>>,delivery?:DeliveryPort,groqReadModel?:GroqReadModel,groqPresenter?:GroqPresenter,batchConversationEnabled?:boolean,serviceGuidanceEnabled?:boolean,semanticMemoryEnabled?:boolean,metaPresence?:MetaPresence,advancedTurnsEnabled?:boolean};
 function gate(c:WhatsAppLabConfig){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||
  process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||!Buffer.isBuffer(c.inboxKey)||c.inboxKey.length!==32||

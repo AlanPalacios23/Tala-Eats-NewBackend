@@ -7,7 +7,9 @@ import {chooseLabReply,type Reply} from './replies.ts';
 import {whatsappTx,type WhatsAppLabConfig} from './db.ts';
 
 import {socialReplies,type ModelSuggestion} from './conversation-context.ts';
-import {eventFor,recordSemanticEvent} from './semantic-memory.ts';
+import {compoundTurn,joinCompoundReplies,policyPart} from './compound-turn.ts';
+import {recoveryReply} from './conversation-recovery.ts';
+import {eventFor,recordSemanticEvent,readSemanticMemory} from './semantic-memory.ts';
 import {serviceTopic,serviceReply} from './service-guidance.ts';
 import {registrationInterest} from './registration-interest.ts';
 import {prepareBotNavigation} from './bot-navigation.ts';
@@ -45,6 +47,32 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  const previous=existing.rows[0];
  if(previous&&BigInt(previous.last_provider_second)>BigInt(m.timestamp))return null;
  const prior=previous?.active?previous.topic:'home';
+ // A verified sender may combine a public question and a read operation. Never execute a compound write.
+ if(config.advancedTurnsEnabled===true&&config.conversationalUx===true&&!m.kind&&config.foodCatalog){
+  const navState=await c.query<{selected_space:'customer'|'merchant'|'driver'}>("SELECT selected_space FROM tala_whatsapp_v2.bot_navigation WHERE sender_hash=$1 AND expires_at>clock_timestamp()",[sender]);
+  const parts=compoundTurn(m,navState.rows[0]?.selected_space??null,prior);
+  if(parts){
+   const answers:Reply[]=[];
+   for(const part of parts){
+    if(part.kind==='policy')answers.push(policyPart(part));
+    else{
+     const reply=await handleFoodCommand(c,sender,part.message,prior,config.foodCatalog,config.nativeCatalogId,config.modifierFlowId,config.reviewFlowId,config.delivery,true);
+     if(reply)answers.push(reply);
+    }
+   }
+   const joined=joinCompoundReplies(answers);
+   if(joined){
+    const read=parts.some(p=>p.kind==='read');
+    if(read)await c.query("INSERT INTO tala_whatsapp_v2.bot_navigation(sender_hash,selected_space,expires_at) VALUES($1,'customer',clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET selected_space='customer',expires_at=excluded.expires_at",[sender]);
+    await c.query("INSERT INTO tala_whatsapp_v2.conversations(sender_hash,topic,last_provider_second,last_message_hash,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET topic=excluded.topic,last_provider_second=excluded.last_provider_second,last_message_hash=excluded.last_message_hash,expires_at=excluded.expires_at,updated_at=clock_timestamp()",[sender,read?'catalog':prior,m.timestamp,messageHash]);
+    if(config.semanticMemoryEnabled===true)await recordSemanticEvent(c,sender,read?'discovery':'support');
+    return joined;
+   }
+   // Never reroute or repeat a read after it has updated the current selection.
+   await c.query("INSERT INTO tala_whatsapp_v2.conversations(sender_hash,topic,last_provider_second,last_message_hash,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET topic=excluded.topic,last_provider_second=excluded.last_provider_second,last_message_hash=excluded.last_message_hash,expires_at=excluded.expires_at,updated_at=clock_timestamp()",[sender,prior,m.timestamp,messageHash]);
+   return {type:'text',body:'Tengo información para ambas preguntas, pero prefiero responderlas por separado para que no se corte el mensaje. ¿Cuál revisamos primero?'};
+  }
+ }
  const guidance=config.serviceGuidanceEnabled===true&&config.conversationalUx===true?await (async()=>{
   const direct=serviceTopic(m);if(direct)return serviceReply(direct);
   if(m.kind)return null;
@@ -89,6 +117,11 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  if(next==='orders')return {type:'buttons',body:'Para consultar tus pedidos necesitaré verificar tu cuenta. Todavía no está habilitada la consulta de pedidos desde WhatsApp.',buttons:[{id:'food.link',title:'Vincular cuenta'},{id:'food.help',title:'Ayuda'}]};
  if(next==='catalog')return chooseLabReply({...m,kind:'button',text:'food.catalog'});
  if(next==='help')return chooseLabReply({...m,kind:'button',text:'food.help'});
+ if(config.advancedTurnsEnabled===true&&config.conversationalUx===true&&!m.kind){
+  const recent=config.semanticMemoryEnabled===true?await readSemanticMemory(c,sender):[];
+  const cart=await c.query("SELECT 1 FROM tala_whatsapp_v2.food_drafts WHERE sender_hash=$1 AND cart_until>clock_timestamp() AND jsonb_array_length(lines)>0",[sender]);
+  return {type:'text',body:recoveryReply(nav?.space??null,recent,!!cart.rowCount)};
+ }
  if(config.conversationalUx===true&&!m.kind)return {type:'text',body:'No estoy seguro de haber entendido. ¿Buscas algo de comer, quieres ver tu carrito o necesitas ayuda con tu negocio o tus entregas?'};
  return chooseLabReply({...m,text:'hola'});
 }
