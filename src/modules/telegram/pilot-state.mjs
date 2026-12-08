@@ -10,7 +10,7 @@ const products=new Set(['tacos','burger','quesadilla']);
 const states=new Set(['confirmado','aceptado','preparando','listo','recogido','cancelado']);
 const DAY=86400000,TTL=7*DAY,MAX=256*1024;
 const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
-function cleanSession(s){
+function cleanSession(s,restore=false){
  if(!plain(s))throw Error('TELEGRAM_STATE_INVALID');
  const out={};
  if(roles.has(s.role))out.role=s.role;
@@ -36,7 +36,8 @@ function cleanSession(s){
    order={id:j.order.id,status:j.order.status};
   }
   // Review confirmation is intentionally invalidated after process restart.
-  out.journey={lines,review:null,order};
+  const review=!restore&&plain(j.review)&&Number.isSafeInteger(j.review.expires)&&j.review.snapshot===JSON.stringify(lines)?{snapshot:j.review.snapshot,expires:j.review.expires}:null;
+  out.journey={lines,review,order};
  }
  return out;
 }
@@ -62,11 +63,11 @@ export function openPilotState({directory,botId,token,allowed,clock=Date.now}){
    if(!authorized.has(k))continue;
    if(!plain(v)||!Number.isSafeInteger(v.at)||!Array.isArray(v.seen)||v.seen.length>512||v.seen.some(x=>!Number.isSafeInteger(x.id)||x.id<0||!Number.isSafeInteger(x.at)))throw Error('TELEGRAM_STATE_INVALID');
    if(clock()-v.at>TTL)continue;
-   records[k]={at:v.at,session:cleanSession(v.session),seen:v.seen.filter(x=>clock()-x.at<=DAY)};
+   records[k]={at:v.at,session:cleanSession(v.session,true),seen:v.seen.filter(x=>clock()-x.at<=DAY)};
   }
  }
  function save(next){
-  const data=JSON.stringify({version:1,records:next});
+  const data=JSON.stringify({version:1,records:Object.fromEntries(Object.entries(next).map(([k,v])=>[k,{...v,session:cleanSession(v.session,true)}]))});
   if(Buffer.byteLength(data)>MAX)throw Error('TELEGRAM_STATE_SIZE');
   const tmp=join(directory,'.state-'+randomUUID());
   let fd;
