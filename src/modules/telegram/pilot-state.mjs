@@ -1,6 +1,7 @@
 // Single-worker private pilot storage. No raw messages, names, phone numbers or credentials.
 import {createHmac,randomUUID} from 'node:crypto';
 import {openSync,closeSync,fsyncSync,writeFileSync,readFileSync,lstatSync,renameSync,unlinkSync,constants} from 'node:fs';
+import {cleanCatalogCart,cleanCatalogChoices} from './catalog-cart.mjs';
 import {join} from 'node:path';
 const roles=new Set(['customer','merchant','driver']);
 const foods=new Set('taco tacos tacos al pastor pastor asada hamburguesa hamburguesas pizza quesadilla quesadillas birria pozole enchilada enchiladas torta tortas sushi pollo burrito burritos tamal tamales ensalada ensaladas comida'.split(' ').concat(['tacos al pastor']));
@@ -46,6 +47,8 @@ function cleanSession(s,restore=false){
   const review=!restore&&plain(j.review)&&Number.isSafeInteger(j.review.expires)&&j.review.snapshot===JSON.stringify({lines,mode})?{snapshot:j.review.snapshot,expires:j.review.expires}:null;
   out.journey={lines,review,order,mode};
  }
+ if(s.catalogCart!==undefined){const cart=cleanCatalogCart(s.catalogCart);if(!cart)throw Error('TELEGRAM_STATE_INVALID');out.catalogCart=cart;}
+ if(!restore&&s.catalogChoices!==undefined){const choices=cleanCatalogChoices(s.catalogChoices);if(choices)out.catalogChoices=choices;}
  return out;
 }
 function checkMode(s,mode,type){
