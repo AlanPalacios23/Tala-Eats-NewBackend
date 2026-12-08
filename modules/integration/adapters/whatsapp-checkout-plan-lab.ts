@@ -2,12 +2,10 @@
  * Do not issue a Checkout Session until M8 has a shared durable method lock,
  * reservation expiry handling and verified Checkout webhook reconciliation. */
 import type {Pool} from 'pg';
+import {prepareOwnedCheckoutPlanLab} from './owned-checkout-plan-lab.js';
 import {requireLabAccountRole} from '../../users/src/auth.js';
-import {readM8TestPayment} from './m8-test-boundary.js';
-import {resolveLinkedBuyer,type CatalogLabConfig} from './catalog-checkout-lab.js';
-import {requireApprovedV4Snapshot} from '../src/policy-v3.js';
-import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
-import {hostedCheckoutLabRequest,connectAllocationLab,type CheckoutSnapshot,type ConnectAccount} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
+import {type CatalogLabConfig} from './catalog-checkout-lab.js';
+import {connectAllocationLab,type ConnectAccount} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
 import type {WhatsAppLabConfig} from '../../../src/modules/whatsapp/db.ts';
 import {whatsappTx} from '../../../src/modules/whatsapp/db.ts';
 type Config=CatalogLabConfig&{whatsapp:WhatsAppLabConfig,paymentsPool:Pool,returnOrigin:string};
@@ -22,21 +20,9 @@ export async function prepareAuthenticatedCheckoutPlanLab(config:Config,input:{s
  const actor=await requireLabAccountRole(config.usersPool,{sessionToken:input.sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
  const linked=await whatsappTx(config.whatsapp,async c=>(await c.query('SELECT 1 FROM tala_whatsapp_v2.customer_links WHERE sender_hash=$1 AND m4_customer_id=$2::uuid AND revoked_at IS NULL',[input.senderHash,actor.userId])).rowCount===1);
  if(!linked)throw Error('M13_LINK_REQUIRED');
- const c=await config.integrationPool.connect();let buyer:string;
- try{buyer=await resolveLinkedBuyer(config,input.sessionToken,c);}finally{c.release();}
- const found=await config.ordersPool.query<{id:string,buyer_id:string,fulfillment:'pickup'|'delivery',status:string,payment_status:string,payment_method:string,total_minor:string,price_snapshot:Record<string,unknown>}>('SELECT id,buyer_id,fulfillment,status,payment_status,payment_method,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1::uuid AND buyer_id=$2::uuid',[input.orderId,buyer]);
- const row=found.rows[0];
- if(!row||row.payment_method!=='stripe'||row.fulfillment!=='pickup'||row.status!=='awaiting_payment'||row.payment_status!=='pending')throw Error('M13_ORDER_NOT_ELIGIBLE');
- const p=await readM8TestPayment(config.paymentsPool,{actorId:actor.userId,canReadPayments:true},input.paymentId);
- if(p.orderRef!==row.id||p.customerRef!==actor.userId||p.provider!=='stripe_test'||p.currency!=='MXN'||String(p.amountCents)!==row.total_minor||p.stripeTestFacts.length)throw Error('M13_PAYMENT_MISMATCH');
- const existing=await config.paymentsPool.query('SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=$1::uuid',[p.id]);
- if(existing.rowCount)throw Error('M13_EXISTING_PAYMENT_INTENT');
- const verified=requireApprovedV4Snapshot(row.price_snapshot,'pickup',row.total_minor);
- await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
- const lines=(row.price_snapshot.lines as {unitMinor:string,quantity:number}[]).map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity}));
- const snapshot:CheckoutSnapshot={orderId:row.id,paymentId:p.id,policyVersion:verified.policyVersion,totalMinor:verified.totalMinor,quote:{lines,fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}};
- return {snapshot,request:hostedCheckoutLabRequest(snapshot,config.returnOrigin),executable:false as const,commercialReady:false as const};
+ return prepareOwnedCheckoutPlanLab(config,input);
 }
+
 export function previewConnectForCheckoutLab(plan:Awaited<ReturnType<typeof prepareAuthenticatedCheckoutPlanLab>>,merchant:ConnectAccount){
  return connectAllocationLab(plan.snapshot,merchant);
 }
