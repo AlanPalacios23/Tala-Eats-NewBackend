@@ -21,6 +21,8 @@ export function navigateBot(space:BotSpace|null,m:InboundText,natural=false):Res
  if(switchSpace)return {space:null,reply:botHome(null)};
  const selected:BotSpace|null=['food.nav_customer','soy cliente','pedir comida','cliente'].includes(key)?'customer':['food.nav_merchant','soy restaurante','restaurante'].includes(key)?'merchant':['food.nav_driver','soy repartidor','repartidor'].includes(key)?'driver':null;
  if(selected)return {space:selected,reply:botHome(selected)};
+ if(natural&&!m.kind&&/^(?:gracias|muchas gracias|mil gracias)[.!]*$/.test(key))return {space,reply:text('¡Con gusto! ¿Te ayudo con algo más?')};
+ if(!space&&natural&&key==='ayuda')return {space:null,reply:text('Claro, puedo ayudarte a buscar comida o conocer cómo afiliar tu negocio o repartir. ¿Qué necesitas?')};
  if(!space&&natural&&key==='food.catalog')return {space:'customer',message:m};
  if(!space&&natural&&!m.kind){
   const food=key.replace(/^(?:hola|buenas|buenos dias|buenas tardes)[,!. ]+/, '');

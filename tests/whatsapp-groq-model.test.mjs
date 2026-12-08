@@ -16,3 +16,18 @@ test('Groq model is opt-in, fixed HTTPS endpoint, read-only and never receives s
   assert.equal(calls,1);result={kind:'charge',amount:100};assert.equal(await model(m,'home'),null);
  }finally{keys.forEach((k,i)=>{if(old[i]===undefined)delete process.env[k];else process.env[k]=old[i];});}
 });
+
+import {modelContext,validateContextSuggestion} from '../src/modules/whatsapp/conversation-context.ts';
+test('semantic memory exposes only synthetic names and quantities, not refs, notes or identity',()=>{
+ const ctx=modelContext('catalog','customer',{choices_active:true,cart_active:true,choices:[{name:'Tacos al pastor DEMO',ref:'secret-ref'}],lines:[{name:'Hamburguesa DEMO',quantity:2,note:'private address'}]});
+ assert.deepEqual(ctx,{topic:'catalog',space:'customer',choices:['Tacos al pastor DEMO'],cart:[{name:'Hamburguesa DEMO',quantity:2}]});
+ assert.deepEqual(validateContextSuggestion({kind:'proposal',index:1,quantity:2},ctx),{kind:'command',command:'quiero 2 del primero'});
+ assert.equal(validateContextSuggestion({kind:'proposal',index:2,quantity:2},ctx),null);
+ assert.equal(validateContextSuggestion({kind:'proposal',index:1,quantity:11},ctx),null);
+ assert.equal(validateContextSuggestion({kind:'proposal',index:1,quantity:2}, {...ctx,space:'driver'}),null);
+ assert.equal(validateContextSuggestion({kind:'charge',amount:100},ctx),null);
+ assert.equal(validateContextSuggestion({kind:'social',style:'thanks',text:'free text'},ctx),null);
+ assert.deepEqual(validateContextSuggestion({kind:'social',style:'thanks'},ctx),{kind:'social',style:'thanks'});
+ assert.deepEqual(modelContext('catalog','customer',{choices_active:true,choices:[{name:'Tacos al pastor DEMO'},{name:'Personal data'}]}).choices,[]);
+ assert.deepEqual(modelContext('catalog','customer',{choices_active:false,choices:[{name:'Tacos al pastor DEMO'}]}).choices,[]);
+});

@@ -3,6 +3,7 @@ import {createDecipheriv,createHmac,randomUUID} from 'node:crypto';
 import type {InboundText} from './inbox.ts';
 import {graphMessageRequest,serviceWindowOpen} from './replies.ts';
 import {whatsappTx as tx,type WhatsAppLabConfig as Config} from './db.ts';
+import {modelContext,type ModelSuggestion,socialReplies} from './conversation-context.ts';
 import {prepareContextReply} from './conversation.ts';
 type Request=ReturnType<typeof graphMessageRequest>;
 export type LabTransport=(request:Request)=>Promise<{providerId:string}>;
@@ -27,7 +28,7 @@ export async function quarantineStaleLabSends(config:Config){
 }
 export async function sendOneLabReply(config:Config,transport:LabTransport){
  // Read a bounded candidate and release the connection before model inference.
- let inferred:{hash:string,command:string}|null=null;
+ let inferred:{hash:string,priorHash:string|null,suggestion:ModelSuggestion}|null=null;
  if(config.groqReadModel){
   const candidate=await tx(config,async c=>{
    const r=await c.query<{message_hash:string,encrypted_payload:Buffer}>("SELECT o.message_hash,i.encrypted_payload FROM tala_whatsapp_v2.outbox o JOIN tala_whatsapp_v2.inbox i USING(message_hash) WHERE o.state='queued' ORDER BY o.created_at,o.message_hash LIMIT 1");
@@ -35,10 +36,16 @@ export async function sendOneLabReply(config:Config,transport:LabTransport){
    const message=decode(config,row.message_hash,row.encrypted_payload);
    if(!config.allowedSenders.includes(message.sender)||!serviceWindowOpen(message.timestamp))return null;
    const sender=createHmac('sha256',config.inboxKey).update('m12/sender/v1\0'+message.sender).digest('hex');
-   const ctx=await c.query<{topic:string}>("SELECT topic FROM tala_whatsapp_v2.conversations WHERE sender_hash=$1 AND expires_at>clock_timestamp()",[sender]);
-   return {hash:row.message_hash,message,topic:ctx.rows[0]?.topic==='catalog'?'catalog' as const:'home' as const};
+   const ctx=await c.query<{topic:string,last_message_hash:string}>("SELECT topic,last_message_hash FROM tala_whatsapp_v2.conversations WHERE sender_hash=$1 AND expires_at>clock_timestamp()",[sender]);
+   const nav=await c.query<{selected_space:string}>("SELECT selected_space FROM tala_whatsapp_v2.bot_navigation WHERE sender_hash=$1 AND expires_at>clock_timestamp()",[sender]);
+   const draft=await c.query("SELECT choices,lines,choices_until>clock_timestamp() AS choices_active,cart_until>clock_timestamp() AS cart_active FROM tala_whatsapp_v2.food_drafts WHERE sender_hash=$1",[sender]);
+   return {hash:row.message_hash,message,priorHash:ctx.rows[0]?.last_message_hash??null,context:modelContext(ctx.rows[0]?.topic,nav.rows[0]?.selected_space,draft.rows[0])};
   });
-  if(candidate){const command=await config.groqReadModel(candidate.message,candidate.topic);if(command&&/^(?:restaurantes|carrito|ayuda|buscar [\p{L}\p{N}][\p{L}\p{N} ,'-]{1,79})$/u.test(command))inferred={hash:candidate.hash,command};}
+  if(candidate){
+   const result=await config.groqReadModel(candidate.message,candidate.context.topic,candidate.context);
+   const suggestion=typeof result==='string'?{kind:'command' as const,command:result}:result;
+   if(suggestion&&(suggestion.kind==='command'&&/^(?:restaurantes|carrito|ayuda|buscar [\p{L}\p{N}][\p{L}\p{N} ,'-]{1,79}|quiero (?:[1-9]|10) del (?:primero|segundo|tercero|cuarto))$/u.test(suggestion.command)||suggestion.kind==='social'&&Object.hasOwn(socialReplies,suggestion.style)))inferred={hash:candidate.hash,priorHash:candidate.priorHash,suggestion};
+  }
  }
  const claim=await tx(config,async c=>{
   const r=await c.query<{message_hash:string,encrypted_payload:Buffer}>(
@@ -50,7 +57,7 @@ export async function sendOneLabReply(config:Config,transport:LabTransport){
    return {state:'expired' as const};
   }
   const claimId=randomUUID();
-  const reply=await prepareContextReply(c,config,row.message_hash,message,inferred?.hash===row.message_hash?inferred.command:undefined);
+  const reply=await prepareContextReply(c,config,row.message_hash,message,inferred?.hash===row.message_hash?{priorHash:inferred.priorHash,suggestion:inferred.suggestion}:undefined);
   if(!reply){
    await c.query("UPDATE tala_whatsapp_v2.outbox SET state='expired' WHERE message_hash=$1",[row.message_hash]);
    return {state:'expired' as const};

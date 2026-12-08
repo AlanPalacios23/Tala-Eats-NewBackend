@@ -6,6 +6,7 @@ import {foodCommand,handleFoodCommand} from './food-catalog.ts';
 import {chooseLabReply,type Reply} from './replies.ts';
 import {whatsappTx,type WhatsAppLabConfig} from './db.ts';
 
+import {socialReplies,type ModelSuggestion} from './conversation-context.ts';
 import {registrationInterest} from './registration-interest.ts';
 import {prepareBotNavigation} from './bot-navigation.ts';
 import {prepareAiProposal} from './ai-proposals.ts';
@@ -34,24 +35,26 @@ function intent(m:InboundText,prior:Topic):Topic{
  return 'home';
 }
 /** Called only inside the same transaction as the exclusive outbox claim. */
-export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,messageHash:string,m:InboundText,readSuggestion?:string):Promise<Reply|null>{
+export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,messageHash:string,m:InboundText,readSuggestion?:{priorHash:string|null,suggestion:ModelSuggestion}):Promise<Reply|null>{
  const sender=senderHash(config,m.sender);
  await lockSender(c,sender);
- const existing=await c.query<{topic:Topic,last_provider_second:string,active:boolean}>(
-  'SELECT topic,last_provider_second::text,expires_at>clock_timestamp() AS active FROM tala_whatsapp_v2.conversations WHERE sender_hash=$1',[sender]);
+ const existing=await c.query<{topic:Topic,last_provider_second:string,last_message_hash:string,active:boolean}>(
+  'SELECT topic,last_provider_second::text,last_message_hash,expires_at>clock_timestamp() AS active FROM tala_whatsapp_v2.conversations WHERE sender_hash=$1',[sender]);
  const previous=existing.rows[0];
  if(previous&&BigInt(previous.last_provider_second)>BigInt(m.timestamp))return null;
  const prior=previous?.active?previous.topic:'home';
  const registration=config.conversationalUx===true?await registrationInterest(c,sender,m):null;
- const suggested=!registration&&!m.kind&&readSuggestion?{...m,text:readSuggestion}:m;
- const nav=!registration&&config.botNavigationEnabled===true?await prepareBotNavigation(c,sender,suggested,config.conversationalUx===true):null;
- const navReply=registration??(nav&&'reply' in nav?nav.reply:null);
+ const proposalFromModel=!registration&&!m.kind&&readSuggestion&&readSuggestion.priorHash===(previous?.active?previous.last_message_hash:null)?readSuggestion.suggestion:null;
+ const suggested=proposalFromModel?.kind==='command'?{...m,text:proposalFromModel.command}:m;
+ const social=proposalFromModel?.kind==='social'?{type:'text' as const,body:socialReplies[proposalFromModel.style]}:null;
+ const nav=!registration&&!social&&config.botNavigationEnabled===true?await prepareBotNavigation(c,sender,suggested,config.conversationalUx===true):null;
+ const navReply=registration??social??(nav&&'reply' in nav?nav.reply:null);
  const routed=nav&&'message' in nav?nav.message:suggested;
  const explicit=!navReply&&config.foodCatalog?foodCommand(routed,prior):null;
  const proposal=!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?await prepareAiProposal(c,sender,routed,config.conversationalUx===true):null;
  const effective=proposal&&'message' in proposal?proposal.message:!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?naturalReadMessage(routed)??routed:routed;
  const command=!navReply&&config.foodCatalog?foodCommand(effective,prior):null;
- const next=navReply?'home':command||proposal?'catalog':intent(routed,prior);
+ const next=social?prior:navReply?'home':command||proposal?'catalog':intent(routed,prior);
  await c.query("INSERT INTO tala_whatsapp_v2.conversations(sender_hash,topic,last_provider_second,last_message_hash,expires_at) VALUES($1,$2,$3,$4,clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET topic=excluded.topic,last_provider_second=excluded.last_provider_second,last_message_hash=excluded.last_message_hash,expires_at=excluded.expires_at,updated_at=clock_timestamp()",
   [sender,next,m.timestamp,messageHash]);
  if(navReply)return navReply;
