@@ -3,6 +3,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import type {InboundText} from './inbox.ts';
 import type {Reply} from './replies.ts';
+import {parseTasteAction,validTastes} from './guest-tastes.ts';
 import {parseBatchRequest,resolveBatch,parseKitchenPreference} from './multi-selection.ts';
 import {discoveryPreference,findPreferredOffers,pickupEstimate} from './discovery-preferences.ts';
 import {quoteOrder} from '../orders/pricing.ts';
@@ -28,7 +29,7 @@ const stable=(a:FoodOffer,b:FoodOffer)=>same(a,b)&&a.priceMinor===b.priceMinor&&
 const available=(offer:FoodOffer,n:number)=>!offer.tracked||offer.stock>=n;
 const units=(lines:Line[],offer:OfferRef,except?:string)=>lines.filter(x=>same(x,offer)&&x.ref!==except).reduce((n,x)=>n+x.quantity,0);
 export function foodCommand(m:InboundText,topic:string){
- if(!m.kind){const batch=parseBatchRequest(m.text);if(batch)return {kind:'batch_propose' as const,items:batch};const kitchen=parseKitchenPreference(m.text);if(kitchen)return {kind:'kitchen_preference' as const,note:kitchen};const preference=discoveryPreference(m.text);if(preference)return {kind:'preferred_search' as const,preference};}
+ if(!m.kind){const taste=parseTasteAction(m.text);if(taste)return {kind:'guest_tastes' as const,action:taste};const batch=parseBatchRequest(m.text);if(batch)return {kind:'batch_propose' as const,items:batch};const kitchen=parseKitchenPreference(m.text);if(kitchen)return {kind:'kitchen_preference' as const,note:kitchen};const preference=discoveryPreference(m.text);if(preference)return {kind:'preferred_search' as const,preference};}
  if(m.kind==='button'&&/^food\.batch_[a-f0-9]{24}$/.test(m.text))return {kind:'batch_accept' as const,code:m.text.slice('food.batch_'.length)};
  if(m.kind==='location')return {kind:'delivery_location' as const};
  if(m.kind==='flow')return {kind:'flow_submit' as const};
@@ -85,6 +86,29 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
   if(renewCart)await c.query('DELETE FROM tala_whatsapp_v2.delivery_drafts WHERE sender_hash=$1',[sender]);
   await c.query("INSERT INTO tala_whatsapp_v2.food_drafts(sender_hash,choices,lines,choices_until,cart_until) VALUES($1,$2::jsonb,$3::jsonb,clock_timestamp()+interval '5 minutes',clock_timestamp()+interval '30 minutes') ON CONFLICT(sender_hash) DO UPDATE SET choices=excluded.choices,lines=excluded.lines,choices_until=CASE WHEN $4 THEN excluded.choices_until ELSE tala_whatsapp_v2.food_drafts.choices_until END,cart_until=CASE WHEN $5 THEN excluded.cart_until ELSE tala_whatsapp_v2.food_drafts.cart_until END,review_hash=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_hash END,review_digest=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_digest END,review_until=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.review_until END,reviewed_at=CASE WHEN $5 THEN NULL ELSE tala_whatsapp_v2.food_drafts.reviewed_at END",[sender,JSON.stringify(state.choices),JSON.stringify(state.lines),renewChoices,renewCart]);
  };
+ if(command.kind==='guest_tastes'){
+  if(!natural)return text('Esta opción requiere el modo conversacional.');
+  const action=command.action;
+  if(action.kind==='forget'){
+   await c.query('DELETE FROM tala_whatsapp_v2.guest_tastes WHERE sender_hash=$1',[sender]);
+   return text('Listo, olvidé tus gustos guardados. Tu carrito sigue igual.');
+  }
+  const result=await c.query<{tastes:unknown}>('SELECT tastes FROM tala_whatsapp_v2.guest_tastes WHERE sender_hash=$1 AND expires_at>clock_timestamp()',[sender]);
+  const tastes=validTastes(result.rows[0]?.tastes);
+  if(action.kind==='remember'){
+   const next=[action.taste,...tastes.filter(x=>x!==action.taste)].slice(0,3);
+   await c.query("INSERT INTO tala_whatsapp_v2.guest_tastes(sender_hash,tastes,expires_at) VALUES($1,$2::jsonb,clock_timestamp()+interval '7 days') ON CONFLICT(sender_hash) DO UPDATE SET tastes=excluded.tastes,expires_at=excluded.expires_at",[sender,JSON.stringify(next)]);
+   return text('¡Anotado! Recordaré que te gustan '+action.taste+' mientras dure esta prueba. Puedes decirme «olvida mis gustos» cuando quieras.');
+  }
+  if(!tastes.length)return text('Aún no tengo gustos guardados. Si quieres, dime por ejemplo «recuerda que me gustan los tacos».');
+  if(action.kind==='show')return text('Recuerdo estos gustos: '+tastes.join(', ')+'. Puedes pedirme que te recomiende algo o que los olvide.');
+  const offers=await findPreferredOffers(port,{kind:'multiple',queries:tastes.map(x=>x==='hamburguesas'?'hamburguesa':x==='quesadillas'?'quesadilla':x)});
+  if(!offers.length)return text('Por ahora no encontré opciones de tus gustos en el catálogo de prueba. ¿Buscamos otra cosa?');
+  const refs=new Set(state.lines.map(x=>x.ref));
+  state.choices=offers.map(offer=>{let ref:string;do{ref=randomBytes(4).toString('hex');}while(refs.has(ref));refs.add(ref);return {...offer,ref};});
+  await save(true,false);
+  return text('Pensando en lo que te gusta, encontré estas opciones de prueba:\n'+state.choices.map((x,i)=>(i+1)+'. '+label(x.name)+' · '+money(x.priceMinor)+' MXN').join('\n')+'\n¿Cuál se te antoja? El servicio y los extras se calculan al revisar el carrito.');
+ }
  if(command.kind==='batch_propose'){
   if(!natural)return text('Selecciona los productos individualmente.');
   const resolved=await resolveBatch(port,command.items);
@@ -97,6 +121,7 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
   const code=randomBytes(12).toString('hex');
   const digest=cartModifierDigest([state.choices,state.lines]);
   await save(true,false);
+  await c.query("UPDATE tala_whatsapp_v2.ai_cart_proposals SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND consumed_at IS NULL",[sender]);
   await c.query("INSERT INTO tala_whatsapp_v2.batch_proposals(sender_hash,proof_hash,draft_hash,items,expires_at) VALUES($1,$2,$3,$4::jsonb,clock_timestamp()+interval '2 minutes') ON CONFLICT(sender_hash) DO UPDATE SET proof_hash=excluded.proof_hash,draft_hash=excluded.draft_hash,items=excluded.items,expires_at=excluded.expires_at,consumed_at=NULL",[sender,createHash('sha256').update(sender+'|'+code).digest('hex'),digest,JSON.stringify(items)]);
   const subtotal=resolved.reduce((sum,x)=>sum+BigInt(x.offer.priceMinor)*BigInt(x.quantity),0n);
   return {type:'buttons',body:'¡Va! Te encontré esta selección de prueba:\n'+resolved.map(x=>x.quantity+' × '+label(x.offer.name)+' · '+money(BigInt(x.offer.priceMinor)*BigInt(x.quantity))).join('\n')+'\nProductos: '+money(subtotal)+' MXN (sin servicio ni extras). ¿Agrego todo al carrito?',buttons:[{id:'food.batch_'+code,title:'Agregar todo'},{id:'food.nav_cart',title:'Ver mi carrito'}]};

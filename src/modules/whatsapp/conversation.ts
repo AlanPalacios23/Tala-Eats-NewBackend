@@ -48,7 +48,11 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  const suggested=proposalFromModel?.kind==='command'?{...m,text:proposalFromModel.command}:m;
  const social=proposalFromModel?.kind==='social'?{type:'text' as const,body:socialReplies[proposalFromModel.style]}:null;
  const nav=!registration&&!social&&config.botNavigationEnabled===true?await prepareBotNavigation(c,sender,suggested,config.conversationalUx===true):null;
- const navReply=registration??social??(nav&&'reply' in nav?nav.reply:null);
+ let navReply=registration??social??(nav&&'reply' in nav?nav.reply:null);
+ if(!navReply&&config.batchConversationEnabled===true&&config.conversationalUx===true&&!m.kind&&/^(?:no|no gracias|mejor no|dejalo|no lo agregues|no los agregues)[.!? ]*$/.test(normalized(m.text))){
+  const canceled=await c.query("UPDATE tala_whatsapp_v2.batch_proposals SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND consumed_at IS NULL AND expires_at>clock_timestamp()",[sender]);
+  if(canceled.rowCount){await c.query("UPDATE tala_whatsapp_v2.ai_cart_proposals SET consumed_at=clock_timestamp() WHERE sender_hash=$1 AND consumed_at IS NULL",[sender]);navReply={type:'text',body:'Claro, cancelé la selección pendiente. No agregué nada. Tu carrito sigue igual.'};}
+ }
  const routed=nav&&'message' in nav?nav.message:suggested;
  const explicit=!navReply&&config.foodCatalog?foodCommand(routed,prior):null;
  const proposal=!navReply&&!explicit&&config.foodCatalog&&config.intelligenceEnabled===true?await prepareAiProposal(c,sender,routed,config.conversationalUx===true):null;

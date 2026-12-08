@@ -28,6 +28,7 @@ test('batch proposal writes no cart until single-use button; failed revalidation
  const db={query:async(sql,args)=>{
   if(sql.startsWith('SELECT choices,lines'))return {rows:[saved]};
   if(sql.startsWith('INSERT INTO tala_whatsapp_v2.food_drafts')){saved={...saved,choices:JSON.parse(args[1]),lines:JSON.parse(args[2])};return {rowCount:1};}
+  if(sql.startsWith('UPDATE tala_whatsapp_v2.ai_cart_proposals'))return {rowCount:0};
   if(sql.startsWith('INSERT INTO tala_whatsapp_v2.batch_proposals')){proposal=JSON.parse(args[3]);consumed=false;return {rowCount:1};}
   if(sql.startsWith('SELECT items FROM'))return {rows:consumed?[]:[{items:proposal}]};
   if(sql.startsWith('UPDATE tala_whatsapp_v2.batch_proposals')){consumed=true;return {rowCount:1};}

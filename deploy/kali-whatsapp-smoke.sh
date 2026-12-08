@@ -71,7 +71,7 @@ run_private(){
 }
 check(){
  source_guard; private_env; ensure_tsx
- "$TSX" --test "$ROOT/tests/whatsapp-bot-navigation.test.mjs" "$ROOT/tests/whatsapp-real-smoke.test.mjs" "$ROOT/tests/whatsapp-smoke-preflight.test.mjs" "$ROOT/tests/whatsapp-meta-transport.test.mjs" "$ROOT/tests/whatsapp-natural-ux.test.mjs" "$ROOT/tests/whatsapp-registration-interest.test.mjs" "$ROOT/tests/whatsapp-ingress-diagnostics.test.mjs" "$ROOT/tests/whatsapp-groq-model.test.mjs" "$ROOT/tests/whatsapp-groq-presenter.test.mjs" "$ROOT/tests/whatsapp-followups.test.mjs" "$ROOT/tests/whatsapp-discovery-preferences.test.mjs" "$ROOT/tests/whatsapp-multi-selection.test.mjs"
+ "$TSX" --test "$ROOT/tests/whatsapp-bot-navigation.test.mjs" "$ROOT/tests/whatsapp-real-smoke.test.mjs" "$ROOT/tests/whatsapp-smoke-preflight.test.mjs" "$ROOT/tests/whatsapp-meta-transport.test.mjs" "$ROOT/tests/whatsapp-natural-ux.test.mjs" "$ROOT/tests/whatsapp-registration-interest.test.mjs" "$ROOT/tests/whatsapp-ingress-diagnostics.test.mjs" "$ROOT/tests/whatsapp-groq-model.test.mjs" "$ROOT/tests/whatsapp-groq-presenter.test.mjs" "$ROOT/tests/whatsapp-followups.test.mjs" "$ROOT/tests/whatsapp-discovery-preferences.test.mjs" "$ROOT/tests/whatsapp-multi-selection.test.mjs" "$ROOT/tests/whatsapp-guest-tastes.test.mjs"
  run_private meta
  echo 'WHATSAPP_SMOKE_CHECK=PASS'
 }
