@@ -6,6 +6,7 @@ on:
       - 'src/modules/telegram/**'
       - 'src/modules/whatsapp/intelligence.ts'
       - 'src/modules/whatsapp/service-guidance.ts'
+      - 'scripts/telegram-bot-runtime.mjs'
       - 'tests/telegram-pilot.test.mjs'
       - 'deploy/kali-telegram-bot.sh'
       - '.github/workflows/telegram-food-pilot.yml'
