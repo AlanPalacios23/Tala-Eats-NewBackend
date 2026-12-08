@@ -811,3 +811,50 @@ test('LAB8 M8 remains unverified without a signed webhook and keeps M6 physical 
    idempotencyKey:key}),isError('M11_STRIPE_IDEMPOTENCY_CONFLICT'));
  }finally{await Promise.all([f.close(),paymentsPool.end()]);}
 });
+
+import {linkTelegramOperatorLab,revokeTelegramOperatorLab,readTelegramOperatorOrderLab,advanceTelegramMerchantLab} from '../adapters/telegram-operator-lab.js';
+test('Telegram LAB: linked independent merchant may advance only verified Stripe TEST orders',{skip:!enabled,timeout:150000},async()=>{
+ const f=fixture();
+ const paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:12});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,flags);
+ try{
+  const s=await setup(f.config,3),foreign=await setup(f.config,3),buyer=await customer(f.config);
+  const merchant=await merchantM1(f.config,s),other=await merchantM1(f.config,foreign),gateway=await offlineStripeTest();
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...f.config,paymentsPool,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321'])};
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789),sessionToken:merchant.sessionToken};
+  const outsider={initData:signed(987654321),sessionToken:other.sessionToken};
+  const first=await startStripeTestLabPickup(config,gateway.client,{m4SessionToken:buyer.sessionToken,cart:s.cart,idempotencyKey:'telegram-lab-'+id()});
+  const action={...proof,orderId:first.orderId,target:'confirmed' as const,expectedVersion:'2',commandKey:'telegram-merchant-'+id()};
+  await assert.rejects(readTelegramOperatorOrderLab(config,action),/LINK_DENIED/);
+  await assert.rejects(linkTelegramOperatorLab(config,{...proof,initData:'invalid'}));
+  assert.equal((await linkTelegramOperatorLab(config,proof)).role,'merchant');
+  await linkTelegramOperatorLab(config,outsider);
+  await assert.rejects(linkTelegramOperatorLab(config,{...proof,sessionToken:other.sessionToken}),/LINK_DENIED/);
+  await assert.rejects(readTelegramOperatorOrderLab(config,{...outsider,orderId:first.orderId}));
+  await assert.rejects(advanceTelegramMerchantLab(config,action),/VERIFIED_TEST_PAYMENT_REQUIRED/);
+  const signedEvent=signedTestStripeWebhook(first.paymentId,gateway.pi,gateway.amount());
+  await ingestM8StripeTestWebhook(paymentsPool,signedEvent.secret,signedEvent.raw,signedEvent.signature);
+  await reconcileStripeTestLabPickup(config,{authenticated:true,canReconcileStripeTest:true},first.intentId);
+  assert.equal((await readTelegramOperatorOrderLab(config,action)).status,'received');
+  const confirmed=await advanceTelegramMerchantLab(config,action);
+  assert.equal(confirmed.status,'confirmed');
+  assert.equal((await advanceTelegramMerchantLab(config,action)).replayed,true);
+  const preparing=await advanceTelegramMerchantLab(config,{...action,target:'preparing',expectedVersion:confirmed.version,commandKey:'telegram-merchant-'+id()});
+  const ready=await advanceTelegramMerchantLab(config,{...action,target:'ready',expectedVersion:preparing.version,commandKey:'telegram-merchant-'+id()});
+  assert.equal(ready.status,'ready');
+  assert.equal(ready.commercialReady,false);
+  await revokeTelegramOperatorLab(config,proof);
+  await assert.rejects(readTelegramOperatorOrderLab(config,action),/LINK_DENIED/);
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await Promise.all([f.close(),paymentsPool.end()]);
+ }
+});
