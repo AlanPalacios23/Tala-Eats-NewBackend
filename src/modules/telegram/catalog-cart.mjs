@@ -33,13 +33,24 @@ export function cleanCatalogChoices(value){
  if(offers.some(x=>!x)||offers.some((x,i)=>offers.findIndex(y=>same(x,y))!==i))return null;
  return {offers,expires:value.expires};
 }
+export function linkedPickupCart(lines){
+ const cart=cleanCatalogCart(lines);if(!cart?.length)throw Error('TELEGRAM_CART_INVALID');
+ return {storeId:cart[0].storeId,branchId:cart[0].branchId,lines:cart.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.version}))};
+}
+export function validateMappedQuote(result,lines,expected){
+ const cart=linkedPickupCart(lines);
+ if(result?.source!=='real_m6_and_m1_read_contracts'||result.commercialReady!==false||result.m6StockReserved!==false||result.paymentConfirmed!==false||result.storeId!==cart.storeId||result.branchId!==cart.branchId||!Array.isArray(result.lines)||result.lines.length!==cart.lines.length||!result.quote)throw Error('TELEGRAM_MAPPED_QUOTE_INVALID');
+ for(const key of ['policyVersion','itemsMinor','serviceFeeMinor','deliveryFeeMinor','tipMinor','totalMinor'])if(result.quote[key]!==String(expected[key]))throw Error('TELEGRAM_MAPPED_QUOTE_DIVERGENCE');
+ for(const line of lines){const checked=result.lines.filter(x=>x.variantId===line.variantId);if(checked.length!==1||checked[0].expectedVersion!==line.version||checked[0].unitMinor!==line.priceMinor||checked[0].quantity!==line.quantity||checked[0].name!==line.name+' — '+line.label)throw Error('TELEGRAM_MAPPED_QUOTE_DIVERGENCE');}
+ return result.quote;
+}
 const counts={un:1,una:1,uno:1,dos:2,tres:3,cuatro:4,cinco:5};
 const indexWords={primero:1,primera:1,segundo:2,segunda:2,tercero:3,tercera:3,cuarto:4,cuarta:4,quinto:5,quinta:5};
 const quantity=x=>x?(counts[x]??Number(x)):1;
 const index=x=>indexWords[x]??Number(x);
 export async function catalogCartReply(raw,session,port,now=Date.now()){
  if(session.journey||['merchant','driver'].includes(session.role)||typeof raw!=='string'||raw.length>240)return null;
- const t=norm(raw),cart=cleanCatalogCart(session.catalogCart??[])??[];
+ const t=norm(raw).replace(/^si,?\s+(?=cuanto llevo|cuanto es|revisar)/,'').replace(/^[¿¡]+/,'').trim(),cart=cleanCatalogCart(session.catalogCart??[])??[];
  const pick=t.match(/^(?:quiero|agrega|agregame|ponme|dame) (?:(un|una|uno|dos|tres|cuatro|cinco|[1-9]|10) (?:del |de la |de el )?)?(?:(?:el |la )?(primero|primera|segundo|segunda|tercero|tercera|cuarto|cuarta|quinto|quinta)|(?:opcion |numero )([1-8]))$/);
  const remove=t.match(/^(?:quita|elimina) (?:la |el )?(?:opcion |producto )([1-8]) (?:del carrito)$/);
  const viewing=/^(?:carrito|ver (?:mi |el )?carrito|cuanto llevo|cuanto es|revisar (?:mi |el )?carrito|revisar pedido)$/.test(t);
@@ -75,6 +86,11 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
    if(!current||!equal(current,line)||!available(current,line.quantity))return say('Uno de tus productos cambió de precio o disponibilidad. No puedo confirmar el total; elimina ese producto o vuelve a elegirlo.');
   }
   const q=quoteOrder({lines:cart.map(l=>({unitMinor:BigInt(l.priceMinor),quantity:l.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
-  return say('Tu carrito de prueba · '+cart[0].storeName+'\n'+cart.map((l,i)=>(i+1)+'. '+l.quantity+' × '+l.name+' ('+l.label+') · '+money(BigInt(l.priceMinor)*BigInt(l.quantity))).join('\n')+'\nProductos: '+money(q.itemsMinor)+'\nServicio: '+money(q.serviceFeeMinor)+'\nTotal para recoger: '+money(q.totalMinor)+' MXN\nImporte estimado; no hay reserva, pedido ni pago.');
+  let verified=false;
+  if(typeof port.preview==='function'){
+   try{validateMappedQuote(await port.preview(linkedPickupCart(cart)),cart,q);verified=true;}
+   catch{return say('No pude conciliar el carrito con el motor de pedidos M1. No confirmaré un total hasta que coincidan el precio, las existencias y las reglas financieras. Tu selección se conservó.');}
+  }
+  return say('Tu carrito de prueba · '+cart[0].storeName+'\n'+cart.map((l,i)=>(i+1)+'. '+l.quantity+' × '+l.name+' ('+l.label+') · '+money(BigInt(l.priceMinor)*BigInt(l.quantity))).join('\n')+'\nProductos: '+money(q.itemsMinor)+'\nServicio: '+money(q.serviceFeeMinor)+'\nTotal para recoger: '+money(q.totalMinor)+' MXN\n'+(verified?'Cotización M6/M1 conciliada en pruebas; ':'Importe estimado; ')+'no hay reserva, pedido ni pago.');
  }catch{return say('No pude verificar tu carrito en el catálogo de prueba. Conservé tu selección; inténtalo de nuevo más tarde.');}
 }
