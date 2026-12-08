@@ -7,7 +7,7 @@ const foods=new Set('taco tacos tacos al pastor pastor asada hamburguesa hamburg
 const exclusions=new Set(['cebolla','cilantro','queso','chile','salsa','mayonesa','jitomate']);
 const portions=new Set(['una orden','dos ordenes','tres ordenes','individuales']);
 const products=new Set(['tacos','burger','quesadilla']);
-const states=new Set(['confirmado','aceptado','preparando','listo','recogido','cancelado']);
+const states=new Set(['confirmado','aceptado','preparando','listo','recogido','asignado','en camino','entregado','cancelado']);
 const DAY=86400000,TTL=7*DAY,MAX=256*1024;
 const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 function cleanSession(s,restore=false){
@@ -30,14 +30,21 @@ function cleanSession(s,restore=false){
    return {id:l.id,quantity:l.quantity,without:l.without};
   });
   if(new Set(lines.map(l=>l.id)).size!==lines.length)throw Error('TELEGRAM_STATE_INVALID');
+  const mode=j.mode??'pickup';
+  if(!['pickup','delivery'].includes(mode))throw Error('TELEGRAM_STATE_INVALID');
   let order=null;
   if(j.order!==null){
    if(!plain(j.order)||!/^DEMO-[A-F0-9]{8}$/.test(j.order.id)||!states.has(j.order.status)||!lines.length)throw Error('TELEGRAM_STATE_INVALID');
+   if(mode==='pickup'&&['asignado','en camino','entregado'].includes(j.order.status)||mode==='delivery'&&j.order.status==='recogido')throw Error('TELEGRAM_STATE_INVALID');
    order={id:j.order.id,status:j.order.status};
+   if(j.order.status==='en camino'){
+    if(!/^[a-f0-9]{64}$/.test(j.order.pinDigest??'')||!Number.isSafeInteger(j.order.pinAttempts)||j.order.pinAttempts<0||j.order.pinAttempts>3)throw Error('TELEGRAM_STATE_INVALID');
+    order.pinDigest=j.order.pinDigest;order.pinAttempts=j.order.pinAttempts;
+   }
   }
   // Review confirmation is intentionally invalidated after process restart.
-  const review=!restore&&plain(j.review)&&Number.isSafeInteger(j.review.expires)&&j.review.snapshot===JSON.stringify(lines)?{snapshot:j.review.snapshot,expires:j.review.expires}:null;
-  out.journey={lines,review,order};
+  const review=!restore&&plain(j.review)&&Number.isSafeInteger(j.review.expires)&&j.review.snapshot===JSON.stringify({lines,mode})?{snapshot:j.review.snapshot,expires:j.review.expires}:null;
+  out.journey={lines,review,order,mode};
  }
  return out;
 }
