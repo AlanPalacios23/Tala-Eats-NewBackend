@@ -40,4 +40,12 @@ Next: channel-neutral durable inbox/outbox and domain identity mapping; real cat
 
 - Private conversational demonstration: Telegram CI green for the exact revision, PM2 startup, allowlisted tester, no payment provider or public enrollment.
 - Integrated Food pilot: canonical M6 catalog, authenticated M4 account mapping, M1 order and inventory reservation, M8 Stripe TEST verified webhook, authorized restaurant and driver transitions, delivery PIN and reconciliation; no real money. Complete integration CI and smoke evidence required. Do not claim certification from synthetic fixture tests.
-- No commercial launch or production changes under this PR. The current legacy CI database guard rejects non-loopback PostgreSQL server addresses in service containers. Keep the guard; validate legacy suites using an isolated native loopback PostgreSQL test cluster instead of weakening database admission. A Node strip-only compatible webhook constructor is corrected independently of that environment blocker.
+- No commercial launch or production changes under this PR. The legacy CI database guard rejects non-loopback PostgreSQL server addresses in service containers. The two general workflows now provision disposable native PostgreSQL 16 clusters on loopback, ports 15450 and 15451, on GitHub-hosted runners only. The original admission guards remain unchanged. This CI change needs successful full runs before certification. A Node strip-only compatible webhook constructor is corrected independently of that environment blocker.
+
+## Optional mapped M6/M1 quotation
+
+After the catalog is configured, `--configure-quote I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY` accepts local test M1 and M11 connection URLs privately. It calls the existing `previewLinkedM6M1Pickup` contract and rejects any price, stock, version, branch, line or policy divergence. Connections remain read-only; no reservation, order, payment or payout. Do not enable with live data.
+
+## Internal identity association (not yet exposed)
+
+Migration 008 and the internal Telegram identity adapter associate signed, allowlisted Telegram Mini App identity with an active M4 customer session and an existing active M1 customer association. A dedicated 32-byte subject key HMAC-pseudonymizes Telegram IDs. One-to-one per bot; links and revocations are append-only. This is not login, session exchange, checkout authorization or public enrollment. No HTTP endpoint or bot runtime integration is enabled. The migration and adapter still require database acceptance tests; no migration has been applied to Kali.
