@@ -30,7 +30,7 @@ export function navigateBot(space:BotSpace|null,m:InboundText,natural=false):Res
   if(/\b(?:ser|trabajar|registrarme|inscribirme)\b.*\brepartidor\b/.test(key))return {space:'driver',reply:menu('¡Claro! Para repartir con TALA EATS necesitas solicitar tu registro y completar las verificaciones. ¿Empezamos?', [button('nav_register_driver','Solicitar registro'),button('nav_help','Ayuda'),button('nav_switch','Cambiar perfil')])};
   if(naturalFoodIntent(food)||/^(restaurantes|menu|catalogo|comida|buscar\s+.{2,80}|carrito)$/.test(food))return {space:'customer',message:{...m,text:food}};
  }
- if(!space&&natural)return {space:null,reply:menu('¡Hola! Soy el asistente de TALA EATS. ¿Qué se te antoja hoy? También puedo ayudarte si tienes un restaurante o quieres repartir.',[button('catalog','Ver restaurantes'),button('nav_merchant','Tengo un negocio'),button('nav_driver','Quiero repartir')])};
+ if(!space&&natural)return {space:null,reply:text(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches|que tal)[.!? ]*$/.test(key)?'¡Hola! Soy el asistente de TALA EATS. 😊 ¿Qué se te antoja hoy? También puedo ayudarte a afiliar tu negocio o a repartir.':'¡Claro! Cuéntame un poquito más: ¿buscas algo de comer o necesitas ayuda con TALA EATS?')};
  if(!space)return {space:null,reply:botHome(null)};
  if(['hola','buenas','buenos dias','buenas tardes','buenas noches','inicio','menu principal','food.nav_home'].includes(key))return {space,reply:botHome(space)};
  if(key==='food.nav_more'||key==='mas opciones'){

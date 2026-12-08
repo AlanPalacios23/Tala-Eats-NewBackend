@@ -188,7 +188,7 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
   const refs=new Set(state.lines.map(x=>x.ref));
   state.choices=offers.slice(0,8).map(o=>{let ref:string;do{ref=randomBytes(4).toString('hex');}while(refs.has(ref));refs.add(ref);return {...o,ref};});
   await save(true,false);
-  if(natural)return text(state.choices.length?'Encontré estas opciones del catálogo DEMO:\n'+state.choices.map((x,i)=>(i+1)+'. '+label(x.name)+' · '+money(x.priceMinor)+' MXN · '+label(x.storeName)).join('\n')+'\n¿Cuál se te antoja? Por ejemplo: quiero dos del primero.':'No encontré ese platillo. ¿Te gustaría buscar otra cosa?');
+  if(natural)return text(state.choices.length?'Encontré estas opciones del catálogo DEMO:\n'+state.choices.map((x,i)=>(i+1)+'. '+label(x.name)+' · '+money(x.priceMinor)+' MXN · '+label(x.storeName)).join('\n')+'\n¿Cuál se te antoja? Por ejemplo: quiero dos del primero.':'Por ahora no encontré ese platillo en el catálogo de prueba. ¿Qué otra cosa se te antoja?');
   return text(state.choices.length?'Productos de prueba disponibles:\n'+state.choices.map(x=>x.ref+' · '+label(x.name)+' / '+label(x.label)+' · '+money(x.priceMinor)+' · '+label(x.storeName)+' / '+label(x.branchName)).join('\n')+'\nPara agregar: agregar CÓDIGO 2. Los códigos caducan en 5 minutos.':'No encontré productos disponibles con esa búsqueda.');
  }
  if(command.kind==='clear'){state.lines=[];await save(false,true);return text('Vacié tu carrito de prueba. No se realizó ningún pedido.');}
@@ -224,7 +224,7 @@ export async function handleFoodCommand(c:PoolClient,sender:string,m:InboundText
   if(natural)return {type:'buttons',body:'Agregué '+command.quantity+' × '+label(current.name)+' a tu carrito. ¿Te gustaría añadir algo más?',buttons:[{id:'food.nav_cart',title:'Ver mi carrito'},{id:'food.catalog',title:'Seguir buscando'},{id:'food.nav_review',title:'Revisar pedido'}]};
   return text('Agregué '+command.quantity+' × '+label(current.name)+'. Escribe carrito para ver el total estimado. Todavía no se reserva inventario.');
  }
- if(!state.lines.length)return text('Tu carrito de prueba está vacío. Escribe buscar y el nombre del producto.');
+ if(!state.lines.length)return text(natural?'Todavía no tienes nada en tu carrito. ¿Qué se te antoja? Te ayudo a encontrarlo.':'Tu carrito de prueba está vacío. Escribe buscar y el nombre del producto.');
  for(const line of state.lines){
   const current=await port.read(line);
   if(!current||!stable(line,current)||!available(current,units(state.lines,line))||units(state.lines,line)>10)return text('Tu carrito cambió: '+label(line.name)+' ('+line.ref+'). Quita ese producto y búscalo de nuevo. No se generó un cobro.');
