@@ -55,7 +55,13 @@ async function main(){
   }
   await changeStoreStatus(restaurants,actor,{storeId:store.id,expectedVersion:1,status:'ready'});
   if(!(await config.foodCatalog!.search('tacos')).length)fail('BOT_FIXTURE_CATALOG_UNAVAILABLE');
-  const handler=createWhatsAppLabHandler({...config,appSecret:cfg.appSecret,verifyToken:cfg.verifyToken,wabaId:cfg.wabaId,locationLabEnabled:false});
+  // Bounded diagnostic categories only: no content, IDs, tokens, or arbitrary provider data.
+  let logWindow=Date.now(),logCount=0;
+  const diagnostic=(event:string)=>{
+   const now=Date.now();if(now-logWindow>=60000){logWindow=now;logCount=0;}
+   if(logCount++<120)console.log('BOT_DIAG='+event);
+  };
+  const handler=createWhatsAppLabHandler({...config,appSecret:cfg.appSecret,verifyToken:cfg.verifyToken,wabaId:cfg.wabaId,locationLabEnabled:false,diagnostic});
   server=createServer({requestTimeout:10000,headersTimeout:5000},async(req,res)=>{
    if(closing||Date.now()>=cfg.expiresAt){res.writeHead(503);res.end('Test expired');return;}
    if(req.method==='GET'&&req.url==='/health'){
@@ -67,7 +73,7 @@ async function main(){
   await new Promise<void>((ok,bad)=>server!.listen(cfg.port,'127.0.0.1',ok).once('error',bad));
   timer=setInterval(async()=>{
    if(busy||closing||Date.now()>=cfg.expiresAt)return;busy=true;
-   try{await quarantineStaleLabSends(config);await enqueueLabReplies(config);for(let i=0;i<5&&!closing;i++)if(await sendOneLabReply(config,transport)==='empty')break;}
+   try{await quarantineStaleLabSends(config);await enqueueLabReplies(config);for(let i=0;i<5&&!closing;i++){const outcome=await sendOneLabReply(config,transport);if(outcome==='empty')break;diagnostic('OUTBOX_'+outcome.toUpperCase());}}
    catch{console.error('BOT_WORKER_FAILED');}finally{busy=false;}
   },1000);
   console.log('TALA_WHATSAPP_CANONICAL_TEST_NUMBER_READY');
