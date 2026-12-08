@@ -13,10 +13,8 @@ import {createCashOrder,previewCart,type CreateInput}
  from '../../../src/modules/orders/checkout.ts';
 import {IntegrationError,validUuid} from '../src/events.js';
 
-export type CatalogLabConfig={
- integrationPool:Pool,restaurantsPool:Pool,ordersPool:Pool,
- usersPool:Pool,usersPasswordPepper:Buffer
-};
+export type CatalogQuoteLabConfig={integrationPool:Pool,restaurantsPool:Pool,ordersPool:Pool};
+export type CatalogLabConfig=CatalogQuoteLabConfig&{usersPool:Pool,usersPasswordPepper:Buffer};
 export type CatalogHost={authenticated:boolean,canLinkCatalog:boolean};
 export type LinkedCartLine={
  variantId:string,quantity:number,expectedVariantVersion:number
@@ -64,9 +62,12 @@ const safeInt=(v:unknown,min:number,max:number,code:string)=>{
   throw new IntegrationError(code);
  return v;
 };
+function quoteConfigGuard(config:CatalogQuoteLabConfig){
+ if(!config?.ordersPool||!config?.restaurantsPool||!config?.integrationPool)throw new IntegrationError('M11_CATALOG_CONFIG_INVALID');
+}
 function configGuard(config:CatalogLabConfig){
- if(!config?.ordersPool||!config?.restaurantsPool||
-   !config?.integrationPool||!config?.usersPool||
+ quoteConfigGuard(config);
+ if(!config?.usersPool||
    !Buffer.isBuffer(config.usersPasswordPepper)||
    config.usersPasswordPepper.length<32)
   throw new IntegrationError('M11_CATALOG_CONFIG_INVALID');
@@ -106,7 +107,7 @@ async function m1Product(pool:Pool,restaurantId:string,productId:string):
  if(!r.rows[0])throw new IntegrationError('M11_M1_PRODUCT_UNAVAILABLE');
  return r.rows[0];
 }
-async function checkedOffer(config:CatalogLabConfig,input:{
+async function checkedOffer(config:CatalogQuoteLabConfig,input:{
  storeId:string,branchId:string,variantId:string,m1RestaurantId:string,
  m1ProductId:string,quantity:number,expectedVariantVersion?:number
 },at:Date){
@@ -202,7 +203,7 @@ export async function linkM6VariantToM1Catalog(config:CatalogLabConfig,
   }
  });
 }
-async function mappedLines(config:CatalogLabConfig,cart:LinkedPickupCart,
+async function mappedLines(config:CatalogQuoteLabConfig,cart:LinkedPickupCart,
  c:PoolClient){
  const ids=cart.lines.map(x=>x.variantId);
  const rows=await c.query<CatalogMapping>(
@@ -225,7 +226,7 @@ async function mappedLines(config:CatalogLabConfig,cart:LinkedPickupCart,
  });
  return {restaurantId,lines};
 }
-async function previewInTransaction(config:CatalogLabConfig,
+async function previewInTransaction(config:CatalogQuoteLabConfig,
  cart:LinkedPickupCart,c:PoolClient){
  const mapped=await mappedLines(config,cart,c);
  // M6 prices and stock are read first; M1 independently validates its
@@ -256,9 +257,9 @@ async function previewInTransaction(config:CatalogLabConfig,
   throw new IntegrationError('M11_M1_QUOTE_DIVERGENCE');
  return Object.freeze({m1Cart,quote,verified});
 }
-export async function previewLinkedM6M1Pickup(config:CatalogLabConfig,
+export async function previewLinkedM6M1Pickup(config:CatalogQuoteLabConfig,
  input:LinkedPickupCart){
- noProduction();configGuard(config);
+ noProduction();quoteConfigGuard(config);
  const cart=normalizedCart(input);
  await Promise.all([
   dbGate(config.ordersPool,allowedDatabases.orders),
