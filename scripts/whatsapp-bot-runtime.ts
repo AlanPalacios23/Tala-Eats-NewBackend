@@ -27,7 +27,13 @@ async function main(){
  const pool=new pg.Pool({connectionString:dbUrl(process.env.TALA_WHATSAPP_CORE_DB,'tala_core_v2_test'),max:4});
  const restaurants=new pg.Pool({connectionString:dbUrl(process.env.TALA_WHATSAPP_RESTAURANTS_DB,'tala_restaurants_v2_test'),max:4});
  const config:WhatsAppLabConfig={pool,inboxKey:Buffer.from(key,'hex'),phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,allowedSenders:[cfg.tester],foodCatalog:createWhatsAppFoodCatalogLab(restaurants),botNavigationEnabled:true,intelligenceEnabled:true,conversationalUx:true};
- const transport=createMetaTestTransport({phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,recipient:cfg.tester,token:cfg.token,expiresAt:cfg.expiresAt});
+  // Bounded diagnostic categories only: no content, IDs, tokens, or arbitrary provider data.
+  let logWindow=Date.now(),logCount=0;
+  const diagnostic=(event:string)=>{
+   const now=Date.now();if(now-logWindow>=60000){logWindow=now;logCount=0;}
+   if(logCount++<120)console.log('BOT_DIAG='+event);
+  };
+ const transport=createMetaTestTransport({phoneNumberId:cfg.phoneNumberId,graphVersion:cfg.graphVersion,recipient:cfg.tester,token:cfg.token,expiresAt:cfg.expiresAt,diagnostic});
  let busy=false,closing=false,timer:ReturnType<typeof setInterval>|undefined,server:ReturnType<typeof createServer>|undefined;
  async function stop(){
   if(closing)return;closing=true;if(timer)clearInterval(timer);
@@ -55,12 +61,6 @@ async function main(){
   }
   await changeStoreStatus(restaurants,actor,{storeId:store.id,expectedVersion:1,status:'ready'});
   if(!(await config.foodCatalog!.search('tacos')).length)fail('BOT_FIXTURE_CATALOG_UNAVAILABLE');
-  // Bounded diagnostic categories only: no content, IDs, tokens, or arbitrary provider data.
-  let logWindow=Date.now(),logCount=0;
-  const diagnostic=(event:string)=>{
-   const now=Date.now();if(now-logWindow>=60000){logWindow=now;logCount=0;}
-   if(logCount++<120)console.log('BOT_DIAG='+event);
-  };
   const handler=createWhatsAppLabHandler({...config,appSecret:cfg.appSecret,verifyToken:cfg.verifyToken,wabaId:cfg.wabaId,locationLabEnabled:false,diagnostic});
   server=createServer({requestTimeout:10000,headersTimeout:5000},async(req,res)=>{
    if(closing||Date.now()>=cfg.expiresAt){res.writeHead(503);res.end('Test expired');return;}
