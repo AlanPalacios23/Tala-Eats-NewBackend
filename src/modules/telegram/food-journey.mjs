@@ -65,9 +65,9 @@ export function pilotJourney(raw,session,now=Date.now()){
  if(/(?:alergia|alergico|intoxicacion|tarjeta|cvv|domicilio|direccion|reembolso|pagar|cobro|cancel|no quiero|ignora|instrucciones)/.test(t))return null;
  // Strict add/change grammar. No arbitrary input may be interpreted as confirmation.
  const requested=items.filter(x=>x.match.test(t));
- const add=/^(?:quiero|agrega|agregame|ponme|dame|mejor|cambia a)\s+/.test(t);
- const bare=/^(?:(?:una?|dos|tres|cuatro|cinco|[1-9]|10)\s+)?(?:orden(?:es)? de )?(?:tacos?(?: al pastor)?|hamburguesas?|quesadillas?)(?: sin (?:cebolla|cilantro|queso|chile|salsa|mayonesa|jitomate))?$/.test(t);
- if((add||bare)&&requested.length===1&&!/\b(?:y|o|pero|con)\b/.test(t)){
+ const candidate=t.replace(/^(?:quiero|agrega|agregame|ponme|dame|mejor|cambia a)\s+/,'');
+ const bare=/^(?:(?:una?|uno|dos|tres|cuatro|cinco|[1-9]|10)\s+)?(?:orden(?:es)? de )?(?:tacos?(?: al pastor)?|hamburguesas?|quesadillas?)(?: sin (?:cebolla|cilantro|queso|chile|salsa|mayonesa|jitomate))?$/.test(candidate);
+ if(bare&&requested.length===1&&!/\b(?:y|o|pero|con)\b/.test(t)){
   const item=requested[0];
   const quantities={un:1,una:1,uno:1,dos:2,tres:3,cuatro:4,cinco:5};
   const q=t.match(/\b(un|una|uno|dos|tres|cuatro|cinco|[1-9]\d*)\b/)?.[0];
