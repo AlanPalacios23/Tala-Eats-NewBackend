@@ -4,7 +4,7 @@ set -Eeuo pipefail
 umask 077
 [[ "${GITHUB_ACTIONS:-}" == true && -n "${RUNNER_TEMP:-}" && -d "$RUNNER_TEMP" && "$(id -u)" != 0 ]] || { echo CI_ONLY >&2; exit 1; }
 port="${1:?port}"; user="${2:?username}"; password="${3:?password}"
-[[ "$port" == 15450 || "$port" == 5432 ]] || exit 2
+[[ "$port" == 15450 || "$port" == 15451 ]] || exit 2
 [[ "$user" == core_v2_ci || "$user" == integration_ci ]] || exit 2
 [[ "$password" == ci_password_not_for_production || "$password" == integration_ci_local_only ]] || exit 2
 bin=/usr/lib/postgresql/16/bin
