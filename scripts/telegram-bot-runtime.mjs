@@ -18,7 +18,8 @@ async function main(){
  const hook=await api('getWebhookInfo');
  if(hook?.url)throw Error('TELEGRAM_EXISTING_WEBHOOK');
  let running=true,offset,failures=0;
- const state=openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
+ const pgStateRequested=Boolean(process.env.TELEGRAM_STATE_DB_URL||process.env.TALA_TELEGRAM_STATE_APPROVAL);
+ const state=pgStateRequested?await (await import('../modules/integration/adapters/telegram-pg-state.mjs')).openTelegramPostgresState(process.env,{botId:me.id,token,allowed}):openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
  const catalog=process.env.TELEGRAM_CATALOG_DB_URL?await (await import('../modules/integration/adapters/telegram-catalog-runtime.ts')).openTelegramCatalogLab(process.env):null;
  const mini=miniAppConfig(process.env);
  const server=mini?createMiniAppServer({token,allowed,state}):null;
@@ -26,6 +27,7 @@ async function main(){
  const started=Math.floor(Date.now()/1000);
  const stop=()=>{running=false;server?.close();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
  console.log('TELEGRAM_PRIVATE_PILOT=READY; COMMERCE=DISABLED');
+ console.log('TELEGRAM_STATE_BACKEND='+(pgStateRequested?'postgresql-lab':'private-file'));
  console.log('TELEGRAM_GROQ='+Boolean(assistant));
  console.log('TELEGRAM_M6_CATALOG_LAB='+Boolean(catalog));
  try{while(running){
@@ -46,7 +48,7 @@ async function main(){
     const markup=wantsSpace?miniAppButton(mini,session.role??'customer'):null;
     const reply=wantsSpace?(markup?{text:'Aquí tienes tu espacio de prueba en TALA EATS.',reply_markup:markup}:{text:'Tu espacio todavía no está disponible en este piloto. Podemos seguir por aquí.'}):pilotJourney(m.text,session)??await catalogCartReply(m.text,session,catalog?.port)??await catalogReply(m.text,session,catalog?.port)??await conversationalReply(m.text,session,route,assistant);
     // Persist before sending; if the process dies, do not apply the same mutation twice.
-    try{state.commit(m.chatId,m.updateId,session);}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+    try{if(!await state.commit(m.chatId,m.updateId,session)){offset=u.update_id+1;continue;}}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
     offset=u.update_id+1;
     try{await api('sendMessage',{chat_id:m.chatId,...reply});}catch{console.error('TELEGRAM_REPLY_FAILED');}
    }
@@ -57,6 +59,6 @@ async function main(){
    if(e.message==='TELEGRAM_STATE_COMMIT_FAILED'||e.message==='TELEGRAM_HTTP_409'||e.message==='TELEGRAM_HTTP_401'||failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
    if(running)await sleep(Math.min(30000,1000*2**Math.min(failures,5)));
   }
- }}finally{server?.close();await catalog?.close();}
+ }}finally{server?.close();await catalog?.close();await state.close?.();}
 }
 main().catch(()=>{console.error('TELEGRAM_RUNTIME_STOPPED');process.exit(1);});
