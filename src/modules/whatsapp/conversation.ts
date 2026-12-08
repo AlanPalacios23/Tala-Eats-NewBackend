@@ -71,6 +71,7 @@ export async function prepareContextReply(c:PoolClient,config:WhatsAppLabConfig,
  if(next==='orders')return {type:'buttons',body:'Para consultar tus pedidos necesitaré verificar tu cuenta. Todavía no está habilitada la consulta de pedidos desde WhatsApp.',buttons:[{id:'food.link',title:'Vincular cuenta'},{id:'food.help',title:'Ayuda'}]};
  if(next==='catalog')return chooseLabReply({...m,kind:'button',text:'food.catalog'});
  if(next==='help')return chooseLabReply({...m,kind:'button',text:'food.help'});
+ if(config.conversationalUx===true&&!m.kind)return {type:'text',body:'No estoy seguro de haber entendido. ¿Buscas algo de comer, quieres ver tu carrito o necesitas ayuda con tu negocio o tus entregas?'};
  return chooseLabReply({...m,text:'hola'});
 }
 /** Internal boundary: ONLY call from the M4 authenticated host adapter. No HTTP. */

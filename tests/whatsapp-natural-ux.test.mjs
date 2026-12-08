@@ -19,3 +19,23 @@ test('opaque one-time action IDs validate and route without exposing typed codes
  assert.equal(foodCommand(m('food.review_'+'b'.repeat(16),'button'),'catalog').code,'b'.repeat(16));
  assert.equal(buildReplyPayload(m('').sender,{type:'buttons',body:'Confirmar',buttons:[{id:'food.accept_'+'a'.repeat(24),title:'Agregar'}]}).type,'interactive');
 });
+
+import {naturalFoodIntent} from '../src/modules/whatsapp/intelligence.ts';
+import {parseCartProposal,prepareAiProposal} from '../src/modules/whatsapp/ai-proposals.ts';
+import {registrationIntent} from '../src/modules/whatsapp/registration-interest.ts';
+test('recorded WhatsApp conversation: hunger, tacos, quantity, cart and registration',async()=>{
+ assert.deepEqual(naturalFoodIntent('Tengo hambre que me recomiendas ?'),{kind:'search',query:'comida'});
+ assert.deepEqual(naturalFoodIntent('Quiero comer tacos'),{kind:'search',query:'tacos'});
+ assert.deepEqual(naturalFoodIntent('Muéstrame mi carrito'),{kind:'cart'});
+ assert.deepEqual(parseCartProposal('Quiero dos órdenes'),{quantity:2,index:null});
+ assert.deepEqual(registrationIntent(m('Tengo un restaurante y quiero afiliarme')),{role:'merchant',accept:false});
+ assert.deepEqual(registrationIntent(m('Quiero trabajar como repartidor')),{role:'driver',accept:false});
+ for(const choices of [[],[{ref:'a',name:'Tacos',label:'Orden'},{ref:'b',name:'Quesadilla',label:'Orden'}]]){
+  let queries=0;const db={query:async()=>{queries++;return {rows:[{choices,lines:[],choices_active:true,cart_active:true}]};}};
+  const result=await prepareAiProposal(db,'sender',m('Quiero dos órdenes'),true);
+  assert.equal(result.reply.type,'text');assert.equal(queries,1);
+ }
+ const calls=[],db={query:async(...args)=>{calls.push(args);return {rows:[{choices:[{ref:'a',name:'Tacos',label:'Orden'}],lines:[],choices_active:true,cart_active:true}]};}};
+ const result=await prepareAiProposal(db,'sender',m('Quiero dos órdenes'),true);
+ assert.equal(result.reply.type,'buttons');assert.match(result.reply.body,/2 × Tacos/);assert.equal(calls.length,2);assert.match(calls[1][0],/INSERT INTO tala_whatsapp_v2.ai_cart_proposals/);
+});

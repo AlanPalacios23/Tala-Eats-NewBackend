@@ -14,8 +14,8 @@ export function registrationIntent(m:InboundText):{role:Role,accept:boolean}|nul
  }
  if(!m.kind){
   if(/^(?:quiero )?(?:registrarme|crear (?:mi |una )?cuenta)(?: como cliente)?$/.test(t))return {role:'customer',accept:false};
-  if(/^(?:quiero )?(?:afiliar|registrar) (?:mi |un )?(?:restaurante|negocio)$/.test(t))return {role:'merchant',accept:false};
-  if(/^(?:quiero )?(?:ser repartidor|registrarme como repartidor|trabajar como repartidor)$/.test(t))return {role:'driver',accept:false};
+  if(/^(?:quiero )?(?:afiliar|registrar) (?:mi |un )?(?:restaurante|negocio)[.!?]*$/.test(t)||/^(?:tengo|soy dueno de) (?:un |una |mi )?(?:restaurante|negocio)[, ]+(?:y )?(?:quiero|me gustaria) (?:afiliarme|registrarme|afiliarlo|registrarlo)[.!?]*$/.test(t))return {role:'merchant',accept:false};
+  if(/^(?:quiero )?(?:ser repartidor|registrarme como repartidor|trabajar como repartidor)[.!?]*$/.test(t))return {role:'driver',accept:false};
  }
  return null;
 }
