@@ -890,3 +890,43 @@ test('RC9.4 Groq semantic read intent uses M6 and cannot select, confirm or muta
  output={style:'availability'};
  assert.doesNotMatch((await respondToPilot('que opciones interesantes',s,{port,assistant})).text,/no tengo acceso|no está conectado/);
 });
+
+
+test('RC9.5 visual catalog replaces chat list, uses signed access and updates the same cart',async()=>{
+ const {request}=await import('node:http');
+ const token='synthetic-token',id=123456789,origin='https://telegram.example.test',mini={url:origin+'/telegram/'};
+ const s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'}};
+ const o=catalogFixture({name:'Tacos al pastor'});
+ const port={search:async()=>[o],read:async()=>o,preview:async cart=>{
+  const lines=cart.lines.map(l=>({variantId:o.variantId,expectedVersion:o.version,unitMinor:o.priceMinor,quantity:l.quantity,name:o.name+' — '+o.label}));
+  const q=quoteOrder({lines:lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  return {source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:o.storeId,branchId:o.branchId,lines,quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)]))};
+ }};
+ const answer=await respondToPilot('Quiero tacos',s,{port,mini,visualCatalogEnabled:true});
+ assert.doesNotMatch(answer.text,/1\. Tacos/);
+ const link=new URL(answer.reply_markup.inline_keyboard[0][0].web_app.url);assert.equal(link.searchParams.get('view'),'catalog');
+ const key=link.searchParams.get('key');
+ const state={get:()=>structuredClone(s),commitCatalog:async(_id,before,after)=>{assert.deepEqual(before,s);Object.assign(s,after);for(const k of ['catalogCart','catalogChoices','catalogReview'])if(after[k]===undefined)delete s[k];}};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ const server=createMiniAppServer({token,allowed,state,catalogPort:port,demoAccount:{origin,port:{run:async()=>({})}}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const base='http://127.0.0.1:'+server.address().port;
+  const script=await fetch(base+'/telegram/catalog.js');assert.equal(script.status,200);const code=await script.text();assert.doesNotThrow(()=>new Function(code));assert.match(code,/food-card/);
+  const send=(payload,site=origin,who=id)=>new Promise((resolve,reject)=>{
+   const body=JSON.stringify({initData:signedMiniData(token,who),key,...payload});
+   const req=request(base+'/telegram/api/catalog',{method:'POST',headers:{Host:'telegram.example.test',Origin:site,'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},res=>{const chunks=[];res.on('data',v=>chunks.push(v));res.on('end',()=>resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(chunks).toString())}));res.on('error',reject);});req.on('error',reject);req.end(body);
+  });
+  assert.equal((await send({action:'view'},'https://other.test')).status,403);
+  assert.equal((await send({action:'view'},origin,99999)).status,401);
+  const view=await send({action:'view'});assert.equal(view.status,200);assert.equal(view.body.offers[0].priceMinor,'6500');
+  assert.equal((await send({action:'add',revision:view.body.revision,index:1,quantity:2,priceMinor:'1'})).status,400);
+  const added=await send({action:'add',revision:view.body.revision,index:1,quantity:2});assert.equal(added.status,200);assert.equal(s.catalogCart[0].quantity,2);
+  assert.equal((await send({action:'add',revision:view.body.revision,index:1,quantity:2})).status,409);
+  assert.match((await respondToPilot('revisar carrito',structuredClone(s),{port})).text,/139\.10/);
+  const reviewed=await send({action:'review',revision:added.body.revision});assert.equal(reviewed.body.review.totalMinor,'13910');
+  const confirmed=await send({action:'confirm',revision:reviewed.body.revision,reviewId:reviewed.body.review.id});assert.equal(confirmed.body.review.status,'confirmed');
+  s.onboarding.role='driver';assert.equal((await send({action:'view'})).status,403);
+ }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
