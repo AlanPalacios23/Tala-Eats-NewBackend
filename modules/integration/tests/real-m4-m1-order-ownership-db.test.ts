@@ -353,3 +353,43 @@ test('Telegram LAB: dual proof, owned order tracking, account isolation and revo
   await lab.close();
  }
 });
+
+import {linkTelegramExistingAccountLab,readTelegramExistingAccountLab} from '../adapters/telegram-account-onboarding-lab.js';
+test('Telegram LAB: onboarding existing customer requires durable current consent and independently authenticated accounts',{skip:!enabled,timeout:120000},async()=>{
+ const lab=pools();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:integrationUrl};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let state:{commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>}|undefined;
+ try{
+  const email='onboarding.'+uid()+'@example.test',a=await makeM4Account(lab.config.usersPool,email,lab.pepper,lab.emailSecret),b=await makeM1Customer(lab.config.ordersPool,email);
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000;
+  const botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']);
+  const config={...lab.config,botToken,allowed,subjectKey:randomBytes(32)};
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as NonNullable<typeof state>;
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789),sessionToken:a.session,m1SessionToken:b.session};
+  await assert.rejects(linkTelegramExistingAccountLab(config,proof),/CURRENT_CONSENT_REQUIRED/);
+  const acceptedAt=Date.now();
+  await state.commit(123456789,1,{onboarding:{version:POLICY_VERSION,acceptedAt,role:'merchant'}});
+  await assert.rejects(linkTelegramExistingAccountLab(config,proof),/CURRENT_CONSENT_REQUIRED/);
+  await state.commit(123456789,2,{onboarding:{version:POLICY_VERSION,acceptedAt,role:'customer'}});
+  await assert.rejects(linkTelegramExistingAccountLab(config,{...proof,m1SessionToken:'invalid'}));
+  const result=await linkTelegramExistingAccountLab(config,proof);
+  assert.equal(result.accountLinked,true);assert.equal(result.paymentAuthorized,false);assert.equal(result.displayName,'Cliente M11 LAB4');
+  assert.equal((await readTelegramExistingAccountLab(config,proof)).identityVerified,true);
+  await assert.rejects(readTelegramExistingAccountLab(config,{...proof,initData:signed(987654321)}),/CURRENT_CONSENT_REQUIRED/);
+  await logoutLabSession(lab.config.usersPool,{sessionToken:a.session,secret:lab.pepper});
+  await assert.rejects(readTelegramExistingAccountLab(config,proof));
+  await state.commit(123456789,3,{}, {withdrawal:true});
+  await assert.rejects(readTelegramExistingAccountLab(config,proof),/CURRENT_CONSENT_REQUIRED/);
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await state?.close();await lab.close();
+ }
+});
