@@ -1145,6 +1145,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([locationsPool.end(),f.close()]);}
 });
 
+import {listTelegramBuyerReceiptsLab} from '../adapters/telegram-tracking-lab.js';
 import {prepareTelegramPickupPurchaseLab,assertTelegramPurchasePreflight} from '../adapters/telegram-purchase-lab.js';
 test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchase, rejects total drift and keeps payment pending',{skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
@@ -1189,6 +1190,9 @@ test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchas
   const receipt=await readTelegramBuyerReceiptLab(config,{...proof,orderId:result.orderId});
   assert.equal(receipt.paymentStatus,'pending');
   assert.equal(receipt.totalMinor,'3745');
+  const history=await listTelegramBuyerReceiptsLab(config,proof);
+  assert.deepEqual(history.orders.map(o=>o.orderId),[result.orderId]);
+  await assert.rejects(listTelegramBuyerReceiptsLab(config,{initData:signed(987654321),sessionToken:other.sessionToken}));
   await assert.rejects(readTelegramBuyerReceiptLab(config,{initData:signed(987654321),sessionToken:other.sessionToken,orderId:result.orderId}));
   const methods=await paymentsPool.query<{method:string}>(`SELECT m.method FROM tala_payments_v2.stripe_test_methods m JOIN tala_payments_v2.payments p ON p.id=m.payment_id WHERE p.order_ref=$1::uuid`,[result.orderId]);
   assert.deepEqual(methods.rows,[{method:'hosted_checkout'}]);
