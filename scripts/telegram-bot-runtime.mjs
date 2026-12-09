@@ -1,0 +1,89 @@
+import {createDemoAccessRegistry,isWithdrawal} from '../src/modules/telegram/onboarding.mjs';
+import {parseConfig,parseUpdate,telegramApi} from '../src/modules/telegram/pilot.mjs';
+import {createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
+import {respondToPilot} from '../src/modules/telegram/respond.mjs';
+import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
+import {miniAppConfig} from '../src/modules/telegram/miniapp-auth.mjs';
+import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as sleep} from 'node:timers/promises';
+function safeError(e){
+ const m=e?.message;
+ if(typeof m==='string'&&/^TELEGRAM_[A-Z0-9_]{1,64}$/.test(m))return m+(m==='TELEGRAM_NETWORK'&&/^[A-Z0-9_]{1,40}$/.test(e.networkCode??'')?' '+e.networkCode:'');
+ return 'UNKNOWN';
+}
+async function main(){
+ const {token,allowed}=parseConfig(process.env);
+ const api=telegramApi(token);
+ const assistant=groqEnabled(process.env)?createGroqAssistant(process.env.TELEGRAM_GROQ_API_KEY):null;
+ const me=await api('getMe');
+ if(!me?.is_bot)throw Error('TELEGRAM_BOT_INVALID');
+ const hook=await api('getWebhookInfo');
+ if(hook?.url)throw Error('TELEGRAM_EXISTING_WEBHOOK');
+ let running=true,offset,failures=0,lastPollLog=0;
+ const pgStateRequested=Boolean(process.env.TELEGRAM_STATE_DB_URL||process.env.TALA_TELEGRAM_STATE_APPROVAL);
+ const state=pgStateRequested?await (await import('../modules/integration/adapters/telegram-pg-state.mjs')).openTelegramPostgresState(process.env,{botId:me.id,token,allowed}):openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
+ const catalog=process.env.TELEGRAM_CATALOG_DB_URL?await (await import('../modules/integration/adapters/telegram-catalog-runtime.ts')).openTelegramCatalogLab(process.env):null;
+ const mini=miniAppConfig(process.env);
+ const access=createDemoAccessRegistry();
+ const accountRequested=Boolean(process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL||process.env.TELEGRAM_DEMO_USERS_DB_URL||process.env.TELEGRAM_DEMO_ACCOUNT_KEY);
+ if(accountRequested&&(!pgStateRequested||!mini||!catalog?.port?.preview))throw Error('TELEGRAM_DEMO_ACCOUNT_PREREQUISITES');
+ const demoAccount=accountRequested?await (await import('../modules/integration/adapters/telegram-demo-account-runtime.ts')).openTelegramDemoAccountLab(process.env,{token,allowed,returnOrigin:new URL(mini.url).origin}):null;
+ let tail=Promise.resolve(),pending=0;
+ const serialize=async(fn)=>{if(pending>=16)throw Error('TELEGRAM_OPERATION_BUSY');pending++;const run=tail.then(fn);tail=run.catch(()=>{});try{return await run;}finally{pending--;}};
+ const visualCatalogEnabled=Boolean(demoAccount&&catalog?.port&&typeof state.commitCatalog==='function');
+ const server=mini?createMiniAppServer({token,allowed,state,access,serialize,mini,notify:demoAccount?.port.offlinePaymentEnabled&&allowed.size===1?async(chatId,message)=>{await api('sendMessage',{chat_id:chatId,...message});console.log('TELEGRAM_PRIVATE_NOTICE_SENT');}:undefined,catalogPort:visualCatalogEnabled?catalog.port:undefined,...(demoAccount?{demoAccount:{port:demoAccount.port,operator:demoAccount.operator,origin:new URL(mini.url).origin}}:{})}):null;
+ if(server){server.requestTimeout=10000;server.headersTimeout=5000;await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(mini.port,'127.0.0.1',resolve);});console.log('TELEGRAM_MINIAPP_LOOPBACK=READY');}
+ const started=Math.floor(Date.now()/1000);
+ const stop=()=>{running=false;server?.close();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
+ console.log('TELEGRAM_PRIVATE_PILOT=READY; COMMERCE=DISABLED');
+ console.log('TELEGRAM_CHAT_FIRST=READY');
+ if(typeof me.username==='string'&&/^[A-Za-z0-9_]{5,32}$/.test(me.username))console.log('TELEGRAM_BOT_URL=https://t.me/'+me.username);
+ console.log('TELEGRAM_STATE_BACKEND='+(pgStateRequested?'postgresql-lab':'private-file'));
+ console.log('TELEGRAM_GROQ='+Boolean(assistant));
+ console.log('TELEGRAM_M6_CATALOG_LAB='+Boolean(catalog));
+ console.log('TELEGRAM_M1_QUOTE_LAB='+Boolean(catalog?.port?.preview));
+ console.log('TELEGRAM_CUSTOMER_ACCESS_LAB='+Boolean(demoAccount));
+ console.log('TELEGRAM_TEST_ORDER_PREPARATION='+Boolean(demoAccount?.port.purchaseEnabled));
+ console.log('TELEGRAM_OFFLINE_PAYMENT_LAB='+Boolean(demoAccount?.port.offlinePaymentEnabled));
+ console.log('TELEGRAM_OPERATOR_FIXTURES='+Boolean(demoAccount?.operator));
+ console.log('TELEGRAM_VISUAL_CATALOG='+visualCatalogEnabled);
+ console.log('TELEGRAM_PRIVATE_ORDER_NOTICES='+Boolean(demoAccount?.port.offlinePaymentEnabled&&allowed.size===1));
+ console.log('TELEGRAM_STRIPE_CHECKOUT_EXECUTION=false');
+ try{while(running){
+  try{
+   const updates=await api('getUpdates',{...(offset===undefined?{}:{offset}),timeout:25,allowed_updates:['message','callback_query'],limit:50});
+   if(!Array.isArray(updates))throw Error('TELEGRAM_INVALID_UPDATES');
+   if(updates.length||Date.now()-lastPollLog>=300000){console.log('TELEGRAM_POLL_OK updates='+updates.length);lastPollLog=Date.now();}
+   for(const u of updates){
+    if(!running)break;
+    if(!Number.isSafeInteger(u?.update_id)||u.update_id<0)continue;
+    if(offset!==undefined&&u.update_id<offset)continue;
+    const m=parseUpdate(u,allowed);
+    if(!m){console.log('TELEGRAM_UPDATE_SKIPPED=NOT_ALLOWED_OR_UNSUPPORTED');offset=u.update_id+1;continue;}
+    if(!m.callbackId&&(!Number.isSafeInteger(m.date)||m.date<started||m.date>Math.floor(Date.now()/1000)+60)){console.log('TELEGRAM_UPDATE_SKIPPED=STALE_OR_CLOCK');offset=u.update_id+1;continue;}
+    if(state.seen(m.chatId,m.updateId)){console.log('TELEGRAM_UPDATE_SKIPPED=REPLAY');offset=u.update_id+1;continue;}
+    console.log('TELEGRAM_MESSAGE_RECEIVED');
+    if(m.callbackId)await api('answerCallbackQuery',{callback_query_id:m.callbackId}).catch(()=>{});
+    await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
+    const reply=await serialize(async()=>{
+    const session=state.get(m.chatId);
+    const answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),visualCatalogEnabled,onboarding:{access,subject:m.chatId,chatVerified:true}});
+    // Persist before sending; if the process dies, do not apply the same mutation twice.
+    try{if(!await state.commit(m.chatId,m.updateId,session,{withdrawal:isWithdrawal(m.text)}))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+    return answer;});
+    offset=u.update_id+1;
+    if(!reply)continue;
+    try{await api('sendMessage',{chat_id:m.chatId,...reply});console.log('TELEGRAM_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+   }
+   failures=0;
+  }catch(e){
+   failures++;
+   console.error('TELEGRAM_POLL_FAILED '+safeError(e));
+   if(e.message==='TELEGRAM_STATE_COMMIT_FAILED'||e.message==='TELEGRAM_HTTP_409'||e.message==='TELEGRAM_HTTP_401'||failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
+   if(running)await sleep(Math.min(30000,1000*2**Math.min(failures,5)));
+  }
+ }}finally{server?.close();await demoAccount?.close();await catalog?.close();await state.close?.();}
+}
+main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(1);});

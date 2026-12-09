@@ -1,0 +1,90 @@
+// Same-origin UI for the existing private customer API.
+export const customerCSS=' .customer-flow{display:grid;gap:16px}.customer-flow h2{font-size:19px;margin:0 0 10px}.customer-flow .panel{margin:0}.customer-flow .money{font-size:26px;font-weight:800;letter-spacing:-.8px;font-variant-numeric:tabular-nums}.customer-flow .order-card{padding:16px;border:1px solid #8884;border-radius:16px;margin-top:12px}.customer-flow .order-card h3{font-size:17px;margin:0 0 6px}.customer-flow .order-line{display:flex;justify-content:space-between;gap:10px;font-size:14px;padding:6px 0}.customer-flow .progress{list-style:none;margin:16px 0;padding:0;display:grid;gap:10px}.customer-flow .progress li{display:flex;gap:9px;align-items:center;font-size:14px}.customer-flow .progress li:before{content:"";width:10px;height:10px;border-radius:50%;background:#8885}.customer-flow .progress li.done:before{background:#19965e}.customer-flow .progress li.current{font-weight:750}.customer-flow .progress li.current:before{background:#d52d4a;outline:3px solid #d52d4a33}.customer-flow .pin{font-size:30px;letter-spacing:4px;font-weight:800;font-variant-numeric:tabular-nums;text-align:center;padding:12px;background:var(--tg-theme-bg-color,#121212);border-radius:12px;overflow-wrap:anywhere}.customer-flow .success{border-color:#19965e88}.customer-flow button{min-height:48px}.customer-flow button.secondary{background:transparent;color:inherit;border:1px solid #8885}.customer-flow .order-status{font-weight:700;color:var(--tg-theme-text-color,#fff)}';
+function customerClient(){
+ const labels={awaiting_payment:'Pendiente de pago',received:'Recibido',confirmed:'Aceptado',preparing:'En preparación',ready:'Listo para recoger',delivered:'Entregado',cancelled:'Cancelado',canceled:'Cancelado'};
+ const pickupStages=[['received','Pedido recibido'],['confirmed','Restaurante aceptó'],['preparing','En preparación'],['ready','Listo para recoger'],['delivered','Recogida confirmada']];
+ const deliveryStages=[['received','Pedido recibido'],['confirmed','Restaurante aceptó'],['preparing','En preparación'],['ready','Listo para entregar'],['assigned','Repartidor asignado'],['picked_up','Pedido recogido'],['on_the_way','En camino'],['delivered','Entregado']];
+ const el=(tag,cls,text)=>{const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x};
+ const money=v=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(Number(v)/100);
+ const errors={BUSY:'Espera unos segundos y vuelve a intentar.',ACCOUNT_REQUIRED:'Crea tu cuenta para continuar.',CONFIRMED_REVIEW_REQUIRED:'El importe caducó. Revisa tu carrito nuevamente antes de pagar.',ROLE_REQUIRED:'Regresa al chat y selecciona el perfil cliente.',AUTH_EXPIRED:'Vuelve a abrir tu espacio desde Telegram.',ORIGIN_DENIED:'No pudimos verificar el origen de esta pantalla.',PIN_INVALID:'No se pudo generar el PIN. Actualiza tu pedido.'};
+ window.TalaCustomer={async mount({root,tg,checkout,cart=[],offline,purchase,backToCatalog}){
+  const flow=el('div','customer-flow'),notice=el('p','muted','Consultando tu cuenta…');notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');root.append(flow);flow.append(notice);
+  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false;
+  const mutationActions=new Set(['simulate-payment','prepare-order']);
+  const refreshUntil=Date.now()+240000;
+  const body=el('div');flow.append(body);
+  function button(label,fn,secondary=false){const b=el('button',secondary?'secondary':'',label);b.onclick=fn;return b}
+  function panel(title){const p=el('section','panel');p.append(el('h2','',title));body.append(p);return p}
+  async function request(action,extra={},automatic=false){
+   if(busy||authExpired||!root.contains(flow)||(pendingRecovery&&mutationActions.has(action)))return;busy=true;for(const b of body.querySelectorAll('button'))b.disabled=true;
+   let refreshOrders=false,definitiveRejection=false;
+   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
+   try{
+    const r=await fetch('/telegram/api/demo-account',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({initData:tg.initData,action,...extra})});
+    const d=await r.json();if(!r.ok){definitiveRejection=['AUTH_EXPIRED','ROLE_REQUIRED','ORIGIN_DENIED','ACCOUNT_REQUIRED','CONFIRMED_REVIEW_REQUIRED','BUSY'].includes(d.error);if(['AUTH_EXPIRED','ROLE_REQUIRED','ORIGIN_DENIED'].includes(d.error)||r.status===401)authExpired=true;if(d.error==='CONFIRMED_REVIEW_REQUIRED')reviewInvalid=true;throw Error(errors[d.error]||'No se pudo completar. Intenta de nuevo.');}
+    if(!root.contains(flow))return;
+    if(action==='dashboard'||action==='profile'||action==='open'){
+     account=d;if(Array.isArray(d.orders))orders=d.orders;
+     notice.textContent=d.registered?'Tu cuenta está lista.':'Crea tu cuenta para continuar; no necesitamos datos personales reales.';
+    }else if(action==='orders'){const next=d.orders??[];if(automatic&&JSON.stringify(next)===JSON.stringify(orders))return;orders=next;notice.textContent=automatic?'Tu pedido tiene una actualización.':'Pedidos actualizados.';}
+    else if(action==='simulate-payment'||action==='prepare-order'){
+     paid=d;checkout=null;refreshOrders=true;notice.textContent=d.offlineSimulation?'¡Listo! Tu pedido fue recibido. No hubo un cobro real.':'Pedido preparado; el pago sigue pendiente.';
+    }else if(action==='pickup-pin'){
+     const target=body.querySelector('[data-pin-order="'+extra.orderId+'"]');
+     if(target){target.textContent=d.pin;target.hidden=false;}notice.textContent='PIN generado para esta recogida.';return;
+    }
+    render();
+   }catch(e){
+    if(!root.contains(flow))return;
+    if(mutationActions.has(action)&&!definitiveRejection&&!authExpired){pendingRecovery=true;refreshOrders=true;notice.textContent='No pudimos confirmar la respuesta. Consulta tus pedidos antes de intentar otra compra.';}
+    else if(!automatic||authExpired)notice.textContent=e.name==='AbortError'?'La conexión tardó demasiado. Intenta de nuevo.':e.message||'No pudimos completar la solicitud.';
+    if(account===null||reviewInvalid||authExpired||pendingRecovery)render();
+   }
+   finally{clearTimeout(timeout);busy=false;for(const b of body.querySelectorAll('button'))b.disabled=false;}
+   if(refreshOrders&&root.contains(flow)&&!authExpired)await request('orders',{},true);
+  }
+  function render(){
+   body.replaceChildren();
+   if(authExpired){const p=panel('Tu acceso caducó');p.append(el('p','','Para proteger tu cuenta, vuelve a abrir tu espacio desde el chat.'),button('Volver al chat',()=>tg.close()));return;}
+   if(pendingRecovery){const p=panel('Verifica tu pedido');p.append(el('p','','La conexión se interrumpió durante la solicitud. El pedido puede haberse guardado. No repetiremos la operación automáticamente.'),button('Consultar mis pedidos',()=>request('orders'),true),el('p','muted','Si no aparece, cierra y vuelve a abrir tu espacio para recuperar el estado del servidor.'));}
+   if(paid){const p=panel(paid.offlineSimulation?'¡Pedido recibido!':'Pedido pendiente de pago');if(paid.offlineSimulation)p.classList.add('success');p.append(el('p','money',money(paid.totalMinor)),el('p','muted','Pedido #'+String(paid.orderId).slice(0,8).toUpperCase()),el('p','',paid.offlineSimulation?'El restaurante ya puede gestionar tu pedido de prueba.':'No se ha realizado ningún cobro. El pago remoto todavía no está habilitado.'));if(paid.cartCleared===true)cart=[];if(paid.cartCleared===false)p.append(el('p','muted','El pedido quedó guardado, pero el carrito no se pudo limpiar. Consulta tus pedidos antes de volver a comprar.'));p.append(button('Ver estado del pedido',()=>request('orders')));}
+   if(account===null){const p=panel('Tu cuenta');p.append(button('Reintentar',()=>request(purchase?'dashboard':'profile')));return}
+   if(!account.registered){
+    const p=panel('Continúa con Telegram');p.append(el('p','','Crea tu cuenta de prueba con un toque, sin correo ni contraseña reales.'),button('Crear o recuperar cuenta DEMO',()=>request('open')));return;
+   }
+   if(checkout&&purchase&&!reviewInvalid&&!pendingRecovery){
+    const p=panel('Revisa y paga');for(const l of cart)p.append(el('p','muted',l));
+    p.append(el('p','muted','Total confirmado · Para recoger'),el('p','money',money(checkout.totalMinor)),el('p','muted',offline?'Simulación de pago. No se realizará ningún cargo.':'Preparación de pedido. Sin pago remoto.'));
+    p.append(button(offline?'Simular pago y crear pedido':'Preparar pedido de prueba',()=>request(offline?'simulate-payment':'prepare-order',{reviewId:checkout.id})));if(backToCatalog)p.append(button('Editar carrito',backToCatalog,true));
+   }else if(!paid&&cart.length&&!pendingRecovery){const p=panel('Tu carrito');for(const l of cart)p.append(el('p','',l));p.append(el('p','muted','Revisa y confirma el importe antes de continuar.'));if(backToCatalog)p.append(button(reviewInvalid?'Actualizar mi carrito':'Revisar carrito',backToCatalog));else p.append(button('Volver al chat',()=>tg.close()));}
+   if(backToCatalog&&!checkout&&!pendingRecovery&&(!cart.length||paid?.cartCleared===true)){const explore=panel('¿Se te antoja algo más?');explore.append(button('Explorar catálogo',backToCatalog));}
+   if(purchase){const history=panel('Mis pedidos');history.append(button('Actualizar pedidos',()=>request('orders'),true));
+   if(!orders.length)history.append(el('p','muted','Cuando hagas un pedido podrás consultar su progreso aquí.'));
+   for(const o of orders){
+    const card=el('article','order-card');card.append(el('h3','','Pedido #'+o.orderId.slice(0,8).toUpperCase()),el('p','order-status',(o.fulfillment==='delivery'?({ready:'Listo para entregar',assigned:'Repartidor asignado',picked_up:'Pedido recogido',on_the_way:'En camino'})[o.status]:null)??labels[o.status]??'Estado por confirmar'),el('p','muted',({paid:'Pago de prueba conciliado',refunded:'Pago reembolsado',failed:'Pago no completado',cancelled:'Pago cancelado',canceled:'Pago cancelado'})[o.paymentStatus]??'Pago pendiente'));
+    for(const l of o.lines??[]){const row=el('div','order-line');row.append(el('span','',l.quantity+' × '+l.name),el('strong','',money(l.lineTotalMinor)));card.append(row)}
+    const mode=o.fulfillment==='delivery'?'Entrega a domicilio':o.fulfillment==='pickup'?'Recoger en restaurante':null;if(mode)card.append(el('p','muted',mode));
+    for(const [label,value] of [['Productos',o.itemsMinor],['Servicio',o.serviceFeeMinor],['Envío',o.deliveryFeeMinor],['Propina',o.tipMinor]]){if(typeof value!=='string'||!/^\d+$/.test(value)||(['Envío','Propina'].includes(label)&&value==='0'))continue;const row=el('div','order-line');row.append(el('span','',label),el('span','',money(value)));card.append(row)}
+    const total=el('div','order-line');total.append(el('strong','','Total'),el('strong','',money(o.totalMinor)));card.append(total);
+    if(o.status==='awaiting_payment')card.append(el('p','muted','El pago aún no está confirmado. No se iniciará la preparación hasta verificarlo.'));
+    const stages=o.fulfillment==='pickup'?pickupStages:o.fulfillment==='delivery'?deliveryStages:[];
+    const index=stages.findIndex(s=>s[0]===o.status);
+    if(index>=0){const list=el('ol','progress');for(let i=0;i<stages.length;i++){const li=el('li',i===index?'current':i<index?'done':'',stages[i][1]);if(i===index)li.setAttribute('aria-current','step');list.append(li)}card.append(list)}
+    if(o.status==='ready'&&o.fulfillment==='pickup'&&o.paymentStatus==='paid'&&offline){const pin=el('p','pin');pin.dataset.pinOrder=o.orderId;pin.hidden=true;card.append(button('Generar PIN de recogida',()=>request('pickup-pin',{orderId:o.orderId})),pin)}
+    history.append(card);
+   }
+   }
+   const p=panel('Mi cuenta');p.append(el('p','',account.displayName||'Cliente de prueba'),el('p','muted',account.identityVerified===true?'Identidad verificada mediante Telegram':'Cuenta de prueba'),button('Consultar mi cuenta',()=>request(purchase?'dashboard':'profile'),true));
+  }
+  render();await request(purchase?'dashboard':'profile');
+  // Bounded foreground refresh only; stop when this screen disappears, auth expires or the PIN is visible.
+  async function refresh(){
+   if(!root.contains(flow)||authExpired||Date.now()>=refreshUntil)return;
+   const active=pendingRecovery||orders.some(o=>['received','confirmed','preparing','ready','awaiting_payment','assigned','picked_up','on_the_way'].includes(o.status))||Boolean(paid&&!orders.some(o=>o.orderId===paid.orderId));
+   if(purchase&&account?.registered&&active&&(!checkout||pendingRecovery)&&!busy&&!document.hidden&&!body.querySelector('.pin:not([hidden])'))await request('orders',{},true);
+   if(root.contains(flow)&&!authExpired&&Date.now()<refreshUntil)setTimeout(refresh,15000);
+  }
+  if(purchase)setTimeout(refresh,15000);
+ }};
+}
+export const customerBrowserScript='('+customerClient.toString()+')();';

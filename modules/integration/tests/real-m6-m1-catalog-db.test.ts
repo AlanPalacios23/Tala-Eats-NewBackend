@@ -287,3 +287,33 @@ test('M11 LAB5 serializes competing pickup orders and rejects the second due to 
   assert.equal(count.rows[0]?.n,1);
  }finally{await f.close();}
 });
+
+import {openTelegramCatalogLab} from '../adapters/telegram-catalog-runtime.js';
+test('Telegram LAB: canonical M6/M1 quote through read-only PostgreSQL pools',{skip:!enabled,timeout:90000},async()=>{
+ const f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,flags);
+ try{
+  const row=await setupCatalog(f.config,5);await link(f.config,row);
+  const catalog=await openTelegramCatalogLab({...process.env,
+   TALA_TELEGRAM_CATALOG_APPROVAL:'I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY',
+   TALA_TELEGRAM_QUOTE_APPROVAL:'I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY',
+   TELEGRAM_CATALOG_DB_URL:urls.restaurants,TELEGRAM_ORDERS_QUOTE_DB_URL:urls.orders,
+   TELEGRAM_INTEGRATION_QUOTE_DB_URL:urls.integration});
+  try{
+   const port=catalog.port;
+   if(!('preview' in port)||typeof port.preview!=='function')throw Error('M11_QUOTE_MISSING');
+   const quote=await port.preview(row.cart);
+   assert.equal(quote.quote.totalMinor,'4815');
+   assert.equal(quote.m6StockReserved,false);assert.equal(quote.paymentConfirmed,false);
+   const orders=await f.config.ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE restaurant_id=$1::uuid',[row.m1RestaurantId]);
+   assert.equal(orders.rows[0]?.n,0);
+   await setVariantPrice(f.config.restaurantsPool,row.actor,{storeId:row.storeId,variantId:row.variantId,expectedVersion:1,priceCents:4999});
+   await fail(port.preview(row.cart),'M11_VARIANT_VERSION_CONFLICT');
+  }finally{await catalog.close();}
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await f.close();
+ }
+});

@@ -1,0 +1,86 @@
+name: Telegram Food pilot
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/modules/telegram/**'
+      - 'modules/integration/adapters/telegram-catalog-runtime.ts'
+      - 'modules/integration/adapters/telegram-pg-state.mjs'
+      - 'modules/integration/migrations/009_telegram_pilot_state_lab.sql'
+      - 'modules/integration/tests/telegram-pg-state.test.mjs'
+      - 'modules/integration/adapters/catalog-checkout-lab.ts'
+      - 'modules/integration/adapters/telegram-identity-lab.ts'
+      - 'modules/integration/adapters/telegram-checkout-plan-lab.ts'
+      - 'modules/integration/adapters/owned-checkout-plan-lab.ts'
+      - 'modules/integration/migrations/008_telegram_customer_links_lab.sql'
+      - 'src/modules/whatsapp/intelligence.ts'
+      - 'src/modules/whatsapp/service-guidance.ts'
+      - 'scripts/telegram-bot-runtime.mjs'
+      - 'tests/telegram-pilot.test.mjs'
+      - 'deploy/kali-telegram-bot.sh'
+      - 'deploy/kali-telegram-lab.sh'
+      - 'modules/integration/adapters/telegram-demo-catalog-seed.ts'
+      - 'modules/integration/scripts/telegram-demo-catalog-bootstrap.ts'
+      - '.github/workflows/telegram-food-pilot.yml'
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --experimental-strip-types --test tests/telegram-pilot.test.mjs
+      - run: npm --prefix modules/integration install --include=dev --ignore-scripts --no-audit --no-fund
+      - run: bash -n deploy/kali-telegram-bot.sh
+      - run: bash deploy/kali-telegram-bot.sh --check
+      - run: node --check scripts/telegram-bot-runtime.mjs
+      - run: node --check modules/integration/adapters/telegram-pg-state.mjs
+
+  demo-catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      CORE_V2_INTEGRATION_RUNTIME: isolated-lab
+      CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED: 'false'
+      TALA_TELEGRAM_SEED_APPROVAL: I_APPROVE_DISPOSABLE_TELEGRAM_CATALOG_SEED
+      TALA_TELEGRAM_CATALOG_APPROVAL: I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY
+      TALA_TELEGRAM_QUOTE_APPROVAL: I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY
+      TELEGRAM_CATALOG_DB_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_restaurants_v2_test
+      TELEGRAM_ORDERS_QUOTE_DB_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_core_v2_test
+      TELEGRAM_INTEGRATION_QUOTE_DB_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_integration_v2_test
+      TELEGRAM_SEED_USERS_DB_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_users_v2_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: bash -n deploy/kali-telegram-lab.sh
+      - run: bash scripts/ci-native-postgres.sh 15451 integration_ci integration_ci_local_only
+      - run: |
+          npm install --include=dev --ignore-scripts --no-audit --no-fund
+          for module in restaurants users integration; do
+            npm --prefix "modules/$module" install --include=dev --ignore-scripts --no-audit --no-fund
+          done
+      - run: |
+          set -Eeuo pipefail
+          export PGHOST=127.0.0.1 PGPORT=15451 PGUSER=integration_ci PGDATABASE=postgres PGPASSWORD=integration_ci_local_only
+          for module in restaurants users integration; do
+            db="tala_${module}_v2_test"
+            createdb "$db"
+            for file in "modules/$module/migrations/"*.sql; do psql -X -v ON_ERROR_STOP=1 -d "$db" -f "$file" >/dev/null; done
+          done
+          for file in migrations/*.sql; do psql -X -v ON_ERROR_STOP=1 -d tala_core_v2_test -f "$file" >/dev/null; done
+          psql -X -v ON_ERROR_STOP=1 -d tala_core_v2_test -f modules/integration/m1-extension/011_telegram_demo_customer_projection.sql
+          psql -X -v ON_ERROR_STOP=1 -d tala_restaurants_v2_test -f modules/integration/m6-extension/008_order_stock_holds.sql
+      - run: modules/integration/node_modules/.bin/tsx --no-experimental-strip-types modules/integration/scripts/telegram-demo-catalog-bootstrap.ts
+      - name: Refuse duplicate seed
+        run: |
+          if modules/integration/node_modules/.bin/tsx --no-experimental-strip-types modules/integration/scripts/telegram-demo-catalog-bootstrap.ts > "$RUNNER_TEMP/seed-replay.log" 2>&1; then
+            echo SEED_REPLAY_MUST_BE_DENIED
+            exit 1
+          fi
+          grep -q TELEGRAM_SEED_NOT_EMPTY "$RUNNER_TEMP/seed-replay.log"

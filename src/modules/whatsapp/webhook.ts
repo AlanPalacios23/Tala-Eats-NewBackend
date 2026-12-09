@@ -23,7 +23,8 @@ export type WebhookConfig=InboxConfig&{
  allowedSenders:readonly string[],locationLabEnabled?:boolean,diagnostic?:(event:WebhookDiagnostic)=>void
 };
 class WebhookError extends Error{
- constructor(readonly status:number){super('M12_WEBHOOK_REJECTED');}
+ readonly status:number;
+ constructor(status:number){super('M12_WEBHOOK_REJECTED');this.status=status;}
 }
 const deny=(status=400):never=>{throw new WebhookError(status);};
 function obj(value:unknown):Record<string,unknown>{

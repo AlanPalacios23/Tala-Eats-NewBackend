@@ -74,21 +74,21 @@ function fixture(){
  ])};
 }
 type Setup=Awaited<ReturnType<typeof setup>>;
-async function setup(c:CatalogLabConfig,stock=4){
+async function setup(c:CatalogLabConfig,stock=4,foodName?:string,delivery=false){
  const actor={actorId:id()};
  const store=await createStore(c.restaurantsPool,actor,{
   operationId:id(),slug:'m11-holds-'+id().slice(0,16),
-  name:'Mercado de pruebas LAB6',kind:'greengrocer'});
+  name:foodName?'Restaurante DEMO '+foodName:'Mercado de pruebas LAB6',kind:foodName?'restaurant':'greengrocer'});
  const branch=await createBranch(c.restaurantsPool,actor,{
   storeId:store.id,operationId:id(),name:'Tala Centro',
   address:'Laboratorio Sin Clientes 124, Tala',
-  city:'tala',pickupEnabled:true,deliveryEnabled:false});
+  city:'tala',pickupEnabled:true,deliveryEnabled:delivery,...(delivery?{latitude:1,longitude:1}:{})});
  await setBranchHours(c.restaurantsPool,actor,{
   storeId:store.id,branchId:branch.id,expectedVersion:1,
   days:Array.from({length:7},(_,weekday)=>({
    weekday,closed:false,openMinute:0,closeMinute:1440}))});
  const product=await createProduct(c.restaurantsPool,actor,{
-  storeId:store.id,operationId:id(),name:'Jitomate saladet',
+  storeId:store.id,operationId:id(),name:foodName??'Jitomate saladet',
   category:'Verduras'});
  const variant=await createVariant(c.restaurantsPool,actor,{
   storeId:store.id,productId:product.id,operationId:id(),
@@ -108,8 +108,8 @@ async function setup(c:CatalogLabConfig,stock=4){
  const p=await c.ordersPool.query<{id:string}>(
   'INSERT INTO tala_core_v2.catalog_products '+
   '(restaurant_id,name,price_minor,stock,is_available) '+
-  "VALUES($1::uuid,'Jitomate saladet — 500 g',3500,$2,true) RETURNING id",
-  [restaurantId,stock]);
+  'VALUES($1::uuid,$3,3500,$2,true) RETURNING id',
+  [restaurantId,stock,(foodName??'Jitomate saladet')+' — 500 g']);
  const m1ProductId=p.rows[0]!.id;
  await linkM6VariantToM1Catalog(c,labStaff,{
   storeId:store.id,branchId:branch.id,variantId:variant.id,
@@ -810,4 +810,510 @@ test('LAB8 M8 remains unverified without a signed webhook and keeps M6 physical 
    cart:{...s.cart,lines:[{...s.cart.lines[0]!,quantity:2}]},
    idempotencyKey:key}),isError('M11_STRIPE_IDEMPOTENCY_CONFLICT'));
  }finally{await Promise.all([f.close(),paymentsPool.end()]);}
+});
+
+import {linkTelegramOperatorLab,revokeTelegramOperatorLab,readTelegramOperatorOrderLab,advanceTelegramMerchantLab,listTelegramOperatorOrdersLab} from '../adapters/telegram-operator-lab.js';
+test('Telegram LAB: linked independent merchant may advance only verified Stripe TEST orders',{skip:!enabled,timeout:150000},async()=>{
+ const f=fixture();
+ const paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:12});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,flags);
+ try{
+  const s=await setup(f.config,3),foreign=await setup(f.config,3),buyer=await customer(f.config);
+  const merchant=await merchantM1(f.config,s),other=await merchantM1(f.config,foreign),gateway=await offlineStripeTest();
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...f.config,paymentsPool,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321'])};
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789),sessionToken:merchant.sessionToken};
+  const outsider={initData:signed(987654321),sessionToken:other.sessionToken};
+  const first=await startStripeTestLabPickup(config,gateway.client,{m4SessionToken:buyer.sessionToken,cart:s.cart,idempotencyKey:'telegram-lab-'+id()});
+  const action={...proof,orderId:first.orderId,target:'confirmed' as const,expectedVersion:'2',commandKey:'telegram-merchant-'+id()};
+  await assert.rejects(readTelegramOperatorOrderLab(config,action),/LINK_DENIED/);
+  await assert.rejects(linkTelegramOperatorLab(config,{...proof,initData:'invalid'}));
+  assert.equal((await linkTelegramOperatorLab(config,proof)).role,'merchant');
+  await linkTelegramOperatorLab(config,outsider);
+  await assert.rejects(linkTelegramOperatorLab(config,{...proof,sessionToken:other.sessionToken}),/LINK_DENIED/);
+  await assert.rejects(readTelegramOperatorOrderLab(config,{...outsider,orderId:first.orderId}));
+  assert.deepEqual((await listTelegramOperatorOrdersLab(config,proof)).orders,[]);
+  await assert.rejects(readTelegramOperatorOrderLab(config,action),/VERIFIED_TEST_PAYMENT_REQUIRED/);
+  await assert.rejects(advanceTelegramMerchantLab(config,action),/VERIFIED_TEST_PAYMENT_REQUIRED/);
+  const signedEvent=signedTestStripeWebhook(first.paymentId,gateway.pi,gateway.amount());
+  await ingestM8StripeTestWebhook(paymentsPool,signedEvent.secret,signedEvent.raw,signedEvent.signature);
+  await reconcileStripeTestLabPickup(config,{authenticated:true,canReconcileStripeTest:true},first.intentId);
+  assert.equal((await readTelegramOperatorOrderLab(config,action)).status,'received');
+  assert.deepEqual((await listTelegramOperatorOrdersLab(config,proof)).orders,[{orderId:first.orderId,status:'received',version:'2'}]);
+  assert.deepEqual((await listTelegramOperatorOrdersLab(config,outsider)).orders,[]);
+  const confirmed=await advanceTelegramMerchantLab(config,action);
+  assert.equal(confirmed.status,'confirmed');
+  assert.equal((await advanceTelegramMerchantLab(config,action)).replayed,true);
+  const preparing=await advanceTelegramMerchantLab(config,{...action,target:'preparing',expectedVersion:confirmed.version,commandKey:'telegram-merchant-'+id()});
+  const ready=await advanceTelegramMerchantLab(config,{...action,target:'ready',expectedVersion:preparing.version,commandKey:'telegram-merchant-'+id()});
+  assert.equal(ready.status,'ready');
+  assert.equal(ready.commercialReady,false);
+  assert.deepEqual((await listTelegramOperatorOrdersLab(config,proof)).orders,[{orderId:first.orderId,status:'ready',version:ready.version}]);
+  await revokeTelegramOperatorLab(config,proof);
+  await assert.rejects(listTelegramOperatorOrdersLab(config,proof),/LINK_DENIED/);
+  await assert.rejects(readTelegramOperatorOrderLab(config,action),/LINK_DENIED/);
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await Promise.all([f.close(),paymentsPool.end()]);
+ }
+});
+
+import {readTelegramDriverPresenceLab,changeTelegramDriverPresenceLab} from '../adapters/telegram-operator-lab.js';
+test('Telegram LAB: independent approved driver presence, replay, role denial and no dispatch heartbeat',{skip:!enabled,timeout:90000},async()=>{
+ const f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,flags);
+ try{
+  const driver=async(approved:boolean)=>{
+   const account=id();
+   await f.config.ordersPool.query("INSERT INTO tala_core_v2.accounts(id,email,display_name,password_hash,role) VALUES($1::uuid,$2,'Telegram LAB driver',$3,'driver')",[account,'driver.'+id()+'@example.test',await hashPassword(password)]);
+   await f.config.ordersPool.query('INSERT INTO tala_core_v2.driver_profiles(account_id,approved) VALUES($1::uuid,$2)',[account,approved]);
+   return {account,session:await issueSession(f.config.ordersPool,account)};
+  };
+  const a=await driver(true),b=await driver(true),unapproved=await driver(false);
+  const store=await setup(f.config,2),merchant=await merchantM1(f.config,store);
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...f.config,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','111111111','222222222'])};
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789),sessionToken:a.session};
+  const other={initData:signed(987654321),sessionToken:b.session};
+  const merchantProof={initData:signed(222222222),sessionToken:merchant.sessionToken};
+  await assert.rejects(readTelegramDriverPresenceLab(config,proof),/LINK_DENIED/);
+  await assert.rejects(linkTelegramOperatorLab(config,{initData:signed(111111111),sessionToken:unapproved.session}),/ROLE_DENIED/);
+  assert.equal((await linkTelegramOperatorLab(config,proof)).role,'driver');
+  await linkTelegramOperatorLab(config,other);
+  await linkTelegramOperatorLab(config,merchantProof);
+  await assert.rejects(readTelegramDriverPresenceLab(config,merchantProof),/DRIVER_ROLE_REQUIRED/);
+  await assert.rejects(readTelegramDriverPresenceLab(config,{...proof,sessionToken:b.session}),/LINK_DENIED/);
+  const initial=await readTelegramDriverPresenceLab(config,proof);
+  assert.equal(initial.online,false);
+  assert.equal(initial.dispatchEnabled,false);
+  const action={...proof,online:true,expectedVersion:initial.presenceVersion,commandKey:'telegram-driver-'+id()};
+  const changed=await changeTelegramDriverPresenceLab(config,action);
+  assert.equal(changed.online,true);assert.equal(changed.dispatchEnabled,false);
+  assert.equal((await changeTelegramDriverPresenceLab(config,action)).replayed,true);
+  assert.equal((await readTelegramDriverPresenceLab(config,other)).online,false);
+  await assert.rejects(changeTelegramDriverPresenceLab(config,{...action,online:false}),/IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(changeTelegramDriverPresenceLab(config,{...action,commandKey:'telegram-driver-'+id()}),/PRESENCE_VERSION_CONFLICT/);
+  const row=(await f.config.ordersPool.query<{dispatch_heartbeat_at:Date|null}>('SELECT dispatch_heartbeat_at FROM tala_core_v2.driver_profiles WHERE account_id=$1::uuid',[a.account])).rows[0];
+  assert.equal(row?.dispatch_heartbeat_at,null);
+  await changeTelegramDriverPresenceLab(config,{...action,online:false,expectedVersion:changed.presenceVersion,commandKey:'telegram-driver-'+id()});
+  assert.equal((await readTelegramDriverPresenceLab(config,proof)).online,false);
+  await revokeTelegramOperatorLab(config,proof);
+  await assert.rejects(readTelegramDriverPresenceLab(config,proof),/LINK_DENIED/);
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await f.close();
+ }
+});
+
+import {linkTelegramCustomerLab} from '../adapters/telegram-identity-lab.js';
+import {readTelegramBuyerReceiptLab,issueTelegramDigitalPickupPinLab} from '../adapters/telegram-tracking-lab.js';
+import {finishTelegramDigitalPickupLab} from '../adapters/telegram-operator-lab.js';
+test('Telegram LAB: prepaid pickup PIN closes one owned Stripe TEST order without cash or settlement',{skip:!enabled,timeout:150000},async()=>{
+ const f=fixture();
+ const paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:12});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,flags);
+ try{
+  const s=await setup(f.config,3),buyer=await customer(f.config),other=await customer(f.config),merchant=await merchantM1(f.config,s),gateway=await offlineStripeTest();
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...f.config,paymentsPool,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','111111111'])};
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const customerProof={initData:signed(123456789),sessionToken:buyer.sessionToken};
+  const otherProof={initData:signed(111111111),sessionToken:other.sessionToken};
+  const merchantProof={initData:signed(987654321),sessionToken:merchant.sessionToken};
+  await linkTelegramCustomerLab(config,customerProof);await linkTelegramCustomerLab(config,otherProof);await linkTelegramOperatorLab(config,merchantProof);
+  const order=await startStripeTestLabPickup(config,gateway.client,{m4SessionToken:buyer.sessionToken,cart:s.cart,idempotencyKey:'telegram-pickup-'+id()});
+  const owned={...customerProof,orderId:order.orderId};
+  await assert.rejects(issueTelegramDigitalPickupPinLab(config,owned),/VERIFIED_TEST_PAYMENT_REQUIRED/);
+  const receipt=await readTelegramBuyerReceiptLab(config,owned);
+  assert.equal(receipt.paymentStatus,'pending');
+  await assert.rejects(readTelegramBuyerReceiptLab(config,{...otherProof,orderId:order.orderId}));
+  const signedEvent=signedTestStripeWebhook(order.paymentId,gateway.pi,gateway.amount());
+  await ingestM8StripeTestWebhook(paymentsPool,signedEvent.secret,signedEvent.raw,signedEvent.signature);
+  await reconcileStripeTestLabPickup(config,{authenticated:true,canReconcileStripeTest:true},order.intentId);
+  await assert.rejects(issueTelegramDigitalPickupPinLab(config,owned),/DIGITAL_HANDOFF_NOT_READY/);
+  let version='2';
+  for(const target of ['confirmed','preparing','ready'] as const){
+   const next=await advanceTelegramMerchantLab(config,{...merchantProof,orderId:order.orderId,target,expectedVersion:version,commandKey:'telegram-pickup-'+id()});version=next.version;
+  }
+  await assert.rejects(issueTelegramDigitalPickupPinLab(config,{...otherProof,orderId:order.orderId}));
+  const proof=await issueTelegramDigitalPickupPinLab(config,owned);
+  const wrong=proof.pin==='11111111'?'22222222':'11111111';
+  const command={...merchantProof,orderId:order.orderId,expectedVersion:version,commandKey:'telegram-finish-'+id()};
+  await assert.rejects(finishTelegramDigitalPickupLab(config,{...command,pin:wrong}),/PIN_INVALID/);
+  const count=await f.config.ordersPool.query<{failures:number}>('SELECT failures FROM tala_core_v2.digital_pickup_pins WHERE order_id=$1::uuid',[order.orderId]);
+  assert.equal(count.rows[0]?.failures,1);
+  for(let i=0;i<4;i++)await assert.rejects(finishTelegramDigitalPickupLab(config,{...command,pin:wrong}),/PIN_INVALID/);
+  await assert.rejects(finishTelegramDigitalPickupLab(config,{...command,pin:proof.pin}),/PIN_ATTEMPTS_EXCEEDED/);
+  const rotated=await issueTelegramDigitalPickupPinLab(config,owned);
+  const rotatedWrong=rotated.pin==='11111111'?'22222222':'11111111';
+  const done=await finishTelegramDigitalPickupLab(config,{...command,pin:rotated.pin});
+  assert.equal(done.status,'delivered');assert.equal(done.settlementPerformed,false);
+  assert.equal((await finishTelegramDigitalPickupLab(config,{...command,pin:rotated.pin})).replayed,true);
+  await assert.rejects(finishTelegramDigitalPickupLab(config,{...command,pin:rotatedWrong}),/IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(issueTelegramDigitalPickupPinLab(config,owned),/DIGITAL_HANDOFF_NOT_READY/);
+  const final=await readTelegramBuyerReceiptLab(config,owned);
+  assert.equal(final.status,'delivered');assert.equal(final.paymentStatus,'paid');
+  assert.equal((await f.config.ordersPool.query('SELECT 1 FROM tala_core_v2.order_handoffs WHERE order_id=$1::uuid',[order.orderId])).rowCount,0);
+  assert.equal((await f.config.ordersPool.query("SELECT 1 FROM tala_core_v2.outbox WHERE aggregate_id=$1::uuid AND event_type='order.digital_pickup.delivered.test'",[order.orderId])).rowCount,1);
+  assert.deepEqual((await listTelegramOperatorOrdersLab(config,merchantProof)).orders,[]);
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await Promise.all([f.close(),paymentsPool.end()]);
+ }
+});
+
+import {reserveHostedStripeTestLabPickup} from '../adapters/stripe-test-checkout-lab.js';
+import {prepareTelegramCheckoutPlanLab} from '../adapters/telegram-checkout-plan-lab.js';
+import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
+import {createM8TestPayment,issueM8TestIntent} from '../adapters/m8-test-boundary.js';
+test('Telegram LAB: exclusive hosted checkout preparation reuses M6/M1/M8 without remote payment',{skip:!enabled,timeout:150000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:12});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const s=await setup(f.config,3),buyer=await customer(f.config),gateway=await offlineStripeTest(),botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...f.config,paymentsPool,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789']),returnOrigin:'https://example.test'};
+  const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123456789})};
+  const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+  const proof={initData:new URLSearchParams({...data,hash}).toString(),sessionToken:buyer.sessionToken};
+  await linkTelegramCustomerLab(config,proof);
+  const input={m4SessionToken:buyer.sessionToken,cart:s.cart,idempotencyKey:'telegram-hosted-'+id()};
+  const prepared=await reserveHostedStripeTestLabPickup(config,input);
+  assert.equal(prepared.executable,false);assert.equal(prepared.orderStatus,'awaiting_payment');assert.equal(prepared.method,'hosted_checkout');
+  assert.deepEqual(await physical(f.config,s),{m6:2,m1:2});
+  const retry=await reserveHostedStripeTestLabPickup(config,input);
+  assert.equal(retry.paymentId,prepared.paymentId);assert.equal(retry.orderId,prepared.orderId);
+  const plan=await prepareTelegramCheckoutPlanLab(config,{...proof,orderId:prepared.orderId,paymentId:prepared.paymentId});
+  assert.equal(plan.executable,false);
+  assert.equal(new URLSearchParams(plan.request.body).get('payment_method_types[0]'),'card');
+  assert.equal(new URLSearchParams(plan.request.body).get('metadata[m8_payment_id]'),prepared.paymentId);
+  await assert.rejects(startStripeTestLabPickup(config,gateway.client,input),/M8_HOSTED_RECONCILIATION_DISABLED/);
+  assert.equal(gateway.stats().creates,0);
+  await assert.rejects(paymentsPool.query("UPDATE tala_payments_v2.payments SET state='succeeded',version=version+1 WHERE id=$1::uuid",[prepared.paymentId]),/M8_HOSTED_RECONCILIATION_DISABLED/);
+  const hold=await inspectM6StockHold(f.config.restaurantsPool,prepared.intentId);assert.equal(hold?.state,'reserved');
+  await f.config.restaurantsPool.query("UPDATE tala_restaurants_v2.order_stock_holds SET expires_at=clock_timestamp()-interval '1 second' WHERE hold_id=$1::uuid",[prepared.intentId]);
+  await assert.rejects(prepareTelegramCheckoutPlanLab(config,{...proof,orderId:prepared.orderId,paymentId:prepared.paymentId}),/HOSTED_HOLD_EXPIRED/);
+  await assert.rejects(reserveHostedStripeTestLabPickup(config,input),/HOSTED_HOLD_EXPIRED/);
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([f.close(),paymentsPool.end()]);}
+});
+test('M8 LAB: competing hosted and independent PI operations cannot both win',{skip:!enabled,timeout:90000},async()=>{
+ const pool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const actor={actorId:id(),canCreatePayments:true},orderId=id(),gateway=await offlineStripeTest();
+  const p=await createM8TestPayment(pool,actor,{operationId:id(),orderRef:orderId,customerRef:actor.actorId,amountCents:3500,currency:'MXN'});
+  const outcomes=await Promise.allSettled([reserveHostedCheckoutMethodLab(pool,{paymentId:p.id,orderId,customerId:actor.actorId,totalMinor:'3500'}),issueM8TestIntent(pool,gateway.client,actor,p.id)]);
+  assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);
+  const row=(await pool.query<{method:string}>('SELECT method FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1::uuid',[p.id])).rows[0];
+  assert.equal(gateway.stats().creates,row?.method==='hosted_checkout'?0:1);
+  await assert.rejects(pool.query('DELETE FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1::uuid',[p.id]));
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await pool.end();}
+});
+
+import {openTelegramCatalogLab} from '../adapters/telegram-catalog-runtime.js';
+import {requireApprovedV4Snapshot} from '../src/policy-v3.js';
+test('Telegram acceptance: natural conversation to verified prepaid pickup, receipt and financial balance',{skip:!enabled,timeout:150000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:12});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const name='Tacos demo '+id().slice(0,8),s=await setup(f.config,5,name),buyer=await customer(f.config),merchant=await merchantM1(f.config,s),gateway=await offlineStripeTest();
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...f.config,paymentsPool,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321'])};
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const cp={initData:signed(123456789),sessionToken:buyer.sessionToken},mp={initData:signed(987654321),sessionToken:merchant.sessionToken};
+  await linkTelegramCustomerLab(config,cp);await linkTelegramOperatorLab(config,mp);
+  const catalog=await openTelegramCatalogLab({...process.env,TALA_TELEGRAM_CATALOG_APPROVAL:'I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY',TALA_TELEGRAM_QUOTE_APPROVAL:'I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY',TELEGRAM_CATALOG_DB_URL:urls.restaurants,TELEGRAM_ORDERS_QUOTE_DB_URL:urls.orders,TELEGRAM_INTEGRATION_QUOTE_DB_URL:urls.integration});
+  try{
+   type Session={catalogCart?:unknown;catalogReview?:{id:string;status:string;totalMinor:string}};
+   const runtimeUrl=new URL('../../../src/modules/telegram/respond.mjs',import.meta.url).href;
+   const cartUrl=new URL('../../../src/modules/telegram/catalog-cart.mjs',import.meta.url).href;
+   const {respondToPilot}=await import(runtimeUrl) as {respondToPilot:(text:string,s:Session,options:{port:typeof catalog.port})=>Promise<{text:string}>};
+   const {linkedPickupCart}=await import(cartUrl) as {linkedPickupCart:(lines:unknown)=>LinkedPickupCart};
+   const session:Session={};
+   const say=(t:string)=>respondToPilot(t,session,{port:catalog.port});
+   assert.match((await say('Hola, tengo hambre')).text,/tacos/);
+   assert.match((await say('busca '+name)).text,new RegExp(name));
+   assert.match((await say('quiero dos del primero')).text,/Agregué 2/);
+   assert.match((await say('Sí, ¿cuánto llevo?')).text,/Total para recoger: \$74\.90/);
+   assert.match((await say('sí, confirmo')).text,/confirmada por \$74\.90/);
+   assert.equal(session.catalogReview?.status,'confirmed');assert.equal(session.catalogReview?.totalMinor,'7490');
+   // Explicit host-only handoff; current bot does NOT expose payment execution.
+   const key='telegram-acceptance-'+session.catalogReview!.id;
+   const input={m4SessionToken:buyer.sessionToken,cart:linkedPickupCart(session.catalogCart),idempotencyKey:key};
+   const order=await startStripeTestLabPickup(config,gateway.client,input);
+   assert.equal(order.orderStatus,'awaiting_payment');assert.equal(gateway.amount(),7490);
+   assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+   assert.deepEqual((await listTelegramOperatorOrdersLab(config,mp)).orders,[]);
+   const webhook=signedTestStripeWebhook(order.paymentId,gateway.pi,gateway.amount());
+   await ingestM8StripeTestWebhook(paymentsPool,webhook.secret,webhook.raw,webhook.signature);
+   await reconcileStripeTestLabPickup(config,{authenticated:true,canReconcileStripeTest:true},order.intentId);
+   let version='2';
+   for(const target of ['confirmed','preparing','ready'] as const){
+    const result=await advanceTelegramMerchantLab(config,{...mp,orderId:order.orderId,target,expectedVersion:version,commandKey:'telegram-acceptance-'+id()});version=result.version;
+   }
+   const owned={...cp,orderId:order.orderId};
+   const pin=await issueTelegramDigitalPickupPinLab(config,owned);
+   await finishTelegramDigitalPickupLab(config,{...mp,orderId:order.orderId,expectedVersion:version,commandKey:'telegram-acceptance-'+id(),pin:pin.pin});
+   const receipt=await readTelegramBuyerReceiptLab(config,owned);
+   assert.equal(receipt.status,'delivered');assert.equal(receipt.paymentStatus,'paid');assert.equal(receipt.itemsMinor,'7000');assert.equal(receipt.serviceFeeMinor,'490');assert.equal(receipt.totalMinor,'7490');
+   const row=(await f.config.ordersPool.query<{price_snapshot:unknown}>('SELECT price_snapshot FROM tala_core_v2.orders WHERE id=$1::uuid',[order.orderId])).rows[0]!;
+   const money=requireApprovedV4Snapshot(row.price_snapshot,'pickup',receipt.totalMinor);
+   assert.equal(money.merchantCommissionMinor,'1190');assert.equal(money.merchantPayableMinor,'5810');assert.equal(money.platformGrossMinor,'1680');
+   assert.equal(BigInt(money.merchantPayableMinor)+BigInt(money.platformGrossMinor),BigInt(money.totalMinor));
+   assert.equal(gateway.stats().creates,1);assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+   console.log('TELEGRAM_ACCEPTANCE_SAFE_RESULT='+JSON.stringify({itemsMinor:receipt.itemsMinor,serviceMinor:receipt.serviceFeeMinor,totalMinor:receipt.totalMinor,merchantMinor:money.merchantPayableMinor,commissionMinor:money.merchantCommissionMinor,platformGrossMinor:money.platformGrossMinor,status:receipt.status,payment:receipt.paymentStatus,providerCallsOffline:gateway.stats().creates,stockRemaining:3,settlementPerformed:false,remoteProvider:false,hostOnlyPaymentHandoff:true}));
+  }finally{await catalog.close();}
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([f.close(),paymentsPool.end()]);}
+});
+
+import {PrivateLocationCipher} from '../../locations/src/crypto.js';
+import {createZone,updateZone} from '../../locations/src/zones.js';
+import {saveTelegramDeliveryPlaceLab,listTelegramDeliveryPlacesLab,deleteTelegramDeliveryPlaceLab,previewTelegramDeliveryLab,confirmTelegramDeliveryEstimateLab} from '../adapters/telegram-delivery-estimate-lab.js';
+test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip and revalidation',{skip:!enabled,timeout:120000},async()=>{
+ assert.ok(process.env.LOCATIONS_CI_URL?.includes('/tala_locations_v2_test'),'M7 database required for delivery acceptance');
+ const f=fixture(),locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL,max:8});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
+ let state:StatePort|undefined;
+ try{
+  const s=await setup(f.config,5,'Tacos entrega DEMO '+id().slice(0,8),true),buyer=await customer(f.config),other=await customer(f.config);
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']);
+  const config={...f.config,locationsPool,botToken,allowed,subjectKey:randomBytes(32),reviewKey:randomBytes(32),cipher:new PrivateLocationCipher(randomBytes(32)),tariff:{version:'demo-v1',baseMinor:2000,perKmMinor:500,maxMeters:5000},syntheticRoute:async()=>({source:'synthetic_lab' as const,distanceMeters:3000})};
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as StatePort;
+  const consent={version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'};
+  await state.commit(123456789,1,{onboarding:consent});await state.commit(987654321,2,{onboarding:consent});
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const cp={initData:signed(123456789),sessionToken:buyer.sessionToken},op={initData:signed(987654321),sessionToken:other.sessionToken};
+  await linkTelegramCustomerLab(config,cp);await linkTelegramCustomerLab(config,op);
+  const admin={actorId:id(),canManageZones:true},zone=await createZone(locationsPool,admin,{operationId:id(),slug:'telegram-'+id(),name:'Zona ficticia',city:'tala',center:{latitude:1,longitude:1},radiusMeters:5000});
+  await updateZone(locationsPool,admin,{zoneId:zone.id,expectedVersion:1,status:'active'});
+  const data={label:'DEMO Casa',addressLine:'Destino ficticio A',city:'tala',point:{latitude:1.01,longitude:1.01},postalCode:null,reference:''};
+  const place=await saveTelegramDeliveryPlaceLab(config,{...cp,operationId:id(),data,isDefault:true});
+  const places=await listTelegramDeliveryPlacesLab(config,cp);
+  assert.equal(places[0]?.id,place.id);assert.doesNotMatch(JSON.stringify(places),/latitude|longitude|Destino ficticio/);
+  assert.deepEqual(await listTelegramDeliveryPlacesLab(config,op),[]);
+  const encrypted=(await locationsPool.query<{ciphertext:Buffer}>('SELECT ciphertext FROM tala_locations_v2.saved_places WHERE id=$1::uuid',[place.id])).rows[0]!;
+  assert.doesNotMatch(encrypted.ciphertext.toString('utf8'),/Destino ficticio/);
+  const input={...cp,placeId:place.id,cart:s.cart,tipMinor:'1000'};
+  await assert.rejects(previewTelegramDeliveryLab(config,{...input,...op}),/PLACE_NOT_AVAILABLE/);
+  const q=await previewTelegramDeliveryLab(config,input);
+  assert.equal(q.totals.itemsMinor,'3500');assert.equal(q.totals.serviceFeeMinor,'245');assert.equal(q.totals.deliveryFeeMinor,'3500');assert.equal(q.totals.driverPayableMinor,'4500');assert.equal(q.totals.totalMinor,'8245');
+  assert.equal(q.paymentAuthorized,false);assert.equal(q.stockReserved,false);
+  assert.equal((await confirmTelegramDeliveryEstimateLab(config,{...input,review:q.review})).estimateConfirmed,true);
+  await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,tipMinor:'0',review:q.review}),/REVIEW_CHANGED/);
+  await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,review:{...q.review,signature:'0'.repeat(64)}}),/REVIEW_INVALID/);
+  const remote=await saveTelegramDeliveryPlaceLab(config,{...cp,operationId:id(),data:{...data,label:'DEMO Fuera',point:{latitude:5,longitude:5}}});
+  await assert.rejects(previewTelegramDeliveryLab(config,{...input,placeId:remote.id}),/OUTSIDE_COVERAGE/);
+  await deleteTelegramDeliveryPlaceLab(config,{...cp,placeId:place.id,expectedVersion:places[0]!.version});
+  await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,review:q.review}),/PLACE_NOT_AVAILABLE/);
+  assert.deepEqual(await physical(f.config,s),{m6:5,m1:5});
+  await state.commit(123456789,3,{}, {withdrawal:true});
+  await assert.rejects(listTelegramDeliveryPlacesLab(config,cp),/CURRENT_CONSENT_REQUIRED/);
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([locationsPool.end(),f.close()]);}
+});
+
+import {listTelegramBuyerReceiptsLab} from '../adapters/telegram-tracking-lab.js';
+import {prepareTelegramPickupPurchaseLab,assertTelegramPurchasePreflight} from '../adapters/telegram-purchase-lab.js';
+test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchase, rejects total drift and keeps payment pending',{skip:!enabled,timeout:120000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
+ let state:StatePort|undefined;
+ try{
+  const s=await setup(f.config,4,'Tacos compra DEMO '+id().slice(0,8)),buyer=await customer(f.config),other=await customer(f.config);
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']);
+  const config={...f.config,paymentsPool,botToken,allowed,subjectKey:randomBytes(32),returnOrigin:'https://example.test'};
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as StatePort;
+  const consent={version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'};
+  await state.commit(123456789,1,{onboarding:consent});await state.commit(987654321,2,{onboarding:consent});
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789),sessionToken:buyer.sessionToken};
+  await linkTelegramCustomerLab(config,proof);
+  const review={id:id(),status:'confirmed',expires:Date.now()+240000,totalMinor:'3745'};
+  const input={...proof,cart:s.cart,review,reviewId:review.id};
+  await assert.rejects(prepareTelegramPickupPurchaseLab({...config,returnOrigin:'http://example.test'},input),/RETURN_ORIGIN_INVALID/);
+  delete process.env.TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL;
+  try{await assert.rejects(prepareTelegramPickupPurchaseLab(config,input),/PURCHASE_DISABLED/);}finally{process.env.TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL=flags.TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL;}
+  assert.deepEqual(await physical(f.config,s),{m6:4,m1:4});
+  const noOrder=await f.config.ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE restaurant_id=$1::uuid',[s.restaurantId]);
+  assert.equal(noOrder.rows[0]?.n,0);
+  await assert.rejects(prepareTelegramPickupPurchaseLab(config,{...input,review:{...review,status:'reviewed'}}),/PURCHASE_REVIEW_REQUIRED/);
+  await assert.rejects(prepareTelegramPickupPurchaseLab(config,{...input,review:{...review,expires:Date.now()-1}}),/PURCHASE_REVIEW_REQUIRED/);
+  const invalidReview={...review,id:id(),totalMinor:'1'};
+  await assert.rejects(prepareTelegramPickupPurchaseLab(config,{...input,review:invalidReview,reviewId:invalidReview.id}),/REVIEW_TOTAL_CHANGED/);
+  assert.deepEqual(await physical(f.config,s),{m6:4,m1:4});
+  const result=await prepareTelegramPickupPurchaseLab(config,input);
+  assert.equal(result.status,'awaiting_payment');assert.equal(result.totalMinor,'3745');assert.equal(result.paymentConfirmed,false);assert.equal(result.executable,false);
+  assert.equal(result.providerSessionCreated,false);
+  assert.equal((await prepareTelegramPickupPurchaseLab(config,input)).orderId,result.orderId);
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  const receipt=await readTelegramBuyerReceiptLab(config,{...proof,orderId:result.orderId});
+  assert.equal(receipt.paymentStatus,'pending');
+  assert.equal(receipt.totalMinor,'3745');
+  const history=await listTelegramBuyerReceiptsLab(config,proof);
+  assert.deepEqual(history.orders.map(o=>o.orderId),[result.orderId]);
+  await assert.rejects(listTelegramBuyerReceiptsLab(config,{initData:signed(987654321),sessionToken:other.sessionToken}));
+  await assert.rejects(readTelegramBuyerReceiptLab(config,{initData:signed(987654321),sessionToken:other.sessionToken,orderId:result.orderId}));
+  const methods=await paymentsPool.query<{method:string}>(`SELECT m.method FROM tala_payments_v2.stripe_test_methods m JOIN tala_payments_v2.payments p ON p.id=m.payment_id WHERE p.order_ref=$1::uuid`,[result.orderId]);
+  assert.deepEqual(methods.rows,[{method:'hosted_checkout'}]);
+  await state.commit(123456789,3,{}, {withdrawal:true});
+  await assert.rejects(prepareTelegramPickupPurchaseLab(config,input),/CURRENT_CONSENT_REQUIRED/);
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
+});
+
+
+test('Telegram checkout preflight is fail-closed before any provider or database access',()=>{
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY'};
+ assert.doesNotThrow(()=>assertTelegramPurchasePreflight({returnOrigin:'https://example.test'},flags));
+ for(const key of Object.keys(flags))assert.throws(()=>assertTelegramPurchasePreflight({returnOrigin:'https://example.test'},{...flags,[key]:''}),/PURCHASE_DISABLED/);
+ for(const origin of ['http://example.test','https://user:password@example.test','https://example.test/path','https://example.test?x=1','invalid'])assert.throws(()=>assertTelegramPurchasePreflight({returnOrigin:origin},flags),/RETURN_ORIGIN_INVALID/);
+});
+
+
+import {createTelegramDemoAccountPort} from '../adapters/telegram-demo-account-runtime.js';
+test('RC9 private account port prepares a persisted M1/M8 order and returns owned history without provider calls',{skip:!enabled,timeout:120000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let state:{commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
+ try{
+  const product=await setup(f.config,4,'RC9 DEMO '+id().slice(0,8));
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789']);
+  const config={...f.config,botToken,allowed,subjectKey:randomBytes(32),emailSecret:randomBytes(32)};
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed});
+  await state!.commit(123456789,1,{onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'}});
+  const proof=()=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123456789})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const port=createTelegramDemoAccountPort(config,randomBytes(32),{restaurantsPool:f.config.restaurantsPool,paymentsPool,returnOrigin:'https://example.test'});
+  const account=await port.run(proof(),'open');
+  assert.match(JSON.stringify(account),/"accountLinked":true/);
+  const review={id:id(),status:'confirmed',expires:Date.now()+240000,totalMinor:'3745'};
+  const selection=()=>({cart:product.cart,review});
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const result=await port.run(proof(),'prepare-order',selection);
+  assert.ok('orderId' in result&&'paymentConfirmed' in result);assert.equal(result.paymentConfirmed,false);
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const replay=await port.run(proof(),'prepare-order',selection);
+  assert.ok('orderId' in replay);assert.equal(replay.orderId,result.orderId);
+  assert.deepEqual(await physical(f.config,product),{m6:3,m1:3});
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const history=await port.run(proof(),'orders');
+  assert.ok('orders' in history);assert.deepEqual(history.orders.map(o=>o.orderId),[result.orderId]);
+  assert.equal(history.orders[0]?.paymentStatus,'pending');
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
+});
+
+import {createTelegramDemoOperatorPort} from '../adapters/telegram-demo-operator-runtime.js';
+test('RC9 offline payment and independent merchant/driver fixtures complete digital pickup and presence',{skip:!enabled,timeout:120000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL:'I_APPROVE_SINGLE_TESTER_OPERATOR_FIXTURES_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let state:{commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
+ try{
+  const product=await setup(f.config,4,'RC9 DEMO '+id().slice(0,8));
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789']);
+  const config={...f.config,botToken,allowed,subjectKey:randomBytes(32),emailSecret:randomBytes(32)};
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed});
+  const consent={version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'};
+  await state!.commit(123456789,1,{onboarding:consent});
+  const proof=()=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123456789})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const port=createTelegramDemoAccountPort(config,randomBytes(32),{restaurantsPool:f.config.restaurantsPool,paymentsPool,returnOrigin:'https://example.test'},true);
+  const account=await port.run(proof(),'open');
+  assert.match(JSON.stringify(account),/"accountLinked":true/);
+  const review={id:id(),status:'confirmed',expires:Date.now()+240000,totalMinor:'3745'};
+  const selection=()=>({cart:product.cart,review});
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  await assert.rejects(port.run(proof(),'prepare-order',selection),/PURCHASE_DISABLED/);
+  const result=await port.run(proof(),'simulate-payment',selection);
+  assert.ok('offlineSimulation' in result);assert.equal(result.offlineSimulation,true);assert.equal(result.remotePaymentVerified,false);assert.equal(result.status,'received');
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const replay=await port.run(proof(),'simulate-payment',selection);
+  assert.ok('orderId' in replay);assert.equal(replay.orderId,result.orderId);
+  assert.deepEqual(await physical(f.config,product),{m6:3,m1:3});
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const history=await port.run(proof(),'orders');
+  assert.ok('orders' in history);assert.deepEqual(history.orders.map(o=>o.orderId),[result.orderId]);
+  assert.equal(history.orders[0]?.paymentStatus,'paid');
+  const rows=await paymentsPool.query<{provider_ref:string}>("SELECT provider_ref FROM tala_payments_v2.payments WHERE order_ref=$1::uuid",[result.orderId]);assert.equal(rows.rowCount,1);assert.match(rows.rows[0]!.provider_ref,/^pi_TalaOffline/);
+  const merchant=(await f.config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES('telegram-demo-merchant@example.test','Restaurante DEMO',$1,'merchant') RETURNING id",[await hashPassword(password)])).rows[0]!.id;
+  await f.config.ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1::uuid,$2::uuid,true)',[product.restaurantId,merchant]);
+  const driver=(await f.config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES('telegram-demo-driver@example.test','Repartidor DEMO',$1,'driver') RETURNING id",[await hashPassword(password)])).rows[0]!.id;
+  await f.config.ordersPool.query('INSERT INTO tala_core_v2.driver_profiles(account_id,approved) VALUES($1::uuid,true)',[driver]);
+  const operator=await createTelegramDemoOperatorPort({...config,paymentsPool},randomBytes(32));
+  await assert.rejects(operator.run(proof(),{role:'merchant',action:'queue'}),/CURRENT_CONSENT_REQUIRED/);
+  await state!.commit(123456789,2,{onboarding:{...consent,role:'merchant'}});
+  const queue=await operator.run(proof(),{role:'merchant',action:'queue'});
+  assert.ok('orders' in queue);assert.equal(queue.orders[0]?.orderId,result.orderId);
+  assert.ok(queue.orders[0]?.restaurant);assert.equal(queue.orders[0]?.lines?.length,1);assert.equal(queue.orders[0]?.lines?.[0]?.quantity,1);
+  let version=queue.orders[0]!.version;
+  for(const target of ['confirmed','preparing','ready'] as const){
+   const next=await operator.run(proof(),{role:'merchant',action:'advance',orderId:result.orderId,expectedVersion:version,target});
+   assert.ok('version' in next);version=next.version;
+  }
+  await state!.commit(123456789,3,{onboarding:consent});
+  // Respect the same per-subject request cooldown used by the private Mini App.
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const pin=await port.run(proof(),'pickup-pin',undefined,result.orderId);
+  assert.ok('pin' in pin);assert.match(pin.pin,/^[0-9]{8}$/);
+  await state!.commit(123456789,4,{onboarding:{...consent,role:'merchant'}});
+  const done=await operator.run(proof(),{role:'merchant',action:'finish',orderId:result.orderId,expectedVersion:version,pin:pin.pin});
+  assert.ok('status' in done);assert.equal(done.status,'delivered');
+  await state!.commit(123456789,5,{onboarding:{...consent,role:'driver'}});
+  const presence=await operator.run(proof(),{role:'driver',action:'presence'});
+  assert.ok('presenceVersion' in presence);assert.equal(presence.dispatchEnabled,false);
+  const online=await operator.run(proof(),{role:'driver',action:'toggle',online:true,expectedVersion:presence.presenceVersion});
+  assert.ok('online' in online);assert.equal(online.online,true);assert.equal(online.dispatchEnabled,false);
+  await assert.rejects(operator.run(proof(),{role:'merchant',action:'queue'}),/CURRENT_CONSENT_REQUIRED/);
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
 });

@@ -315,3 +315,241 @@ test('M11 RC3: real M4/M9-authorized M1 CASH cancel is idempotent and restocks',
    e=>errorCode(e,'M11_OWNERSHIP_NOT_VERIFIED'));
  }finally{await lab.close();}
 });
+
+import {createHmac} from 'node:crypto';
+import {linkTelegramCustomerLab,readTelegramCustomerLinkLab,revokeTelegramCustomerLab} from '../adapters/telegram-identity-lab.js';
+import {readTelegramOrderTrackingLab} from '../adapters/telegram-tracking-lab.js';
+test('Telegram LAB: dual proof, owned order tracking, account isolation and revocation',{skip:!enabled,timeout:120000},async()=>{
+ const lab=pools();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,flags);
+ try{
+  const email='telegram.'+uid()+'@example.test';
+  const a=await makeM4Account(lab.config.usersPool,email,lab.pepper,lab.emailSecret);
+  const b=await makeM1Customer(lab.config.ordersPool,email);
+  await linkControlledCustomerAccounts(lab.config,{m4SessionToken:a.session,m1SessionToken:b.session});
+  const order=await makeM1Order(lab.config.ordersPool,b.id);
+  const other=await makeM1Customer(lab.config.ordersPool,'other.'+uid()+'@example.test');
+  const otherOrder=await makeM1Order(lab.config.ordersPool,other.id);
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...lab.config,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321'])};
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789),sessionToken:a.session};
+  await assert.rejects(readTelegramCustomerLinkLab(config,proof),/LINK_DENIED/);
+  assert.equal((await linkTelegramCustomerLab(config,proof)).paymentAuthorized,false);
+  assert.equal((await linkTelegramCustomerLab(config,proof)).linked,true);
+  assert.equal((await readTelegramOrderTrackingLab(config,{...proof,orderId:order})).orderId,order);
+  await assert.rejects(readTelegramOrderTrackingLab(config,{...proof,orderId:otherOrder}));
+  await assert.rejects(linkTelegramCustomerLab(config,{...proof,initData:signed(987654321)}),/LINK_DENIED/);
+  assert.equal((await revokeTelegramCustomerLab(config,proof)).revoked,true);
+  await assert.rejects(readTelegramOrderTrackingLab(config,{...proof,orderId:order}),/LINK_DENIED/);
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await lab.close();
+ }
+});
+
+import {linkTelegramExistingAccountLab,readTelegramExistingAccountLab} from '../adapters/telegram-account-onboarding-lab.js';
+test('Telegram LAB: onboarding existing customer requires durable current consent and independently authenticated accounts',{skip:!enabled,timeout:120000},async()=>{
+ const lab=pools();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:integrationUrl};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
+ let state:StatePort|undefined;
+ try{
+  const email='onboarding.'+uid()+'@example.test',a=await makeM4Account(lab.config.usersPool,email,lab.pepper,lab.emailSecret),b=await makeM1Customer(lab.config.ordersPool,email);
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000;
+  const botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']);
+  const config={...lab.config,botToken,allowed,subjectKey:randomBytes(32)};
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as StatePort;
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789),sessionToken:a.session,m1SessionToken:b.session};
+  await assert.rejects(linkTelegramExistingAccountLab(config,proof),/CURRENT_CONSENT_REQUIRED/);
+  const acceptedAt=Date.now();
+  await state.commit(123456789,1,{onboarding:{version:POLICY_VERSION,acceptedAt,role:'merchant'}});
+  await assert.rejects(linkTelegramExistingAccountLab(config,proof),/CURRENT_CONSENT_REQUIRED/);
+  await state.commit(123456789,2,{onboarding:{version:POLICY_VERSION,acceptedAt,role:'customer'}});
+  await assert.rejects(linkTelegramExistingAccountLab(config,{...proof,m1SessionToken:'invalid'}));
+  const result=await linkTelegramExistingAccountLab(config,proof);
+  assert.equal(result.accountLinked,true);assert.equal(result.paymentAuthorized,false);assert.equal(result.displayName,'Cliente M11 LAB4');
+  assert.equal((await readTelegramExistingAccountLab(config,proof)).identityVerified,true);
+  await assert.rejects(readTelegramExistingAccountLab(config,{...proof,initData:signed(987654321)}),/CURRENT_CONSENT_REQUIRED/);
+  await logoutLabSession(lab.config.usersPool,{sessionToken:a.session,secret:lab.pepper});
+  await assert.rejects(readTelegramExistingAccountLab(config,proof));
+  await state.commit(123456789,3,{}, {withdrawal:true});
+  await assert.rejects(readTelegramExistingAccountLab(config,proof),/CURRENT_CONSENT_REQUIRED/);
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await state?.close();await lab.close();
+ }
+});
+
+import {createTelegramCustomerAccessLab} from '../adapters/telegram-customer-access-lab.js';
+import {provisionTelegramEnrolledCustomerLab} from '../adapters/telegram-provision-customer-lab.js';
+import {registerTelegramPendingCustomerLab,issueTelegramEnrollmentChallengeLab,verifyTelegramEnrollmentLab,loginTelegramEnrolledCustomerLab} from '../adapters/telegram-registration-lab.js';
+import {readTelegramCustomerSpaceLab,updateTelegramCustomerProfileLab,saveTelegramAddressLab,updateTelegramAddressLab,defaultTelegramAddressLab,deleteTelegramAddressLab,updateTelegramPreferencesLab} from '../adapters/telegram-customer-space-lab.js';
+test('Telegram LAB: new M4 registration, email fixture, login, linked profile and private address book',{skip:!enabled,timeout:120000},async()=>{
+ const lab=pools();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY',TALA_TELEGRAM_BROWSER_APPROVAL:'I_APPROVE_SYNTHETIC_LOOPBACK_CUSTOMER_ACCESS_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:integrationUrl};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
+ let state:StatePort|undefined;
+ try{
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000;
+  const botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']);
+  const config={...lab.config,botToken,allowed,subjectKey:randomBytes(32),emailSecret:lab.emailSecret};
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as StatePort;
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789)},other={initData:signed(987654321)};
+  const input={...proof,email:'new.'+uid()+'@example.test',displayName:'Cliente Nuevo DEMO',password};
+  await assert.rejects(registerTelegramPendingCustomerLab(config,input),/CURRENT_CONSENT_REQUIRED/);
+  const consent={version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'};
+  await state.commit(123456789,1,{onboarding:consent});await state.commit(987654321,2,{onboarding:consent});
+  await assert.rejects(registerTelegramPendingCustomerLab(config,{...input,email:'no-real-delivery@example.com'}),/SYNTHETIC_EMAIL_REQUIRED/);
+  assert.equal((await registerTelegramPendingCustomerLab(config,input)).status,'pending_verification');
+  assert.equal((await registerTelegramPendingCustomerLab(config,input)).replayed,true);
+  await assert.rejects(registerTelegramPendingCustomerLab(config,{...input,password:password+'x'}));
+  await assert.rejects(registerTelegramPendingCustomerLab(config,{...input,...other}));
+  await assert.rejects(loginTelegramEnrolledCustomerLab(config,input),/ENROLLMENT_LOGIN_DENIED/);
+  const messages:{to:string;token:string}[]=[];
+  await issueTelegramEnrollmentChallengeLab(config,proof,async m=>{messages.push(m);});
+  const mail=messages[0];assert.ok(mail);assert.equal(mail.to,input.email);assert.ok(mail.token);
+  await assert.rejects(verifyTelegramEnrollmentLab(config,{...other,token:mail!.token,idempotencyKey:uid()}),/ENROLLMENT_REQUIRED/);
+  await assert.rejects(verifyTelegramEnrollmentLab(config,{...proof,token:'A'.repeat(43),idempotencyKey:uid()}));
+  assert.equal((await verifyTelegramEnrollmentLab(config,{...proof,token:mail!.token,idempotencyKey:uid()})).emailVerified,true);
+  await assert.rejects(loginTelegramEnrolledCustomerLab(config,{...input,password:'incorrect'}));
+  const login=await loginTelegramEnrolledCustomerLab(config,input);
+  const auth={...proof,sessionToken:login.sessionToken};
+  await assert.rejects(readTelegramCustomerSpaceLab(config,auth));
+  await assert.rejects(provisionTelegramEnrolledCustomerLab(config,{...other,sessionToken:login.sessionToken}),/PROJECTION_DENIED/);
+  assert.equal((await provisionTelegramEnrolledCustomerLab(config,auth)).accountLinked,true);
+  assert.equal((await provisionTelegramEnrolledCustomerLab(config,auth)).accountLinked,true);
+  const projection=await lab.config.ordersPool.query<{id:string;session_count:number}>("SELECT a.id,(SELECT count(*)::int FROM tala_core_v2.sessions s WHERE s.account_id=a.id) AS session_count FROM tala_core_v2.accounts a JOIN tala_core_v2.telegram_demo_customer_projections p ON p.account_id=a.id WHERE a.email=$1",[input.email]);
+  assert.equal(projection.rowCount,1);assert.equal(projection.rows[0]?.session_count,0);
+  assert.equal((await readTelegramCustomerSpaceLab(config,auth)).profile.displayName,input.displayName);
+  const profile=await updateTelegramCustomerProfileLab(config,{...auth,displayName:'Cliente DEMO actualizado',expectedVersion:2,idempotencyKey:uid()});
+  assert.equal(profile.version,3);
+  const address={label:'DEMO Casa',street:'Calle de prueba 1',exterior:'10',neighborhood:'Colonia DEMO',city:'Tala',state:'Jalisco',postalCode:'00000'};
+  const saved=await saveTelegramAddressLab(config,{...auth,address,idempotencyKey:uid()});
+  const second=await saveTelegramAddressLab(config,{...auth,address:{...address,label:'DEMO Trabajo'},idempotencyKey:uid()});
+  assert.equal(saved.address.isDefault,true);
+  assert.equal((await readTelegramCustomerSpaceLab(config,auth)).addresses.length,2);
+  await assert.rejects(readTelegramCustomerSpaceLab(config,{...other,sessionToken:login.sessionToken}));
+  await defaultTelegramAddressLab(config,{...auth,addressId:second.address.id});
+  const space=await readTelegramCustomerSpaceLab(config,auth);
+  assert.equal(space.addresses[0]?.id,second.address.id);
+  await updateTelegramAddressLab(config,{...auth,addressId:second.address.id,address:{...address,label:'DEMO Oficina'},expectedVersion:space.addresses[0]!.version});
+  await deleteTelegramAddressLab(config,{...auth,addressId:second.address.id});
+  assert.equal((await readTelegramCustomerSpaceLab(config,auth)).addresses[0]?.id,saved.address.id);
+  const prefs=await updateTelegramPreferencesLab(config,{...auth,locale:'es-MX',marketingOptIn:false});
+  assert.equal(prefs.marketingOptIn,false);
+  const access=createTelegramCustomerAccessLab(config,async()=>{throw Error('UNEXPECTED_MAIL');});
+  const {createMiniAppServer}=await import(new URL('../../../src/modules/telegram/miniapp-server.mjs',import.meta.url).href);
+  const server=createMiniAppServer({token:botToken,allowed,state:{get:()=>({onboarding:consent})},access:{has:()=>true,grant:()=>{}},customerAccess:access}) as import('node:http').Server;
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+   const origin='http://127.0.0.1:'+(server.address() as import('node:net').AddressInfo).port;
+   const send=(action:string,body:Record<string,unknown>,initData=proof.initData,cookie='',requestOrigin=origin)=>fetch(origin+'/telegram/api/customer',{method:'POST',headers:{'Content-Type':'application/json',Origin:requestOrigin,'X-Tala-Demo-Client':'miniapp-lab',Cookie:cookie},body:JSON.stringify({action,initData,body})});
+   assert.equal((await send('login',{email:input.email,password},proof.initData,'','https://example.test')).status,403);
+   assert.equal((await send('profile',{})).status,401);
+   const browser=await send('login',{email:input.email,password});
+   assert.equal(browser.status,200);
+   const rawCookie=browser.headers.get('set-cookie')??'';
+   assert.match(rawCookie,/HttpOnly; SameSite=Strict/);
+   const cookie=rawCookie.split(';')[0]!;
+   const response=await browser.text();assert.doesNotMatch(response,/sessionToken|password|handle/);
+   assert.equal((await send('profile',{},other.initData,cookie)).status,401);
+   const view=await send('profile',{},proof.initData,cookie);assert.equal(view.status,200);
+   assert.match(await view.text(),/Cliente DEMO actualizado/);
+   const logout=await send('logout',{},proof.initData,cookie);assert.equal(logout.status,200);
+   assert.match(logout.headers.get('set-cookie')??'',/Max-Age=0/);
+   assert.equal((await send('profile',{},proof.initData,cookie)).status,401);
+  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));await access.close();}
+  const conflicting={...other,email:'collision.'+uid()+'@example.test',displayName:'Otro cliente DEMO',password};
+  const legacy=await makeM1Customer(lab.config.ordersPool,conflicting.email);
+  await registerTelegramPendingCustomerLab(config,conflicting);
+  const secondMail:{to:string;token:string}[]=[];
+  await issueTelegramEnrollmentChallengeLab(config,other,async m=>{secondMail.push(m)});
+  await verifyTelegramEnrollmentLab(config,{...other,token:secondMail[0]!.token,idempotencyKey:uid()});
+  const otherLogin=await loginTelegramEnrolledCustomerLab(config,conflicting);
+  await assert.rejects(provisionTelegramEnrolledCustomerLab(config,{...other,sessionToken:otherLogin.sessionToken}),/EXISTING_ACCOUNT_REQUIRES_DUAL_LOGIN/);
+  assert.equal((await resolveSession(lab.config.ordersPool,legacy.session))?.id,legacy.id);
+  await state.commit(123456789,3,{}, {withdrawal:true});
+  await assert.rejects(readTelegramCustomerSpaceLab(config,auth),/CURRENT_CONSENT_REQUIRED/);
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await state?.close();await lab.close();
+ }
+});
+
+
+import {createTelegramDemoAccountPort} from '../adapters/telegram-demo-account-runtime.js';
+test('RC9 signed Mini App opens synthetic customer through existing M4 and M1; rejects wrong origin, role and tamper',{skip:!enabled,timeout:120000},async()=>{
+ const lab=pools();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:integrationUrl};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ type StatePort={get:(id:number)=>unknown;commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
+ let state:StatePort|undefined;
+ try{
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']);
+  const config={...lab.config,botToken,allowed,subjectKey:randomBytes(32),emailSecret:lab.emailSecret};
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as StatePort;
+  const consent={version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'};
+  await state.commit(123456789,1,{onboarding:consent});
+  await state.commit(987654321,2,{onboarding:{...consent,role:'merchant'}});
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const port=createTelegramDemoAccountPort(config,randomBytes(32));
+  const {createMiniAppServer}=await import(new URL('../../../src/modules/telegram/miniapp-server.mjs',import.meta.url).href);
+  const origin='https://telegram.example.test';
+  const server=createMiniAppServer({token:botToken,allowed,state,demoAccount:{port,origin}}) as import('node:http').Server;
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+   const url='http://127.0.0.1:'+(server.address() as import('node:net').AddressInfo).port;
+   const {request}=await import('node:http');
+   // Node fetch rewrites Host to the request URL. Model the reverse proxy with raw HTTP.
+   const send=(action:string,initData=signed(123456789),o=origin,extra={})=>new Promise<{status:number;text:()=>Promise<string>}>((resolve,reject)=>{
+    const body=JSON.stringify({action,initData,...extra});
+    const req=request(url+'/telegram/api/demo-account',{method:'POST',headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body),Origin:o,Host:'telegram.example.test'}},res=>{
+     const chunks:Buffer[]=[];res.on('data',chunk=>chunks.push(Buffer.from(chunk)));res.on('end',()=>resolve({status:res.statusCode??0,text:async()=>Buffer.concat(chunks).toString('utf8')}));res.on('error',reject);
+    });req.on('error',reject);req.end(body);
+   });
+   assert.equal((await send('open',signed(123456789),'https://other.test')).status,403);
+   assert.equal((await send('open',signed(987654321))).status,403);
+   assert.equal((await send('open','tampered')).status,401);
+   assert.equal((await send('open',signed(123456789),origin,{email:'real@example.com'})).status,400);
+   const first=await send('open');assert.equal(first.status,200);
+   const body=await first.text();assert.match(body,/Cliente DEMO/);assert.match(body,/"accountLinked":true/);assert.doesNotMatch(body,/password|sessionToken|example\.test/);
+   await new Promise(resolve=>setTimeout(resolve,1600));
+   const second=await send('open');assert.equal(second.status,200);
+   const count=await lab.config.integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.telegram_demo_enrollments WHERE bot_id=$1::bigint',[botId]);
+   assert.equal(count.rows[0]?.n,1);
+   await new Promise(resolve=>setTimeout(resolve,1600));
+   const profile=await send('profile');assert.equal(profile.status,200);assert.match(await profile.text(),/"identityVerified":true/);
+   await state.commit(123456789,3,{}, {withdrawal:true});
+   assert.equal((await send('profile')).status,403);
+  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await lab.close();}
+});

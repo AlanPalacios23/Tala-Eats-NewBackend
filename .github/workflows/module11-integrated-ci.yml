@@ -6,6 +6,7 @@ on:
     paths:
       - 'src/**'
       - 'migrations/**'
+      - 'scripts/ci-native-postgres.sh'
       - 'modules/**'
       - 'package.json'
       - 'tsconfig.json'
@@ -17,21 +18,10 @@ permissions:
   contents: read
 jobs:
   isolated-composed-core:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: integration_ci
-          POSTGRES_PASSWORD: integration_ci_local_only
-          POSTGRES_DB: tala_core_v2_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U integration_ci -d tala_core_v2_test"
-          --health-interval 3s --health-timeout 3s --health-retries 20
     env:
-      PG_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_core_v2_test
+      PG_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_core_v2_test
       CORE_V2_INTEGRATION_RUNTIME: isolated-lab
       CORE_V2_INTEGRATION_WRITES_ENABLED: 'false'
       CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED: 'false'
@@ -42,6 +32,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Start isolated native PostgreSQL 16
+        run: bash scripts/ci-native-postgres.sh 15451 integration_ci integration_ci_local_only
       - name: Prove the ten source trees are immutable pinned copies
         run: node modules/integration/scripts/verify-snapshots.mjs
       - name: Install source packages and M11 without lifecycle scripts
@@ -81,33 +73,46 @@ jobs:
             psql -v ON_ERROR_STOP=1 "$PG_CI_URL" -c "CREATE DATABASE $db"
             for file in "modules/$module/migrations/"*.sql; do
               echo "APPLY_ISOLATED_MIGRATION $module $(basename "$file")"
-              psql -v ON_ERROR_STOP=1 "postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/$db" -f "$file"
+              psql -v ON_ERROR_STOP=1 "postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/$db" -f "$file"
             done
           done
+          echo "APPLY_M8_TEST_METHOD_LOCK"
+          psql -v ON_ERROR_STOP=1 'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_payments_v2_test' -f modules/integration/m8-extension/004_stripe_test_method_lock.sql
           echo "APPLY_M11_M6_LAB6_ADDITIVE_HOLDS_IN_M6_TEST_DATABASE"
           psql -v ON_ERROR_STOP=1 \
-            'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_restaurants_v2_test' \
+            'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_restaurants_v2_test' \
             -f modules/integration/m6-extension/008_order_stock_holds.sql
           for file in migrations/*.sql; do
             echo "APPLY_ISOLATED_MIGRATION M1_M2 $(basename "$file")"
             psql -v ON_ERROR_STOP=1 "$PG_CI_URL" -f "$file"
           done
+          psql -v ON_ERROR_STOP=1 "$PG_CI_URL" -f modules/integration/m1-extension/011_telegram_demo_customer_projection.sql
           for db in tala_finance_v2_test tala_users_v2_test tala_notifications_v2_test tala_restaurants_v2_test tala_locations_v2_test tala_payments_v2_test tala_security_v2_test tala_analytics_v2_test tala_integration_v2_test; do
             test "$(psql -At "$PG_CI_URL" -c "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='$db')")" = "t"
           done
+      - name: Apply retained channel migrations to disposable CI database only
+        run: |
+          set -Eeuo pipefail
+          for file in modules/whatsapp/migrations/*.sql; do
+            psql "$PG_CI_URL" -v ON_ERROR_STOP=1 -f "$file"
+          done
+      - name: Telegram PostgreSQL state acceptance on disposable database
+        env:
+          INTEGRATION_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_integration_v2_test
+        run: node --experimental-strip-types --test modules/integration/tests/telegram-pg-state.test.mjs
       - name: Build and exercise the REAL combined M1/M2 source
         run: npm run check
       - name: Run all eight isolated domain suites against same PG SERVER
         run: |
           set -Eeuo pipefail
-          export FINANCE_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_finance_v2_test'
-          export USERS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_users_v2_test'
-          export NOTIFICATIONS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_notifications_v2_test'
-          export RESTAURANTS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_restaurants_v2_test'
-          export LOCATIONS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_locations_v2_test'
-          export PAYMENTS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_payments_v2_test'
-          export SECURITY_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_security_v2_test'
-          export ANALYTICS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_analytics_v2_test'
+          export FINANCE_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_finance_v2_test'
+          export USERS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_users_v2_test'
+          export NOTIFICATIONS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_notifications_v2_test'
+          export RESTAURANTS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_restaurants_v2_test'
+          export LOCATIONS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_locations_v2_test'
+          export PAYMENTS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_payments_v2_test'
+          export SECURITY_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_security_v2_test'
+          export ANALYTICS_CI_URL='postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_analytics_v2_test'
           for module in finance users notifications restaurants locations payments security analytics; do
             echo "M11_REAL_MODULE_TEST_START=$module"
             npm --prefix "modules/$module" run check
@@ -116,61 +121,62 @@ jobs:
           (cd modules/finance && node --test tests/*.test.mjs)
       - name: M11 integration inbox contract, DB, lab HTTP and full ten-port smoke
         env:
-          INTEGRATION_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_integration_v2_test
-          ANALYTICS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_analytics_v2_test
-          NOTIFICATIONS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_notifications_v2_test
-          USERS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_users_v2_test
-          RESTAURANTS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_restaurants_v2_test
-          SECURITY_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_security_v2_test
-          CORE_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_core_v2_test
-          FINANCE_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_finance_v2_test
-          PAYMENTS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/tala_payments_v2_test
+          INTEGRATION_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_integration_v2_test
+          ANALYTICS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_analytics_v2_test
+          NOTIFICATIONS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_notifications_v2_test
+          USERS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_users_v2_test
+          RESTAURANTS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_restaurants_v2_test
+          SECURITY_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_security_v2_test
+          CORE_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_core_v2_test
+          FINANCE_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_finance_v2_test
+          PAYMENTS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_payments_v2_test
+          LOCATIONS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_locations_v2_test
         run: npm --prefix modules/integration run check
       - name: Guard M11 DB migration from accidental use on another database
         run: |
           set -Eeuo pipefail
           psql "$PG_CI_URL" -c 'CREATE DATABASE unrelated_m11_test'
-          if psql -v ON_ERROR_STOP=1             'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/unrelated_m11_test'             -f modules/integration/migrations/001_integration_inbox.sql; then
+          if psql -v ON_ERROR_STOP=1             'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/unrelated_m11_test'             -f modules/integration/migrations/001_integration_inbox.sql; then
             echo 'M11_SQL_ESCAPED_ITS_LAB_DATABASE'
             exit 1
           fi
-          if psql -v ON_ERROR_STOP=1 'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/unrelated_m11_test' -f modules/integration/migrations/002_notification_binding.sql; then
+          if psql -v ON_ERROR_STOP=1 'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/unrelated_m11_test' -f modules/integration/migrations/002_notification_binding.sql; then
             echo 'M11_RECIPIENT_BINDING_MIGRATION_ESCAPED_LAB_GUARD'
             exit 1
           fi
-          if psql -v ON_ERROR_STOP=1 'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/unrelated_m11_test' -f modules/integration/migrations/003_customer_identity_links.sql; then
+          if psql -v ON_ERROR_STOP=1 'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/unrelated_m11_test' -f modules/integration/migrations/003_customer_identity_links.sql; then
             echo 'M11_CUSTOMER_IDENTITY_MIGRATION_ESCAPED_LAB_GUARD'
             exit 1
           fi
-          if psql -v ON_ERROR_STOP=1 'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/unrelated_m11_test' -f modules/integration/migrations/004_branch_catalog_links.sql; then
+          if psql -v ON_ERROR_STOP=1 'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/unrelated_m11_test' -f modules/integration/migrations/004_branch_catalog_links.sql; then
             echo 'CATALOG_MAPPING_MUST_BE_LAB_ONLY'
             exit 1
           fi
           if psql -v ON_ERROR_STOP=1 \
-            'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/unrelated_m11_test' \
+            'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/unrelated_m11_test' \
             -f modules/integration/migrations/005_inventory_checkout_intents.sql; then
             echo 'M11_INVENTORY_CHECKOUT_ESCAPED_LAB_GUARD'
             exit 1
           fi
           if psql -v ON_ERROR_STOP=1 \
-            'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/unrelated_m11_test' \
+            'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/unrelated_m11_test' \
             -f modules/integration/m6-extension/008_order_stock_holds.sql; then
             echo 'M6_STOCK_HOLD_ESCAPED_LAB_GUARD'
             exit 1
           fi
           if psql -v ON_ERROR_STOP=1 \
-            'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/unrelated_m11_test' \
+            'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/unrelated_m11_test' \
             -f modules/integration/migrations/006_m1_pickup_outbox_events.sql; then
             echo 'M11_PICKUP_MIGRATION_ESCAPED_LAB_GUARD'
             exit 1
           fi
           if psql -v ON_ERROR_STOP=1 \
-            'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/unrelated_m11_test' \
+            'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/unrelated_m11_test' \
             -f modules/integration/migrations/007_stripe_test_checkout_intents.sql; then
             echo 'M11_STRIPE_TEST_MIGRATION_ESCAPED_LAB_GUARD'
             exit 1
           fi
-          test "$(psql -At             'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:5432/unrelated_m11_test'             -c "SELECT to_regnamespace('tala_integration_v2') IS NULL")" = "t"
+          test "$(psql -At             'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/unrelated_m11_test'             -c "SELECT to_regnamespace('tala_integration_v2') IS NULL")" = "t"
       - name: Assert integrated code never enables commercial writes
         run: |
           set -Eeuo pipefail
