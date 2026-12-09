@@ -1,4 +1,4 @@
-import {createDemoAccessRegistry} from '../src/modules/telegram/onboarding.mjs';
+import {createDemoAccessRegistry,isWithdrawal} from '../src/modules/telegram/onboarding.mjs';
 import {parseConfig,parseUpdate,telegramApi} from '../src/modules/telegram/pilot.mjs';
 import {createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
 import {respondToPilot} from '../src/modules/telegram/respond.mjs';
@@ -46,7 +46,7 @@ async function main(){
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
     const reply=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,onboarding:{access,subject:m.chatId}});
     // Persist before sending; if the process dies, do not apply the same mutation twice.
-    try{if(!await state.commit(m.chatId,m.updateId,session)){offset=u.update_id+1;continue;}}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+    try{if(!await state.commit(m.chatId,m.updateId,session,{withdrawal:isWithdrawal(m.text)})){offset=u.update_id+1;continue;}}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
     offset=u.update_id+1;
     try{await api('sendMessage',{chat_id:m.chatId,...reply});}catch{console.error('TELEGRAM_REPLY_FAILED');}
    }
