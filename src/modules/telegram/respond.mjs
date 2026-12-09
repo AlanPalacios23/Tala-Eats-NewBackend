@@ -27,6 +27,17 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  if(customer){
   const demo=pilotJourney(text,session);
   if(demo)return demo;
+  // Only the authenticated transport can opt into automatic fictional selections.
+  // Never substitute a fictional catalog for a connected authoritative one.
+  if(onboarding?.chatVerified===true&&!port&&!session.journey&&!session.catalogCart?.length){
+   const draft={...session};
+   pilotJourney('quiero hacer un pedido de prueba',draft);
+   const selection=pilotJourney(text,draft);
+   if(selection&&draft.journey?.lines?.length){Object.assign(session,draft);return selection;}
+   if(/^(?:menu|ver menu|ver opciones|que tienen|que hay de comer)$/.test(t)){
+    Object.assign(session,draft);return pilotJourney('menu',session);
+   }
+  }
   if(session.catalogCart?.length&&/^(?:quiero pagar|pagar|finalizar pedido)$/.test(t)){
    const review=cleanCheckoutReview(session.catalogReview,session.catalogCart);
    if(!review||review.status!=='confirmed'||review.expires<=Date.now())return {text:'Antes de pagar, revisemos el importe de tu carrito. Dime «cuánto llevo» y después confirma la selección.'};
