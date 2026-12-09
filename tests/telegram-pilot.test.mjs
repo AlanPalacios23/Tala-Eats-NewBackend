@@ -756,3 +756,18 @@ test('Telegram test purchase endpoint binds review to current server cart, denie
   assert.equal(calls,2);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('Telegram Mini App client script compiles including private operator panels',async()=>{
+ const server=createMiniAppServer({token:'synthetic-token',allowed,state:{get:()=>({})}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const response=await fetch('http://127.0.0.1:'+server.address().port+'/telegram/app.js');
+  assert.equal(response.status,200);
+  const script=await response.text();
+  assert.doesNotThrow(()=>new Function(script));
+  assert.match(script,/Simular pago y crear pedido/);
+  assert.match(script,/Confirmar recogida/);
+  assert.match(script,/Disponibilidad de prueba/);
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});
