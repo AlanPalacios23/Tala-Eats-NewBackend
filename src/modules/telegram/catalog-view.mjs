@@ -1,0 +1,55 @@
+import {createHash} from 'node:crypto';
+import {cleanCatalogChoices,cleanCatalogCart,cleanCheckoutReview,catalogChoiceKey,catalogCartReply} from './catalog-cart.mjs';
+import {cleanOnboarding} from './onboarding.mjs';
+
+const keyPattern=/^[a-f0-9]{12}$/;
+const revision=s=>createHash('sha256').update(JSON.stringify([s.catalogCart??[],s.catalogReview??null,s.catalogChoices??null])).digest('hex').slice(0,24);
+export function visualCatalogReply(reply,session,mini){
+ const choices=cleanCatalogChoices(session.catalogChoices);
+ if(!mini||!choices||choices.expires<=Date.now())return reply;
+ const rows=reply?.reply_markup?.inline_keyboard;
+ if(!rows?.length||!rows.every(row=>row.length===1&&/^catalog:pick:[1-8]:[a-f0-9]{12}(?::(?:[1-9]|10))?$/.test(row[0].callback_data??'')))return reply;
+ const url=new URL(mini.url);
+ url.searchParams.set('space','customer');url.searchParams.set('view','catalog');
+ url.searchParams.set('key',catalogChoiceKey(choices));
+ const qty=Number(rows[0][0].callback_data.split(':')[4]??1);url.searchParams.set('qty',String(qty));
+ const restaurants=new Set(choices.offers.map(o=>o.storeId)).size;
+ return {text:'¡Encontré '+choices.offers.length+' opciones'+(restaurants>1?' de '+restaurants+' restaurantes':'')+'! '+(qty>1?'Ya dejé seleccionadas '+qty+' órdenes. ':'')+'Abre el catálogo para comparar precios y elegir lo que más se te antoje. 🛍️',reply_markup:{inline_keyboard:[[{text:'🍽️ Ver catálogo',web_app:{url:url.href}}]]}};
+}
+export function catalogProjection(session,key,now=Date.now()){
+ if(cleanOnboarding(session.onboarding)?.role!=='customer'||session.journey)throw Error('ROLE_REQUIRED');
+ const choices=cleanCatalogChoices(session.catalogChoices);
+ if(!keyPattern.test(key??'')||!choices||choices.expires<=now||catalogChoiceKey(choices)!==key)throw Error('CATALOG_EXPIRED');
+ const cart=cleanCatalogCart(session.catalogCart??[])??[];
+ const review=cleanCheckoutReview(session.catalogReview,cart);
+ return {key,revision:revision(session),expires:choices.expires,offers:choices.offers.map((o,i)=>({index:i+1,name:o.name,restaurant:o.storeName,branch:o.branchName,label:o.label,priceMinor:o.priceMinor,maxQuantity:o.tracked?Math.min(10,o.stock):10,compatible:!cart.length||cart[0].storeId===o.storeId&&cart[0].branchId===o.branchId})),cart:cart.map(o=>({name:o.name,restaurant:o.storeName,quantity:o.quantity,priceMinor:o.priceMinor})),review:review&&review.expires>now?{id:review.id,status:review.status,totalMinor:review.totalMinor}:null};
+}
+export async function runCatalogView({state,port,userId,payload,clock=Date.now}){
+ const action=payload.action;
+ const fields={view:[],add:['revision','index','quantity'],review:['revision'],confirm:['revision','reviewId'],remove:['revision','index']};
+ if(!Object.hasOwn(fields,action)||Object.keys(payload).some(k=>!['initData','action','key',...fields[action]].includes(k)))throw Error('INVALID_REQUEST');
+ const before=state.get(userId),current=catalogProjection(before,payload.key,clock());
+ if(action==='view')return current;
+ if(payload.revision!==current.revision)throw Error('CART_CHANGED');
+ const after=structuredClone(before);
+ let command;
+ if(action==='add'){
+  if(!Number.isSafeInteger(payload.index)||payload.index<1||payload.index>current.offers.length||!Number.isSafeInteger(payload.quantity)||payload.quantity<1||payload.quantity>10)throw Error('INVALID_REQUEST');
+  command='catalog:pick:'+payload.index+':'+current.key+':'+payload.quantity;
+ }else if(action==='remove'){
+  if(!Number.isSafeInteger(payload.index)||payload.index<1||payload.index>current.cart.length)throw Error('INVALID_REQUEST');
+  command='quita producto '+payload.index;
+ }else if(action==='review')command='revisar carrito';
+ else{
+  if(!current.review||current.review.id!==payload.reviewId||current.review.status!=='reviewed')throw Error('CONFIRMED_REVIEW_REQUIRED');
+  command='confirmar pedido';
+ }
+ const reply=await catalogCartReply(command,after,port,clock());
+ if(!reply)throw Error('OPERATION_FAILED');
+ // Existing cart logic validates prices, branch, stock and review. Do not trust client prices.
+ if(action==='add'&&JSON.stringify(before.catalogCart)===JSON.stringify(after.catalogCart))return {...current,message:reply.text};
+ await state.commitCatalog(userId,before,after);
+ // On inventory drift the cart module may invalidate choices; return explicit expiry.
+ try{return {...catalogProjection(after,payload.key,clock()),message:reply.text};}
+ catch(e){if(e.message==='CATALOG_EXPIRED')return {expired:true,message:reply.text};throw e;}
+}
