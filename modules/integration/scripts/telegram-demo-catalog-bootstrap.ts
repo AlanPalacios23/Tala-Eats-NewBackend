@@ -23,4 +23,4 @@ async function main(){
   console.log('TELEGRAM_COMMERCE=DISABLED');
  }finally{await catalog.close();}
 }
-main().catch(e=>{console.error('TELEGRAM_DEMO_BOOTSTRAP_FAILED',typeof e?.code==='string'&&/^[A-Z0-9_]{1,60}$/.test(e.code)?e.code:'CHECK_FAILED');process.exitCode=1;});
+main().catch(e=>{console.error('TELEGRAM_DEMO_BOOTSTRAP_FAILED',typeof e?.code==='string'&&/^[A-Z0-9_]{1,60}$/.test(e.code)?e.code:typeof e?.message==='string'&&/^TELEGRAM_[A-Z0-9_]{1,60}$/.test(e.message)?e.message:'CHECK_FAILED');process.exitCode=1;});
