@@ -30,7 +30,7 @@ async function main(){
  const accountRequested=Boolean(process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL||process.env.TELEGRAM_DEMO_USERS_DB_URL||process.env.TELEGRAM_DEMO_ACCOUNT_KEY);
  if(accountRequested&&(!pgStateRequested||!mini||!catalog?.port?.preview))throw Error('TELEGRAM_DEMO_ACCOUNT_PREREQUISITES');
  const demoAccount=accountRequested?await (await import('../modules/integration/adapters/telegram-demo-account-runtime.ts')).openTelegramDemoAccountLab(process.env,{token,allowed,returnOrigin:new URL(mini.url).origin}):null;
- const server=mini?createMiniAppServer({token,allowed,state,access,...(demoAccount?{demoAccount:{port:demoAccount.port,origin:new URL(mini.url).origin}}:{})}):null;
+ const server=mini?createMiniAppServer({token,allowed,state,access,...(demoAccount?{demoAccount:{port:demoAccount.port,operator:demoAccount.operator,origin:new URL(mini.url).origin}}:{})}):null;
  if(server){server.requestTimeout=10000;server.headersTimeout=5000;await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(mini.port,'127.0.0.1',resolve);});console.log('TELEGRAM_MINIAPP_LOOPBACK=READY');}
  const started=Math.floor(Date.now()/1000);
  const stop=()=>{running=false;server?.close();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
@@ -44,6 +44,7 @@ async function main(){
  console.log('TELEGRAM_CUSTOMER_ACCESS_LAB='+Boolean(demoAccount));
  console.log('TELEGRAM_TEST_ORDER_PREPARATION='+Boolean(demoAccount?.port.purchaseEnabled));
  console.log('TELEGRAM_OFFLINE_PAYMENT_LAB='+Boolean(demoAccount?.port.offlinePaymentEnabled));
+ console.log('TELEGRAM_OPERATOR_FIXTURES='+Boolean(demoAccount?.operator));
  console.log('TELEGRAM_STRIPE_CHECKOUT_EXECUTION=false');
  try{while(running){
   try{
