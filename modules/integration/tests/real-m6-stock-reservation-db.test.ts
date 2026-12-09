@@ -1319,7 +1319,7 @@ test('RC9 offline payment and independent merchant/driver fixtures complete digi
   let version=queue.orders[0]!.version;
   for(const target of ['confirmed','preparing','ready'] as const){
    const next=await operator.run(proof(),{role:'merchant',action:'advance',orderId:result.orderId,expectedVersion:version,target});
-   assert.ok('version' in next);version=next.version;
+   assert.ok('version' in next&&typeof next.version==='string');version=next.version;
   }
   await state!.commit(123456789,3,{onboarding:consent});
   // Respect the same per-subject request cooldown used by the private Mini App.
@@ -1333,7 +1333,7 @@ test('RC9 offline payment and independent merchant/driver fixtures complete digi
   const presence=await operator.run(proof(),{role:'driver',action:'presence'});
   assert.ok('presenceVersion' in presence);assert.equal(presence.dispatchEnabled,false);
   const online=await operator.run(proof(),{role:'driver',action:'toggle',online:true,expectedVersion:presence.presenceVersion});
-  assert.ok('online' in online);assert.equal(online.online,true);assert.equal(online.dispatchEnabled,false);
+  assert.ok('online' in online&&'dispatchEnabled' in online);assert.equal(online.online,true);assert.equal(online.dispatchEnabled,false);
   await assert.rejects(operator.run(proof(),{role:'merchant',action:'queue'}),/CURRENT_CONSENT_REQUIRED/);
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
 });
