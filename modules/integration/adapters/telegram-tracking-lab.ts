@@ -72,7 +72,7 @@ export async function readTelegramSharedDeliveryTrackingLab(config:Config&{resta
  if(!telegramTrackingShareEnabled()||timeline.status!=='on_the_way')return {...base,location:null};
  await verifyStripeDelivery(config,orderId,['on_the_way']);
  const share=(await config.integrationPool.query<{driver_id:string;sequence:string}>(`SELECT s.driver_id,s.sequence::text FROM tala_integration_v2.telegram_order_location_shares s
- WHERE s.order_id=$1::uuid AND s.expires_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.telegram_operator_revocations r WHERE r.bot_id=s.bot_id AND r.subject_hash=s.subject_hash)`,[orderId])).rows[0];
+ WHERE s.order_id=$1::uuid AND s.bot_id=$2::bigint AND s.expires_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.telegram_operator_revocations r WHERE r.bot_id=s.bot_id AND r.subject_hash=s.subject_hash)`,[orderId,config.botToken.split(':')[0]!])).rows[0];
  if(!share)return {...base,location:null};
  const row=(await config.ordersPool.query<{lat:number;lon:number;age:number}>(`SELECT round(l.latitude_micro/10000.0)::int AS lat,round(l.longitude_micro/10000.0)::int AS lon,
  greatest(0,extract(epoch from clock_timestamp()-l.observed_at))::int AS age

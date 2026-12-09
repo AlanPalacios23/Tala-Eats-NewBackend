@@ -1171,7 +1171,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
   let meters=3000;
   const distanceConfig={...config,deliveryTariff:{tariff:config.tariff,syntheticRoute:async()=>({source:'synthetic_lab' as const,distanceMeters:meters})}};
   // Refresh offer version after the previous purchase; never use stale stock.
-  const refreshed=await config.restaurantsPool.query<{version:number}>('SELECT version FROM tala_restaurants_v2.product_variants WHERE id=$1',[s.cart.lines[0]!.variantId]);
+  const refreshed=await config.restaurantsPool.query<{version:number}>('SELECT version FROM tala_restaurants_v2.variants WHERE id=$1',[s.cart.lines[0]!.variantId]);
   const distanceInput={...input,cart:{...s.cart,lines:s.cart.lines.map(l=>({...l,expectedVariantVersion:Number(refreshed.rows[0]!.version)}))}};
   delete process.env.TALA_DISTANCE_TARIFF_APPROVAL;
   await assert.rejects(previewTelegramCanonicalDeliveryLab(distanceConfig,distanceInput),/DISTANCE_TARIFF_DISABLED/);

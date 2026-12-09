@@ -50,13 +50,14 @@
     "telegramBalances": "read-only scoped M3 held balance with explicit approval and separate local finance pool",
     "telegramDeliveryUI": "opt-in synthetic demo customer Mini App, server-derived cart, saved test destinations, signed canonical quote and explicit offline confirmation",
     "deliveryWorker": "bounded explicit host tick, reuses durable M1 proof, M3 idempotency and M11 leases; no scheduler deployed",
-    "telegramTracking": "same order Mini App status, approximate opt-in last GPS fix, 90s expiry, buyer/driver authorization, no background or ETA"
+    "telegramTracking": "same order Mini App status, approximate opt-in last GPS fix, 90s expiry, buyer/driver authorization, no background or ETA",
+    "distanceTariff": "opt-in host-injected synthetic route and tariff; signed quote, immutable checkout digest, M1 snapshot, M8 and M6; no real route provider"
   },
   "pending": [
-    "Validate phase 5D CI and physical Telegram location permission",
-    "Canonical production distance tariff",
-    "Host worker scheduling and restart acceptance on PG18",
-    "Remote hosted Stripe TEST and Kali certification"
+    "Validate phase 5E CI",
+    "Physical Telegram GPS, real maps, route provider and commercial distance tariff",
+    "Worker scheduling, automatic dispatch certification and restart acceptance",
+    "Remote hosted Stripe TEST and Kali PG18 certification"
   ],
   "restrictions": {
     "commercialReady": false,
