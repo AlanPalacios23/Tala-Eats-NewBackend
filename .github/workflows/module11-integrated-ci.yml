@@ -86,6 +86,7 @@ jobs:
             echo "APPLY_ISOLATED_MIGRATION M1_M2 $(basename "$file")"
             psql -v ON_ERROR_STOP=1 "$PG_CI_URL" -f "$file"
           done
+          psql -v ON_ERROR_STOP=1 "$PG_CI_URL" -f modules/integration/m1-extension/011_telegram_demo_customer_projection.sql
           for db in tala_finance_v2_test tala_users_v2_test tala_notifications_v2_test tala_restaurants_v2_test tala_locations_v2_test tala_payments_v2_test tala_security_v2_test tala_analytics_v2_test tala_integration_v2_test; do
             test "$(psql -At "$PG_CI_URL" -c "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='$db')")" = "t"
           done
