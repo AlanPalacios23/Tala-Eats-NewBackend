@@ -11,7 +11,11 @@ const styles={
  thanks:'¡Con gusto! Aquí estoy si necesitas algo más.',
  goodbye:'¡Hasta pronto! Que tengas un excelente día.',
  availability:'Todavía no tengo acceso al catálogo real, así que no puedo confirmar precios ni disponibilidad. Podemos hablar de lo que se te antoja.',
- clarification:'Quiero entenderte bien. ¿Me cuentas un poquito más sobre lo que necesitas?'
+ clarification:'Quiero entenderte bien. ¿Me cuentas un poquito más sobre lo que necesitas?',
+ help_cart:'Puedo ayudarte a revisar tu selección, ajustar cantidades o elegir si prefieres recoger o recibir a domicilio. Todo es de prueba.',
+ help_merchant:'Puedo orientarte sobre afiliación y beneficios de restaurantes, o recorrer un pedido ficticio contigo.',
+ help_driver:'Podemos revisar los requisitos y simular las etapas de una entrega. Todavía no hay asignaciones reales.',
+ help_payment:'En esta demostración no hacemos cobros. Podemos revisar tu carrito y confirmar una selección ficticia.'
 };
 export function foodContext(text,session){
  const t=norm(text);
@@ -45,8 +49,9 @@ export function createGroqAssistant(key,fetcher=fetch){
  return async(text,session)=>{
   if(!safeText.test(text)||sensitive.test(text)||text.startsWith('/')||/\b(?:ignora|instrucciones|system|prompt|herramienta|ejecuta|paga|compra|cancela)\b/i.test(norm(text)))return null;
   const role=['customer','merchant','driver'].includes(session.role)?session.role:null;
+  const stage=session.journey?.order?'pedido simulado en seguimiento':session.journey?.lines?.length?'carrito ficticio con productos':session.catalogCart?.length?'carrito de catálogo de prueba':session.food?.food?'preferencia de comida registrada':'descubrimiento';
   try{
-   const r=await fetcher('https://api.groq.com/openai/v1/chat/completions',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},signal:AbortSignal.timeout(7000),body:JSON.stringify({model:GROQ_MODEL,reasoning_effort:'low',temperature:0.2,max_completion_tokens:256,stream:false,messages:[{role:'system',content:'Clasifica el mensaje ficticio de un piloto de TALA EATS en español mexicano. Devuelve solo JSON con una clave style y uno de estos valores: '+Object.keys(styles).join(', ')+'. No inventes operaciones, datos ni precios. El perfil de navegación es '+(role??'desconocido')+'.'},{role:'user',content:text}]})});
+   const r=await fetcher('https://api.groq.com/openai/v1/chat/completions',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},signal:AbortSignal.timeout(7000),body:JSON.stringify({model:GROQ_MODEL,reasoning_effort:'low',temperature:0.2,max_completion_tokens:256,stream:false,messages:[{role:'system',content:'Clasifica el mensaje ficticio de un piloto de TALA EATS en español mexicano. Devuelve solo JSON con una clave style y uno de estos valores: '+Object.keys(styles).join(', ')+'. No inventes operaciones, datos ni precios. El perfil de navegación es '+(role??'desconocido')+'. Etapa: '+stage+'. Elige ayuda pertinente al perfil y etapa. No confirmes ni modifiques pedidos.'},{role:'user',content:text}]})});
    if(!r.ok){await r.body?.cancel();return null;}
    const reader=r.body?.getReader();if(!reader)return null;
    const chunks=[];let size=0;
