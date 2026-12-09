@@ -32,7 +32,7 @@ export async function createTelegramDemoOperatorPort(config:Config,key:Buffer){
    await linkTelegramOperatorLab(c,proof);
    await requireTelegramRoleConsentLab(config,initData,role);
    const commandKey='demo-'+createHmac('sha256',key).update(JSON.stringify([role,input.action,input.orderId??'',input.expectedVersion??'',input.target??'',input.online??null])).digest('hex');
-   if(role==='merchant'&&input.action==='queue')return await listTelegramOperatorOrdersLab(c,proof);
+   if(role==='merchant'&&input.action==='queue')return await listTelegramOperatorOrdersLab(c,proof,{details:true});
    if(role==='merchant'&&input.action==='advance'&&input.orderId&&input.expectedVersion&&input.target)return await advanceTelegramMerchantLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,target:input.target,commandKey});
    if(role==='merchant'&&input.action==='finish'&&input.orderId&&input.expectedVersion&&input.pin)return await finishTelegramDigitalPickupLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,commandKey,pin:input.pin});
    if(role==='driver'&&input.action==='presence')return await readTelegramDriverPresenceLab(c,proof);
