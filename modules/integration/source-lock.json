@@ -1,23 +1,24 @@
 {
-  "version": 7,
-  "purpose": "Unified LAB tranche 1: preserve Telegram RC9.16 and pricing v4; import exact Crece M3 tree and internal benefits contracts; no commercial activation.",
+  "version": 8,
+  "purpose": "Unified LAB tranche 2: M1 digital handoff/refund guards, M2 scoped dispatch, M8 TEST evidence, M9 action scopes; preserve RC5 pricing and security retries.",
   "rootSource": "feat/core-v2-logistica-lab1",
   "rootTree": "43774c0f6cada4582fe4dce2d88952bcdae2afec",
   "origins": [
     {
       "id": "M1",
       "domain": "orders",
-      "source": "release/core-v2-rc5-pm2-single-stage",
+      "source": "feat/core-v2-unified",
       "path": "src/modules/orders",
-      "tree": "8baaaefd95ad1ee4775494626def6eefddca7ea6",
-      "note": "RC5 new-order v4 17% merchant / 7% customer capped at 2500 MXN cents; historical snapshots unchanged."
+      "tree": "3bee0cf1e932b2d9b2e88b2be585958ad0c25ead",
+      "note": "Unified digital handoff and refund fence from Crece; Telegram pricing v4 unchanged."
     },
     {
       "id": "M2",
       "domain": "logistics",
-      "source": "feat/core-v2-logistica-lab1",
+      "source": "feat/core-v2-unified",
       "path": "src/modules/logistics",
-      "tree": "e8b7895a06f8eee0a052c12be95d4d24fcdf8bb7"
+      "tree": "244fd043475d02bad82f6a407a0c5ce53bfb8f24",
+      "note": "Exact Crece source tree; isolated TEST only."
     },
     {
       "id": "M3",
@@ -60,17 +61,18 @@
     {
       "id": "M8",
       "domain": "payments",
-      "source": "feat/core-v2-pagos-foundation",
+      "source": "feat/core-v2-unified",
       "path": "modules/payments",
-      "tree": "7a90e290a21369b5720de7a0123e53e4df6b35e7"
+      "tree": "b1e800307926fdf8455dada0b160b851084944f0",
+      "note": "Exact Crece source tree; isolated TEST only."
     },
     {
       "id": "M9",
       "domain": "security",
-      "source": "release/core-v2-rc5-pm2-single-stage",
+      "source": "feat/core-v2-unified",
       "path": "modules/security",
-      "tree": "efbe2927854506a8a5ad0ad4b7821c239a7fc422",
-      "note": "RC5: bounded retry of authorization transactions after confirmed rollback; recheck expiry under lock and preserve anti-replay; add lock-timeout regression."
+      "tree": "37d3f0aca90a4575d0cfc08c06ea3bf0f53d9039",
+      "note": "Crece action scopes and tests, preserve RC5 gate transaction retry."
     },
     {
       "id": "M10",

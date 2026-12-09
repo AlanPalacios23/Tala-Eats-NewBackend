@@ -21,6 +21,7 @@ export type M8IntentSummary={paymentId:string,intentId:string,
 export type M8ReadPayment={
  id:string,orderRef:string,customerRef:string,amountCents:number,
  currency:string,state:string,provider:string,
+ refunds:ReadonlyArray<{id:string;amountCents:number;state:string;version:number}>;
  stripeTestFacts:Array<{
   type:string,amountCents:number,currency:string,source:string,
   eventId:string,refundId:string|null

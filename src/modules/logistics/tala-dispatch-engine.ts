@@ -1,6 +1,6 @@
 /**
  * TALA DISPATCH ENGINE — LAB2 (private internal worker, no public dispatcher).
- * FIFO cash delivery offers + fair online drivers. Never invent ETA/distance:
+ * FIFO cash delivery offers + fair online drivers; opt-in verified Stripe TEST cohort. Never invent ETA/distance:
  * restaurant coordinates and travel-time provider are not integrated.
  */
 import {createHash} from 'node:crypto';
@@ -13,6 +13,28 @@ export class DispatchError extends Error{
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const commandRe=/^[A-Za-z0-9_.:-]{16,128}$/;
 const OFFER_SECONDS=60;
+// Strict opt-in only for the isolated TEST database. Production and the
+// existing cash-only worker retain their previous behavior.
+async function stripeTestEnabled(pool:Pool){
+  if(process.env.NODE_ENV==='production'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||
+     process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true'||
+     process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED!=='true')return false;
+  return (await pool.query<{db:string}>('SELECT current_database() AS db')).rows[0]?.db==='tala_core_v2_test';
+}
+// M1 payment evidence is written by its verified TEST payment port.
+// A paid flag alone is deliberately insufficient.
+const verifiedStripeSql=(alias:string)=>"("+alias+".payment_method='stripe' AND "+alias+".payment_status='paid' AND EXISTS("+
+ "SELECT 1 FROM tala_core_v2.order_events pe JOIN tala_core_v2.outbox pb ON pb.event_key=pe.event_key AND pb.aggregate_id=pe.order_id "+
+ "WHERE pe.order_id="+alias+".id AND pe.actor_role='system' AND pe.previous_status='awaiting_payment' AND pe.new_status='received' "+
+ "AND pe.data->>'provider'='stripe_test' AND pe.data->>'verifiedIn'='m8_lab' AND pe.data->>'amountCents'="+alias+".total_minor::text "+
+ "AND pb.event_type='order.payment.verified.test' AND pb.payload @> '{\"provider\":\"stripe_test\",\"testOnly\":true}'::jsonb "+
+ "AND pb.payload->>'paymentId'=pe.data->>'paymentId'))";
+const eligibleSql=(alias:string,allow:boolean)=>"(("+alias+".payment_method='cash' AND "+alias+".payment_status='pending')"+(allow?" OR "+verifiedStripeSql(alias):"")+")";
+async function eligiblePayment(c:PoolClient,o:Order,allow:boolean){
+ if(o.payment_method==='cash')return o.payment_status==='pending';
+ if(!allow||o.payment_status!=='paid')return false;
+ return (await c.query<{ok:boolean}>("SELECT "+verifiedStripeSql('o')+" AS ok FROM tala_core_v2.orders o WHERE o.id=$1",[o.id])).rows[0]?.ok===true;
+}
 type Order={id:string;status:string;fulfillment:'pickup'|'delivery';
   payment_method:'cash'|'stripe';payment_status:string;version:string};
 type Offer={id:string;order_id:string;driver_id:string;state:string;
@@ -50,6 +72,7 @@ async function audit(c:PoolClient,order:Order,offerId:string,driverId:string,
  */
 export async function expireDispatchOffers(pool:Pool,limit=20){
   if(!Number.isInteger(limit)||limit<1||limit>100)throw new DispatchError('LIMIT_INVALID');
+  const stripe=await stripeTestEnabled(pool);
   const ids=await pool.query<{id:string;order_id:string}>(`
     SELECT f.id,f.order_id FROM tala_core_v2.dispatch_offers f
     JOIN tala_core_v2.orders o ON o.id=f.order_id
@@ -58,7 +81,7 @@ export async function expireDispatchOffers(pool:Pool,limit=20){
     WHERE f.state='offered' AND (
       f.expires_at<=clock_timestamp()
       OR o.status<>'ready' OR o.fulfillment<>'delivery'
-      OR o.payment_method<>'cash' OR o.payment_status<>'pending'
+      OR NOT ${eligibleSql('o',stripe)}
       OR o.version<>f.expected_order_version
       OR p.approved=false OR p.is_online=false OR a.is_active=false OR a.role<>'driver'
       OR p.dispatch_heartbeat_at IS NULL
@@ -92,7 +115,7 @@ export async function expireDispatchOffers(pool:Pool,limit=20){
         JOIN tala_core_v2.dispatch_offers f ON f.id=$2::uuid
         WHERE p.account_id=$1::uuid`,[offer.driver_id,offer.id]);
       const orderChanged=o.status!=='ready'||o.fulfillment!=='delivery'||
-        o.payment_method!=='cash'||o.payment_status!=='pending'||
+        !(await eligiblePayment(c,o,stripe))||
         BigInt(o.version)!==BigInt(offer.expected_order_version);
       const reason=offer.expired?'timeout':orderChanged?'order_changed':
         status.rows[0]?.available!==true?'courier_unavailable':
@@ -121,6 +144,8 @@ export async function dispatchNext(pool:Pool,scope:DispatchScope={},retry=0):Pro
       throw new DispatchError('DISPATCH_SCOPE_INVALID');
   }
   await expireDispatchOffers(pool);
+  // Stripe TEST is offered only within an explicit trusted host cohort.
+  const stripe=!!scope.orderIds?.length&&!!scope.driverIds?.length&&await stripeTestEnabled(pool);
   const c=await pool.connect();
   try{
     await begin(c);
@@ -128,7 +153,7 @@ export async function dispatchNext(pool:Pool,scope:DispatchScope={},retry=0):Pro
       SELECT o.id,o.status,o.fulfillment,o.payment_method,o.payment_status,o.version
       FROM tala_core_v2.orders o
       WHERE o.status='ready' AND o.fulfillment='delivery'
-        AND o.payment_method='cash' AND o.payment_status='pending'
+        AND ${eligibleSql('o',stripe)}
         AND NOT EXISTS(SELECT 1 FROM tala_core_v2.order_driver_assignments a WHERE a.order_id=o.id)
         AND NOT EXISTS(SELECT 1 FROM tala_core_v2.dispatch_offers f
           WHERE f.order_id=o.id AND f.state='offered')
@@ -161,7 +186,7 @@ export async function dispatchNext(pool:Pool,scope:DispatchScope={},retry=0):Pro
       const waiting=await c.query<{id:string}>(`
         SELECT o.id FROM tala_core_v2.orders o
         WHERE o.status='ready' AND o.fulfillment='delivery'
-          AND o.payment_method='cash' AND o.payment_status='pending'
+          AND ${eligibleSql('o',stripe)}
           AND NOT EXISTS(SELECT 1 FROM tala_core_v2.order_driver_assignments a
             WHERE a.order_id=o.id)
           AND NOT EXISTS(SELECT 1 FROM tala_core_v2.dispatch_offers f
@@ -177,7 +202,7 @@ export async function dispatchNext(pool:Pool,scope:DispatchScope={},retry=0):Pro
       const review=await c.query<{id:string}>(`
         SELECT o.id FROM tala_core_v2.orders o
         WHERE o.status='ready' AND o.fulfillment='delivery'
-          AND o.payment_method='cash' AND o.payment_status='pending'
+          AND ${eligibleSql('o',stripe)}
           AND NOT EXISTS(SELECT 1 FROM tala_core_v2.order_driver_assignments a
             WHERE a.order_id=o.id)
           AND (SELECT count(*) FROM tala_core_v2.dispatch_offers h
@@ -232,9 +257,10 @@ export async function dispatchNext(pool:Pool,scope:DispatchScope={},retry=0):Pro
 }
 export async function listDriverDispatchOffers(pool:Pool,driverId:string){
   if(!uuid.test(driverId))throw new DispatchError('DRIVER_INVALID');
+  const stripe=await stripeTestEnabled(pool);
   const r=await pool.query(`
     SELECT f.id AS "offerId",f.order_id AS "orderId",f.expires_at AS "expiresAt",
-      o.version AS "expectedVersion",r.name AS "restaurantName"
+      o.version AS "expectedVersion",r.name AS "restaurantName",o.payment_method AS "paymentMethod"
     FROM tala_core_v2.dispatch_offers f
     JOIN tala_core_v2.orders o ON o.id=f.order_id
     JOIN tala_core_v2.restaurants r ON r.id=o.restaurant_id
@@ -242,6 +268,7 @@ export async function listDriverDispatchOffers(pool:Pool,driverId:string){
     JOIN tala_core_v2.accounts a ON a.id=f.driver_id
     WHERE f.driver_id=$1::uuid AND f.state='offered' AND f.expires_at>clock_timestamp()
       AND o.status='ready' AND o.version=f.expected_order_version
+      AND ${eligibleSql('o',stripe)}
       AND p.approved=true AND p.is_online=true AND a.is_active=true AND a.role='driver'
       AND p.dispatch_heartbeat_at>=clock_timestamp()-interval '90 seconds'
       AND p.presence_updated_at<=f.created_at
@@ -264,6 +291,7 @@ async function lockOffer(c:PoolClient,id:string,driverId:string){
 }
 export async function acceptDispatchOffer(pool:Pool,driverId:string,offerId:string){
   if(!uuid.test(driverId)||!uuid.test(offerId))throw new DispatchError('OFFER_INVALID');
+  const stripe=await stripeTestEnabled(pool);
   const c=await pool.connect();
   try{
     await begin(c);
@@ -305,12 +333,12 @@ export async function acceptDispatchOffer(pool:Pool,driverId:string,offerId:stri
       FROM tala_core_v2.dispatch_offers WHERE id=$1::uuid`,[offerId]);
     if(live.rows[0]?.live!==true)throw new DispatchError('OFFER_EXPIRED');
     if(order.status!=='ready'||order.fulfillment!=='delivery'||
-      order.payment_method!=='cash'||order.payment_status!=='pending')
+      !(await eligiblePayment(c,order,stripe)))
       throw new DispatchError('ORDER_NOT_DISPATCHABLE');
     if(BigInt(order.version)!==BigInt(offer.expected_order_version))
       throw new DispatchError('ORDER_VERSION_CONFLICT');
     try{transitionOrder({current:'ready',target:'assigned',fulfillment:'delivery',
-      paymentMethod:'cash',actor:'system'});}
+      paymentMethod:order.payment_method,actor:'system'});}
     catch(e){if(e instanceof OrderTransitionError)throw new DispatchError(e.code);throw e;}
     const existing=await c.query(
       'SELECT 1 FROM tala_core_v2.order_driver_assignments WHERE order_id=$1::uuid',[order.id]);
