@@ -33,5 +33,5 @@ export function miniAppConfig(env){
 export function miniAppButton(config,space){
  if(!config||!spaces.includes(space))return null;
  const url=new URL(config.url);url.searchParams.set('space',space);
- return {inline_keyboard:[[{text:'Abrir mi espacio',web_app:{url:url.href}}]]};
+ return {inline_keyboard:[[{text:({customer:'Mi carrito y pedidos',merchant:'Mi restaurante',driver:'Mis entregas'})[space],web_app:{url:url.href}}]]};
 }
