@@ -41,13 +41,13 @@
     "identityBridges": [
       "merchant",
       "driver"
-    ]
+    ],
+    "checkout": "shared M6/M1 quote, pickup/delivery reservation, Stripe TEST coordinator with hosted method reservation and refund compensation"
   },
   "pending": [
-    "Reconcile shared M11 checkout adapters (delivery + hosted reservation + refund) and reservation contracts",
-    "Wire M4/M9 Crece private gateway and independent Telegram actors",
-    "End-to-end Stripe TEST dispatch/receipt/finance acceptance",
-    "Kali PG18 staging and provider TEST certification"
+    "Crece private gateway and finance consumers integration",
+    "Wire Telegram channel actors to M9 and digital delivery",
+    "Remote Stripe TEST and Kali PG18 certification"
   ],
   "restrictions": {
     "commercialReady": false,
