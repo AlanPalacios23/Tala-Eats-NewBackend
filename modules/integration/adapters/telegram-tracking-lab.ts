@@ -1,7 +1,7 @@
 /** Read-only, internal tracking bridge; requires both signed Telegram identity and current M4 session. */
 import {readTelegramCustomerLinkLab} from './telegram-identity-lab.js';
 import {resolveLinkedBuyer} from './catalog-checkout-lab.js';
-import {issueLabDigitalPickupPin} from '../../../src/modules/orders/handoff.ts';
+import {issueLabDigitalPickupPin} from '../m1-extension/digital-pickup.js';
 import {requireVerifiedOrder} from './telegram-operator-lab.js';
 import type {Pool} from 'pg';
 import {readOrderTimeline,readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
