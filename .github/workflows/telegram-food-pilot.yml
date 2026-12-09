@@ -67,9 +67,9 @@ jobs:
           done
       - run: |
           set -Eeuo pipefail
-          export PGHOST=127.0.0.1 PGPORT=15451 PGUSER=integration_ci PGPASSWORD=integration_ci_local_only
+          export PGHOST=127.0.0.1 PGPORT=15451 PGUSER=integration_ci PGDATABASE=postgres PGPASSWORD=integration_ci_local_only
           for module in restaurants users integration; do
-            db="tala_{module}_v2_test"
+            db="tala_${module}_v2_test"
             createdb "$db"
             for file in "modules/$module/migrations/"*.sql; do psql -X -v ON_ERROR_STOP=1 -d "$db" -f "$file" >/dev/null; done
           done
