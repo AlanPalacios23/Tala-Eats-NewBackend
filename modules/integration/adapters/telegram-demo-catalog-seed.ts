@@ -1,7 +1,8 @@
 import {randomUUID,randomBytes} from 'node:crypto';
 import pg from 'pg';
 import {createStore,createBranch,setBranchHours,changeStoreStatus} from '../../restaurants/src/stores.js';
-import {createProduct,createVariant,enableBranchInventory,adjustBranchStock} from '../../restaurants/src/catalog.js';
+import {createProduct,createVariant} from '../../restaurants/src/catalog.js';
+import {enableBranchInventory,adjustBranchStock} from '../../restaurants/src/branch-stock.js';
 import {linkM6VariantToM1Catalog,previewLinkedM6M1Pickup,type CatalogLabConfig} from './catalog-checkout-lab.js';
 
 const menu=[
