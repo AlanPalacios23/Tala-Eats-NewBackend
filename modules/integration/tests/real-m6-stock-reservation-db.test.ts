@@ -1408,12 +1408,18 @@ import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../.
 import {advanceDelivery,issueBuyerHandoffPin,finishCashOrder,finishVerifiedStripeTestDelivery,attestCash} from '../../../src/modules/orders/handoff.ts';
 import {dispatchVerifiedStripeTestOrder,issueLinkedStripeTestDeliveryPin} from '../adapters/stripe-test-dispatch-lab.js';
 import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance,inspectCompletedStripeTestBalance,postVerifiedStripeTestCharge,inspectCompletedStripeTestPayout,recordVerifiedStripeTestPayout} from '../adapters/completed-delivery-consumers-lab.js';
+
+import {listTelegramDigitalOffersLab,respondTelegramDigitalOfferLab,advanceTelegramDigitalDeliveryLab,finishTelegramDigitalDeliveryLab,recordTelegramDigitalLocationLab} from '../adapters/telegram-operator-lab.js';
+import {issueTelegramDigitalDeliveryPinLab} from '../adapters/telegram-tracking-lab.js';
 test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collection and default deny',
  {skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
  const notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL??'',max:10}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL??'',max:10}),financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL??'',max:10});
  const previous=process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED,previousGateway=process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED,previousPublic=process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED;
  process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ const telegramFlags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB'};
+ const telegramPrior=Object.fromEntries([...Object.keys(telegramFlags),'TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL'].map(k=>[k,process.env[k]]));
+ Object.assign(process.env,telegramFlags);delete process.env.TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL;
  const locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL??''}),securityPool=new pg.Pool({connectionString:process.env.SECURITY_CI_URL??''}),locationCipher=new PrivateLocationCipher(randomBytes(32));
  let server:ReturnType<typeof createIntegrationLabHttpServer>|undefined;
  try{
@@ -1444,6 +1450,13 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const driver=(await config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Driver TEST',$2,'driver') RETURNING id",['stripe-driver-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
   await config.ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1,$2,true)',[s.restaurantId,merchant]);
   await config.ordersPool.query("INSERT INTO tala_core_v2.driver_profiles(account_id,approved,is_online,dispatch_heartbeat_at) VALUES($1,true,true,clock_timestamp())",[driver]);
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const tgConfig={...config,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321'])};
+  const sign=(n:number)=>{const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:n})};const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');return new URLSearchParams({...data,hash}).toString();};
+  const driverProof={initData:sign(123456789),sessionToken:await issueSession(config.ordersPool,driver)},buyerProof={initData:sign(987654321),sessionToken:u.sessionToken};
+  await linkTelegramOperatorLab(tgConfig,driverProof);await linkTelegramCustomerLab(tgConfig,buyerProof);
+  await assert.rejects(listTelegramDigitalOffersLab(tgConfig,driverProof),/DIGITAL_DELIVERY_DISABLED/);
+  process.env.TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL='I_APPROVE_SYNTHETIC_TELEGRAM_DIGITAL_DELIVERY_ONLY';
   const scope={orderIds:[first.orderId],driverIds:[driver]},host={authenticated:true,canDispatchStripeTest:true};
   process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED='true';
   await assert.rejects(dispatchVerifiedStripeTestOrder(config,host,first.orderId,[driver]),isError('M11_STRIPE_DISPATCH_NOT_VERIFIED'));
@@ -1462,12 +1475,18 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   if(offer.state!=='offered')throw Error('expected Stripe TEST offer');
   const rows=await listDriverDispatchOffers(config.ordersPool,driver);
   assert.equal(rows[0]?.paymentMethod,'stripe');assert.ok(!JSON.stringify(rows).includes(input.deliveryAddress));
-  const results=await Promise.all([acceptDispatchOffer(config.ordersPool,driver,offer.offerId),acceptDispatchOffer(config.ordersPool,driver,offer.offerId)]);
+  const tgOffers=await listTelegramDigitalOffersLab(tgConfig,driverProof);
+  assert.equal(tgOffers.offers[0]?.offerId,offer.offerId);assert.ok(!JSON.stringify(tgOffers).includes(input.deliveryAddress));
+  await assert.rejects(respondTelegramDigitalOfferLab(tgConfig,{...driverProof,offerId:id(),accept:true}),/OFFER_DENIED/);
+  const results=await Promise.all([acceptDispatchOffer(config.ordersPool,driver,offer.offerId),respondTelegramDigitalOfferLab(tgConfig,{...driverProof,offerId:offer.offerId,accept:true})]);
   assert.equal(results.filter(x=>!x.replayed).length,1);
-  const assigned=results[0]!;
+  const assigned=results[0]! as Awaited<ReturnType<typeof acceptDispatchOffer>>;
   assert.equal(assigned.status,'assigned');assert.ok(assigned.version);
-  const pickup=await advanceDelivery(config.ordersPool,{orderId:first.orderId,actorId:driver,commandKey:id(),expectedVersion:BigInt(assigned.version)},'picked_up');
-  const transit=await advanceDelivery(config.ordersPool,{orderId:first.orderId,actorId:driver,commandKey:id(),expectedVersion:pickup.version},'on_the_way');
+  const pickup=await advanceTelegramDigitalDeliveryLab(tgConfig,{...driverProof,orderId:first.orderId,commandKey:id(),expectedVersion:String(assigned.version),target:'picked_up'});
+  const transit=await advanceTelegramDigitalDeliveryLab(tgConfig,{...driverProof,orderId:first.orderId,commandKey:id(),expectedVersion:pickup.version,target:'on_the_way'});
+  const gps={...driverProof,orderId:first.orderId,latitude:20.65,longitude:-103.7,accuracyMeters:20,sequence:'1',observedAt:new Date().toISOString()};
+  const fix=await recordTelegramDigitalLocationLab(tgConfig,gps);assert.equal(fix.accepted,true);
+  assert.equal((await recordTelegramDigitalLocationLab(tgConfig,gps)).replayed,true);
   assert.equal(transit.status,'on_the_way');
   assert.equal((await config.ordersPool.query<{payment_status:string}>('SELECT payment_status FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0]?.payment_status,'paid');
   await assert.rejects(issueBuyerHandoffPin(config.ordersPool,u.buyerId,first.orderId),(e:unknown)=>e instanceof OrderServiceError&&e.code==='HANDOFF_NOT_READY');
@@ -1479,12 +1498,12 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const authority={authenticated:true,canRelayM1Outbox:true,canRecordHeldFinance:true};
   await assert.rejects(connectCompletedStripeTestDelivery(downstream,authority,first.orderId),isError('M11_STRIPE_HANDOFF_NOT_PROVEN'));
   await assert.rejects(client.call('issueLinkedStripeTestCustomerPin',outsider.sessionToken,{orderId:first.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
-  const issued=await client.call('issueLinkedStripeTestCustomerPin',u.sessionToken,{orderId:first.orderId});
-  const command={orderId:first.orderId,actorId:driver,commandKey:id(),expectedVersion:transit.version};
+  const issued=await issueTelegramDigitalDeliveryPinLab(tgConfig,{...buyerProof,orderId:first.orderId});
+  const command={orderId:first.orderId,actorId:driver,commandKey:id(),expectedVersion:BigInt(transit.version)};
   await assert.rejects(finishCashOrder(config.ordersPool,command,'driver',issued.pin),(e:unknown)=>e instanceof OrderServiceError&&e.code==='HANDOFF_NOT_READY');
   const wrong=issued.pin==='10000000'?'10000001':'10000000';
   await assert.rejects(finishVerifiedStripeTestDelivery(config.ordersPool,command,wrong),(e:unknown)=>e instanceof OrderServiceError&&e.code==='PIN_INVALID');
-  const completed=await Promise.all([finishVerifiedStripeTestDelivery(config.ordersPool,command,issued.pin),finishVerifiedStripeTestDelivery(config.ordersPool,command,issued.pin)]);
+  const completed=await Promise.all([finishVerifiedStripeTestDelivery(config.ordersPool,command,issued.pin),finishTelegramDigitalDeliveryLab(tgConfig,{...driverProof,orderId:first.orderId,expectedVersion:transit.version,commandKey:command.commandKey,pin:issued.pin})]);
   assert.equal(completed.filter(x=>!x.replayed).length,1);assert.equal(completed[0]?.status,'delivered');
   await assert.rejects(finishVerifiedStripeTestDelivery(config.ordersPool,command,wrong),(e:unknown)=>e instanceof OrderServiceError&&e.code==='IDEMPOTENCY_CONFLICT');
   const proof=await config.ordersPool.query<{status:string;payment_status:string;consumed:boolean;cash_ack:boolean;events:number}>(
@@ -1596,6 +1615,7 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   assert.deepEqual(await physical(f.config,s),{m6:2,m1:2});
  }finally{
   if(server?.listening){const http=server;await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
+  for(const [k,v] of Object.entries(telegramPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
   if(previousPublic===undefined)delete process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED;else process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=previousPublic;
   if(previousGateway===undefined)delete process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED;
   else process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED=previousGateway;

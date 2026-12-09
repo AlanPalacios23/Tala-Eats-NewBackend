@@ -44,12 +44,13 @@
     ],
     "checkout": "shared M6/M1 quote, pickup/delivery reservation, Stripe TEST coordinator with hosted method reservation and refund compensation",
     "creceGateway": "private loopback injection; M4/M9 and existing M1/M6/M7/M8 contracts",
-    "completedDelivery": "verified delivery outbox to M5/M10/M3, TEST charge and payout evidence"
+    "completedDelivery": "verified delivery outbox to M5/M10/M3, TEST charge and payout evidence",
+    "telegramDelivery": "opt-in signed Telegram LAB driver offers, transitions, delivery PIN and GPS record port; no public dispatch or remote payment"
   },
   "pending": [
-    "Validate private Crece gateway and financial consumer E2E",
-    "Wire Telegram identities, dispatch, GPS and digital delivery to canonical ports",
-    "Remote Stripe TEST hosted execution and Kali PG18 certification"
+    "Validate updated Telegram E2E on CI",
+    "Connect delivery checkout to Telegram and M4/M9 channel gateway plus financial balance UI and durable consumers",
+    "Real-device GPS consent UX, remote Stripe TEST hosted execution and Kali PG18 certification"
   ],
   "restrictions": {
     "commercialReady": false,

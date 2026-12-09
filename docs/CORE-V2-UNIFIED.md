@@ -13,3 +13,7 @@ Shared M6/M1 pickup/delivery quote and reservation, covered addresses, canonical
 ## Tranche 4
 
 Restore Crece's authenticated private loopback gateway and client, original gateway acceptance tests, and verified delivery consumers (M5/M10/M3). Current v4 snapshot validation replaces legacy v3 at the finance boundary. M8 charge-balance capability remains explicit; clients without it cannot inspect charge balance. Default HTTP shell remains read-only without explicit injection. Commercial routes, payouts and real charges stay disabled; CI required. Telegram wiring and PG18/provider certification remain pending.
+
+## Tranche 5A
+
+Opt-in synthetic Telegram delivery: reuse verified M2 offers, M1 handoff, M4-owned buyer PIN and GPS validation. Driver actions require signed Telegram data, active approved M1 actor and exact test flag `TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL=I_APPROVE_SYNTHETIC_TELEGRAM_DIGITAL_DELIVERY_ONLY` plus existing Stripe TEST dispatch flag and isolated LAB controls. No auto assignment or cash. GPS record API is guarded, no background/device GPS capture enabled. Customer checkout is still pickup-only through hosted reservation; this tranche consumes verified deliveries created by the existing private gateway. E2E extended to Telegram offer/advance/GPS/PIN/completion alongside existing financial proof; CI required. No public routes or Kali changes.
