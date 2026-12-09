@@ -1245,3 +1245,38 @@ test('customer receipt shows canonical fees and assigned delivery progress witho
  assert.deepEqual(calls,['dashboard','orders']);
  assert.ok(root.all().some(e=>e.tag==='li'&&e.textContent==='Entregado'&&e.attrs['aria-current']==='step'));
 });
+
+test('customer Mini App reviews the canonical delivery amount and never submits without explicit confirmation',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {customerBrowserScript}=await import('../src/modules/telegram/customer-browser.mjs');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.textContent='';this.attrs={};this.classList={add:()=>{}};}
+  append(...children){this.children.push(...children);}
+  replaceChildren(...children){this.children=children;}
+  setAttribute(k,v){this.attrs[k]=v;}
+  contains(node){return this===node||this.children.some(c=>c.contains(node));}
+  all(){return [this,...this.children.flatMap(c=>c.all())];}
+  querySelectorAll(selector){return this.all().filter(e=>e.tag===selector);}
+  querySelector(){return null;}
+ }
+ const root=new Element('root'),window={},calls=[];
+ const placeId='11111111-1111-4111-8111-111111111111',orderId='22222222-2222-4222-8222-222222222222';
+ const review={fingerprint:'a'.repeat(64),expires:Date.now()+300000,signature:'b'.repeat(64)};
+ const fetch=async(_url,opts)=>{
+  const p=JSON.parse(opts.body);calls.push(p);
+  const data={dashboard:{registered:true,orders:[]},'delivery-places':{places:[{id:placeId,label:'DEMO Casa'}]},'delivery-quote':{placeId,review,totals:{itemsMinor:'3500',serviceFeeMinor:'245',deliveryFeeMinor:'3900',totalMinor:'7645'}},'delivery-simulate':{orderId,totalMinor:'7645',status:'received',offlineSimulation:true,cartCleared:true},orders:{orders:[]}}[p.action];
+  return {ok:true,json:async()=>data};
+ };
+ runInNewContext(customerBrowserScript,{window,document:{createElement:tag=>new Element(tag),hidden:false},fetch,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl,Date});
+ await window.TalaCustomer.mount({root,tg:{initData:'fixture'},cart:['1 × Tacos'],offline:true,purchase:true,deliveryPurchase:true});
+ const find=t=>root.all().find(e=>e.tag==='button'&&e.textContent===t);
+ await find('Elegir entrega a domicilio').onclick();
+ await find('DEMO Casa').onclick();
+ assert.ok(root.all().some(e=>e.textContent==='$76.45'));
+ assert.deepEqual(calls.map(p=>p.action),['dashboard','delivery-places','delivery-quote']);
+ await find('Confirmar y simular entrega').onclick();
+ assert.deepEqual(calls.map(p=>p.action),['dashboard','delivery-places','delivery-quote','delivery-simulate','orders']);
+ assert.deepEqual(calls[3],{initData:'fixture',action:'delivery-simulate',placeId,review});
+ assert.equal(find('Confirmar y simular entrega'),undefined);
+ assert.ok(root.all().some(e=>e.textContent==='¡Pedido recibido!'));
+});
