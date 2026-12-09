@@ -116,7 +116,7 @@ case "${1:---help}" in
  --check)
   check_source
   check_runner
-  "$TSX" --no-experimental-strip-types --test tests/telegram-pilot.test.mjs
+  "$TSX" --no-experimental-strip-types --test tests/telegram-*.test.mjs
   ;;
  --check-catalog)
   check_source; private_config; check_runner
