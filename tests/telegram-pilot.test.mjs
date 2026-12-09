@@ -703,3 +703,16 @@ test('catalog callbacks allow only current cart read and review',()=>{
  assert.equal(parseUpdate({...q,callback_query:{...q.callback_query,data:'catalog:pay'}},allowed),null);
  assert.equal(parseUpdate(q,new Set()),null);
 });
+
+
+test('connected synthetic account is discoverable from chat and role-gated',async()=>{
+ const s={},access=createDemoAccessRegistry(),mini={url:'https://example.org/telegram/'};
+ const say=t=>respondToPilot(t,s,{mini,demoAccountEnabled:true,onboarding:{access,subject:123456789,chatVerified:true}});
+ await say('onboard:accept:v2');await say('role:customer');
+ const account=await say('mi cuenta');
+ assert.match(account.text,/Crear o recuperar cuenta DEMO/);
+ assert.match(account.reply_markup.inline_keyboard[0][0].web_app.url,/space=customer/);
+ await say('role:merchant');
+ assert.match((await say('mi cuenta')).text,/primero cambia al perfil cliente/);
+ assert.equal(s.onboarding.role,'merchant');
+});
