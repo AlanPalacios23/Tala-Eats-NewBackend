@@ -1,4 +1,5 @@
 // Single conversational entrypoint for runtime and acceptance tests.
+import {visualCatalogReply} from './catalog-view.mjs';
 import {accountIntent,normalizeCustomerText} from './customer-intents.mjs';
 import {recommendationReply} from './recommendations.mjs';
 import {onboardingReply} from './onboarding.mjs';
@@ -8,7 +9,7 @@ import {pilotJourney,pilotOperatorJourney,demoBudgetReply} from './food-journey.
 import {catalogCartReply,cleanCheckoutReview} from './catalog-cart.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
-export async function respondToPilot(text,session,{port,assistant,mini,onboarding,demoAccountEnabled=false,demoPurchaseEnabled=false,offlinePaymentEnabled=false}={}){
+export async function respondToPilot(text,session,{port,assistant,mini,onboarding,demoAccountEnabled=false,demoPurchaseEnabled=false,offlinePaymentEnabled=false,visualCatalogEnabled=false}={}){
  if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply)return reply;}
  const demoActions=new Map([['demo:menu','menu'],['demo:cart','carrito'],['demo:review','revisar carrito'],['demo:status','seguimiento']]);
  const demoAction=demoActions.get(text);
@@ -84,11 +85,11 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
     const markup=miniAppButton(mini,'customer');if(markup)return {...cart,...(offlinePaymentEnabled?{text:'Tu selección está confirmada. Abre el panel para simular el pago y crear el pedido. Si aún no tienes cuenta de prueba, puedes crearla ahí mismo.'}:{}),reply_markup:markup};
    }
    if(demoPurchaseEnabled&&review?.status==='reviewed'&&review.expires>Date.now())return {...cart,reply_markup:{inline_keyboard:[[{text:'Confirmar pedido de prueba',callback_data:'catalog:confirm:'+review.id}]]}};
-   return cart;
+   return visualCatalogEnabled?visualCatalogReply(cart,session,mini):cart;
   }
   const rec=await recommendationReply(text,session,port);if(rec)return rec;
   const result=await catalogReply(text,session,port);
-  if(result)return result;
+  if(result)return visualCatalogEnabled?visualCatalogReply(result,session,mini):result;
   if(/^(?:hola[, ]+)?(?:tengo hambre|no se que comer|no se que pedir|que me recomiendas)$/.test(t)){
    session.welcomed=true;session.role='customer';
    return {text:'¡Vamos a encontrar algo rico! ¿Se te antojan tacos, una hamburguesa o prefieres algo más ligero?'+(port?' Puedo buscar opciones del catálogo de prueba.':' Si quieres ver cómo funciona un pedido, podemos hacer una demostración.')};
@@ -104,7 +105,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   // It cannot select a product, set a quantity, confirm, create an account or pay.
   if(assistant){
    const hint=await assistant(text,session,{catalogConnected:true}).catch(()=>null);
-   if(hint?.intent==='search'){const found=await catalogReply('buscar '+hint.query,session,port);if(found)return found;}
+   if(hint?.intent==='search'){const found=await catalogReply('buscar '+hint.query,session,port);if(found)return visualCatalogEnabled?visualCatalogReply(found,session,mini):found;}
    if(hint?.intent==='cart'){const summary=await catalogCartReply('revisar carrito',session,port);if(summary)return summary;}
    if((hint?.intent==='account'&&demoAccountEnabled||hint?.intent==='orders'&&demoPurchaseEnabled)&&mini){
     const markup=miniAppButton(mini,'customer');return {text:hint.intent==='account'?'Puedes crear o consultar tu cuenta aquí.':'Aquí puedes consultar tus pedidos.',reply_markup:markup};
