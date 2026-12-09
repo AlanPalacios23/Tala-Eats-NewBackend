@@ -962,10 +962,14 @@ test('Telegram LAB: prepaid pickup PIN closes one owned Stripe TEST order withou
   await assert.rejects(finishTelegramDigitalPickupLab(config,{...command,pin:wrong}),/PIN_INVALID/);
   const count=await f.config.ordersPool.query<{failures:number}>('SELECT failures FROM tala_core_v2.digital_pickup_pins WHERE order_id=$1::uuid',[order.orderId]);
   assert.equal(count.rows[0]?.failures,1);
-  const done=await finishTelegramDigitalPickupLab(config,{...command,pin:proof.pin});
+  for(let i=0;i<4;i++)await assert.rejects(finishTelegramDigitalPickupLab(config,{...command,pin:wrong}),/PIN_INVALID/);
+  await assert.rejects(finishTelegramDigitalPickupLab(config,{...command,pin:proof.pin}),/PIN_ATTEMPTS_EXCEEDED/);
+  const rotated=await issueTelegramDigitalPickupPinLab(config,owned);
+  const rotatedWrong=rotated.pin==='11111111'?'22222222':'11111111';
+  const done=await finishTelegramDigitalPickupLab(config,{...command,pin:rotated.pin});
   assert.equal(done.status,'delivered');assert.equal(done.settlementPerformed,false);
-  assert.equal((await finishTelegramDigitalPickupLab(config,{...command,pin:proof.pin})).replayed,true);
-  await assert.rejects(finishTelegramDigitalPickupLab(config,{...command,pin:wrong}),/IDEMPOTENCY_CONFLICT/);
+  assert.equal((await finishTelegramDigitalPickupLab(config,{...command,pin:rotated.pin})).replayed,true);
+  await assert.rejects(finishTelegramDigitalPickupLab(config,{...command,pin:rotatedWrong}),/IDEMPOTENCY_CONFLICT/);
   await assert.rejects(issueTelegramDigitalPickupPinLab(config,owned),/DIGITAL_HANDOFF_NOT_READY/);
   const final=await readTelegramBuyerReceiptLab(config,owned);
   assert.equal(final.status,'delivered');assert.equal(final.paymentStatus,'paid');
