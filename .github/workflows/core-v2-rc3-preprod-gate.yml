@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - 'release/core-v2-rc3-canonical-preprod'
+      - 'feat/core-v2-unified'
   pull_request:
     paths:
       - 'release/**'
@@ -31,7 +32,9 @@ jobs:
       - name: Verify source pins (M1-M10 provenance)
         run: node modules/integration/scripts/verify-snapshots.mjs
       - name: Validate RC3 release guard regression
-        run: node --test tests/release-gates.test.mjs
+        run: |
+          node --test tests/release-gates.test.mjs
+          if [ -f tests/core-v2-unified.test.mjs ]; then node --test tests/core-v2-unified.test.mjs tests/crece-certification.test.mjs; fi
       - name: Assert RC3 is not eligible for live deployment
         run: |
           set -Eeuo pipefail

@@ -1,5 +1,7 @@
 name: Telegram Food pilot
 on:
+  push:
+    branches: ['feat/core-v2-unified']
   workflow_dispatch:
   pull_request:
     paths:
