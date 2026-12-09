@@ -51,7 +51,7 @@ export function pilotOperatorJourney(raw,session){
   if(o.status!=='listo')return reply('La entrega DEMO solo se puede tomar cuando el restaurante la marca lista. Estado actual: '+o.status+'.');
   o.status='asignado';return reply('Entrega DEMO asignada a este espacio de prueba. Di «salir a entregar pedido de prueba» para continuar.');
  }
- if(/^(?:salir a entregar|iniciar entrega|pedido en camino)(?: el pedido)?(?: de prueba| demo)?$/.test(t)){
+ if(/^(?:salir a entregar|iniciar entrega|pedido en camino)(?: (?:el )?pedido)?(?: de prueba| demo)?$/.test(t)){
   if(o.status!=='asignado')return reply('Primero toma una entrega DEMO disponible.');
   const pin=String(randomInt(1000,10000));o.status='en camino';o.pinDigest=pinHash(o.id,pin);o.pinAttempts=0;
   return reply('La entrega DEMO va en camino. PIN de prueba: '+pin+'. Envíame esos cuatro dígitos para simular la recepción. Nunca uses un PIN real.');
@@ -110,6 +110,8 @@ export function pilotJourney(raw,session,now=Date.now()){
   const requested=({acepta:'aceptado',prepara:'preparando',recoge:'recogido'})[transition]??transition;
   const steps=j.mode==='delivery'?deliveryStates:states;
   const index=steps.indexOf(j.order.status);
+  if(['aceptado','preparando','listo'].includes(requested)&&session.role!=='merchant')return reply('Para mantener la prueba por espacios, cambia al espacio restaurante para simular esta etapa.');
+  if(['asignado','en camino'].includes(requested)&&session.role!=='driver')return reply('Cambia al espacio repartidor para simular la asignación y el trayecto.');
   if(requested==='entregado')return reply('Para completar la entrega DEMO hay que verificar el PIN de prueba.');
   if(index<0||steps[index+1]!==requested)return reply('No se puede saltar etapas. Estado simulado actual: '+j.order.status+'.');
   j.order.status=requested;
