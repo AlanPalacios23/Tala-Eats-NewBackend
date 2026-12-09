@@ -1,6 +1,7 @@
 // Optional private pilot state, using the existing M11 test DB. No commercial writes.
 import pg from 'pg';
 import {createHmac} from 'node:crypto';
+import {cleanOnboarding,POLICY_MANIFEST} from '../../../src/modules/telegram/onboarding.mjs';
 import {cleanSession} from '../../../src/modules/telegram/pilot-state.mjs';
 const DAY=86400000,TTL=7*DAY,MAX=256*1024;
 const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -34,14 +35,18 @@ export async function openTelegramPostgresState(env,{botId,token,allowed,clock=D
   }
   return out;
  };
- async function save(next){
+ async function save(next,audit){
   ensure();
   const durable=JSON.stringify(prune(next,true));
   if(Buffer.byteLength(durable)>MAX)throw Error('TELEGRAM_STATE_SIZE');
+  await client.query('BEGIN');
+  try{
   const r=await client.query('UPDATE tala_integration_v2.telegram_pilot_state SET records=$1::jsonb,revision=revision+1,updated_at=clock_timestamp() WHERE bot_id=$2::bigint AND revision=$3::bigint RETURNING revision::text',[durable,botId,revision]);
   if(r.rowCount!==1){alive=false;throw Error('TELEGRAM_PG_STATE_CONFLICT');}
-  revision=r.rows[0].revision;
-  records=next;
+  const nextRevision=r.rows[0].revision;
+  if(audit)await client.query('INSERT INTO tala_integration_v2.telegram_demo_consent_events(bot_id,subject_hash,state_revision,kind,policy_version,terms_hash,privacy_hash,accepted_at) VALUES($1::bigint,$2,$3::bigint,$4,$5,$6,$7,to_timestamp($8::double precision/1000))',[botId,audit.subject,nextRevision,audit.kind,POLICY_MANIFEST.version,POLICY_MANIFEST.termsHash,POLICY_MANIFEST.privacyHash,audit.acceptedAt]);
+  await client.query('COMMIT');revision=nextRevision;records=next;
+  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}
  }
  try{
   client=await pool.connect();client.on('error',lost);
@@ -57,14 +62,18 @@ export async function openTelegramPostgresState(env,{botId,token,allowed,clock=D
  return {
   get(id){const {v}=record(id);return v&&clock()-v.at<=TTL?structuredClone(v.session):{};},
   seen(id,updateId){const {v}=record(id);return !!v?.seen.some(x=>x.id===updateId&&clock()-x.at<=DAY);},
-  async commit(id,updateId,session){
+  async commit(id,updateId,session,{withdrawal=false}={}){
    if(busy)throw Error('TELEGRAM_PG_STATE_CONCURRENT_COMMIT');
    const {k,v}=record(id),now=clock();
    if(!Number.isSafeInteger(updateId)||updateId<0)throw Error('TELEGRAM_UPDATE_INVALID');
    if(v?.seen.some(x=>x.id===updateId&&now-x.at<=DAY))return false;
    const next=prune(records);
    next[k]={at:now,session:cleanSession(session),seen:[...(v?.seen??[]).filter(x=>now-x.at<=DAY),{id:updateId,at:now}].slice(-512)};
-   busy=true;try{await save(next);return true;}catch(e){alive=false;throw e;}finally{busy=false;}
+   const before=cleanOnboarding(v&&now-v.at<=TTL?v.session.onboarding:null),after=cleanOnboarding(next[k].session.onboarding);
+   if(withdrawal&&after)throw Error('TELEGRAM_CONSENT_TRANSITION_INVALID');
+   if(after&&after.acceptedAt>now+1000)throw Error('TELEGRAM_CONSENT_TIMESTAMP_INVALID');
+   const audit=after&&(!before||before.acceptedAt!==after.acceptedAt)?{subject:k,kind:'accepted',acceptedAt:after.acceptedAt}:withdrawal&&before&&!after?{subject:k,kind:'withdrawn',acceptedAt:before.acceptedAt}:null;
+   busy=true;try{await save(next,audit);return true;}catch(e){alive=false;throw e;}finally{busy=false;}
   },close
  };
 }
