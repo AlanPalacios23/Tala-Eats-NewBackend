@@ -1247,3 +1247,42 @@ test('RC9 private account port prepares a persisted M1/M8 order and returns owne
   assert.equal(history.orders[0]?.paymentStatus,'pending');
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
 });
+
+test('RC9 private offline payment uses M8 evidence and reconciles M1/M6 without contacting Stripe',{skip:!enabled,timeout:120000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let state:{commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
+ try{
+  const product=await setup(f.config,4,'RC9 DEMO '+id().slice(0,8));
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789']);
+  const config={...f.config,botToken,allowed,subjectKey:randomBytes(32),emailSecret:randomBytes(32)};
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed});
+  await state!.commit(123456789,1,{onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'}});
+  const proof=()=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123456789})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const port=createTelegramDemoAccountPort(config,randomBytes(32),{restaurantsPool:f.config.restaurantsPool,paymentsPool,returnOrigin:'https://example.test'},true);
+  const account=await port.run(proof(),'open');
+  assert.match(JSON.stringify(account),/"accountLinked":true/);
+  const review={id:id(),status:'confirmed',expires:Date.now()+240000,totalMinor:'3745'};
+  const selection=()=>({cart:product.cart,review});
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  await assert.rejects(port.run(proof(),'prepare-order',selection),/PURCHASE_DISABLED/);
+  const result=await port.run(proof(),'simulate-payment',selection);
+  assert.ok('offlineSimulation' in result);assert.equal(result.offlineSimulation,true);assert.equal(result.remotePaymentVerified,false);assert.equal(result.status,'received');
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const replay=await port.run(proof(),'simulate-payment',selection);
+  assert.ok('orderId' in replay);assert.equal(replay.orderId,result.orderId);
+  assert.deepEqual(await physical(f.config,product),{m6:3,m1:3});
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const history=await port.run(proof(),'orders');
+  assert.ok('orders' in history);assert.deepEqual(history.orders.map(o=>o.orderId),[result.orderId]);
+  assert.equal(history.orders[0]?.paymentStatus,'paid');
+  const rows=await paymentsPool.query<{provider_ref:string}>("SELECT provider_ref FROM tala_payments_v2.payments WHERE order_ref=$1::uuid",[result.orderId]);assert.equal(rows.rowCount,1);assert.match(rows.rows[0]!.provider_ref,/^pi_TalaOffline/);
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
+});
