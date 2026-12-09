@@ -4,7 +4,7 @@ import {onboardingReply} from './onboarding.mjs';
 import {route,navigationRequest} from './pilot.mjs';
 import {conversationalReply} from './conversational.mjs';
 import {pilotJourney,pilotOperatorJourney} from './food-journey.mjs';
-import {catalogCartReply} from './catalog-cart.mjs';
+import {catalogCartReply,cleanCheckoutReview} from './catalog-cart.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
 export async function respondToPilot(text,session,{port,assistant,mini,onboarding}={}){
@@ -27,8 +27,20 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  if(customer){
   const demo=pilotJourney(text,session);
   if(demo)return demo;
+  if(session.catalogCart?.length&&/^(?:quiero pagar|pagar|finalizar pedido)$/.test(t)){
+   const review=cleanCheckoutReview(session.catalogReview,session.catalogCart);
+   if(!review||review.status!=='confirmed'||review.expires<=Date.now())return {text:'Antes de pagar, revisemos el importe de tu carrito. Dime «cuánto llevo» y después confirma la selección.'};
+   const markup=miniAppButton(mini,'customer');
+   return {text:'Tu selección de prueba está confirmada. Puedes consultar el resumen en tu espacio. El pago de Stripe Checkout todavía no está habilitado; no se ha realizado ningún cargo.',...(markup?{reply_markup:markup}:{})};
+  }
   const cart=await catalogCartReply(text,session,port);
-  if(cart)return cart;
+  if(cart){
+   const review=cleanCheckoutReview(session.catalogReview,session.catalogCart);
+   if(review?.status==='confirmed'&&review.expires>Date.now()&&/^(?:si,? confirmo|confirmo|confirmar pedido)$/.test(t)){
+    const markup=miniAppButton(mini,'customer');if(markup)return {...cart,reply_markup:markup};
+   }
+   return cart;
+  }
   const rec=await recommendationReply(text,session,port);if(rec)return rec;
   const result=await catalogReply(text,session,port);
   if(result)return result;
