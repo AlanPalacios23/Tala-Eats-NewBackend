@@ -8,26 +8,34 @@ function catalogClient(){
  const art=name=>/taco|birria/i.test(name)?'🌮':/hamburg/i.test(name)?'🍔':/pizza/i.test(name)?'🍕':/ensalada/i.test(name)?'🥗':/burrito/i.test(name)?'🌯':/pollo/i.test(name)?'🍗':/pozole/i.test(name)?'🍲':/torta/i.test(name)?'🥪':'🍽️';
  const messages={CATALOG_EXPIRED:'Este catálogo caducó. Regresa al chat y vuelve a buscar.',CART_CHANGED:'Tu carrito cambió. Actualiza para ver la selección actual.',ROLE_REQUIRED:'Selecciona primero el perfil cliente en el chat.',AUTH_EXPIRED:'Vuelve a abrir el catálogo desde Telegram.',ORIGIN_DENIED:'No se pudo verificar el origen de esta pantalla.',CONFIRMED_REVIEW_REQUIRED:'Revisa de nuevo el carrito antes de confirmar.',INVALID_REQUEST:'No se pudo validar esa selección.'};
  window.TalaCatalog={async mount({root,status,tg,key,quantity=1,openAccount}){
-  let data=null,busy=false,alive=true,notice='',quantities=new Map(),sort='recommended',onlyCompatible=false,query='';
+  let data=null,busy=false,alive=true,notice='',quantities=new Map(),sort='recommended',onlyCompatible=false,query='',needsSync=false;
   root.replaceChildren();
   const message=el('p','catalog-notice','Buscando opciones disponibles…');message.setAttribute('role','status');message.setAttribute('aria-live','polite');
   const screen=el('div');root.append(message,screen);
   const setNotice=t=>{notice=t;message.textContent=t};
-  const request=async(action,extra={})=>{
-   if(busy||!alive||!root.contains(screen))return;
+  const request=async(action,extra={},recovering=false)=>{
+   if(busy||!alive||!root.contains(screen)||(needsSync&&action!=='view'))return;
    busy=true;for(const b of screen.querySelectorAll('button'))b.disabled=true;
+   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
+   let refresh=false;
    try{
-    const response=await fetch('/telegram/api/catalog',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({initData:tg.initData,action,key,...extra})});
-    const result=await response.json();if(!response.ok){if(result.error==='CATALOG_EXPIRED'){key='cart';data=null;setNotice('La búsqueda anterior caducó. Tu carrito sigue guardado.');busy=false;return await request('view');}throw Error(messages[result.error]||'No se pudo actualizar. Intenta de nuevo.');}
+    const response=await fetch('/telegram/api/catalog',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({initData:tg.initData,action,key,...extra})});
+    const result=await response.json();if(!root.contains(screen))return;
+    if(!response.ok){
+     if(response.status===401||['AUTH_EXPIRED','ROLE_REQUIRED'].includes(result.error)){alive=false;screen.replaceChildren();setNotice(messages[result.error]||messages.AUTH_EXPIRED);const close=el('button','catalog-primary','Volver al chat');close.onclick=()=>tg.close();screen.append(close);return;}
+     if(result.error==='CATALOG_EXPIRED'){key='cart';data=null;needsSync=true;refresh=!recovering;setNotice('La búsqueda anterior caducó. Tu carrito sigue guardado.');return;}
+     if(result.error==='CART_CHANGED'){needsSync=true;refresh=!recovering;setNotice(messages.CART_CHANGED);return;}
+     throw Error(messages[result.error]||'No se pudo actualizar. Intenta de nuevo.');
+    }
     if(!root.contains(screen))return;
     if(result.expired){screen.replaceChildren();setNotice(messages.CATALOG_EXPIRED);alive=false;return;}
-    const changed=Boolean(data&&data.revision!==result.revision);if(result.key!==key){key=result.key;quantities.clear();onlyCompatible=false;quantity=1;}data=result;setNotice(result.message||'Elige lo que más se te antoje.');if(action==='add'&&changed){try{tg.HapticFeedback?.selectionChanged?.()}catch{}}
-   }catch(e){setNotice(e.message||'No pudimos cargar el catálogo.');}
-   finally{busy=false;if(alive&&root.contains(screen))render();}
+    const changed=Boolean(data&&data.revision!==result.revision);if(result.key!==key){key=result.key;quantities.clear();onlyCompatible=false;quantity=1;}data=result;needsSync=false;setNotice(recovering?'Carrito actualizado. Revisa tu selección antes de continuar.':result.message||'Elige lo que más se te antoje.');if(action==='add'&&changed){try{tg.HapticFeedback?.selectionChanged?.()}catch{}}
+   }catch(e){if(!root.contains(screen))return;needsSync=true;refresh=!recovering&&action!=='view';setNotice('No pudimos confirmar la actualización. Recupera tu carrito antes de continuar.');}
+   finally{clearTimeout(timeout);busy=false;if(alive&&root.contains(screen)){if(refresh)await request('view',{},true);else render();}}
   };
   function render(){
    screen.replaceChildren();
-   if(!data){const retry=el('button','catalog-primary','Actualizar catálogo');retry.onclick=()=>request('view');screen.append(retry);return}
+   if(!data||needsSync){const retry=el('button','catalog-primary','Actualizar catálogo');retry.onclick=()=>request('view');screen.append(retry);return}
    const search=el('form','catalog-search'),field=el('input');field.type='search';field.maxLength=64;field.placeholder='Buscar tacos, hamburguesas…';field.value=query;field.setAttribute('aria-label','Buscar comida');field.oninput=()=>query=field.value;const searchButton=el('button','','Buscar');searchButton.type='submit';search.onsubmit=e=>{e.preventDefault();if(query.trim().length>=2)request('search',{query:query.trim(),revision:data.revision})};search.append(field,searchButton);screen.append(search);
    const top=el('div','catalog-top');top.append(el('strong','',data.key==='cart'?'Tu selección':data.offers.length+' opciones'),el('span','food-meta','Para recoger · MXN'));screen.append(top);
    const tools=el('div','catalog-tools');tools.setAttribute('aria-label','Ordenar y filtrar productos');
