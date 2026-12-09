@@ -1045,3 +1045,52 @@ test('RC9.9 private notices require committed non-replayed lab transitions and c
  assert.equal(privateOrderNotice({action:'simulate-payment',result:paid,session,mini}).reply_markup.inline_keyboard[1][0].callback_data,'role:merchant');
  assert.equal(privateOrderNotice({action:'simulate-payment',result:{...paid,cartCleared:false},session,mini}),null);
 });
+
+
+test('customer browser recovers uncertain checkout without automatic duplicate mutation, refreshes success and closes expired access',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {customerBrowserScript}=await import('../src/modules/telegram/customer-browser.mjs');
+ class Element {
+  constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.textContent='';this.classList={add:()=>{}};}
+  append(...children){this.children.push(...children);}
+  replaceChildren(...children){this.children=children;}
+  setAttribute(){}
+  contains(node){return this===node||this.children.some(c=>c.contains(node));}
+  all(){return [this,...this.children.flatMap(c=>c.all())];}
+  querySelectorAll(selector){return this.all().filter(e=>e.tag===selector);}
+  querySelector(){return null;}
+ }
+ for(const scenario of ['uncertain','success','expired']){
+  const root=new Element('root'),calls=[];let closed=false;
+  const document={createElement:tag=>new Element(tag),hidden:false};
+  const window={};
+  const fetch=async(_url,opts)=>{
+   const {action}=JSON.parse(opts.body);calls.push(action);
+   assert.ok(opts.signal);
+   if(action==='dashboard')return {ok:true,json:async()=>({registered:true,orders:[]})};
+   if(action==='simulate-payment'){
+    if(scenario==='uncertain')throw Error('connection lost');
+    if(scenario==='expired')return {ok:false,status:401,json:async()=>({error:'AUTH_EXPIRED'})};
+    return {ok:true,json:async()=>({orderId:'test-order',offlineSimulation:true,cartCleared:true,totalMinor:12300})};
+   }
+   if(action==='orders')return {ok:true,json:async()=>({orders:[]})};
+   throw Error('unexpected action');
+  };
+  runInNewContext(customerBrowserScript,{window,document,fetch,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl,Date});
+  await window.TalaCustomer.mount({root,tg:{initData:'fixture',close:()=>{closed=true}},checkout:{id:'review',totalMinor:12300},cart:['1 × Taco'],offline:true,purchase:true});
+  const find=text=>root.all().find(e=>e.textContent===text);
+  await find('Simular pago y crear pedido').onclick();
+  assert.equal(calls.filter(a=>a==='simulate-payment').length,1);
+  assert.equal(find('Simular pago y crear pedido'),undefined);
+  if(scenario==='expired'){
+   assert.ok(find('Tu acceso caducó'));assert.deepEqual(calls,['dashboard','simulate-payment']);
+   find('Volver al chat').onclick();assert.equal(closed,true);
+  }else{
+   assert.deepEqual(calls,['dashboard','simulate-payment','orders']);
+   if(scenario==='uncertain'){
+    assert.ok(find('Verifica tu pedido'));await find('Consultar mis pedidos').onclick();
+    assert.deepEqual(calls,['dashboard','simulate-payment','orders','orders']);
+   }else assert.ok(find('¡Pedido recibido!'));
+  }
+ }
+});
