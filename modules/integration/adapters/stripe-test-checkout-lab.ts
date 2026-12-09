@@ -4,6 +4,7 @@
  * into domain-owned M1 before production. M6 hold is provisional until
  * signed Stripe TEST evidence is persisted in M8 and applied to M1.
  */
+import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
 import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {readAuthenticatedProfile} from '../../users/src/auth.js';
@@ -156,9 +157,23 @@ async function m1ByKey(pool:Pool,buyerId:string,key:string){
  * On ambiguous network outcomes, M8's lease/operation ID remains durable;
  * do not release M6 inventory or create a second provider payment.
  */
-export async function startStripeTestLabPickup(config:StripeTestLabConfig,
- client:M8TestClient,input:{m4SessionToken:string,
- cart:LinkedPickupCart,idempotencyKey:string}){
+type PickupInput={m4SessionToken:string;cart:LinkedPickupCart;idempotencyKey:string};
+export async function startStripeTestLabPickup(config:StripeTestLabConfig,client:M8TestClient,input:PickupInput){
+ return prepareStripeTestPickup(config,input,async(paymentId,m4Id,orderId,totalMinor)=>issueM8TestIntent(config.paymentsPool,client,{actorId:m4Id,canCreatePayments:true},paymentId)).then(result=>{
+  const provider=result.providerResult;
+  if(provider.livemode!==false||provider.provider!=='stripe_test')throw new IntegrationError('M11_LIVE_PAYMENT_FORBIDDEN');
+  return Object.freeze({...result.summary,intentIdStripe:provider.intentId,clientSecret:provider.clientSecret,provider:'stripe_test' as const});
+ });
+}
+/** Prepare the same M6/M1/M8 records, but reserve hosted method instead of
+ * making a PI. No request to Stripe; expired holds require manual review. */
+export async function reserveHostedStripeTestLabPickup(config:StripeTestLabConfig,input:PickupInput){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL!=='I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY')throw Error('M8_HOSTED_METHOD_DISABLED');
+ const result=await prepareStripeTestPickup(config,input,(paymentId,m4Id,orderId,totalMinor)=>reserveHostedCheckoutMethodLab(config.paymentsPool,{paymentId,customerId:m4Id,orderId,totalMinor}),true);
+ return Object.freeze({...result.summary,method:result.providerResult.method,executable:false as const,methodReserved:true as const});
+}
+async function prepareStripeTestPickup<T>(config:StripeTestLabConfig,input:PickupInput,
+ finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false){
  assertLab();
  if(!validKey(input.idempotencyKey))
   throw new IntegrationError('M11_STRIPE_KEY_INVALID');
@@ -186,6 +201,7 @@ export async function startStripeTestLabPickup(config:StripeTestLabConfig,
     await update(c,i.intent_id,'reserved');
     hold=await inspectM6StockHold(config.restaurantsPool,i.intent_id);
    }
+   if(hosted&&(!hold||hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now()))throw new IntegrationError('M11_HOSTED_HOLD_EXPIRED_OR_INVALID');
    if(!hold||hold.state==='released')
     throw new IntegrationError('M11_STRIPE_HOLD_UNAVAILABLE');
    if(hold.lines.length!==mapped.links.length||
@@ -213,17 +229,9 @@ export async function startStripeTestLabPickup(config:StripeTestLabConfig,
    if(i.m8_payment_id!==null&&i.m8_payment_id!==payment.id)
     throw new IntegrationError('M11_STRIPE_M8_PAYMENT_CONFLICT');
    await update(c,i.intent_id,'payment_created',order.orderId,payment.id);
-   const provider=await issueM8TestIntent(config.paymentsPool,client,{
-    actorId:m4Id,canCreatePayments:true},payment.id);
-   if(provider.livemode!==false||provider.provider!=='stripe_test')
-    throw new IntegrationError('M11_LIVE_PAYMENT_FORBIDDEN');
-   return Object.freeze({intentId:i.intent_id,orderId:order.orderId,
-    paymentId:payment.id,intentIdStripe:provider.intentId,
-    clientSecret:provider.clientSecret,
-    paymentStatus:payment.state,orderStatus:order.status,
-    provider:'stripe_test' as const,testOnly:true as const,
-    m6HoldConfirmed:false as const,
-    commercialReady:false as const,policyApproved:false as const});
+   const providerResult=await finish(payment.id,m4Id,order.orderId,String(order.totalMinor));
+   const summary=Object.freeze({intentId:i.intent_id,orderId:order.orderId,paymentId:payment.id,paymentStatus:payment.state,orderStatus:order.status,testOnly:true as const,m6HoldConfirmed:false as const,commercialReady:false as const,policyApproved:false as const});
+   return {summary,providerResult};
   });
 }
 /** Reads only VERIFIED Stripe TEST facts inside M8. Never accept a
