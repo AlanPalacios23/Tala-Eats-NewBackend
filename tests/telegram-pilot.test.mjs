@@ -534,8 +534,8 @@ test('loopback customer delivery endpoint derives cart from verified session and
  const token='synthetic-token',id=123456789,allowed=new Set([String(id)]),offer=catalogFixture();
  const session={onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},catalogCart:[{...offer,quantity:2}]};
  const received=[];
- let revokeBeforeExecution=false;
- const serialize=async fn=>{if(revokeBeforeExecution)session.onboarding.role='merchant';return fn();};
+ let revokeBeforeExecution=false,changeCartBeforeExecution=false;
+ const serialize=async fn=>{if(revokeBeforeExecution)session.onboarding.role='merchant';if(changeCartBeforeExecution)session.catalogCart=[{...offer,quantity:3}];return fn();};
  const server=createMiniAppServer({token,allowed,state:{get:()=>session},access:createDemoAccessRegistry(),serialize,customerAccess:{run:async input=>{received.push(input);return {data:{testOnly:true}};}}});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  try{
@@ -550,7 +550,8 @@ test('loopback customer delivery endpoint derives cart from verified session and
   assert.equal(received.length,1);
   assert.equal((await send('delivery-list')).status,200);
   assert.equal(received[1].cart,undefined);
-  revokeBeforeExecution=true;assert.equal((await send('delivery-list')).status,403);assert.equal(received.length,2);
+  changeCartBeforeExecution=true;assert.equal((await send('delivery-quote')).status,200);assert.equal(received[2].cart.lines[0].quantity,3);changeCartBeforeExecution=false;
+  revokeBeforeExecution=true;assert.equal((await send('delivery-list')).status,403);assert.equal(received.length,3);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
 
@@ -733,12 +734,12 @@ test('Telegram test purchase endpoint binds review to current server cart, denie
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let calls=0;
  const port={purchaseEnabled:true,run:async(_data,action,selection)=>{
-  calls++;if(action==='orders')return {orders:[]};
-  const v=selection();assert.equal(v.review.totalMinor,'13910');assert.equal(v.cart.lines[0].quantity,2);
+  if(action==='orders'){calls++;return {orders:[]};}
+  const v=selection();calls++;assert.equal(v.review.totalMinor,'13910');assert.equal(v.cart.lines[0].quantity,2);
   return {orderId:'test-order',paymentConfirmed:false};
  }};
- let revokeBeforeExecution=false;
- const serialize=async fn=>{if(revokeBeforeExecution)s.onboarding.role='merchant';return fn();};
+ let revokeBeforeExecution=false,invalidateReviewBeforeExecution=false;
+ const serialize=async fn=>{if(revokeBeforeExecution)s.onboarding.role='merchant';if(invalidateReviewBeforeExecution)s.catalogCart[0].quantity=3;return fn();};
  const server=createMiniAppServer({token,allowed,state:{get:()=>s},serialize,demoAccount:{port,origin}});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  try{
@@ -753,6 +754,7 @@ test('Telegram test purchase endpoint binds review to current server cart, denie
   assert.equal((await send({action:'prepare-order',reviewId:'wrong'})).status,409);
   assert.equal(calls,0);
   assert.equal((await send({action:'prepare-order',reviewId:review.id})).body.paymentConfirmed,false);
+  invalidateReviewBeforeExecution=true;assert.equal((await send({action:'prepare-order',reviewId:review.id})).status,409);assert.equal(calls,1);invalidateReviewBeforeExecution=false;
   s.catalogCart[0].quantity=3;
   assert.equal((await send({action:'prepare-order',reviewId:review.id})).status,409);
   s.catalogCart[0].quantity=2;s.catalogReview.expires=Date.now()-1;
