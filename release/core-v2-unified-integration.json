@@ -42,12 +42,14 @@
       "merchant",
       "driver"
     ],
-    "checkout": "shared M6/M1 quote, pickup/delivery reservation, Stripe TEST coordinator with hosted method reservation and refund compensation"
+    "checkout": "shared M6/M1 quote, pickup/delivery reservation, Stripe TEST coordinator with hosted method reservation and refund compensation",
+    "creceGateway": "private loopback injection; M4/M9 and existing M1/M6/M7/M8 contracts",
+    "completedDelivery": "verified delivery outbox to M5/M10/M3, TEST charge and payout evidence"
   },
   "pending": [
-    "Crece private gateway and finance consumers integration",
-    "Wire Telegram channel actors to M9 and digital delivery",
-    "Remote Stripe TEST and Kali PG18 certification"
+    "Validate private Crece gateway and financial consumer E2E",
+    "Wire Telegram identities, dispatch, GPS and digital delivery to canonical ports",
+    "Remote Stripe TEST hosted execution and Kali PG18 certification"
   ],
   "restrictions": {
     "commercialReady": false,

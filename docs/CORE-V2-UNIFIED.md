@@ -9,3 +9,7 @@ Integrated canonical M1 digital handoff/refund fences (keeping Telegram's exact 
 ## Tranche 3
 
 Shared M6/M1 pickup/delivery quote and reservation, covered addresses, canonical v4, one shared CASH/Stripe idempotency lock, hosted TEST reservation (no remote hosted execution) and refund compensation. Preserve Telegram amount review, method isolation and hold checks. Reused RC25I/K acceptance scenarios alongside all existing Telegram tests; new suite must pass before claiming validation. Remaining: gateway, financial consumers and channel dispatch wiring, remote provider and PG18.
+
+## Tranche 4
+
+Restore Crece's authenticated private loopback gateway and client, original gateway acceptance tests, and verified delivery consumers (M5/M10/M3). Current v4 snapshot validation replaces legacy v3 at the finance boundary. M8 charge-balance capability remains explicit; clients without it cannot inspect charge balance. Default HTTP shell remains read-only without explicit injection. Commercial routes, payouts and real charges stay disabled; CI required. Telegram wiring and PG18/provider certification remain pending.
