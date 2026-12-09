@@ -9,7 +9,7 @@ function customerClient(){
  const errors={BUSY:'Espera unos segundos y vuelve a intentar.',ACCOUNT_REQUIRED:'Crea tu cuenta para continuar.',CONFIRMED_REVIEW_REQUIRED:'El importe caducó. Revisa tu carrito nuevamente antes de pagar.',ROLE_REQUIRED:'Regresa al chat y selecciona el perfil cliente.',AUTH_EXPIRED:'Vuelve a abrir tu espacio desde Telegram.',ORIGIN_DENIED:'No pudimos verificar el origen de esta pantalla.',PIN_INVALID:'No se pudo generar el PIN. Actualiza tu pedido.'};
  window.TalaCustomer={async mount({root,tg,checkout,cart=[],offline,digitalDelivery=false,deliveryPurchase=false,purchase,backToCatalog}){
   const flow=el('div','customer-flow'),notice=el('p','muted','Consultando tu cuenta…');notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');root.append(flow);flow.append(notice);
-  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false,places=null,deliveryQuote=null;
+  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false,places=null,deliveryQuote=null,tracking=null,trackingExpires=0;
   const mutationActions=new Set(['simulate-payment','prepare-order','delivery-simulate']);
   const refreshUntil=Date.now()+240000;
   const body=el('div');flow.append(body);
@@ -27,6 +27,7 @@ function customerClient(){
      account=d;if(Array.isArray(d.orders))orders=d.orders;
      notice.textContent=d.registered?'Tu cuenta está lista.':'Crea tu cuenta para continuar; no necesitamos datos personales reales.';
     }else if(action==='orders'){const next=d.orders??[];if(automatic&&JSON.stringify(next)===JSON.stringify(orders))return;orders=next;notice.textContent=automatic?'Tu pedido tiene una actualización.':'Pedidos actualizados.';}
+    else if(action==='tracking'){tracking=d;trackingExpires=Date.now()+Math.max(0,Math.min(90,90-(d.location?.ageSeconds??90)))*1000;const current=d;setTimeout(()=>{if(tracking===current&&root.contains(flow)&&Date.now()>=trackingExpires){tracking={...current,location:null};render()}},Math.max(0,trackingExpires-Date.now())+20);notice.textContent='Seguimiento actualizado.';}
     else if(action==='delivery-places'){places=d.places??[];deliveryQuote=null;notice.textContent='Elige un destino de prueba.';}
     else if(action==='delivery-quote'){deliveryQuote=d;notice.textContent='Revisa el total de tu entrega antes de continuar.';}
     else if(action==='simulate-payment'||action==='prepare-order'||action==='delivery-simulate'){
@@ -66,6 +67,7 @@ function customerClient(){
     p.append(button(offline?'Simular pago y crear pedido':'Preparar pedido de prueba',()=>request(offline?'simulate-payment':'prepare-order',{reviewId:checkout.id})));if(backToCatalog)p.append(button('Editar carrito',backToCatalog,true));
    }else if(!paid&&cart.length&&!pendingRecovery){const p=panel('Tu carrito');for(const l of cart)p.append(el('p','',l));p.append(el('p','muted','Revisa y confirma el importe antes de continuar.'));if(backToCatalog)p.append(button(reviewInvalid?'Actualizar mi carrito':'Revisar carrito',backToCatalog));else p.append(button('Volver al chat',()=>tg.close()));}
    if(backToCatalog&&!checkout&&!pendingRecovery&&(!cart.length||paid?.cartCleared===true)){const explore=panel('¿Se te antoja algo más?');explore.append(button('Explorar catálogo',backToCatalog));}
+   if(tracking){const p=panel('Seguimiento del pedido');p.append(el('p','muted','Pedido #'+tracking.orderId.slice(0,8).toUpperCase()),el('p','order-status',({assigned:'Repartidor asignado',picked_up:'Pedido recogido',on_the_way:'En camino',ready:'Listo para entregar'})[tracking.status]??labels[tracking.status]??'Estado por confirmar'));const fresh=tracking.status==='on_the_way'&&tracking.location&&Date.now()<trackingExpires;if(fresh){p.append(el('p','','Ubicación aproximada compartida por el repartidor'),el('p','muted',tracking.location.latitude.toFixed(2)+'°, '+tracking.location.longitude.toFixed(2)+'°'),el('p','muted','La ubicación puede haber cambiado.'))}else p.append(el('p','muted','No hay una ubicación reciente compartida.'));p.append(el('p','muted','Hora de llegada aún no disponible.'),button('Actualizar seguimiento',()=>request('tracking',{orderId:tracking.orderId}),true),button('Cerrar seguimiento',()=>{tracking=null;trackingExpires=0;render()},true));}
    if(purchase){const history=panel('Mis pedidos');history.append(button('Actualizar pedidos',()=>request('orders'),true));
    if(!orders.length)history.append(el('p','muted','Cuando hagas un pedido podrás consultar su progreso aquí.'));
    for(const o of orders){
@@ -80,6 +82,7 @@ function customerClient(){
     if(index>=0){const list=el('ol','progress');for(let i=0;i<stages.length;i++){const li=el('li',i===index?'current':i<index?'done':'',stages[i][1]);if(i===index)li.setAttribute('aria-current','step');list.append(li)}card.append(list)}
     if(o.status==='ready'&&o.fulfillment==='pickup'&&o.paymentStatus==='paid'&&offline){const pin=el('p','pin');pin.dataset.pinOrder=o.orderId;pin.hidden=true;card.append(button('Generar PIN de recogida',()=>request('pickup-pin',{orderId:o.orderId})),pin)}
     if(o.status==='on_the_way'&&o.fulfillment==='delivery'&&o.paymentStatus==='paid'&&digitalDelivery){const pin=el('p','pin');pin.dataset.pinOrder=o.orderId;pin.hidden=true;card.append(button('Generar PIN de entrega',()=>request('delivery-pin',{orderId:o.orderId})),pin)}
+    if(o.fulfillment==='delivery'&&o.paymentStatus==='paid'&&['assigned','picked_up','on_the_way'].includes(o.status)&&digitalDelivery)card.append(button('Ver seguimiento',()=>request('tracking',{orderId:o.orderId}),true));
     history.append(card);
    }
    }
@@ -90,7 +93,8 @@ function customerClient(){
   async function refresh(){
    if(!root.contains(flow)||authExpired||Date.now()>=refreshUntil)return;
    const active=pendingRecovery||orders.some(o=>['received','confirmed','preparing','ready','awaiting_payment','assigned','picked_up','on_the_way'].includes(o.status))||Boolean(paid&&!orders.some(o=>o.orderId===paid.orderId));
-   if(purchase&&account?.registered&&active&&(!checkout||pendingRecovery)&&!busy&&!document.hidden&&!body.querySelector('.pin:not([hidden])'))await request('orders',{},true);
+   if(tracking&&!busy&&!document.hidden&&!body.querySelector('.pin:not([hidden])'))await request('tracking',{orderId:tracking.orderId},true);
+   else if(purchase&&account?.registered&&active&&(!checkout||pendingRecovery)&&!busy&&!document.hidden&&!body.querySelector('.pin:not([hidden])'))await request('orders',{},true);
    if(root.contains(flow)&&!authExpired&&Date.now()<refreshUntil)setTimeout(refresh,15000);
   }
   if(purchase)setTimeout(refresh,15000);
