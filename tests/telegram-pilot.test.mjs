@@ -1061,7 +1061,7 @@ test('customer browser recovers uncertain checkout without automatic duplicate m
   querySelectorAll(selector){return this.all().filter(e=>e.tag===selector);}
   querySelector(){return null;}
  }
- for(const scenario of ['uncertain','success','expired']){
+ for(const scenario of ['uncertain','success','expired','role-changed','origin-denied']){
   const root=new Element('root'),calls=[];let closed=false;
   const document={createElement:tag=>new Element(tag),hidden:false};
   const window={};
@@ -1072,6 +1072,7 @@ test('customer browser recovers uncertain checkout without automatic duplicate m
    if(action==='simulate-payment'){
     if(scenario==='uncertain')throw Error('connection lost');
     if(scenario==='expired')return {ok:false,status:401,json:async()=>({error:'AUTH_EXPIRED'})};
+    if(scenario==='role-changed'||scenario==='origin-denied')return {ok:false,status:403,json:async()=>({error:scenario==='role-changed'?'ROLE_REQUIRED':'ORIGIN_DENIED'})};
     return {ok:true,json:async()=>({orderId:'test-order',offlineSimulation:true,cartCleared:true,totalMinor:12300})};
    }
    if(action==='orders')return {ok:true,json:async()=>({orders:[]})};
@@ -1083,7 +1084,7 @@ test('customer browser recovers uncertain checkout without automatic duplicate m
   await find('Simular pago y crear pedido').onclick();
   assert.equal(calls.filter(a=>a==='simulate-payment').length,1);
   assert.equal(find('Simular pago y crear pedido'),undefined);
-  if(scenario==='expired'){
+  if(['expired','role-changed','origin-denied'].includes(scenario)){
    assert.ok(find('Tu acceso caducó'));assert.deepEqual(calls,['dashboard','simulate-payment']);
    find('Volver al chat').onclick();assert.equal(closed,true);
   }else{
@@ -1130,4 +1131,21 @@ test('catalog browser bounds expired recovery and never repeats an ambiguous car
    assert.deepEqual(calls,['view','add','view']);assert.ok(find('1 × Taco de prueba'));
   }
  }
+});
+
+
+test('natural customer requests open visual catalog and private tracking without writes',async()=>{
+ const s={role:'customer'},mini={url:'https://example.org/telegram/'};
+ const options={mini,visualCatalogEnabled:true,demoPurchaseEnabled:true,port:{search:async()=>{throw Error('unexpected search')},read:async()=>{throw Error('unexpected read')}}};
+ for(const phrase of ['¿Qué tienen?', 'Quiero ver el menú', 'Quiero seguir comprando']){
+  const answer=await respondToPilot(phrase,s,options);
+  assert.equal(new URL(answer.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('key'),'cart');
+ }
+ for(const phrase of ['¿Dónde está mi pedido?', '¿Cómo va mi pedido?', '¿Ya está listo mi pedido?']){
+  const answer=await respondToPilot(phrase,s,options);
+  assert.match(answer.text,/estado actualizado/);
+  assert.equal(new URL(answer.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('space'),'customer');
+ }
+ const disabled=await respondToPilot('¿Cómo va mi pedido?',s,{...options,demoPurchaseEnabled:false});
+ assert.doesNotMatch(disabled.text,/estado actualizado/);
 });
