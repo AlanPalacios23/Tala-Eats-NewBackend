@@ -46,7 +46,7 @@ export async function runCatalogView({state,port,userId,payload,clock=Date.now})
   if(!/^[a-z0-9 ]{2,64}$/.test(query)||/\d{4,}/.test(query))throw Error('INVALID_REQUEST');
   const rows=await port.search(query);if(!Array.isArray(rows))throw Error('OPERATION_FAILED');
   const offers=rememberCatalogOffers(after,rows,clock());
-  if(!offers.length)return {...catalogProjection(before,'cart',clock()),message:'No encontré ese platillo. Prueba con otro nombre. Tu carrito sigue guardado.'};
+  if(!offers.length){if(before.catalogChoices!==undefined)await state.commitCatalog(userId,before,after);return {...catalogProjection(after,'cart',clock()),message:'No encontré ese platillo. Prueba con otro nombre. Tu carrito sigue guardado.'};}
   await state.commitCatalog(userId,before,after);
   return {...catalogProjection(after,catalogChoiceKey(after.catalogChoices),clock()),message:'Encontré '+offers.length+' opciones. ¿Cuál se te antoja?'};
  }
