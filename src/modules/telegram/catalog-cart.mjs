@@ -6,6 +6,7 @@ const text=v=>typeof v==='string'?v.replace(/[\u0000-\u001f\u007f]/g,' ').trim()
 const money=v=>{const n=BigInt(v);return '$'+n/100n+'.'+String(n%100n).padStart(2,'0');};
 const norm=s=>s.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'');
 const say=text=>({text});
+const actions=text=>({text,reply_markup:{inline_keyboard:[[{text:'Ver carrito',callback_data:'catalog:cart'},{text:'Revisar pedido',callback_data:'catalog:review'}]]}});
 const ref=o=>({storeId:o.storeId,branchId:o.branchId,variantId:o.variantId});
 const same=(a,b)=>a.storeId===b.storeId&&a.branchId===b.branchId&&a.variantId===b.variantId;
 const sameBranch=(a,b)=>a.storeId===b.storeId&&a.branchId===b.branchId;
@@ -64,12 +65,14 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
  if(session.journey||['merchant','driver'].includes(session.role)||typeof raw!=='string'||raw.length>240)return null;
  const t=norm(raw).replace(/^si,?\s+¿?(?=cuanto llevo|cuanto es|revisar)/,'').replace(/^[¿¡]+/,'').trim(),cart=cleanCatalogCart(session.catalogCart??[])??[];
  const pick=t.match(/^(?:quiero|agrega|agregame|ponme|dame) (?:(un|una|uno|dos|tres|cuatro|cinco|[1-9]|10) (?:del |de la |de el )?)?(?:(?:el |la )?(primero|primera|segundo|segunda|tercero|tercera|cuarto|cuarta|quinto|quinta)|(?:opcion |numero )([1-8]))$/);
- const remove=t.match(/^(?:quita|elimina) (?:la |el )?(?:opcion |producto )([1-8]) (?:del carrito)$/);
- const viewing=/^(?:carrito|ver (?:mi |el )?carrito|cuanto llevo|cuanto es|revisar (?:mi |el )?carrito|revisar pedido)$/.test(t);
+ const remove=t.match(/^(?:quita|elimina|retira) (?:la |el )?(?:opcion |producto )([1-8])(?: del carrito)?$/);
+ const adjust=t.match(/^(?:deja|dejame|cambia|ajusta) (?:la |el )?(?:opcion |producto )([1-8]) (?:a|en) (un|una|uno|dos|tres|cuatro|cinco|[1-9]|10)(?: unidades)?$/);
+ const singleAdjust=t.match(/^(?:dejame|deja|cambia a|solo quiero) (un|una|uno|dos|tres|cuatro|cinco|[1-9]|10)(?: unidades)?$/);
+ const viewing=/^(?:carrito|ver (?:mi |el )?carrito|cuanto llevo|cuanto es|cuanto seria|cuanto sale|cual es el total|revisar (?:mi |el )?carrito|revisar pedido)$/.test(t);
  const clearing=/^(?:vaciar (?:mi |el )?carrito|quita todo)$/.test(t);
  const confirm=/^(?:si,? confirmo|confirmo|confirmar pedido)$/.test(t);
  const pay=/^(?:quiero pagar|pagar|finalizar pedido)$/.test(t);
- if(!pick&&!remove&&!viewing&&!clearing&&!confirm&&!pay)return null;
+ if(!pick&&!remove&&!adjust&&!singleAdjust&&!viewing&&!clearing&&!confirm&&!pay)return null;
  if(!session.catalogChoices&&!cart.length&&!session.catalogCart)return null;
  if(clearing){session.catalogCart=[];delete session.catalogChoices;delete session.catalogReview;return say('Listo, vacié tu carrito del catálogo de prueba.');}
  if(!port||typeof port.read!=='function')return say('El catálogo de prueba no está conectado. No puedo validar tu selección en este momento.');
@@ -88,11 +91,20 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
    session.catalogCart=old?cart.map(x=>same(x,current)?{...current,quantity:total}:x):[...cart,{...current,quantity:qty}];
    delete session.catalogReview;
    session.role='customer';session.welcomed=true;
-   return say('¡Va! Agregué '+qty+' × '+current.name+' ('+current.label+') a tu carrito de prueba. ¿Quieres revisar cuánto llevas?');
+   return actions('¡Va! Agregué '+qty+' × '+current.name+' ('+current.label+') a tu carrito de prueba. ¿Quieres revisar cuánto llevas?');
   }
   if(remove){
    const i=Number(remove[1])-1;if(!cart[i])return say('No encontré esa línea de tu carrito.');
    session.catalogCart=cart.filter((_,n)=>n!==i);delete session.catalogReview;return say('Listo, quité ese producto de tu carrito de prueba.');
+  }
+  if(adjust||singleAdjust){
+   if(singleAdjust&&cart.length!==1)return say(cart.length?'¿Qué producto quieres ajustar? Indica su número en el carrito.':'Tu carrito de prueba está vacío.');
+   const i=adjust?Number(adjust[1])-1:0,qty=quantity(adjust?.[2]??singleAdjust?.[1]);
+   const line=cart[i];if(!line||!Number.isSafeInteger(qty)||qty<1||qty>10)return say('Elige una línea del carrito y una cantidad de 1 a 10.');
+   const current=cleanOffer(await port.read(ref(line)));
+   if(!current||!equal(current,line)||!available(current,qty)){delete session.catalogReview;return say('No pude validar esa cantidad al precio anterior. Tu carrito no cambió.');}
+   session.catalogCart=cart.map((x,n)=>n===i?{...current,quantity:qty}:x);delete session.catalogReview;
+   return actions('Listo, actualicé '+current.name+' a '+qty+' unidades en tu carrito de prueba.');
   }
   if(!cart.length)return say('Tu carrito del catálogo de prueba está vacío.');
   for(const line of cart){
