@@ -182,8 +182,7 @@ export async function startCoveredStripeTestLabDelivery(config:StripeTestLabConf
  const place=await resolveCoveredDeliveryAddress(config,{...input,sessionToken:input.m4SessionToken});
  const pricing=await resolveDistanceTariff(config,{storeId:place.cart.storeId,branchId:place.cart.branchId,destination:place.destination});
  if(input.expectedDistance&&(pricing?.tariffVersion!==input.expectedDistance.tariffVersion||pricing?.distanceMeters!==input.expectedDistance.distanceMeters))throw new IntegrationError('M11_DISTANCE_REVIEW_CHANGED');
- if(!pricing)return startStripeTestLabDelivery(config,client,{...input,cart:place.cart,deliveryAddress:place.deliveryAddress});
- const result=await prepareStripeTestCheckout(config,{...input,cart:place.cart},{fulfillment:'delivery',deliveryAddress:normalizeLinkedDeliveryAddress(place.deliveryAddress)},(paymentId,m4Id)=>issueM8TestIntent(config.paymentsPool,client,{actorId:m4Id,canCreatePayments:true},paymentId),false,pricing);
+ const result=await prepareStripeTestCheckout(config,{...input,cart:place.cart},{fulfillment:'delivery',deliveryAddress:normalizeLinkedDeliveryAddress(place.deliveryAddress)},(paymentId,m4Id)=>issueM8TestIntent(config.paymentsPool,client,{actorId:m4Id,canCreatePayments:true},paymentId),false,pricing,{placeId:validUuid(input.placeId),version:input.expectedPlaceVersion});
  const provider=result.providerResult;
  if(provider.livemode!==false||provider.provider!=='stripe_test')throw new IntegrationError('M11_LIVE_PAYMENT_FORBIDDEN');
  return Object.freeze({...result.summary,intentIdStripe:provider.intentId,clientSecret:provider.clientSecret,provider:'stripe_test' as const});
@@ -196,7 +195,7 @@ export async function reserveHostedStripeTestLabPickup(config:StripeTestLabConfi
  return Object.freeze({...result.summary,method:result.providerResult.method,executable:false as const,methodReserved:true as const});
 }
 async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:PickupInput,mode:LinkedFulfillment,
- finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false,pricing?:DeliveryPricingEvidence){
+ finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false,pricing?:DeliveryPricingEvidence,placeRef?:{placeId:string;version:number}){
  assertLab();
  if(!validKey(input.idempotencyKey))
   throw new IntegrationError('M11_STRIPE_KEY_INVALID');
@@ -211,6 +210,11 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
  return holdLock(config,input.m4SessionToken,input.idempotencyKey,
   async(c,buyerId,m4Id)=>{
    const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode,pricing);
+   if(placeRef){
+    await c.query("INSERT INTO tala_integration_v2.covered_delivery_place_refs(intent_id,place_id,place_version) VALUES($1::uuid,$2::uuid,$3) ON CONFLICT(intent_id) DO NOTHING",[i.intent_id,placeRef.placeId,placeRef.version]);
+    const ref=(await c.query<{place_id:string;place_version:number}>("SELECT place_id,place_version FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1::uuid",[i.intent_id])).rows[0];
+    if(!ref||ref.place_id!==placeRef.placeId||ref.place_version!==placeRef.version)throw new IntegrationError('M11_PLACE_VERSION_CONFLICT');
+   }else if((await c.query("SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1::uuid",[i.intent_id])).rowCount)throw new IntegrationError('M11_PLACE_VERSION_CONFLICT');
    if(i.state==='verified'&&hosted)throw new IntegrationError('M11_STRIPE_ALREADY_VERIFIED');
    const mapped=await mapping(c,cart);
    let hold=await inspectM6StockHold(config.restaurantsPool,i.intent_id);

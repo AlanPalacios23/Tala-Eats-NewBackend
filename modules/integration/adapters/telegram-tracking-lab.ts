@@ -1,3 +1,6 @@
+import {listPlaces} from '../../locations/src/places.js';
+import type {PrivateLocationCipher} from '../../locations/src/crypto.js';
+import type {createLocalOsrmRouteLab} from './local-osrm-route-lab.js';
 /** Read-only, internal tracking bridge; requires both signed Telegram identity and current M4 session. */
 import {readTelegramCustomerLinkLab} from './telegram-identity-lab.js';
 import {resolveLinkedBuyer} from './catalog-checkout-lab.js';
@@ -62,13 +65,14 @@ export async function issueTelegramDigitalDeliveryPinLab(config:Config&{restaura
 /** Only the owning buyer may see a coarse, recent fix explicitly shared for
  * this order. Never expose the driver's general location or precise coordinates.
  */
-export async function readTelegramSharedDeliveryTrackingLab(config:Config&{restaurantsPool:Pool;paymentsPool:Pool},input:{initData:string;sessionToken:string;orderId:string}){
+export type TrackingRouteOptions={locationsPool:Pool;cipher:PrivateLocationCipher;route:ReturnType<typeof createLocalOsrmRouteLab>};
+export async function readTelegramSharedDeliveryTrackingLab(config:Config&{restaurantsPool:Pool;paymentsPool:Pool;trackingRoute?:TrackingRouteOptions},input:{initData:string;sessionToken:string;orderId:string}){
  const link=await readTelegramCustomerLinkLab(config,input);
  if(!link.linked||link.revoked)throw Error('TELEGRAM_TRACKING_LINK_REQUIRED');
  const c=await config.integrationPool.connect();let buyer:string;
  try{buyer=await resolveLinkedBuyer(config,input.sessionToken,c);}finally{c.release();}
  const orderId=validUuid(input.orderId),timeline=await readOrderTimeline(config.ordersPool,buyer,'customer',orderId);
- const base={orderId,status:timeline.status,version:timeline.version,history:timeline.history,testOnly:true as const,commercialReady:false as const,etaMinutes:null};
+ const base={orderId,status:timeline.status,version:timeline.version,history:timeline.history,testOnly:true as const,commercialReady:false as const,etaMinutes:null as number|null,routeDistanceMeters:null as number|null,routeSource:null as 'osrm_local_lab'|null};
  if(!telegramTrackingShareEnabled()||timeline.status!=='on_the_way')return {...base,location:null};
  await verifyStripeDelivery(config,orderId,['on_the_way']);
  const share=(await config.integrationPool.query<{driver_id:string;sequence:string}>(`SELECT s.driver_id,s.sequence::text FROM tala_integration_v2.telegram_order_location_shares s
@@ -82,5 +86,25 @@ export async function readTelegramSharedDeliveryTrackingLab(config:Config&{resta
  WHERE o.id=$1::uuid AND o.buyer_id=$2::uuid AND o.status='on_the_way' AND o.payment_method='stripe' AND o.payment_status='paid'
  AND a.driver_id=$3::uuid AND p.approved AND p.is_online AND u.is_active AND u.role='driver'
  AND l.sequence=$4::bigint AND l.observed_at>clock_timestamp()-interval '90 seconds'`,[orderId,buyer,share.driver_id,share.sequence])).rows[0];
- return {...base,location:row?{latitude:row.lat/100,longitude:row.lon/100,ageSeconds:row.age,approximate:true as const}:null};
+ const location=row?{latitude:row.lat/100,longitude:row.lon/100,ageSeconds:row.age,approximate:true as const}:null;
+ const opts=config.trackingRoute;
+ if(!location||!opts||process.env.TALA_OSRM_ROUTE_APPROVAL!=='I_APPROVE_LOCAL_LAB_ROUTE_PREVIEW_ONLY')return {...base,location};
+ // Use only the same version of the buyer's own saved destination as checkout.
+ // If it was removed or changed, do not infer coordinates from the address.
+ const ref=(await config.integrationPool.query<{place_id:string;place_version:number;m4_customer_id:string}>(`SELECT r.place_id,r.place_version,i.m4_customer_id FROM tala_integration_v2.covered_delivery_place_refs r JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=r.intent_id WHERE i.m1_order_id=$1::uuid AND i.m1_buyer_id=$2::uuid AND i.state='verified'`,[orderId,buyer])).rows[0];
+ if(!ref)return {...base,location};
+ try{
+  const db=(await opts.locationsPool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(db?.db!=='tala_locations_v2_test'||db.local!==true)return {...base,location};
+  const place=(await listPlaces(opts.locationsPool,opts.cipher,{actorId:ref.m4_customer_id})).find(p=>p.id===ref.place_id&&p.version===ref.place_version);
+  if(!place)return {...base,location};
+  const route=await opts.route({origin:{latitude:location.latitude,longitude:location.longitude},destination:place.data.point});
+  // Recheck consent, expiry, assignment and payment state after network delay.
+  const active=await config.integrationPool.query("SELECT 1 FROM tala_integration_v2.telegram_order_location_shares s WHERE s.order_id=$1 AND s.bot_id=$2::bigint AND s.driver_id=$3 AND s.sequence=$4::bigint AND s.expires_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.telegram_operator_revocations r WHERE r.bot_id=s.bot_id AND r.subject_hash=s.subject_hash)",[orderId,config.botToken.split(':')[0]!,share.driver_id,share.sequence]);
+  const current=await readOrderTimeline(config.ordersPool,buyer,'customer',orderId);
+  if(!active.rowCount||current.status!=='on_the_way')return {...base,status:current.status,version:current.version,history:current.history,location:null};
+  await verifyStripeDelivery(config,orderId,['on_the_way']);
+  return {...base,location,etaMinutes:Math.max(1,Math.ceil(route.durationSeconds/60)),routeDistanceMeters:route.distanceMeters,routeSource:route.source};
+ }catch{return {...base,location:null};}
+
 }
