@@ -11,6 +11,10 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply)return reply;}
  const demoActions=new Map([['demo:menu','menu'],['demo:cart','carrito'],['demo:review','revisar carrito'],['demo:status','seguimiento']]);
  const demoAction=demoActions.get(text);
+ if(/^catalog:pick:[1-8]:[a-f0-9]{12}$/.test(text)){
+  if(session.role!=='customer'||session.journey)return {text:'Selecciona primero el perfil cliente.'};
+  return await catalogCartReply(text,session,port)??{text:'Busca nuevamente el platillo.'};
+ }
  if(text==='catalog:cart'||text==='catalog:review'){
   if(session.role!=='customer'||session.journey||!session.catalogCart?.length)return {text:'Ese carrito ya no está activo. Puedes buscar otro platillo desde el chat.'};
   return await catalogCartReply(text==='catalog:cart'?'carrito':'revisar carrito',session,port)??{text:'No pude consultar ese carrito de prueba.'};
@@ -28,7 +32,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   const answer=route(text,session);
   // A role here is only a synthetic navigation preference, never an operator grant.
   if(nav&&onboarding?.chatVerified===true&&session.onboarding){session.onboarding={...session.onboarding,role:nav};onboarding.access.revoke(onboarding.subject);}
-  const response=nav==='customer'&&port?{text:'¡Perfecto! Cuéntame qué se te antoja y consulto nuestro catálogo de prueba.'}:answer;
+  const response=nav==='customer'&&port?{text:'¡Perfecto! Busca un platillo o consulta tu carrito. Si quieres comprar, abre tu cuenta y confirma el pedido.'}:demoPurchaseEnabled&&nav==='merchant'?{text:'Tu restaurante de prueba está conectado. Abre el panel para aceptar y preparar pedidos pagados.'}:demoPurchaseEnabled&&nav==='driver'?{text:'Tu perfil de repartidor está conectado. Abre el panel para cambiar tu disponibilidad. Las entregas a domicilio todavía no están habilitadas.'}:answer;
   if(nav&&onboarding?.chatVerified===true){const markup=miniAppButton(mini,nav);if(markup)return {...response,reply_markup:markup};}
   return response;
  }
