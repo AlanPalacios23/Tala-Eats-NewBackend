@@ -33,9 +33,11 @@ export async function registerTelegramPendingCustomerLab(config:Config,p:Proof&{
   await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,9121))',['telegram-enroll:'+s.botId+':'+s.subjectHash]);
   const existing=(await c.query<{m4_user_id:string}>('SELECT m4_user_id FROM tala_integration_v2.telegram_demo_enrollments WHERE bot_id=$1::bigint AND subject_hash=$2',[s.botId,s.subjectHash])).rows[0];
   if(existing){
-   const u=await readLabUser(config.usersPool,existing.m4_user_id);
-   if(!u||u.email!==email)throw Error('TELEGRAM_ENROLLMENT_CONFLICT');
-   await c.query('COMMIT');return {status:u.status,registered:true as const,replayed:true as const,testOnly:true as const,commercialReady:false as const};
+   const prior=await readLabUser(config.usersPool,existing.m4_user_id);
+   if(!prior||prior.email!==email)throw Error('TELEGRAM_ENROLLMENT_CONFLICT');
+   const replay=await registerCredentialedPendingUser(config.usersPool,{email,displayName:p.displayName,password:p.password,secret:config.usersPasswordPepper,idempotencyKey:key});
+   if(replay.user.id!==existing.m4_user_id||!replay.replayed)throw Error('TELEGRAM_ENROLLMENT_CONFLICT');
+   await c.query('COMMIT');return {status:replay.user.status,registered:true as const,replayed:true as const,testOnly:true as const,commercialReady:false as const};
   }
   const u=await registerCredentialedPendingUser(config.usersPool,{email,displayName:p.displayName,password:p.password,secret:config.usersPasswordPepper,idempotencyKey:key});
   await c.query('INSERT INTO tala_integration_v2.telegram_demo_enrollments(bot_id,subject_hash,m4_user_id) VALUES($1::bigint,$2,$3::uuid)',[s.botId,s.subjectHash,u.user.id]);
