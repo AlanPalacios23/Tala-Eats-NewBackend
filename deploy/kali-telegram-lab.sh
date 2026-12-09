@@ -18,13 +18,13 @@ case "${1:-}" in
   [[ "${2:-}" == "$APPROVAL" ]] || fail EXPLICIT_APPROVAL_REQUIRED
   [[ -f "$CFG" && ! -L "$CFG" && "$(stat -c '%u:%a' "$CFG")" == "$(id -u):600" ]] || fail PRIVATE_BOT_CONFIG_REQUIRED
   [[ ! -L "$(dirname "$CFG")" && "$(stat -c '%u:%a' "$(dirname "$CFG")")" == "$(id -u):700" ]] || fail PRIVATE_CONFIG_DIRECTORY_REQUIRED
-  if grep -Eq '^(TELEGRAM_(CATALOG|ORDERS_QUOTE|INTEGRATION_QUOTE|STATE)_DB_URL|TALA_TELEGRAM_(CATALOG|QUOTE|STATE|DEMO_ACCOUNT)_APPROVAL|TELEGRAM_DEMO_(USERS_DB_URL|ACCOUNT_KEY))=' "$CFG"; then fail EXISTING_DB_CONFIG; fi
+  if grep -Eq '^(TELEGRAM_(CATALOG|ORDERS_QUOTE|INTEGRATION_QUOTE|STATE)_DB_URL|TALA_TELEGRAM_(CATALOG|QUOTE|STATE|DEMO_ACCOUNT)_APPROVAL|TELEGRAM_DEMO_(USERS_DB_URL|ACCOUNT_KEY|PAYMENTS_DB_URL))=' "$CFG"; then fail EXISTING_DB_CONFIG; fi
   grep -Eq '^TELEGRAM_MINIAPP_URL=https://[A-Za-z0-9.-]+/telegram/$' "$CFG" || fail MINIAPP_CONFIG_REQUIRED
   [[ ! -e "$LAB" && ! -L "$LAB" ]] || fail LAB_ALREADY_EXISTS
   if "$BIN/pg_isready" -h 127.0.0.1 -p "$PORT" >/dev/null 2>&1; then fail PORT_IN_USE; fi
   [[ "$(node -p 'process.versions.node.split(".")[0]')" == 24 ]] || fail NODE_24_REQUIRED
   npm install --include=dev --ignore-scripts --no-audit --no-fund
-  for module in restaurants users integration; do npm --prefix "modules/$module" install --include=dev --ignore-scripts --no-audit --no-fund; done
+  for module in restaurants users payments integration; do npm --prefix "modules/$module" install --include=dev --ignore-scripts --no-audit --no-fund; done
   [[ -z "$(git status --porcelain --untracked-files=no)" ]] || fail DEPENDENCIES_CHANGED_TRACKED_SOURCE
   mkdir -p "$(dirname "$LAB")"
   mkdir -m 700 "$LAB"
@@ -39,14 +39,15 @@ case "${1:-}" in
   "$BIN/pg_ctl" -D "$LAB/data" -l "$LAB/postgres.log" -w start
   started=true
   export PGPASSWORD="$password" PGHOST=127.0.0.1 PGPORT="$PORT" PGUSER=tala_telegram_lab PGDATABASE=postgres
-  for db in tala_core_v2_test tala_restaurants_v2_test tala_users_v2_test tala_integration_v2_test; do "$BIN/createdb" "$db"; done
+  for db in tala_core_v2_test tala_restaurants_v2_test tala_users_v2_test tala_integration_v2_test tala_payments_v2_test; do "$BIN/createdb" "$db"; done
   for file in migrations/*.sql; do "$BIN/psql" -X -v ON_ERROR_STOP=1 -d tala_core_v2_test -f "$file" >/dev/null; done
   "$BIN/psql" -X -v ON_ERROR_STOP=1 -d tala_core_v2_test -f modules/integration/m1-extension/011_telegram_demo_customer_projection.sql >/dev/null
-  for module in restaurants users integration; do
+  for module in restaurants users payments integration; do
    db="tala_${module}_v2_test"
    for file in "modules/$module/migrations/"*.sql; do "$BIN/psql" -X -v ON_ERROR_STOP=1 -d "$db" -f "$file" >/dev/null; done
   done
   "$BIN/psql" -X -v ON_ERROR_STOP=1 -d tala_restaurants_v2_test -f modules/integration/m6-extension/008_order_stock_holds.sql >/dev/null
+  "$BIN/psql" -X -v ON_ERROR_STOP=1 -d tala_payments_v2_test -f modules/integration/m8-extension/004_stripe_test_method_lock.sql >/dev/null
   base="postgresql://tala_telegram_lab:$password@127.0.0.1:$PORT"
   export TELEGRAM_CATALOG_DB_URL="$base/tala_restaurants_v2_test"
   export TELEGRAM_ORDERS_QUOTE_DB_URL="$base/tala_core_v2_test"
@@ -64,6 +65,7 @@ case "${1:-}" in
   printf '\n%s\n' "TELEGRAM_CATALOG_DB_URL=$TELEGRAM_CATALOG_DB_URL" "TELEGRAM_ORDERS_QUOTE_DB_URL=$TELEGRAM_ORDERS_QUOTE_DB_URL" "TELEGRAM_INTEGRATION_QUOTE_DB_URL=$TELEGRAM_INTEGRATION_QUOTE_DB_URL" "TELEGRAM_STATE_DB_URL=$TELEGRAM_INTEGRATION_QUOTE_DB_URL" "TALA_TELEGRAM_CATALOG_APPROVAL=$TALA_TELEGRAM_CATALOG_APPROVAL" "TALA_TELEGRAM_QUOTE_APPROVAL=$TALA_TELEGRAM_QUOTE_APPROVAL" "TALA_TELEGRAM_STATE_APPROVAL=I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY" >> "$tmp"
   account_key="$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))')"
   printf '%s\n' "TELEGRAM_DEMO_USERS_DB_URL=$TELEGRAM_SEED_USERS_DB_URL" "TELEGRAM_DEMO_ACCOUNT_KEY=$account_key" 'TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL=I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY' 'TALA_TELEGRAM_IDENTITY_APPROVAL=I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB' 'TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL=I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY' 'TALA_TELEGRAM_REGISTRATION_APPROVAL=I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY' 'TALA_TELEGRAM_PROVISION_APPROVAL=I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY' >> "$tmp"
+  printf '%s\n' "TELEGRAM_DEMO_PAYMENTS_DB_URL=$base/tala_payments_v2_test" 'TALA_TELEGRAM_PURCHASE_APPROVAL=I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY' 'TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL=I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY' 'TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL=I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY' >> "$tmp"
   unset account_key
   mv -T -- "$tmp" "$CFG"
   unset password base PGPASSWORD
