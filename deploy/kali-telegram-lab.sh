@@ -22,8 +22,8 @@ case "${1:-}" in
   [[ ! -e "$LAB" && ! -L "$LAB" ]] || fail LAB_ALREADY_EXISTS
   if "$BIN/pg_isready" -h 127.0.0.1 -p "$PORT" >/dev/null 2>&1; then fail PORT_IN_USE; fi
   [[ "$(node -p 'process.versions.node.split(".")[0]')" == 24 ]] || fail NODE_24_REQUIRED
-  npm install --ignore-scripts --no-audit --no-fund
-  for module in restaurants users integration; do npm --prefix "modules/$module" install --ignore-scripts --no-audit --no-fund; done
+  npm install --include=dev --ignore-scripts --no-audit --no-fund
+  for module in restaurants users integration; do npm --prefix "modules/$module" install --include=dev --ignore-scripts --no-audit --no-fund; done
   [[ -z "$(git status --porcelain --untracked-files=no)" ]] || fail DEPENDENCIES_CHANGED_TRACKED_SOURCE
   mkdir -p "$(dirname "$LAB")"
   mkdir -m 700 "$LAB"
@@ -37,7 +37,7 @@ case "${1:-}" in
   printf "\nlisten_addresses = '127.0.0.1'\nport = %s\nunix_socket_directories = '%s/socket'\n" "$PORT" "$LAB" >> "$LAB/data/postgresql.conf"
   "$BIN/pg_ctl" -D "$LAB/data" -l "$LAB/postgres.log" -w start
   started=true
-  export PGPASSWORD="$password" PGHOST=127.0.0.1 PGPORT="$PORT" PGUSER=tala_telegram_lab
+  export PGPASSWORD="$password" PGHOST=127.0.0.1 PGPORT="$PORT" PGUSER=tala_telegram_lab PGDATABASE=postgres
   for db in tala_core_v2_test tala_restaurants_v2_test tala_users_v2_test tala_integration_v2_test; do "$BIN/createdb" "$db"; done
   for file in migrations/*.sql; do "$BIN/psql" -X -v ON_ERROR_STOP=1 -d tala_core_v2_test -f "$file" >/dev/null; done
   "$BIN/psql" -X -v ON_ERROR_STOP=1 -d tala_core_v2_test -f modules/integration/m1-extension/011_telegram_demo_customer_projection.sql >/dev/null
