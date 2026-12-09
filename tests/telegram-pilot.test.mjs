@@ -1177,3 +1177,14 @@ test('budget recommendations respect branch, remaining quantity and untracked st
  assert.equal(s.catalogChoices.offers[0].variantId,available.variantId);
  assert.deepEqual(s.catalogCart,[{...existing,quantity:1}]);
 });
+
+
+test('visual budget recommendations retain the budget and explain service fees',async()=>{
+ const s={role:'customer',recommendation:{food:'tacos'}},mini={url:'https://example.org/telegram/'};
+ const offer=catalogFixture({priceMinor:'5000'});
+ const answer=await respondToPilot('tengo 60 pesos',s,{port:{search:async()=>[offer],read:async()=>offer},mini,visualCatalogEnabled:true});
+ assert.match(answer.text,/presupuesto de \$60\.00 MXN/);
+ assert.match(answer.text,/servicio se calcula en el carrito/);
+ assert.equal(new URL(answer.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('view'),'catalog');
+ assert.equal(s.catalogCart,undefined);
+});
