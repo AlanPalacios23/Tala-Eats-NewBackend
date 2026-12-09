@@ -13,7 +13,7 @@ export async function seedTelegramDemoCatalog(env:NodeJS.ProcessEnv){
  const pools:pg.Pool[]=[];
  async function pool(raw:string|undefined,name:string){
   const u=new URL(raw??'');if(u.protocol!=='postgresql:'||u.hostname!=='127.0.0.1'||!u.port||u.pathname!=='/'+name||u.search||u.hash||!u.username||!u.password)throw Error('TELEGRAM_SEED_DB_INVALID');
-  const p=new pg.Pool({connectionString:raw,max:2,connectionTimeoutMillis:3000,statement_timeout:15000});pools.push(p);
+  const p=new pg.Pool({connectionString:u.href,max:2,connectionTimeoutMillis:3000,statement_timeout:15000});pools.push(p);
   const d=(await p.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
   if(d?.name!==name||d.local!==true)throw Error('TELEGRAM_SEED_DB_INVALID');return p;
  }
