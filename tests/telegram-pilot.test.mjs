@@ -526,3 +526,26 @@ test('budget recommendation remembers the food context and includes the canonica
  assert.match((await respondToPilot('tengo 20 pesos',initial,{port})).text,/No encontré/);
  assert.equal(initial.catalogChoices,undefined);
 });
+
+test('loopback customer delivery endpoint derives cart from verified session and ignores browser cart',{timeout:10000},async()=>{
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_BROWSER_APPROVAL:'I_APPROVE_SYNTHETIC_LOOPBACK_CUSTOMER_ACCESS_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ const token='synthetic-token',id=123456789,allowed=new Set([String(id)]),offer=catalogFixture();
+ const session={onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},catalogCart:[{...offer,quantity:2}]};
+ const received=[];
+ const server=createMiniAppServer({token,allowed,state:{get:()=>session},access:createDemoAccessRegistry(),customerAccess:{run:async input=>{received.push(input);return {data:{testOnly:true}};}}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const origin='http://127.0.0.1:'+server.address().port;
+  const send=(action,headers={})=>fetch(origin+'/telegram/api/customer',{method:'POST',headers:{'Content-Type':'application/json',Origin:origin,'X-Tala-Demo-Client':'miniapp-lab',...headers},body:JSON.stringify({action,initData:signedMiniData(token,id),body:{placeId:'demo',tipMinor:'0',cart:{lines:[{quantity:99,priceMinor:'1'}]}}})});
+  assert.equal((await send('delivery-quote',{'X-Forwarded-For':'127.0.0.1'})).status,403);
+  assert.equal(received.length,0);
+  assert.equal((await send('delivery-quote')).status,200);
+  assert.deepEqual(received[0].cart,{storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,quantity:2,expectedVariantVersion:offer.version}]});
+  delete session.catalogCart;
+  assert.equal((await send('delivery-confirm')).status,401);
+  assert.equal(received.length,1);
+  assert.equal((await send('delivery-list')).status,200);
+  assert.equal(received[1].cart,undefined);
+ }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
