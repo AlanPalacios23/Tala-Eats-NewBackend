@@ -1,3 +1,4 @@
+import {createDemoAccessRegistry} from '../src/modules/telegram/onboarding.mjs';
 import {parseConfig,parseUpdate,telegramApi} from '../src/modules/telegram/pilot.mjs';
 import {createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
 import {respondToPilot} from '../src/modules/telegram/respond.mjs';
@@ -20,7 +21,8 @@ async function main(){
  const state=pgStateRequested?await (await import('../modules/integration/adapters/telegram-pg-state.mjs')).openTelegramPostgresState(process.env,{botId:me.id,token,allowed}):openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
  const catalog=process.env.TELEGRAM_CATALOG_DB_URL?await (await import('../modules/integration/adapters/telegram-catalog-runtime.ts')).openTelegramCatalogLab(process.env):null;
  const mini=miniAppConfig(process.env);
- const server=mini?createMiniAppServer({token,allowed,state}):null;
+ const access=createDemoAccessRegistry();
+ const server=mini?createMiniAppServer({token,allowed,state,access}):null;
  if(server){server.requestTimeout=10000;server.headersTimeout=5000;await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(mini.port,'127.0.0.1',resolve);});console.log('TELEGRAM_MINIAPP_LOOPBACK=READY');}
  const started=Math.floor(Date.now()/1000);
  const stop=()=>{running=false;server?.close();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
@@ -42,7 +44,7 @@ async function main(){
     const session=state.get(m.chatId);
     if(m.callbackId)await api('answerCallbackQuery',{callback_query_id:m.callbackId}).catch(()=>{});
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
-    const reply=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini});
+    const reply=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,onboarding:{access,subject:m.chatId}});
     // Persist before sending; if the process dies, do not apply the same mutation twice.
     try{if(!await state.commit(m.chatId,m.updateId,session)){offset=u.update_id+1;continue;}}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
     offset=u.update_id+1;
