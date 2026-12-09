@@ -1,0 +1,67 @@
+/** Private invite-only lab: no user-entered credentials, real emails or public registration.
+ * Telegram initData is the proof; generated test credentials stay server-side.
+ */
+import {createHmac,randomUUID} from 'node:crypto';
+import pg from 'pg';
+import {requireTelegramCustomerConsentLab} from './telegram-account-onboarding-lab.js';
+import {registerTelegramPendingCustomerLab,issueTelegramEnrollmentChallengeLab,verifyTelegramEnrollmentLab,loginTelegramEnrolledCustomerLab} from './telegram-registration-lab.js';
+import {provisionTelegramEnrolledCustomerLab} from './telegram-provision-customer-lab.js';
+import {readTelegramCustomerSpaceLab} from './telegram-customer-space-lab.js';
+import {logoutLabSession} from '../../users/src/auth.js';
+type Config=Parameters<typeof registerTelegramPendingCustomerLab>[0];
+export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'||credentialKey.length!==32)throw Error('TELEGRAM_DEMO_ACCOUNT_DISABLED');
+ const busy=new Set<string>(),rate=new Map<string,number>();
+ return {async run(initData:string,action:'open'|'profile'){
+  if(action!=='open'&&action!=='profile')throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
+  const subject=await requireTelegramCustomerConsentLab(config,initData);
+  const key=subject.botId+':'+subject.subjectHash;
+  if(busy.has(key)||(rate.get(key)??0)>Date.now())throw Error('TELEGRAM_DEMO_ACCOUNT_BUSY');
+  busy.add(key);rate.set(key,Date.now()+1500);
+  try{
+   const email='telegram-demo-'+createHmac('sha256',credentialKey).update('email:'+key).digest('hex').slice(0,32)+'@example.test';
+   const password='Demo#9a-'+createHmac('sha256',credentialKey).update('password:'+key).digest('base64url');
+   const p={initData,email,password,displayName:'Cliente DEMO'};
+   if(action==='open'){
+    const registration=await registerTelegramPendingCustomerLab(config,p);
+    if(registration.status==='pending_verification'){
+     let code='';
+     await issueTelegramEnrollmentChallengeLab(config,p,async mail=>{if(mail.to!==email)throw Error('TELEGRAM_DEMO_MAIL_MISMATCH');code=mail.token;});
+     if(!code)throw Error('TELEGRAM_DEMO_MAIL_MISSING');
+     await verifyTelegramEnrollmentLab(config,{initData,token:code,idempotencyKey:randomUUID()});
+    }else if(registration.status!=='active')throw Error('TELEGRAM_DEMO_ACCOUNT_DENIED');
+   }else{
+    const enrolled=await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.telegram_demo_enrollments WHERE bot_id=$1::bigint AND subject_hash=$2',[subject.botId,subject.subjectHash]);
+    if(!enrolled.rowCount)return {registered:false,testOnly:true,commercialReady:false};
+   }
+   const login=await loginTelegramEnrolledCustomerLab(config,p);
+   try{
+    const proof={initData,sessionToken:login.sessionToken};
+    if(action==='open')await provisionTelegramEnrolledCustomerLab(config,proof);
+    const space=await readTelegramCustomerSpaceLab(config,proof);
+    return {registered:true,displayName:space.profile.displayName,identityVerified:space.profile.identityVerified,accountLinked:space.profile.accountLinked,testOnly:true,commercialReady:false};
+   }finally{await logoutLabSession(config.usersPool,{sessionToken:login.sessionToken,secret:config.usersPasswordPepper});}
+  }finally{busy.delete(key);}
+ }};
+}
+export async function openTelegramDemoAccountLab(env:NodeJS.ProcessEnv,{token,allowed}:{token:string;allowed:Set<string>}){
+ if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_DEMO_ACCOUNT_KEY??''))throw Error('TELEGRAM_DEMO_ACCOUNT_DISABLED');
+ const pools:pg.Pool[]=[];
+ const close=async()=>{await Promise.allSettled(pools.map(p=>p.end()));};
+ async function connect(raw:string|undefined,name:string){
+  const u=new URL(raw??'');if(u.protocol!=='postgresql:'||u.hostname!=='127.0.0.1'||u.port!=='15465'||u.pathname!=='/'+name||u.search||u.hash||u.username!=='tala_telegram_lab'||!u.password)throw Error('TELEGRAM_DEMO_ACCOUNT_DB_INVALID');
+  const p=new pg.Pool({connectionString:u.href,max:3,connectionTimeoutMillis:3000,statement_timeout:10000});pools.push(p);
+  p.on('error',()=>console.error('TELEGRAM_DEMO_ACCOUNT_POOL_ERROR'));
+  const d=(await p.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.name!==name||d.local!==true)throw Error('TELEGRAM_DEMO_ACCOUNT_DB_INVALID');
+  return p;
+ }
+ try{
+  const integrationPool=await connect(env.TELEGRAM_STATE_DB_URL,'tala_integration_v2_test');
+  const usersPool=await connect(env.TELEGRAM_DEMO_USERS_DB_URL,'tala_users_v2_test');
+  const ordersPool=await connect(env.TELEGRAM_ORDERS_QUOTE_DB_URL,'tala_core_v2_test');
+  const derive=(label:string)=>createHmac('sha256',Buffer.from(env.TELEGRAM_DEMO_ACCOUNT_KEY!,'hex')).update(label).digest();
+  const config={integrationPool,usersPool,ordersPool,botToken:token,allowed,subjectKey:derive('subject'),usersPasswordPepper:derive('password-pepper'),emailSecret:derive('mail')};
+  return {port:createTelegramDemoAccountPort(config,derive('credential')),close};
+ }catch(e){await close();throw e;}
+}
