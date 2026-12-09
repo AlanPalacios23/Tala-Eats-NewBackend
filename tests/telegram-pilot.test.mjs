@@ -506,3 +506,23 @@ test('versioned demo acceptance persists but access does not survive restart or 
   assert.equal(newAccess.has(id),false);
  }finally{rmSync(directory,{recursive:true,force:true});}
 });
+
+test('budget recommendation remembers the food context and includes the canonical fee, without inventing availability',async()=>{
+ const s={},low=catalogFixture({priceMinor:'5000'}),high=catalogFixture({variantId:'44444444-4444-4444-8444-444444444444',priceMinor:'10000'}),out=catalogFixture({variantId:'55555555-5555-4555-8555-555555555555',stock:0});
+ let calls=0;
+ const port={search:async q=>{calls++;assert.equal(q,'tacos');return [high,low,out]},read:async()=>low};
+ await respondToPilot('quiero tacos',s,{port});
+ const reply=await respondToPilot('tengo 100 pesos',s,{port});
+ assert.match(reply.text,/\$53\.50/);assert.doesNotMatch(reply.text,/\$107\.00/);
+ assert.equal(s.catalogChoices.offers.length,1);
+ assert.equal(s.recommendation.budgetMinor,10000);
+ assert.equal(s.recommendation.food,'tacos');
+ assert.match((await respondToPilot('quiero el primero',s,{port})).text,/Agregué 1/);
+ assert.equal(calls,2);
+ await respondToPilot('borra mis preferencias',s,{port});
+ assert.equal(s.recommendation,undefined);assert.equal(s.catalogCart.length,1);
+ const initial={};assert.match((await respondToPilot('tengo 60 pesos',initial,{port})).text,/presupuesto/);
+ assert.match((await respondToPilot('quiero tacos',initial,{port})).text,/\$53\.50/);
+ assert.match((await respondToPilot('tengo 20 pesos',initial,{port})).text,/No encontré/);
+ assert.equal(initial.catalogChoices,undefined);
+});
