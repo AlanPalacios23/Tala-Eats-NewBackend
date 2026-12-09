@@ -81,10 +81,11 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
    if(!spaces.includes(payload.space))return send(400,'{}');
    const session=state.get(user.id);
    if(access){const consent=cleanOnboarding(session.onboarding);if(!consent?.role)return send(403,'{"error":"ONBOARDING_REQUIRED"}');if(!access.has(user.id)&&consent.role!==payload.space)return send(403,'{"error":"ONBOARDING_ROLE_REQUIRED"}');access.grant(user.id);}
+   const showOperator=Boolean(demoAccount?.operator&&['merchant','driver'].includes(payload.space)&&cleanOnboarding(session.onboarding)?.role===payload.space);
    const showAccount=demoAccount&&payload.space==='customer'&&cleanOnboarding(session.onboarding)?.role==='customer';
    const review=showAccount&&demoAccount.port.purchaseEnabled?cleanCheckoutReview(session.catalogReview,session.catalogCart):null;
    const checkout=review?.status==='confirmed'&&review.expires>Date.now()?{id:review.id,totalMinor:review.totalMinor}:null;
-   return send(200,JSON.stringify({...pilotView(payload.space,session),...(showAccount?{demoAccount:true,demoPurchase:Boolean(demoAccount.port.purchaseEnabled),offlinePayment:Boolean(demoAccount.port.offlinePaymentEnabled),checkout}:{}),...(demoAccount?.operator&&['merchant','driver'].includes(payload.space)&&cleanOnboarding(session.onboarding)?.role===payload.space?{demoOperator:true}:{})}));
+   return send(200,JSON.stringify({...(showOperator?{panels:payload.space==='merchant'?[{title:'Negocio de prueba',lines:['Gestiona pedidos conciliados de los restaurantes DEMO.','Comisión prevista: 17%. No hay ventas reales.']}]:[{title:'Logística de prueba',lines:['La disponibilidad se guarda en el backend.','Las asignaciones y el GPS aún no están conectados.']}]}:pilotView(payload.space,session)),...(showAccount?{demoAccount:true,demoPurchase:Boolean(demoAccount.port.purchaseEnabled),offlinePayment:Boolean(demoAccount.port.offlinePaymentEnabled),checkout}:{}),...(showOperator?{demoOperator:true}:{})}));
   }catch{return send(401,'{"error":"UNAUTHORIZED"}');}
  });
 }
