@@ -426,10 +426,9 @@ test('Telegram LAB: new M4 registration, email fixture, login, linked profile an
   await assert.rejects(registerTelegramPendingCustomerLab(config,{...input,password:password+'x'}));
   await assert.rejects(registerTelegramPendingCustomerLab(config,{...input,...other}));
   await assert.rejects(loginTelegramEnrolledCustomerLab(config,input),/ENROLLMENT_LOGIN_DENIED/);
-  let mail: {to:string;token:string}|undefined;
-  await issueTelegramEnrollmentChallengeLab(config,proof,async m=>{mail=m;});
-  assert.equal(mail?.to,input.email);
-  assert.ok(mail?.token);
+  const messages:{to:string;token:string}[]=[];
+  await issueTelegramEnrollmentChallengeLab(config,proof,async m=>{messages.push(m);});
+  const mail=messages[0];assert.ok(mail);assert.equal(mail.to,input.email);assert.ok(mail.token);
   await assert.rejects(verifyTelegramEnrollmentLab(config,{...other,token:mail!.token,idempotencyKey:uid()}),/ENROLLMENT_REQUIRED/);
   await assert.rejects(verifyTelegramEnrollmentLab(config,{...proof,token:'A'.repeat(43),idempotencyKey:uid()}));
   assert.equal((await verifyTelegramEnrollmentLab(config,{...proof,token:mail!.token,idempotencyKey:uid()})).emailVerified,true);
