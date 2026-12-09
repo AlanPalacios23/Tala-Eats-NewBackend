@@ -36,7 +36,13 @@ export function route(text,session={}){
  if(/^(cambiar perfil|cambiar espacio|ver opciones|que puedes hacer|ayuda)$/.test(t))return menu('Puedo ayudarte a explorar comida, conocer la afiliación de restaurantes o resolver dudas de repartidores. ¿Qué necesitas?');
  const request=t.replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches|hey)[,!. ]+/,'');
  const role=navigationRequest(text);
- if(role){session.role=role;session.welcomed=true;return say(role==='customer'?'¡Perfecto! Dime qué se te antoja. El catálogo real aún no está conectado.':role==='merchant'?'¡Qué gusto! Puedo explicarte cómo será la afiliación de tu negocio, la comisión y los beneficios. ¿Qué te interesa saber?':'¡Excelente! Puedo orientarte sobre los requisitos y cómo funcionarán las entregas. ¿Qué te gustaría saber?');}
+ if(role){
+  session.role=role;session.welcomed=true;
+  const demo=session.journey?.order;
+  if(role==='merchant'&&demo&&!['recogido','entregado','cancelado'].includes(demo.status))return say('Espacio restaurante DEMO. Tienes el pedido simulado '+demo.id+' en estado '+demo.status+'. Puedes revisar el pedido, aceptarlo, comenzar su preparación y marcarlo listo.');
+  if(role==='driver'&&demo&&!['recogido','entregado','cancelado'].includes(demo.status))return say(session.journey.mode==='delivery'?'Espacio repartidor DEMO. El pedido simulado '+demo.id+' está en '+demo.status+'. Cuando el restaurante lo marque listo, podrás tomar la entrega de prueba.':'Este pedido simulado es para recoger; no requiere repartidor. Puedes explorar las entregas desde este espacio de demostración.');
+  return say(role==='customer'?'¡Perfecto! Dime qué se te antoja. El catálogo real aún no está conectado.':role==='merchant'?'¡Qué gusto! Puedo explicarte cómo será la afiliación de tu negocio, la comisión y los beneficios. ¿Qué te interesa saber?':'¡Excelente! Puedo orientarte sobre los requisitos y cómo funcionarán las entregas. ¿Qué te gustaría saber?');
+ }
  const topic=serviceTopic({providerId:'',sender:'',timestamp:'',text:request},session.role??null);
  if(topic){const reply=serviceReply(topic);return say(reply.body.replace(/por WhatsApp/g,'por Telegram').replace(/este número/gi,'este bot').replace(/en este número/gi,'en este bot'));}
  if(/^(gracias|muchas gracias)$/.test(t))return say('¡Con gusto! Aquí estoy si necesitas algo más.');
