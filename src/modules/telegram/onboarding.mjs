@@ -19,7 +19,7 @@ export function createDemoAccessRegistry({clock=Date.now,ttlMs=900000}={}){
  const grants=new Map();
  return {grant(id){grants.set(String(id),clock()+ttlMs);},has(id){const k=String(id),until=grants.get(k);if(!until||until<=clock()){grants.delete(k);return false;}return true;},revoke(id){grants.delete(String(id));}};
 }
-function welcome(){return {text:'¡Hola! 👋 Bienvenido a TALA EATS. Soy tu asistente para descubrir restaurantes y pedir comida.\n\nEste es un piloto privado, sin compras reales. Antes de continuar, revisa los términos y la privacidad de la demostración. No compartas datos personales reales ni bancarios.\n\n'+terms+'\n\n'+privacy,reply_markup:buttons};}
+function welcome(){return {text:'¡Hola! 👋 Bienvenido a TALA EATS. Soy tu asistente para descubrir restaurantes y pedir comida.\n\nEste es un piloto privado, sin compras reales. Antes de continuar, revisa los documentos disponibles abajo. Términos de la demostración: acceso por invitación y sin cobros. Privacidad: utilizamos datos limitados de prueba. No compartas información personal real ni bancaria.',reply_markup:buttons};}
 function accessPrompt(mini,role){
  const markup=miniAppButton(mini,role);
  return markup?{text:'Verifica tu identidad de Telegram para entrar a la demostración. Esto no crea una cuenta de TALA EATS ni te autoriza a comprar o trabajar como operador.',reply_markup:markup}:say('La verificación de acceso todavía no está disponible. No puedo habilitar la demostración hasta conectar la Mini App.');
