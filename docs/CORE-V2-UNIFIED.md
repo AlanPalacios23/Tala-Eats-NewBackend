@@ -5,3 +5,7 @@ Base Telegram RC9.16 `4ed902a39a63af399c93989e6fc00eab6096abff`; Crece source `5
 ## Tranche 2
 
 Integrated canonical M1 digital handoff/refund fences (keeping Telegram's exact v4 pricing), M2 scoped TEST dispatch, M8 provider evidence reads, and M9 dedicated scopes while retaining the RC5 retry regression. Existing merchant/driver identity bridges reuse M4 and M1/M6; SQL migrations 020–021 from Crece are now 025–026 in the isolated unified series. Added direct PostgreSQL acceptance for independent identities, role revocation, driver presence and denied unverified dispatch. No automatic dispatch, channel gateway, live charges or commercial approval. Shared checkout and Crece gateway reconciliation still pending; validate this exact HEAD before deployment.
+
+## Tranche 3
+
+Shared M6/M1 pickup/delivery quote and reservation, covered addresses, canonical v4, one shared CASH/Stripe idempotency lock, hosted TEST reservation (no remote hosted execution) and refund compensation. Preserve Telegram amount review, method isolation and hold checks. Reused RC25I/K acceptance scenarios alongside all existing Telegram tests; new suite must pass before claiming validation. Remaining: gateway, financial consumers and channel dispatch wiring, remote provider and PG18.

@@ -1317,3 +1317,62 @@ test('RC9 offline payment and independent merchant/driver fixtures complete digi
   await assert.rejects(operator.run(proof(),{role:'merchant',action:'queue'}),/CURRENT_CONSENT_REQUIRED/);
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
 });
+
+import {createReservedLabDelivery,reconcileReservedLabDelivery} from '../adapters/inventory-checkout-lab.js';
+import {startStripeTestLabDelivery,reconcileStripeTestLabDelivery} from '../adapters/stripe-test-checkout-lab.js';
+test('RC25I reuses M6/M1 reserved checkout for delivery: modality, address-bound retry and recovery',
+ {skip:!enabled,timeout:120000},async()=>{
+ const f=fixture();
+ try{
+  const s=await setup(f.config,4,undefined,true),u=await customer(f.config);
+  const input={sessionToken:u.sessionToken,cart:s.cart,idempotencyKey:'rc25i-delivery-'+id(),
+   deliveryAddress:'Calle Prueba 100, Tala'};
+  await assert.rejects(createReservedLabDelivery(f.config,{...input,labFaultAfter:'after_m1_commit'}),isError('M11_TEST_INJECTED_CRASH'));
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  await assert.rejects(createReservedLabDelivery(f.config,{...input,deliveryAddress:'Calle Otra 200, Tala'}),isError('M11_INTENT_IDEMPOTENCY_CONFLICT'));
+  await assert.rejects(createReservedLabPickup(f.config,input),isError('M11_INTENT_IDEMPOTENCY_CONFLICT'));
+  const recovered=await reconcileReservedLabDelivery(f.config,input);
+  assert.equal(recovered.state,'confirmed');
+  const first=await createReservedLabDelivery(f.config,input);
+  assert.equal(first.replayed,true);assert.equal(first.totalMinor,'7645');
+  const row=(await f.config.ordersPool.query<{fulfillment:string;delivery_address:string}>('SELECT fulfillment,delivery_address FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0];
+  assert.deepEqual(row,{fulfillment:'delivery',delivery_address:input.deliveryAddress});
+  assert.equal((await record(f.config,first.holdId)).state,'confirmed');
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  const disabled=await setup(f.config,2,undefined,false);
+  await assert.rejects(createReservedLabDelivery(f.config,{...input,cart:disabled.cart,idempotencyKey:'rc25i-disabled-'+id()}),isError('M11_BRANCH_NOT_OPEN_FOR_DELIVERY'));
+  assert.deepEqual(await physical(f.config,disabled),{m6:2,m1:2});
+ }finally{await f.close();}
+});
+
+test('RC25K Stripe TEST delivery: frozen fees, shared stock reservation, verified webhook and payment-method isolation',
+ {skip:!enabled,timeout:150000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
+ try{
+  const s=await setup(f.config,4,undefined,true),u=await customer(f.config),provider=await offlineStripeTest();
+  const config={...f.config,paymentsPool},input={m4SessionToken:u.sessionToken,cart:s.cart,idempotencyKey:'rc25k-'+id(),deliveryAddress:'Calle Prueba 200, Tala'};
+  const first=await startStripeTestLabDelivery(config,provider.client,input);
+  assert.equal(first.orderStatus,'awaiting_payment');assert.equal(provider.amount(),7645);
+  assert.equal(first.m6HoldConfirmed,false);assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  await assert.rejects(startStripeTestLabDelivery(config,provider.client,{...input,deliveryAddress:'Calle Otra 300, Tala'}),isError('M11_STRIPE_IDEMPOTENCY_CONFLICT'));
+  await assert.rejects(startStripeTestLabPickup(config,provider.client,input),isError('M11_STRIPE_IDEMPOTENCY_CONFLICT'));
+  await assert.rejects(createReservedLabDelivery(config,{sessionToken:u.sessionToken,cart:s.cart,idempotencyKey:input.idempotencyKey,deliveryAddress:input.deliveryAddress}),isError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT'));
+  const authority={authenticated:true,canReconcileStripeTest:true};
+  assert.equal((await reconcileStripeTestLabDelivery(config,authority,first.intentId)).status,'awaiting_verified_test_webhook');
+  await assert.rejects(reconcileStripeTestLabPickup(config,authority,first.intentId),isError('M11_STRIPE_PAYMENT_ORDER_MISMATCH'));
+  const signed=signedTestStripeWebhook(first.paymentId,provider.pi,provider.amount());
+  await ingestM8StripeTestWebhook(paymentsPool,signed.secret,signed.raw,signed.signature);
+  const paid=await reconcileStripeTestLabDelivery(config,authority,first.intentId);
+  assert.equal(paid.status,'received');assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'confirmed');
+  const again=await startStripeTestLabDelivery(config,provider.client,input);
+  assert.equal(again.orderId,first.orderId);assert.equal(again.paymentId,first.paymentId);assert.equal(again.m6HoldConfirmed,true);
+  assert.equal(provider.stats().creates,1);
+  assert.equal((await config.integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[first.intentId])).rows[0]?.state,'verified');
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  const cashKey='rc25k-cash-'+id();
+  await createReservedLabDelivery(config,{sessionToken:u.sessionToken,cart:s.cart,idempotencyKey:cashKey,deliveryAddress:input.deliveryAddress});
+  await assert.rejects(startStripeTestLabDelivery(config,provider.client,{...input,idempotencyKey:cashKey}),isError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT'));
+  assert.deepEqual(await physical(f.config,s),{m6:2,m1:2});
+ }finally{await Promise.all([f.close(),paymentsPool.end()]);}
+});
+
