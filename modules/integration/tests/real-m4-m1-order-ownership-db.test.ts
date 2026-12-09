@@ -498,3 +498,51 @@ test('Telegram LAB: new M4 registration, email fixture, login, linked profile an
   await state?.close();await lab.close();
  }
 });
+
+
+import {createTelegramDemoAccountPort} from '../adapters/telegram-demo-account-runtime.js';
+test('RC9 signed Mini App opens synthetic customer through existing M4 and M1; rejects wrong origin, role and tamper',{skip:!enabled,timeout:120000},async()=>{
+ const lab=pools();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:integrationUrl};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ type StatePort={get:(id:number)=>unknown;commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
+ let state:StatePort|undefined;
+ try{
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']);
+  const config={...lab.config,botToken,allowed,subjectKey:randomBytes(32),emailSecret:lab.emailSecret};
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as StatePort;
+  const consent={version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'};
+  await state.commit(123456789,1,{onboarding:consent});
+  await state.commit(987654321,2,{onboarding:{...consent,role:'merchant'}});
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const port=createTelegramDemoAccountPort(config,randomBytes(32));
+  const {createMiniAppServer}=await import(new URL('../../../src/modules/telegram/miniapp-server.mjs',import.meta.url).href);
+  const origin='https://telegram.example.test';
+  const server=createMiniAppServer({token:botToken,allowed,state,demoAccount:{port,origin}}) as import('node:http').Server;
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+   const url='http://127.0.0.1:'+(server.address() as import('node:net').AddressInfo).port;
+   const send=(action:string,initData=signed(123456789),o=origin,extra={})=>fetch(url+'/telegram/api/demo-account',{method:'POST',headers:{'Content-Type':'application/json',Origin:o,Host:'telegram.example.test'},body:JSON.stringify({action,initData,...extra})});
+   assert.equal((await send('open',signed(123456789),'https://other.test')).status,403);
+   assert.equal((await send('open',signed(987654321))).status,403);
+   assert.equal((await send('open','tampered')).status,401);
+   assert.equal((await send('open',signed(123456789),origin,{email:'real@example.com'})).status,400);
+   const first=await send('open');assert.equal(first.status,200);
+   const body=await first.text();assert.match(body,/Cliente DEMO/);assert.match(body,/"accountLinked":true/);assert.doesNotMatch(body,/password|sessionToken|example\.test/);
+   await new Promise(resolve=>setTimeout(resolve,1600));
+   const second=await send('open');assert.equal(second.status,200);
+   const count=await lab.config.integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.telegram_demo_enrollments WHERE bot_id=$1::bigint',[botId]);
+   assert.equal(count.rows[0]?.n,1);
+   await new Promise(resolve=>setTimeout(resolve,1600));
+   const profile=await send('profile');assert.equal(profile.status,200);assert.match(await profile.text(),/"identityVerified":true/);
+   await state.commit(123456789,3,{}, {withdrawal:true});
+   assert.equal((await send('profile')).status,403);
+  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await lab.close();}
+});
