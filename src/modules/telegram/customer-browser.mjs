@@ -7,7 +7,7 @@ function customerClient(){
  const el=(tag,cls,text)=>{const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x};
  const money=v=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(Number(v)/100);
  const errors={BUSY:'Espera unos segundos y vuelve a intentar.',ACCOUNT_REQUIRED:'Crea tu cuenta para continuar.',CONFIRMED_REVIEW_REQUIRED:'El importe caducó. Revisa tu carrito nuevamente antes de pagar.',ROLE_REQUIRED:'Regresa al chat y selecciona el perfil cliente.',AUTH_EXPIRED:'Vuelve a abrir tu espacio desde Telegram.',ORIGIN_DENIED:'No pudimos verificar el origen de esta pantalla.',PIN_INVALID:'No se pudo generar el PIN. Actualiza tu pedido.'};
- window.TalaCustomer={async mount({root,tg,checkout,cart=[],offline,purchase,backToCatalog}){
+ window.TalaCustomer={async mount({root,tg,checkout,cart=[],offline,digitalDelivery=false,purchase,backToCatalog}){
   const flow=el('div','customer-flow'),notice=el('p','muted','Consultando tu cuenta…');notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');root.append(flow);flow.append(notice);
   let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false;
   const mutationActions=new Set(['simulate-payment','prepare-order']);
@@ -29,9 +29,9 @@ function customerClient(){
     }else if(action==='orders'){const next=d.orders??[];if(automatic&&JSON.stringify(next)===JSON.stringify(orders))return;orders=next;notice.textContent=automatic?'Tu pedido tiene una actualización.':'Pedidos actualizados.';}
     else if(action==='simulate-payment'||action==='prepare-order'){
      paid=d;checkout=null;refreshOrders=true;notice.textContent=d.offlineSimulation?'¡Listo! Tu pedido fue recibido. No hubo un cobro real.':'Pedido preparado; el pago sigue pendiente.';
-    }else if(action==='pickup-pin'){
+    }else if(action==='pickup-pin'||action==='delivery-pin'){
      const target=body.querySelector('[data-pin-order="'+extra.orderId+'"]');
-     if(target){target.textContent=d.pin;target.hidden=false;}notice.textContent='PIN generado para esta recogida.';return;
+     if(target){target.textContent=d.pin;target.hidden=false;}notice.textContent=action==='delivery-pin'?'PIN generado para esta entrega. Compártelo solo al recibir el pedido.':'PIN generado para esta recogida.';return;
     }
     render();
    }catch(e){
@@ -71,6 +71,7 @@ function customerClient(){
     const index=stages.findIndex(s=>s[0]===o.status);
     if(index>=0){const list=el('ol','progress');for(let i=0;i<stages.length;i++){const li=el('li',i===index?'current':i<index?'done':'',stages[i][1]);if(i===index)li.setAttribute('aria-current','step');list.append(li)}card.append(list)}
     if(o.status==='ready'&&o.fulfillment==='pickup'&&o.paymentStatus==='paid'&&offline){const pin=el('p','pin');pin.dataset.pinOrder=o.orderId;pin.hidden=true;card.append(button('Generar PIN de recogida',()=>request('pickup-pin',{orderId:o.orderId})),pin)}
+    if(o.status==='on_the_way'&&o.fulfillment==='delivery'&&o.paymentStatus==='paid'&&digitalDelivery){const pin=el('p','pin');pin.dataset.pinOrder=o.orderId;pin.hidden=true;card.append(button('Generar PIN de entrega',()=>request('delivery-pin',{orderId:o.orderId})),pin)}
     history.append(card);
    }
    }

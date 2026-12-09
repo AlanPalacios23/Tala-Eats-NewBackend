@@ -52,7 +52,7 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
     const space=await readTelegramCustomerSpaceLab(config,proof);
     if(action==='orders')return await listTelegramBuyerReceiptsLab(config,proof);
     if(action==='dashboard'){const history=purchase?await listTelegramBuyerReceiptsLab(config,proof):{orders:[]};return {registered:true,displayName:space.profile.displayName,identityVerified:space.profile.identityVerified,accountLinked:space.profile.accountLinked,orders:history.orders,testOnly:true,commercialReady:false};}
-    if(action==='delivery-pin'){if(!offline||!purchase||!orderId||!telegramDigitalDeliveryEnabled())throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return issueTelegramDigitalDeliveryPinLab({...config,...purchase},{...proof,orderId});}
+    if(action==='delivery-pin'){if(!offline||!purchase||!orderId||!telegramDigitalDeliveryEnabled())throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return await issueTelegramDigitalDeliveryPinLab({...config,...purchase},{...proof,orderId});}
     if(action==='pickup-pin'){if(!offline||!purchase||!orderId)throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return await issueTelegramDigitalPickupPinLab({...config,...purchase},{...proof,orderId});}
     if(action==='simulate-payment'&&purchase&&selection){const {cart,review}=selection();return await simulateTelegramPaymentLab({...config,...purchase},{...proof,cart,review},credentialKey);}
     if(action==='prepare-order'&&purchase&&selection){const {cart,review}=selection();return await prepareTelegramPickupPurchaseLab({...config,...purchase},{...proof,cart,review,reviewId:review.id});}
