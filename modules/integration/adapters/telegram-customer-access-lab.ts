@@ -8,13 +8,17 @@ import {provisionTelegramEnrolledCustomerLab} from './telegram-provision-custome
 import {readTelegramCustomerSpaceLab} from './telegram-customer-space-lab.js';
 import {listTelegramDeliveryPlacesLab,previewTelegramDeliveryLab,confirmTelegramDeliveryEstimateLab} from './telegram-delivery-estimate-lab.js';
 import type {LinkedPickupCart} from './catalog-checkout-lab.js';
+import {prepareTelegramPickupPurchaseLab} from './telegram-purchase-lab.js';
+import {readTelegramBuyerReceiptLab,readTelegramOrderTrackingLab} from './telegram-tracking-lab.js';
 import {logoutLabSession} from '../../users/src/auth.js';
 type Config=Parameters<typeof registerTelegramPendingCustomerLab>[0];
 type DeliveryOptions=Pick<Parameters<typeof previewTelegramDeliveryLab>[0],'locationsPool'|'restaurantsPool'|'cipher'|'reviewKey'|'tariff'|'syntheticRoute'>;
+type PurchaseOptions=Pick<Parameters<typeof prepareTelegramPickupPurchaseLab>[0],'paymentsPool'|'restaurantsPool'|'returnOrigin'>;
+type Review={id:string;status:string;expires:number;totalMinor:string};
 type Subject=Awaited<ReturnType<typeof requireTelegramCustomerConsentLab>>;
 type Session={subject:string;token:string;expires:number};
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
-export function createTelegramCustomerAccessLab(config:Config,offlineSink:(mail:{to:string;token:string})=>Promise<void>,delivery?:DeliveryOptions){
+export function createTelegramCustomerAccessLab(config:Config,offlineSink:(mail:{to:string;token:string})=>Promise<void>,delivery?:DeliveryOptions,purchase?:PurchaseOptions){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_BROWSER_APPROVAL!=='I_APPROVE_SYNTHETIC_LOOPBACK_CUSTOMER_ACCESS_ONLY')throw Error('TELEGRAM_BROWSER_LAB_ONLY');
  if(typeof offlineSink!=='function')throw Error('TELEGRAM_BROWSER_FIXTURE_REQUIRED');
  const sessions=new Map<string,Session>(),limits=new Map<string,{count:number;until:number}>(),busy=new Set<string>();
@@ -24,7 +28,7 @@ export function createTelegramCustomerAccessLab(config:Config,offlineSink:(mail:
  async function prune(now:number){for(const [key,s] of sessions)if(s.expires<=now)await clear(key);}
  function subjectKey(s:Subject){return s.botId+':'+s.subjectHash;}
  function value(p:Record<string,unknown>,k:string,max:number){const v=p[k];if(typeof v!=='string'||!v||v.length>max)throw Error('TELEGRAM_BROWSER_INPUT_INVALID');return v;}
- async function run(input:{action:string;initData:string;body:Record<string,unknown>;handle?:string;cart?:LinkedPickupCart}){
+ async function run(input:{action:string;initData:string;body:Record<string,unknown>;handle?:string;cart?:LinkedPickupCart;review?:Review}){
   if(closed)throw Error('TELEGRAM_BROWSER_CLOSED');
   const subject=subjectKey(await requireTelegramCustomerConsentLab(config,input.initData));
   const now=Date.now();
@@ -68,6 +72,15 @@ export function createTelegramCustomerAccessLab(config:Config,offlineSink:(mail:
     const v=review as Record<string,unknown>;
     if(typeof v.expires!=='number')throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
     return {data:await confirmTelegramDeliveryEstimateLab({...config,...delivery},{...quote,review:{fingerprint:value(v,'fingerprint',64),expires:v.expires,signature:value(v,'signature',64)}})};
+   }
+   if(purchase&&input.action==='purchase-start'){
+    if(!input.cart||!input.review)throw Error('TELEGRAM_PURCHASE_REVIEW_REQUIRED');
+    return {data:await prepareTelegramPickupPurchaseLab({...config,...purchase},{...p,sessionToken:session.token,cart:input.cart,review:input.review,reviewId:value(b,'reviewId',36)})};
+   }
+   if(purchase&&(input.action==='purchase-status'||input.action==='purchase-receipt')){
+    const proof={...p,sessionToken:session.token,orderId:value(b,'orderId',36)};
+    await readTelegramCustomerSpaceLab(config,proof);
+    return {data:input.action==='purchase-status'?await readTelegramOrderTrackingLab(config,proof):await readTelegramBuyerReceiptLab(config,proof)};
    }
    throw Error('TELEGRAM_BROWSER_ACTION_DENIED');
   }finally{busy.delete(subject);}
