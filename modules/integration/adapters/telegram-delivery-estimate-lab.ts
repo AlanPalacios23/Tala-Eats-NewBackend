@@ -42,7 +42,8 @@ export async function deleteTelegramDeliveryPlaceLab(c:Config,p:Proof&{placeId:s
 }
 async function calculate(c:Config,p:QuoteInput){
  const a=await actor(c,p),cart=normalizedCart(p.cart);
- if(typeof p.tipMinor!=='string'||!/^(?:0|[1-9]\d{0,4})$/.test(p.tipMinor)||BigInt(p.tipMinor)>200000n)throw Error('TELEGRAM_TIP_INVALID');
+ if(cart.lines.length>8||cart.lines.some(x=>x.quantity>10))throw Error('TELEGRAM_DELIVERY_CART_LIMIT');
+ if(typeof p.tipMinor!=='string'||!/^(?:0|[1-9]\d{0,5})$/.test(p.tipMinor)||BigInt(p.tipMinor)>200000n)throw Error('TELEGRAM_TIP_INVALID');
  const place=(await listPlaces(c.locationsPool,c.cipher,a)).find(x=>x.id===validUuid(p.placeId));
  if(!place||place.data.city!=='tala'||!place.data.addressLine.startsWith('Destino ficticio '))throw Error('TELEGRAM_PLACE_NOT_AVAILABLE');
  const pickup=await previewLinkedM6M1Pickup(c,cart);
@@ -52,7 +53,7 @@ async function calculate(c:Config,p:QuoteInput){
  const fee=deliveryFeeLab(route,port.tariff);
  const q=quoteOrder({lines:pickup.lines.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),fulfillment:'delivery',deliveryFeeMinor:fee,driverBaseMinor:fee,tipMinor:BigInt(p.tipMinor)});
  if(String(q.itemsMinor)!==pickup.quote.itemsMinor||String(q.serviceFeeMinor)!==pickup.quote.serviceFeeMinor)throw Error('TELEGRAM_DELIVERY_QUOTE_DIVERGENCE');
- const totals=Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)]));
+ const totals=Object.freeze({policyVersion:q.policyVersion,itemsMinor:String(q.itemsMinor),merchantCommissionMinor:String(q.merchantCommissionMinor),merchantPayableMinor:String(q.merchantPayableMinor),serviceFeeMinor:String(q.serviceFeeMinor),deliveryFeeMinor:String(q.deliveryFeeMinor),driverPayableMinor:String(q.driverPayableMinor),tipMinor:String(q.tipMinor),totalMinor:String(q.totalMinor),platformGrossMinor:String(q.platformGrossMinor)});
  const result={placeId:place.id,placeVersion:place.version,cart,tariffVersion:port.tariff.version,distanceMeters:route.distanceMeters,totals,source:'synthetic_lab' as const,testOnly:true as const,commercialReady:false as const,paymentAuthorized:false as const,stockReserved:false as const};
  // Bind exact current customer, place, cart and monetary snapshot to the review.
  const fingerprint=createHmac('sha256',c.reviewKey).update(JSON.stringify([a.actorId,result])).digest('hex');
