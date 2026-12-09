@@ -1295,6 +1295,7 @@ test('RC9 offline payment and independent merchant/driver fixtures complete digi
   await state!.commit(123456789,2,{onboarding:{...consent,role:'merchant'}});
   const queue=await operator.run(proof(),{role:'merchant',action:'queue'});
   assert.ok('orders' in queue);assert.equal(queue.orders[0]?.orderId,result.orderId);
+  assert.ok(queue.orders[0]?.restaurant);assert.equal(queue.orders[0]?.lines?.length,1);assert.equal(queue.orders[0]?.lines?.[0]?.quantity,1);
   let version=queue.orders[0]!.version;
   for(const target of ['confirmed','preparing','ready'] as const){
    const next=await operator.run(proof(),{role:'merchant',action:'advance',orderId:result.orderId,expectedVersion:version,target});
