@@ -62,6 +62,18 @@ export async function openTelegramPostgresState(env,{botId,token,allowed,clock=D
  return {
   get(id){const {v}=record(id);return v&&clock()-v.at<=TTL?structuredClone(v.session):{};},
   seen(id,updateId){const {v}=record(id);return !!v?.seen.some(x=>x.id===updateId&&clock()-x.at<=DAY);},
+  // Browser cart changes share the existing session, without fabricating Telegram update IDs.
+  async commitCatalog(id,before,after){
+   if(busy)throw Error('TELEGRAM_PG_STATE_CONCURRENT_COMMIT');
+   const {k,v}=record(id),now=clock();
+   if(!v||now-v.at>TTL||cleanOnboarding(v.session.onboarding)?.role!=='customer'||v.session.journey||JSON.stringify(v.session)!==JSON.stringify(before))throw Error('TELEGRAM_CATALOG_SESSION_CHANGED');
+   const next=prune(records),session={...v.session};
+   for(const field of ['catalogCart','catalogChoices','catalogReview']){
+    if(after[field]===undefined)delete session[field];else session[field]=after[field];
+   }
+   next[k]={at:now,session:cleanSession(session),seen:v.seen.filter(x=>now-x.at<=DAY)};
+   busy=true;try{await save(next);return true;}catch(e){alive=false;throw e;}finally{busy=false;}
+  },
   async commit(id,updateId,session,{withdrawal=false}={}){
    if(busy)throw Error('TELEGRAM_PG_STATE_CONCURRENT_COMMIT');
    const {k,v}=record(id),now=clock();
