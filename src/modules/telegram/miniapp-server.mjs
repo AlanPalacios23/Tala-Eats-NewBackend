@@ -58,7 +58,9 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
     if(!['merchant','driver'].includes(payload.role)||cleanOnboarding(state.get(user.id).onboarding)?.role!==payload.role)return send(403,'{}');
     const fields={queue:[],advance:['orderId','expectedVersion','target'],finish:['orderId','expectedVersion','pin'],presence:[],toggle:['online','expectedVersion']};
     if(!Object.hasOwn(fields,payload.action)||Object.keys(payload).some(k=>!['initData','role','action',...fields[payload.action]].includes(k)))return send(400,'{}');
-    const result=await serialize(()=>demoAccount.operator.run(payload.initData,payload));
+    const permitted=payload.role==='merchant'?['queue','advance','finish']:['presence','toggle'];
+    if(!permitted.includes(payload.action))return send(403,'{"error":"ROLE_REQUIRED"}');
+    const result=await serialize(()=>{if(cleanOnboarding(state.get(user.id).onboarding)?.role!==payload.role)throw Error('TELEGRAM_ROLE_DENIED');return demoAccount.operator.run(payload.initData,payload);});
     send(200,JSON.stringify(result));await notice(user.id,payload.action,result);return;
    }
    if(demoPath){
@@ -75,6 +77,7 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
     if(preparing){try{selection();}catch{return send(409,'{"error":"CONFIRMED_REVIEW_REQUIRED"}');}}
     const result=await serialize(async()=>{
      const before=state.get(user.id);
+     if(cleanOnboarding(before.onboarding)?.role!=='customer')throw Error('TELEGRAM_ROLE_DENIED');
      const result=await demoAccount.port.run(payload.initData,payload.action,preparing?selection:undefined,payload.action==='pickup-pin'?payload.orderId:undefined);
      // Clear only the exact paid cart after the existing offline coordinator confirms it.
      // No clearing on failure or pending payment. History remains the source of truth.
@@ -92,15 +95,18 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
    }
    if(accountPath){
     if(!access||cleanOnboarding(state.get(user.id).onboarding)?.role!=='customer')return send(403,'{}');
-    if(!['register','challenge','verify','login','profile','logout','delivery-list','delivery-quote','delivery-confirm','purchase-start','purchase-status','purchase-receipt'].includes(payload.action)||!payload.body||typeof payload.body!=='object'||Array.isArray(payload.body))return send(400,'{}');
+    if(Object.keys(payload).some(k=>!['action','initData','body'].includes(k))||!['register','challenge','verify','login','profile','logout','delivery-list','delivery-quote','delivery-confirm','purchase-start','purchase-status','purchase-receipt'].includes(payload.action)||!payload.body||typeof payload.body!=='object'||Array.isArray(payload.body))return send(400,'{}');
     const handles=(req.headers.cookie??'').split(';').map(x=>x.trim()).filter(x=>x.startsWith('tala_demo_session='));
     if(handles.length>1)return send(401,'{}');
     const needsCart=['delivery-quote','delivery-confirm','purchase-start'].includes(payload.action);
+    const result=await serialize(async()=>{
     const stateSnapshot=state.get(user.id);
+    if(cleanOnboarding(stateSnapshot.onboarding)?.role!=='customer')throw Error('TELEGRAM_ROLE_DENIED');
     const cart=needsCart?linkedPickupCart(stateSnapshot.catalogCart):undefined;
     const review=payload.action==='purchase-start'?cleanCheckoutReview(stateSnapshot.catalogReview,stateSnapshot.catalogCart):null;
-    if(payload.action==='purchase-start'&&(!review||review.status!=='confirmed'||review.expires<=Date.now()||review.id!==payload.body.reviewId))return send(409,'{"error":"CONFIRMED_REVIEW_REQUIRED"}');
-    const result=await customerAccess.run({action:payload.action,initData:payload.initData,body:payload.body,handle:handles[0]?.slice('tala_demo_session='.length),...(cart?{cart}:{}),...(review?{review}:{})});
+    if(payload.action==='purchase-start'&&(!review||review.status!=='confirmed'||review.expires<=Date.now()||review.id!==payload.body.reviewId))throw Error('TELEGRAM_PURCHASE_REVIEW_REQUIRED');
+    return customerAccess.run({action:payload.action,initData:payload.initData,body:payload.body,handle:handles[0]?.slice('tala_demo_session='.length),...(cart?{cart}:{}),...(review?{review}:{})});
+    });
     if(result.handle)res.setHeader('Set-Cookie','tala_demo_session='+result.handle+'; HttpOnly; SameSite=Strict; Path=/telegram/api/customer; Max-Age=900');
     if(result.clear)res.setHeader('Set-Cookie','tala_demo_session=; HttpOnly; SameSite=Strict; Path=/telegram/api/customer; Max-Age=0');
     return send(200,JSON.stringify(result.data));
@@ -113,6 +119,6 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
    const review=showAccount&&demoAccount.port.purchaseEnabled?cleanCheckoutReview(session.catalogReview,session.catalogCart):null;
    const checkout=review?.status==='confirmed'&&review.expires>Date.now()?{id:review.id,totalMinor:review.totalMinor}:null;
    return send(200,JSON.stringify({...(showOperator?{panels:payload.space==='merchant'?[{title:'Negocio de prueba',lines:['Gestiona pedidos conciliados de los restaurantes DEMO.','Comisión prevista: 17%. No hay ventas reales.']}]:[{title:'Logística de prueba',lines:['La disponibilidad se guarda en el backend.','Las asignaciones y el GPS aún no están conectados.']}]}:pilotView(payload.space,session)),...(showAccount?{visualCatalog:Boolean(catalogPort&&typeof state.commitCatalog==='function'),cart:(session.catalogCart??[]).map(l=>l.quantity+' × '+l.name+' · '+l.storeName),demoAccount:true,demoPurchase:Boolean(demoAccount.port.purchaseEnabled),offlinePayment:Boolean(demoAccount.port.offlinePaymentEnabled),checkout}:{}),...(showOperator?{demoOperator:true}:{})}));
-  }catch(e){if(catalogPath&&e?.message==='TELEGRAM_MINIAPP_UNAUTHORIZED')return send(401,'{"error":"AUTH_EXPIRED"}');if(demoPath||operatorPath){const m=typeof e?.code==='string'?e.code:e?.message;const reason=typeof m==='string'&&/^[A-Z][A-Z0-9_]{1,79}$/.test(m)?m:'UNKNOWN';console.warn('TELEGRAM_MINIAPP_ACTION_FAILED '+reason);const code=reason==='TELEGRAM_MINIAPP_UNAUTHORIZED'?'AUTH_EXPIRED':reason.includes('CONSENT_REQUIRED')||reason.includes('ROLE_DENIED')?'ROLE_REQUIRED':reason.includes('BUSY')||reason.includes('RATE_LIMIT')?'BUSY':reason.includes('ACCOUNT_REQUIRED')||reason.includes('LINK_REQUIRED')?'ACCOUNT_REQUIRED':reason.includes('PIN_')?'PIN_INVALID':reason.includes('REVIEW_')?'CONFIRMED_REVIEW_REQUIRED':reason.includes('VERSION_CONFLICT')?'CONFLICT':'OPERATION_FAILED';return send(code==='AUTH_EXPIRED'?401:code==='BUSY'?429:code==='ROLE_REQUIRED'?403:409,JSON.stringify({error:code}));}return send(401,'{"error":"UNAUTHORIZED"}');}
+  }catch(e){if(accountPath&&e?.message==='TELEGRAM_ROLE_DENIED')return send(403,'{"error":"ROLE_REQUIRED"}');if(accountPath&&e?.message==='TELEGRAM_PURCHASE_REVIEW_REQUIRED')return send(409,'{"error":"CONFIRMED_REVIEW_REQUIRED"}');if(catalogPath&&e?.message==='TELEGRAM_MINIAPP_UNAUTHORIZED')return send(401,'{"error":"AUTH_EXPIRED"}');if(demoPath||operatorPath){const m=typeof e?.code==='string'?e.code:e?.message;const reason=typeof m==='string'&&/^[A-Z][A-Z0-9_]{1,79}$/.test(m)?m:'UNKNOWN';console.warn('TELEGRAM_MINIAPP_ACTION_FAILED '+reason);const code=reason==='TELEGRAM_MINIAPP_UNAUTHORIZED'?'AUTH_EXPIRED':reason.includes('CONSENT_REQUIRED')||reason.includes('ROLE_DENIED')?'ROLE_REQUIRED':reason.includes('BUSY')||reason.includes('RATE_LIMIT')?'BUSY':reason.includes('ACCOUNT_REQUIRED')||reason.includes('LINK_REQUIRED')?'ACCOUNT_REQUIRED':reason.includes('PIN_')?'PIN_INVALID':reason.includes('REVIEW_')?'CONFIRMED_REVIEW_REQUIRED':reason.includes('VERSION_CONFLICT')?'CONFLICT':'OPERATION_FAILED';return send(code==='AUTH_EXPIRED'?401:code==='BUSY'?429:code==='ROLE_REQUIRED'?403:409,JSON.stringify({error:code}));}return send(401,'{"error":"UNAUTHORIZED"}');}
  });
 }
