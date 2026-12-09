@@ -7,7 +7,7 @@ import {requireTelegramRoleConsentLab} from './telegram-account-onboarding-lab.j
 import {linkTelegramOperatorLab,listTelegramOperatorOrdersLab,advanceTelegramMerchantLab,readTelegramDriverPresenceLab,changeTelegramDriverPresenceLab,finishTelegramDigitalPickupLab} from './telegram-operator-lab.js';
 type Config=Parameters<typeof requireTelegramRoleConsentLab>[0]&Parameters<typeof listTelegramOperatorOrdersLab>[0];
 type Role='merchant'|'driver';
-type Action={role:Role;action:'queue'|'advance'|'presence'|'toggle'|'finish';orderId?:string;expectedVersion?:string;target?:'confirmed'|'preparing'|'ready';online?:boolean;pin?:string};
+type Action={role:Role;action:'queue'|'advance'|'presence'|'toggle'|'finish'|'deliveries';orderId?:string;expectedVersion?:string;target?:'confirmed'|'preparing'|'ready';online?:boolean;pin?:string};
 export async function createTelegramDemoOperatorPort(config:Config,key:Buffer){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL!=='I_APPROVE_SINGLE_TESTER_OPERATOR_FIXTURES_ONLY'||process.env.TALA_TELEGRAM_OPERATOR_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB'||config.allowed.size!==1||key.length!==32)throw Error('TELEGRAM_DEMO_OPERATOR_DISABLED');
  const d=await config.ordersPool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local");
@@ -36,6 +36,7 @@ export async function createTelegramDemoOperatorPort(config:Config,key:Buffer){
    if(role==='merchant'&&input.action==='advance'&&input.orderId&&input.expectedVersion&&input.target)return await advanceTelegramMerchantLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,target:input.target,commandKey});
    if(role==='merchant'&&input.action==='finish'&&input.orderId&&input.expectedVersion&&input.pin)return await finishTelegramDigitalPickupLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,commandKey,pin:input.pin});
    if(role==='driver'&&input.action==='presence')return await readTelegramDriverPresenceLab(c,proof);
+   if(role==='driver'&&input.action==='deliveries')return await listTelegramOperatorOrdersLab(c,proof);
    if(role==='driver'&&input.action==='toggle'&&typeof input.online==='boolean'&&input.expectedVersion)return await changeTelegramDriverPresenceLab(c,{...proof,online:input.online,expectedVersion:input.expectedVersion,commandKey});
    throw Error('TELEGRAM_DEMO_OPERATOR_DENIED');
   }finally{try{if(sessionToken)await config.ordersPool.query('DELETE FROM tala_core_v2.sessions WHERE token_hash=$1',[tokenHash(sessionToken)]);}finally{busy.delete(role);}}
