@@ -9,7 +9,12 @@ import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
 export async function respondToPilot(text,session,{port,assistant,mini,onboarding}={}){
  if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply)return reply;}
- const demoAction={'demo:menu':'menu','demo:cart':'carrito','demo:review':'revisar carrito','demo:status':'seguimiento'}[text];
+ const demoActions=new Map([['demo:menu','menu'],['demo:cart','carrito'],['demo:review','revisar carrito'],['demo:status','seguimiento']]);
+ const demoAction=demoActions.get(text);
+ if(text==='catalog:cart'||text==='catalog:review'){
+  if(session.role!=='customer'||session.journey||!session.catalogCart?.length)return {text:'Ese carrito ya no está activo. Puedes buscar otro platillo desde el chat.'};
+  return await catalogCartReply(text==='catalog:cart'?'carrito':'revisar carrito',session,port)??{text:'No pude consultar ese carrito de prueba.'};
+ }
  if(demoAction){if(session.role!=='customer'||!session.journey)return {text:'Esta acción pertenece a una demostración anterior. Cuéntame qué necesitas ahora.'};text=demoAction;}
  const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();
  const nav=navigationRequest(text);
@@ -30,6 +35,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  const customer=!session.role||session.role==='customer';
  if(!customer&&/^(?:quiero probar (?:un )?pedido|probar pedido|quiero (?:hacer |realizar )?(?:un )?pedido de prueba)$/.test(t))return {text:'Podemos hacerlo desde el espacio de cliente. Dime «quiero pedir comida» y retomamos la prueba.'};
  if(customer){
+  if(port&&/^(?:quiero (?:hacer |realizar )?(?:un )?pedido de prueba|quiero probar (?:un )?pedido|probar pedido|probar tala eats|iniciar demostracion)$/.test(t)&&!session.journey)return {text:'Tenemos un catálogo de prueba conectado. Dime qué platillo buscas y revisaremos su disponibilidad. No crearemos pedidos reales.'};
   if(onboarding?.chatVerified===true&&!port&&!session.catalogCart?.length){const budget=demoBudgetReply(text,session);if(budget)return budget;}
   const demo=pilotJourney(text,session);
   if(demo)return demo;
