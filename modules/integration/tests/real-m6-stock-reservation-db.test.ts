@@ -74,7 +74,7 @@ function fixture(){
  ])};
 }
 type Setup=Awaited<ReturnType<typeof setup>>;
-async function setup(c:CatalogLabConfig,stock=4,foodName?:string){
+async function setup(c:CatalogLabConfig,stock=4,foodName?:string,delivery=false){
  const actor={actorId:id()};
  const store=await createStore(c.restaurantsPool,actor,{
   operationId:id(),slug:'m11-holds-'+id().slice(0,16),
@@ -82,7 +82,7 @@ async function setup(c:CatalogLabConfig,stock=4,foodName?:string){
  const branch=await createBranch(c.restaurantsPool,actor,{
   storeId:store.id,operationId:id(),name:'Tala Centro',
   address:'Laboratorio Sin Clientes 124, Tala',
-  city:'tala',pickupEnabled:true,deliveryEnabled:false});
+  city:'tala',pickupEnabled:true,deliveryEnabled:delivery,...(delivery?{latitude:1,longitude:1}:{})});
  await setBranchHours(c.restaurantsPool,actor,{
   storeId:store.id,branchId:branch.id,expectedVersion:1,
   days:Array.from({length:7},(_,weekday)=>({
@@ -1090,4 +1090,56 @@ test('Telegram acceptance: natural conversation to verified prepaid pickup, rece
    console.log('TELEGRAM_ACCEPTANCE_SAFE_RESULT='+JSON.stringify({itemsMinor:receipt.itemsMinor,serviceMinor:receipt.serviceFeeMinor,totalMinor:receipt.totalMinor,merchantMinor:money.merchantPayableMinor,commissionMinor:money.merchantCommissionMinor,platformGrossMinor:money.platformGrossMinor,status:receipt.status,payment:receipt.paymentStatus,providerCallsOffline:gateway.stats().creates,stockRemaining:3,settlementPerformed:false,remoteProvider:false,hostOnlyPaymentHandoff:true}));
   }finally{await catalog.close();}
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([f.close(),paymentsPool.end()]);}
+});
+
+import {PrivateLocationCipher} from '../../locations/src/crypto.js';
+import {createZone,updateZone} from '../../locations/src/zones.js';
+import {saveTelegramDeliveryPlaceLab,listTelegramDeliveryPlacesLab,deleteTelegramDeliveryPlaceLab,previewTelegramDeliveryLab,confirmTelegramDeliveryEstimateLab} from '../adapters/telegram-delivery-estimate-lab.js';
+test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip and revalidation',{skip:!enabled||!process.env.LOCATIONS_CI_URL,timeout:120000},async()=>{
+ const f=fixture(),locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL,max:8});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
+ let state:StatePort|undefined;
+ try{
+  const s=await setup(f.config,5,'Tacos entrega DEMO '+id().slice(0,8),true),buyer=await customer(f.config),other=await customer(f.config);
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']);
+  const config={...f.config,locationsPool,botToken,allowed,subjectKey:randomBytes(32),reviewKey:randomBytes(32),cipher:new PrivateLocationCipher(randomBytes(32)),tariff:{version:'demo-v1',baseMinor:2000,perKmMinor:500,maxMeters:5000},syntheticRoute:async()=>({source:'synthetic_lab' as const,distanceMeters:3000})};
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as StatePort;
+  const consent={version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'};
+  await state.commit(123456789,1,{onboarding:consent});await state.commit(987654321,2,{onboarding:consent});
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const cp={initData:signed(123456789),sessionToken:buyer.sessionToken},op={initData:signed(987654321),sessionToken:other.sessionToken};
+  await linkTelegramCustomerLab(config,cp);await linkTelegramCustomerLab(config,op);
+  const admin={actorId:id(),canManageZones:true},zone=await createZone(locationsPool,admin,{operationId:id(),slug:'telegram-'+id(),name:'Zona ficticia',city:'tala',center:{latitude:1,longitude:1},radiusMeters:5000});
+  await updateZone(locationsPool,admin,{zoneId:zone.id,expectedVersion:1,status:'active'});
+  const data={label:'DEMO Casa',addressLine:'Destino ficticio A',city:'tala',point:{latitude:1.01,longitude:1.01},postalCode:null,reference:''};
+  const place=await saveTelegramDeliveryPlaceLab(config,{...cp,operationId:id(),data,isDefault:true});
+  const places=await listTelegramDeliveryPlacesLab(config,cp);
+  assert.equal(places[0]?.id,place.id);assert.doesNotMatch(JSON.stringify(places),/latitude|longitude|Destino ficticio/);
+  assert.deepEqual(await listTelegramDeliveryPlacesLab(config,op),[]);
+  const encrypted=(await locationsPool.query<{ciphertext:Buffer}>('SELECT ciphertext FROM tala_locations_v2.saved_places WHERE id=$1::uuid',[place.id])).rows[0]!;
+  assert.doesNotMatch(encrypted.ciphertext.toString('utf8'),/Destino ficticio/);
+  const input={...cp,placeId:place.id,cart:s.cart,tipMinor:'1000'};
+  await assert.rejects(previewTelegramDeliveryLab(config,{...input,...op}),/PLACE_NOT_AVAILABLE/);
+  const q=await previewTelegramDeliveryLab(config,input);
+  assert.equal(q.totals.itemsMinor,'3500');assert.equal(q.totals.serviceFeeMinor,'245');assert.equal(q.totals.deliveryFeeMinor,'3500');assert.equal(q.totals.driverPayableMinor,'4500');assert.equal(q.totals.totalMinor,'8245');
+  assert.equal(q.paymentAuthorized,false);assert.equal(q.stockReserved,false);
+  assert.equal((await confirmTelegramDeliveryEstimateLab(config,{...input,review:q.review})).estimateConfirmed,true);
+  await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,tipMinor:'0',review:q.review}),/REVIEW_CHANGED/);
+  await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,review:{...q.review,signature:'0'.repeat(64)}}),/REVIEW_INVALID/);
+  const remote=await saveTelegramDeliveryPlaceLab(config,{...cp,operationId:id(),data:{...data,label:'DEMO Fuera',point:{latitude:5,longitude:5}}});
+  await assert.rejects(previewTelegramDeliveryLab(config,{...input,placeId:remote.id}),/OUTSIDE_COVERAGE/);
+  await deleteTelegramDeliveryPlaceLab(config,{...cp,placeId:place.id,expectedVersion:places[0]!.version});
+  await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,review:q.review}),/PLACE_NOT_AVAILABLE/);
+  assert.deepEqual(await physical(f.config,s),{m6:5,m1:5});
+  await state.commit(123456789,3,{}, {withdrawal:true});
+  await assert.rejects(listTelegramDeliveryPlacesLab(config,cp),/CURRENT_CONSENT_REQUIRED/);
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([locationsPool.end(),f.close()]);}
 });
