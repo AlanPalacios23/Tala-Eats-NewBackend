@@ -824,3 +824,49 @@ test('RC9.4 catalog selection buttons bind to the visible search and revalidate 
  s.role='merchant';
  assert.match((await respondToPilot(callback,s,{port})).text,/perfil cliente/);
 });
+
+
+test('RC9.4 actual screenshot transcript: account, two orders of first option, cart and confirmation',async()=>{
+ const access=createDemoAccessRegistry(),s={},mini={url:'https://example.org/telegram/'};
+ const a=catalogFixture({name:'Tacos de asada',priceMinor:'6100',storeName:'Restaurante DEMO 07'});
+ const b=catalogFixture({name:'Tacos al pastor',variantId:'44444444-4444-4444-8444-444444444444',priceMinor:'5100',storeName:a.storeName});
+ const queries=[];
+ const port={search:async q=>{queries.push(q);return q==='tacos'?[a,b]:q==='tacos al pastor'?[b]:[];},read:async ref=>[a,b].find(x=>x.variantId===ref.variantId),preview:async cart=>{
+  const lines=cart.lines.map(l=>{const o=[a,b].find(x=>x.variantId===l.variantId);return {variantId:o.variantId,expectedVersion:o.version,unitMinor:o.priceMinor,quantity:l.quantity,name:o.name+' — '+o.label}});
+  const q=quoteOrder({lines:lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  return {source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:cart.storeId,branchId:cart.branchId,lines,quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)]))};
+ }};
+ const say=t=>respondToPilot(t,s,{port,mini,demoAccountEnabled:true,demoPurchaseEnabled:true,offlinePaymentEnabled:true,onboarding:{access,subject:123456789,chatVerified:true}});
+ await say('Hola');await say('onboard:accept:v2');await say('role:customer');
+ for(const t of ['Mi cuenta','Crear cuenta demo','crear una cuenta demo','Quiero crear una cuenta']){
+  const answer=await say(t);assert.match(answer.text,/Crear o recuperar cuenta DEMO/);assert.equal(answer.reply_markup.inline_keyboard[0][0].text,'Abrir mi cuenta');
+ }
+ assert.deepEqual(queries,[]);
+ assert.match((await say('Revisar carrito')).text,/carrito está vacío/);
+ assert.match((await say('Confirmar pedido')).text,/carrito está vacío/);
+ assert.match((await say('Quiero tacos')).text,/Tacos de asada/);
+ const added=await say('Quiero 2 ordenes de tacos de la primera opción.');
+ assert.match(added.text,/Agregué 2 × Tacos de asada/);assert.equal(s.catalogCart[0].quantity,2);
+ assert.deepEqual(queries,['tacos']);
+ const second=await say('Bien quiero 2 ordenes de tacos de pastor');
+ assert.match(second.text,/Agregué 2 × Tacos al pastor/);assert.equal(s.catalogCart[1].quantity,2);
+ const reviewed=await say('Revisar carrito');assert.match(reviewed.text,/239\.68/);
+ const confirm=reviewed.reply_markup.inline_keyboard[0][0].callback_data;
+ assert.match(confirm,/^catalog:confirm:/);
+ const done=await say('Confirmar pedido');assert.match(done.text,/simular el pago/);assert.ok(done.reply_markup.inline_keyboard[0][0].web_app);
+ assert.equal(s.catalogReview.status,'confirmed');
+ assert.doesNotMatch((await say('¿Qué más puedes hacer?')).text,/catálogo real aún no está conectado/);
+});
+
+test('RC9.4 named order across multiple restaurants retains quantity and requires explicit restaurant selection',async()=>{
+ const a=catalogFixture({name:'Tacos al pastor'}),b=catalogFixture({name:'Tacos al pastor',storeId:'44444444-4444-4444-8444-444444444444',branchId:'55555555-5555-4555-8555-555555555555',variantId:'66666666-6666-4666-8666-666666666666',storeName:'Otro DEMO'});
+ const s={role:'customer'},queries=[];
+ const port={search:async q=>{queries.push(q);return [a,b]},read:async ref=>[a,b].find(x=>x.variantId===ref.variantId)};
+ const result=await respondToPilot('Bien quiero 2 ordenes de tacos de pastor',s,{port});
+ assert.match(result.text,/2 órdenes de tacos al pastor/);assert.equal(s.catalogCart,undefined);assert.deepEqual(queries,['tacos al pastor']);
+ const cb=result.reply_markup.inline_keyboard[1][0].callback_data;assert.match(cb,/:2$/);
+ const q={update_id:12,callback_query:{id:'cb',from:update.message.from,message:update.message,data:cb}};
+ assert.equal(parseUpdate(q,allowed)?.text,cb);
+ assert.match((await respondToPilot(cb,s,{port})).text,/Agregué 2/);
+ assert.equal(s.catalogCart[0].quantity,2);assert.equal(s.catalogCart[0].storeId,b.storeId);
+});
