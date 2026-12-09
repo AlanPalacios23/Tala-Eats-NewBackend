@@ -37,7 +37,7 @@ export async function connectedConversation(raw,session,{port,mini,demoAccountEn
   if(!fresh||fresh.version!==o.version||fresh.priceMinor!==o.priceMinor)return {text:'La opción que te iba a recomendar cambió. Mejor actualizamos la búsqueda.'};
   return {text:'Si buscas ahorrar, elegiría '+o.name+' de '+o.storeName+'. Es la opción de menor precio entre las que te mostré: '+money(o.priceMinor)+' por orden, antes del servicio. ¿Te late?',reply_markup:button('Agregar una orden','catalog:pick:'+(i+1)+':'+catalogChoiceKey(choices))};
  }
- const short=t.match(/^(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|[1-9]|10)(?: ordenes?)? (?:de la |del |de el )?(primera|primero|segunda|segundo|tercera|tercero|cuarta|cuarto|quinta|quinto|sexta|sexto|septima|septimo|octava|octavo)(?: opcion)?$/);
+ const short=t.match(/^(?:mejor |entonces |va,? |ok,? )?(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|[1-9]|10)(?: ordenes?)? (?:de la |del |de el )?(primera|primero|segunda|segundo|tercera|tercero|cuarta|cuarto|quinta|quinto|sexta|sexto|septima|septimo|octava|octavo)(?: opcion)?$/);
  if(short&&offers.length)return catalogCartReply('catalog:pick:'+indexWords[short[2]]+':'+catalogChoiceKey(choices)+':'+(qtyWords[short[1]]??Number(short[1])),session,port);
  if(/^(?:mejor (?:no|otra cosa)|cambie de opinion|ya no quiero eso)$/.test(t)){
   delete session.catalogChoices;delete session.recommendation;return {text:cart.length?'Sin problema. Dejamos de buscar eso; tu carrito no cambió. ¿Qué se te antoja ahora?':'Sin problema. ¿Se te antoja algo distinto?'};
