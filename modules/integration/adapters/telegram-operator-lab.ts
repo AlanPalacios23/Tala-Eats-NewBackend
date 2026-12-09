@@ -6,6 +6,7 @@ import {verifyInitData} from '../../../src/modules/telegram/miniapp-auth.mjs';
 import {resolveSession} from '../../../src/modules/orders/lab-auth.ts';
 import {readOrderTimeline} from '../../../src/modules/orders/orders-read.ts';
 import {getDriverLogistics,changeDriverPresence} from '../../../src/modules/logistics/driver-operations.ts';
+import {finishLabDigitalPickup} from '../../../src/modules/orders/handoff.ts';
 import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.ts';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
@@ -55,7 +56,7 @@ export async function revokeTelegramOperatorLab(c:Config,p:Proof){
  await association(c,p,'revoke');return {revoked:true as const,testOnly:true as const};
 }
 type MerchantConfig=Config&{restaurantsPool:Pool;paymentsPool:Pool};
-async function requireVerifiedOrder(c:MerchantConfig,orderId:string){
+export async function requireVerifiedOrder(c:Pick<MerchantConfig,'ordersPool'|'restaurantsPool'|'paymentsPool'|'integrationPool'>,orderId:string){
  await Promise.all([check(c.restaurantsPool,'tala_restaurants_v2_test'),check(c.paymentsPool,'tala_payments_v2_test')]);
  const o=(await c.ordersPool.query<{buyer_id:string;restaurant_id:string;total_minor:string;payment_status:string;payment_method:string}>('SELECT buyer_id,restaurant_id,total_minor::text,payment_status,payment_method FROM tala_core_v2.orders WHERE id=$1::uuid',[orderId])).rows[0];
  if(!o||o.payment_method!=='stripe'||o.payment_status!=='paid')throw Error('TELEGRAM_VERIFIED_TEST_PAYMENT_REQUIRED');
@@ -126,4 +127,14 @@ export async function listTelegramOperatorOrdersLab(c:MerchantConfig,p:Proof){
   orders.push(Object.freeze({orderId:timeline.orderId,status:timeline.status,version:timeline.version}));
  }
  return Object.freeze({role:s.role,orders:Object.freeze(orders),testOnly:true as const,commercialReady:false as const});
+}
+
+export async function finishTelegramDigitalPickupLab(c:MerchantConfig,p:Proof&{orderId:string;expectedVersion:string;commandKey:string;pin:string}){
+ const s=await association(c,p,'read');
+ if(s.role!=='merchant'||typeof p.expectedVersion!=='string'||!/^[1-9]\d{0,17}$/.test(p.expectedVersion))throw Error('TELEGRAM_MERCHANT_ACTION_DENIED');
+ const orderId=validUuid(p.orderId);
+ await readOrderTimeline(c.ordersPool,s.id,'merchant',orderId);
+ await requireVerifiedOrder(c,orderId);
+ const result=await finishLabDigitalPickup(c.ordersPool,{orderId,actorId:s.id,expectedVersion:BigInt(p.expectedVersion),commandKey:p.commandKey},p.pin);
+ return {...result,version:String(result.version),testOnly:true as const,commercialReady:false as const,settlementPerformed:false as const};
 }
