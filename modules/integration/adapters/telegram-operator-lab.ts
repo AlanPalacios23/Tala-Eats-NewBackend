@@ -240,14 +240,17 @@ export function telegramTrackingShareEnabled(){
 }
 export async function shareTelegramDeliveryLocationLab(c:MerchantConfig,p:Parameters<typeof recordTelegramDigitalLocationLab>[1]&{consent:true}){
  if(!telegramTrackingShareEnabled()||p.consent!==true)throw Error('TELEGRAM_LOCATION_SHARE_DISABLED');
- const id=await digitalDriver(c,p),orderId=validUuid(p.orderId);
+ const actor=await association(c,p,'read');if(actor.role!=='driver')throw Error('TELEGRAM_DRIVER_ACTION_DENIED');
+ const id=actor.id,orderId=validUuid(p.orderId);
  await readOrderTimeline(c.ordersPool,id,'driver',orderId);
  await verifyStripeDelivery(c,orderId,['on_the_way']);
  const result=await recordTelegramDigitalLocationLab(c,p);
+ await association(c,p,'read');
+ await verifyStripeDelivery(c,orderId,['on_the_way']);
  await c.integrationPool.query(`INSERT INTO tala_integration_v2.telegram_order_location_shares(order_id,driver_id,bot_id,subject_hash,sequence,expires_at)
  VALUES($1::uuid,$2::uuid,$3::bigint,$4,$5::bigint,clock_timestamp()+interval '90 seconds')
  ON CONFLICT(order_id) DO UPDATE SET driver_id=EXCLUDED.driver_id,bot_id=EXCLUDED.bot_id,subject_hash=EXCLUDED.subject_hash,sequence=EXCLUDED.sequence,expires_at=EXCLUDED.expires_at
- WHERE telegram_order_location_shares.sequence<EXCLUDED.sequence OR telegram_order_location_shares.driver_id<>EXCLUDED.driver_id`,[orderId,id,(await association(c,p,'read')).botId,(await association(c,p,'read')).hash,result.sequence]);
+ WHERE telegram_order_location_shares.sequence<EXCLUDED.sequence OR telegram_order_location_shares.driver_id<>EXCLUDED.driver_id`,[orderId,id,actor.botId,actor.hash,result.sequence]);
  return {...result,shared:true as const,expiresInSeconds:90};
 }
 export async function stopTelegramDeliveryLocationLab(c:MerchantConfig,p:Proof&{orderId:string}){

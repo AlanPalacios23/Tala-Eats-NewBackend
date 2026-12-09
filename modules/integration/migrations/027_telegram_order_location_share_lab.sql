@@ -1,6 +1,6 @@
 BEGIN;
 DO $guard$ BEGIN
- IF current_database() NOT IN ('tala_integration_v2_test','tala_integration_v2_lab') THEN RAISE EXCEPTION 'M11_LAB_ONLY'; END IF;
+ IF current_database() <> 'tala_integration_v2_test' OR inet_server_addr() IS DISTINCT FROM inet '127.0.0.1' THEN RAISE EXCEPTION 'M11_LAB_ONLY'; END IF;
 END $guard$;
 CREATE TABLE tala_integration_v2.telegram_order_location_shares(
  order_id uuid PRIMARY KEY, driver_id uuid NOT NULL, bot_id bigint NOT NULL,

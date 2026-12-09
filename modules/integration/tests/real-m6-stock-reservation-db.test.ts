@@ -1426,6 +1426,9 @@ import {issueTelegramDigitalDeliveryPinLab} from '../adapters/telegram-tracking-
 import {readTelegramOperatorBalanceLab} from '../adapters/telegram-operator-lab.js';
 
 import {runVerifiedDeliveryWorkerTick} from '../adapters/verified-delivery-worker-lab.js';
+
+import {shareTelegramDeliveryLocationLab,stopTelegramDeliveryLocationLab} from '../adapters/telegram-operator-lab.js';
+import {readTelegramSharedDeliveryTrackingLab} from '../adapters/telegram-tracking-lab.js';
 test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collection and default deny',
  {skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
@@ -1433,7 +1436,7 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
  const previous=process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED,previousGateway=process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED,previousPublic=process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED;
  process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
  const telegramFlags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB'};
- const telegramPrior=Object.fromEntries([...Object.keys(telegramFlags),'TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL','TALA_TELEGRAM_FINANCE_APPROVAL'].map(k=>[k,process.env[k]]));
+ const telegramPrior=Object.fromEntries([...Object.keys(telegramFlags),'TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL','TALA_TELEGRAM_FINANCE_APPROVAL','TALA_TELEGRAM_TRACKING_APPROVAL'].map(k=>[k,process.env[k]]));
  Object.assign(process.env,telegramFlags);delete process.env.TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL;
  const locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL??''}),securityPool=new pg.Pool({connectionString:process.env.SECURITY_CI_URL??''}),locationCipher=new PrivateLocationCipher(randomBytes(32));
  let server:ReturnType<typeof createIntegrationLabHttpServer>|undefined;
@@ -1502,6 +1505,23 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const gps={...driverProof,orderId:first.orderId,latitude:20.65,longitude:-103.7,accuracyMeters:20,sequence:'1',observedAt:new Date().toISOString()};
   const fix=await recordTelegramDigitalLocationLab(tgConfig,gps);assert.equal(fix.accepted,true);
   assert.equal((await recordTelegramDigitalLocationLab(tgConfig,gps)).replayed,true);
+  const trackingProof={...buyerProof,orderId:first.orderId};
+  delete process.env.TALA_TELEGRAM_TRACKING_APPROVAL;
+  await assert.rejects(shareTelegramDeliveryLocationLab(tgConfig,{...gps,consent:true}),/SHARE_DISABLED/);
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof)).location,null);
+  process.env.TALA_TELEGRAM_TRACKING_APPROVAL='I_APPROVE_PRIVATE_LAB_ORDER_LOCATION_SHARE_ONLY';
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof)).location,null);
+  assert.equal((await shareTelegramDeliveryLocationLab(tgConfig,{...gps,consent:true})).shared,true);
+  const tracked=await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof);
+  assert.equal(tracked.status,'on_the_way');assert.equal(tracked.etaMinutes,null);
+  assert.equal(tracked.location?.latitude,20.65);assert.equal(tracked.location?.longitude,-103.7);assert.equal(tracked.location?.approximate,true);
+  assert.doesNotMatch(JSON.stringify(tracked),/driverId|subjectHash|sequence|Destino|Calle Prueba|pin/i);
+  await assert.rejects(readTelegramSharedDeliveryTrackingLab(tgConfig,{...trackingProof,initData:driverProof.initData}),/LINK_DENIED/);
+  await assert.rejects(readTelegramSharedDeliveryTrackingLab(tgConfig,{...trackingProof,orderId:id()}));
+  await tgConfig.integrationPool.query("UPDATE tala_integration_v2.telegram_order_location_shares SET expires_at=clock_timestamp()-interval '1 second' WHERE order_id=$1",[first.orderId]);
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof)).location,null);
+  await stopTelegramDeliveryLocationLab(tgConfig,{...driverProof,orderId:first.orderId});
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof)).location,null);
   assert.equal(transit.status,'on_the_way');
   assert.equal((await config.ordersPool.query<{payment_status:string}>('SELECT payment_status FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0]?.payment_status,'paid');
   await assert.rejects(issueBuyerHandoffPin(config.ordersPool,u.buyerId,first.orderId),(e:unknown)=>e instanceof OrderServiceError&&e.code==='HANDOFF_NOT_READY');
@@ -1520,6 +1540,7 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   await assert.rejects(finishVerifiedStripeTestDelivery(config.ordersPool,command,wrong),(e:unknown)=>e instanceof OrderServiceError&&e.code==='PIN_INVALID');
   const completed=await Promise.all([finishVerifiedStripeTestDelivery(config.ordersPool,command,issued.pin),finishTelegramDigitalDeliveryLab(tgConfig,{...driverProof,orderId:first.orderId,expectedVersion:transit.version,commandKey:command.commandKey,pin:issued.pin})]);
   assert.equal(completed.filter(x=>!x.replayed).length,1);assert.equal(completed[0]?.status,'delivered');
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,{...buyerProof,orderId:first.orderId})).location,null);
   await assert.rejects(finishVerifiedStripeTestDelivery(config.ordersPool,command,wrong),(e:unknown)=>e instanceof OrderServiceError&&e.code==='IDEMPOTENCY_CONFLICT');
   const proof=await config.ordersPool.query<{status:string;payment_status:string;consumed:boolean;cash_ack:boolean;events:number}>(
     "SELECT o.status,o.payment_status,h.pin_consumed_at IS NOT NULL AS consumed,(h.buyer_cash_ack_at IS NOT NULL OR h.custodian_cash_ack_at IS NOT NULL OR h.custody_settled_at IS NOT NULL) AS cash_ack,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=o.id AND event_type='order.delivered') AS events FROM tala_core_v2.orders o JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id WHERE o.id=$1",[first.orderId]);
