@@ -12,7 +12,8 @@ import {catalogCartReply,cleanCheckoutReview} from './catalog-cart.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
 export async function respondToPilot(text,session,{port,assistant,mini,onboarding,demoAccountEnabled=false,demoPurchaseEnabled=false,offlinePaymentEnabled=false,visualCatalogEnabled=false}={}){
- if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply)return reply;}
+ const customerHome=()=>({inline_keyboard:[...cartViewButton(mini,session.catalogCart?.length?'Continuar mi carrito':'Explorar catálogo').inline_keyboard,...miniAppButton(mini,'customer').inline_keyboard]});
+ if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply){if(visualCatalogEnabled&&mini&&session.onboarding?.role==='customer'&&navigationRequest(text)==='customer'&&reply.reply_markup?.inline_keyboard?.some(row=>row.some(b=>b.web_app)))return {text:'¡Bienvenido a TALA EATS! 😊 Dime qué se te antoja o explora el catálogo. Si prefieres, también puedes consultar tu cuenta y tus pedidos.',reply_markup:customerHome()};return reply;}}
  const demoActions=new Map([['demo:menu','menu'],['demo:cart','carrito'],['demo:review','revisar carrito'],['demo:status','seguimiento']]);
  const demoAction=demoActions.get(text);
  if(/^catalog:pick:[1-8]:[a-f0-9]{12}(?::(?:[1-9]|10))?$/.test(text)){
@@ -36,6 +37,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  }
  if(demoAction){if(session.role!=='customer'||!session.journey)return {text:'Esta acción pertenece a una demostración anterior. Cuéntame qué necesitas ahora.'};text=demoAction;}
  const t=normalizeCustomerText(text);
+ if(visualCatalogEnabled&&mini&&session.role==='customer'&&!session.journey&&/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)$/.test(t))return {text:session.catalogCart?.length?'¡Hola de nuevo! 😊 Dejaste productos en tu carrito. ¿Continuamos o prefieres buscar algo más?':'¡Hola! 😊 ¿Qué se te antoja hoy? Puedes pedirme un platillo o explorar el catálogo.',reply_markup:customerHome()};
  if(visualCatalogEnabled&&session.role==='customer'&&!session.journey&&mini&&/^(?:mi carrito|ver mi carrito|ver carrito|abrir mi carrito|abrir carrito|carrito|seguir comprando|continuar comprando|ver catalogo|abrir catalogo|menu|ver menu)$/.test(t))return {text:session.catalogCart?.length?'Tu selección está guardada. Puedes continuar comprando o revisar el total.':'¡Claro! Aquí puedes buscar comida y agregar lo que se te antoje.',reply_markup:cartViewButton(mini,session.catalogCart?.length?'Abrir mi carrito':'Explorar catálogo')};
  if(demoAccountEnabled&&accountIntent(t)){
   if(session.role!=='customer')return {text:'Para consultar tu cuenta de cliente de prueba, primero cambia al perfil cliente diciendo «quiero pedir comida».'};
@@ -49,7 +51,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   // A role here is only a synthetic navigation preference, never an operator grant.
   if(nav&&onboarding?.chatVerified===true&&session.onboarding){session.onboarding={...session.onboarding,role:nav};onboarding.access.revoke(onboarding.subject);}
   const response=nav==='customer'&&port?{text:'¡Perfecto! Busca un platillo o consulta tu carrito. Si quieres comprar, abre tu cuenta y confirma el pedido.'}:demoPurchaseEnabled&&nav==='merchant'?{text:'Tu restaurante de prueba está conectado. Abre el panel para aceptar y preparar pedidos pagados.'}:demoPurchaseEnabled&&nav==='driver'?{text:'Tu perfil de repartidor está conectado. Abre el panel para cambiar tu disponibilidad. Las entregas a domicilio todavía no están habilitadas.'}:answer;
-  if(nav&&onboarding?.chatVerified===true){const markup=miniAppButton(mini,nav);if(markup)return {...response,reply_markup:markup};}
+  if(nav&&onboarding?.chatVerified===true){const markup=nav==='customer'&&visualCatalogEnabled&&mini?customerHome():miniAppButton(mini,nav);if(markup)return {...response,reply_markup:markup};}
   return response;
  }
  if(/^(?:abrir|ver|mostrar)(?: mi| el)? (?:espacio|panel|mini app|aplicacion)$/.test(t)){
