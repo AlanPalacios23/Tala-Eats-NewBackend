@@ -87,7 +87,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
    if(demoPurchaseEnabled&&review?.status==='reviewed'&&review.expires>Date.now())return {...cart,reply_markup:{inline_keyboard:[[{text:'Confirmar pedido de prueba',callback_data:'catalog:confirm:'+review.id}]]}};
    return visualCatalogEnabled?visualCatalogReply(cart,session,mini):cart;
   }
-  const rec=await recommendationReply(text,session,port);if(rec)return rec;
+  const rec=await recommendationReply(text,session,port);if(rec)return visualCatalogEnabled?visualCatalogReply(rec,session,mini):rec;
   const result=await catalogReply(text,session,port);
   if(result)return visualCatalogEnabled?visualCatalogReply(result,session,mini):result;
   if(/^(?:hola[, ]+)?(?:tengo hambre|no se que comer|no se que pedir|que me recomiendas)$/.test(t)){
