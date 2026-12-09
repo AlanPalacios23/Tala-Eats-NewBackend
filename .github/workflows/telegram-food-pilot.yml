@@ -79,7 +79,8 @@ jobs:
       - run: modules/integration/node_modules/.bin/tsx --no-experimental-strip-types modules/integration/scripts/telegram-demo-catalog-bootstrap.ts
       - name: Refuse duplicate seed
         run: |
-          if modules/integration/node_modules/.bin/tsx --no-experimental-strip-types modules/integration/scripts/telegram-demo-catalog-bootstrap.ts; then
+          if modules/integration/node_modules/.bin/tsx --no-experimental-strip-types modules/integration/scripts/telegram-demo-catalog-bootstrap.ts > "$RUNNER_TEMP/seed-replay.log" 2>&1; then
             echo SEED_REPLAY_MUST_BE_DENIED
             exit 1
           fi
+          grep -q TELEGRAM_SEED_NOT_EMPTY "$RUNNER_TEMP/seed-replay.log"
