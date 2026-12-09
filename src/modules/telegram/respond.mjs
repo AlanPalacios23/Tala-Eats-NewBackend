@@ -1,11 +1,13 @@
 // Single conversational entrypoint for runtime and acceptance tests.
+import {onboardingReply} from './onboarding.mjs';
 import {route,navigationRequest} from './pilot.mjs';
 import {conversationalReply} from './conversational.mjs';
 import {pilotJourney,pilotOperatorJourney} from './food-journey.mjs';
 import {catalogCartReply} from './catalog-cart.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
-export async function respondToPilot(text,session,{port,assistant,mini}={}){
+export async function respondToPilot(text,session,{port,assistant,mini,onboarding}={}){
+ if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding});if(reply)return reply;}
  const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();
  const nav=navigationRequest(text);
  if(nav||/^\/start(?: |$)/.test(text)||/^(cambiar perfil|cambiar espacio|ver opciones|que puedes hacer|ayuda)$/.test(t)){
