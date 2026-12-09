@@ -1,7 +1,7 @@
 import {randomUUID,randomBytes} from 'node:crypto';
 import pg from 'pg';
 import {createStore,createBranch,setBranchHours,changeStoreStatus} from '../../restaurants/src/stores.js';
-import {createProduct,createVariant} from '../../restaurants/src/catalog.js';
+import {createProduct,createVariant,enableBranchInventory,adjustBranchStock} from '../../restaurants/src/catalog.js';
 import {linkM6VariantToM1Catalog,previewLinkedM6M1Pickup,type CatalogLabConfig} from './catalog-checkout-lab.js';
 
 const menu=[
@@ -38,16 +38,22 @@ export async function seedTelegramDemoCatalog(env:NodeJS.ProcessEnv){
     const store=await createStore(restaurantsPool,actor,{operationId:randomUUID(),slug:'telegram-demo-'+String(i+1).padStart(2,'0'),name,kind:'restaurant'});
     const branch=await createBranch(restaurantsPool,actor,{storeId:store.id,operationId:randomUUID(),name:'Sucursal DEMO',address:'Domicilio ficticio '+(i+1)+', Tala',city:'tala',pickupEnabled:true,deliveryEnabled:false});
     await setBranchHours(restaurantsPool,actor,{storeId:store.id,branchId:branch.id,expectedVersion:1,days:Array.from({length:7},(_,weekday)=>({weekday,closed:false,openMinute:0,closeMinute:1440}))});
-    await changeStoreStatus(restaurantsPool,actor,{storeId:store.id,expectedVersion:1,status:'ready'});
     const m1=(await ordersPool.query<{id:string}>('INSERT INTO tala_core_v2.restaurants(name,is_open) VALUES($1,true) RETURNING id',[name])).rows[0]!.id;
+    const variants:{variantId:string;productId:string;priceCents:number}[]=[];
     for(let j=0;j<10;j++){
      const productName=menu[0][j]!,priceCents=4500+j*1000+i*100,stock=50;
      const product=await createProduct(restaurantsPool,actor,{storeId:store.id,operationId:randomUUID(),name:productName,category:menu[1][j]!});
-     const variant=await createVariant(restaurantsPool,actor,{storeId:store.id,productId:product.id,operationId:randomUUID(),label:'Orden',weightGrams:300,priceCents,stockQuantity:stock,trackStock:true});
+     const variant=await createVariant(restaurantsPool,actor,{storeId:store.id,productId:product.id,operationId:randomUUID(),label:'Orden',weightGrams:300,priceCents,stockQuantity:0,trackStock:true});
+     await enableBranchInventory(restaurantsPool,actor,{storeId:store.id,variantId:variant.id,expectedVersion:1});
+     await adjustBranchStock(restaurantsPool,actor,{storeId:store.id,branchId:branch.id,variantId:variant.id,operationId:randomUUID(),delta:stock,reason:'restock'});
      const m1Product=(await ordersPool.query<{id:string}>('INSERT INTO tala_core_v2.catalog_products(restaurant_id,name,price_minor,stock,is_available) VALUES($1::uuid,$2,$3,$4,true) RETURNING id',[m1,productName+' — Orden',priceCents,stock])).rows[0]!.id;
-     await linkM6VariantToM1Catalog(config,{authenticated:true,canLinkCatalog:true},{storeId:store.id,branchId:branch.id,variantId:variant.id,m1RestaurantId:m1,m1ProductId:m1Product});
-     const quote=await previewLinkedM6M1Pickup(config,{storeId:store.id,branchId:branch.id,lines:[{variantId:variant.id,quantity:1,expectedVariantVersion:1}]});
-     if(quote.quote.itemsMinor!==String(priceCents))throw Error('TELEGRAM_SEED_QUOTE_MISMATCH');
+     variants.push({variantId:variant.id,productId:m1Product,priceCents});
+    }
+    await changeStoreStatus(restaurantsPool,actor,{storeId:store.id,expectedVersion:1,status:'ready'});
+    for(const v of variants){
+     await linkM6VariantToM1Catalog(config,{authenticated:true,canLinkCatalog:true},{storeId:store.id,branchId:branch.id,variantId:v.variantId,m1RestaurantId:m1,m1ProductId:v.productId});
+     const quote=await previewLinkedM6M1Pickup(config,{storeId:store.id,branchId:branch.id,lines:[{variantId:v.variantId,quantity:1,expectedVariantVersion:2}]});
+     if(quote.quote.itemsMinor!==String(v.priceCents))throw Error('TELEGRAM_SEED_QUOTE_MISMATCH');
      products++;
     }
    }
