@@ -1012,3 +1012,18 @@ test('RC9.8 cart survives expired searches, in-app browsing and reopening from c
  const again=await run({action:'view',key:'cart'});assert.equal(again.cart[0].quantity,3);
  s.onboarding.role='merchant';await assert.rejects(run({action:'view',key:'cart'}),/ROLE_REQUIRED/);
 });
+
+
+test('RC9.8 private welcome opens catalog and account, returning customer can resume cart',async()=>{
+ const access=createDemoAccessRegistry(),s={},mini={url:'https://example.org/telegram/'},o=catalogFixture();
+ const port={search:async()=>[o],read:async()=>o};
+ const say=t=>respondToPilot(t,s,{port,mini,visualCatalogEnabled:true,demoAccountEnabled:true,onboarding:{access,subject:123456789,chatVerified:true}});
+ await say('Hola');await say('onboard:accept:v2');const welcome=await say('role:customer');
+ assert.equal(welcome.reply_markup.inline_keyboard.length,2);
+ assert.equal(welcome.reply_markup.inline_keyboard[0][0].text,'Explorar catálogo');
+ assert.equal(new URL(welcome.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('key'),'cart');
+ s.catalogCart=[{...o,quantity:2}];const resumed=await say('Hola');
+ assert.match(resumed.text,/Dejaste productos/);assert.equal(resumed.reply_markup.inline_keyboard[0][0].text,'Continuar mi carrito');
+ await say('role:merchant');const returned=await say('role:customer');
+ assert.equal(returned.reply_markup.inline_keyboard[0][0].text,'Continuar mi carrito');assert.equal(s.catalogCart[0].quantity,2);
+});
