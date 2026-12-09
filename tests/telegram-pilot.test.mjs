@@ -654,3 +654,21 @@ test('Groq receives only bounded stage metadata and cannot execute a payment',as
  assert.match((await assistant('que sigue',s)).text,/ajustar cantidades/);
  assert.equal(s.journey.order,null);
 });
+
+
+test('private chat budget recommendations include the canonical fee and do not create a cart',async()=>{
+ const id=123456789,s={},access=createDemoAccessRegistry();
+ const say=t=>respondToPilot(t,s,{onboarding:{access,subject:id,chatVerified:true}});
+ await say('onboard:accept:v2');await say('role:customer');
+ const options=await say('tengo 100 pesos');
+ assert.match(options.text,/Tacos al pastor · \$69\.55/);
+ assert.match(options.text,/Quesadilla · \$48\.15/);
+ assert.doesNotMatch(options.text,/Hamburguesa/);
+ assert.equal(s.journey,undefined);
+ await say('quiero dos tacos');await say('a domicilio');
+ const delivery=await say('que puedo pedir con 100 pesos');
+ assert.match(delivery.text,/Quesadilla · \$83\.15/);
+ assert.doesNotMatch(delivery.text,/Tacos al pastor/);
+ assert.equal(s.journey.lines[0].quantity,2);
+ assert.match((await say('tengo 20 pesos')).text,/No hay una opción/);
+});
