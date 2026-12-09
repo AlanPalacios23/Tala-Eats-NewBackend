@@ -34,7 +34,7 @@ function customerClient(){
   }
   function render(){
    body.replaceChildren();
-   if(paid){const p=panel(paid.offlineSimulation?'¡Pedido recibido!':'Pedido pendiente de pago');p.classList.add('success');p.append(el('p','money',money(paid.totalMinor)),el('p','muted','Pedido #'+String(paid.orderId).slice(0,8).toUpperCase()),el('p','',paid.offlineSimulation?'El restaurante ya puede gestionar tu pedido de prueba.':'No se ha realizado ningún cobro.'));if(paid.cartCleared===false)p.append(el('p','muted','El pedido quedó guardado, pero el carrito no se pudo limpiar. Consulta tus pedidos antes de volver a comprar.'));p.append(button('Ver estado del pedido',()=>request('orders')));}
+   if(paid){const p=panel(paid.offlineSimulation?'¡Pedido recibido!':'Pedido pendiente de pago');p.classList.add('success');p.append(el('p','money',money(paid.totalMinor)),el('p','muted','Pedido #'+String(paid.orderId).slice(0,8).toUpperCase()),el('p','',paid.offlineSimulation?'El restaurante ya puede gestionar tu pedido de prueba.':'No se ha realizado ningún cobro.'));if(paid.cartCleared===true)cart=[];if(paid.cartCleared===false)p.append(el('p','muted','El pedido quedó guardado, pero el carrito no se pudo limpiar. Consulta tus pedidos antes de volver a comprar.'));p.append(button('Ver estado del pedido',()=>request('orders')));}
    if(account===null){const p=panel('Tu cuenta');p.append(button('Reintentar',()=>request(purchase?'dashboard':'profile')));return}
    if(!account.registered){
     const p=panel('Continúa con Telegram');p.append(el('p','','Crea tu cuenta de prueba con un toque, sin correo ni contraseña reales.'),button('Crear o recuperar cuenta DEMO',()=>request('open')));return;
@@ -44,7 +44,7 @@ function customerClient(){
     p.append(el('p','muted','Total confirmado · Para recoger'),el('p','money',money(checkout.totalMinor)),el('p','muted',offline?'Simulación de pago. No se realizará ningún cargo.':'Preparación de pedido. Sin pago remoto.'));
     p.append(button(offline?'Simular pago y crear pedido':'Preparar pedido de prueba',()=>request(offline?'simulate-payment':'prepare-order',{reviewId:checkout.id})));
    }else if(!paid&&cart.length){const p=panel('Tu carrito');for(const l of cart)p.append(el('p','',l));p.append(el('p','muted','Revisa y confirma el importe antes de continuar.'));if(backToCatalog)p.append(button('Volver al catálogo',backToCatalog));else p.append(button('Volver al chat',()=>tg.close()));}
-   const history=panel('Mis pedidos');history.append(button('Actualizar pedidos',()=>request('orders'),true));
+   if(purchase){const history=panel('Mis pedidos');history.append(button('Actualizar pedidos',()=>request('orders'),true));
    if(!orders.length)history.append(el('p','muted','Aquí aparecerán tus pedidos de prueba. Pulsa Actualizar para consultar los últimos.'));
    for(const o of orders){
     const card=el('article','order-card');card.append(el('h3','','Pedido #'+o.orderId.slice(0,8).toUpperCase()),el('p','order-status',labels[o.status]??o.status),el('p','muted',o.paymentStatus==='paid'?'Pago de prueba conciliado':'Pago pendiente'));
@@ -54,6 +54,7 @@ function customerClient(){
     if(index>=0&&o.fulfillment==='pickup'){const list=el('ol','progress');for(let i=0;i<stages.length;i++){const li=el('li',i===index?'current':i<index?'done':'',stages[i][1]);if(i===index)li.setAttribute('aria-current','step');list.append(li)}card.append(list)}
     if(o.status==='ready'&&o.paymentStatus==='paid'&&offline){const pin=el('p','pin');pin.dataset.pinOrder=o.orderId;pin.hidden=true;card.append(button('Generar PIN de recogida',()=>request('pickup-pin',{orderId:o.orderId})),pin)}
     history.append(card);
+   }
    }
    const p=panel('Mi cuenta');p.append(el('p','',account.displayName||'Cliente de prueba'),el('p','muted','Identidad verificada mediante Telegram'),button('Consultar mi cuenta',()=>request(purchase?'dashboard':'profile'),true));
   }
