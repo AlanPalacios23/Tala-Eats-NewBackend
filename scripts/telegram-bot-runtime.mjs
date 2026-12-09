@@ -37,6 +37,9 @@ async function main(){
  console.log('TELEGRAM_STATE_BACKEND='+(pgStateRequested?'postgresql-lab':'private-file'));
  console.log('TELEGRAM_GROQ='+Boolean(assistant));
  console.log('TELEGRAM_M6_CATALOG_LAB='+Boolean(catalog));
+ console.log('TELEGRAM_M1_QUOTE_LAB='+Boolean(catalog?.port?.preview));
+ console.log('TELEGRAM_CUSTOMER_ACCESS_LAB=false');
+ console.log('TELEGRAM_STRIPE_CHECKOUT_EXECUTION=false');
  try{while(running){
   try{
    const updates=await api('getUpdates',{...(offset===undefined?{}:{offset}),timeout:25,allowed_updates:['message','callback_query'],limit:50});
