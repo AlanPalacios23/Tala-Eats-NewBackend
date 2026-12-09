@@ -534,7 +534,9 @@ test('loopback customer delivery endpoint derives cart from verified session and
  const token='synthetic-token',id=123456789,allowed=new Set([String(id)]),offer=catalogFixture();
  const session={onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},catalogCart:[{...offer,quantity:2}]};
  const received=[];
- const server=createMiniAppServer({token,allowed,state:{get:()=>session},access:createDemoAccessRegistry(),customerAccess:{run:async input=>{received.push(input);return {data:{testOnly:true}};}}});
+ let revokeBeforeExecution=false;
+ const serialize=async fn=>{if(revokeBeforeExecution)session.onboarding.role='merchant';return fn();};
+ const server=createMiniAppServer({token,allowed,state:{get:()=>session},access:createDemoAccessRegistry(),serialize,customerAccess:{run:async input=>{received.push(input);return {data:{testOnly:true}};}}});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  try{
   const origin='http://127.0.0.1:'+server.address().port;
@@ -548,6 +550,7 @@ test('loopback customer delivery endpoint derives cart from verified session and
   assert.equal(received.length,1);
   assert.equal((await send('delivery-list')).status,200);
   assert.equal(received[1].cart,undefined);
+  revokeBeforeExecution=true;assert.equal((await send('delivery-list')).status,403);assert.equal(received.length,2);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
 
@@ -734,7 +737,9 @@ test('Telegram test purchase endpoint binds review to current server cart, denie
   const v=selection();assert.equal(v.review.totalMinor,'13910');assert.equal(v.cart.lines[0].quantity,2);
   return {orderId:'test-order',paymentConfirmed:false};
  }};
- const server=createMiniAppServer({token,allowed,state:{get:()=>s},demoAccount:{port,origin}});
+ let revokeBeforeExecution=false;
+ const serialize=async fn=>{if(revokeBeforeExecution)s.onboarding.role='merchant';return fn();};
+ const server=createMiniAppServer({token,allowed,state:{get:()=>s},serialize,demoAccount:{port,origin}});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  try{
   const url='http://127.0.0.1:'+server.address().port+'/telegram/api/demo-account';
@@ -754,6 +759,7 @@ test('Telegram test purchase endpoint binds review to current server cart, denie
   assert.equal((await send({action:'prepare-order',reviewId:review.id})).status,409);
   assert.equal((await send({action:'orders'})).status,200);
   assert.equal(calls,2);
+  revokeBeforeExecution=true;assert.equal((await send({action:'orders'})).status,403);assert.equal(calls,2);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
 
@@ -781,7 +787,9 @@ test('operator endpoint requires current signed role and whitelists action input
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let calls=0;
  const operator={run:async(_proof,input)=>{calls++;return {role:input.role,action:input.action}}};
- const server=createMiniAppServer({token,allowed,state:{get:()=>s},demoAccount:{port:{run:async()=>({})},operator,origin}});
+ let revokeBeforeExecution=false;
+ const serialize=async fn=>{if(revokeBeforeExecution)s.onboarding.role='customer';return fn();};
+ const server=createMiniAppServer({token,allowed,state:{get:()=>s},serialize,demoAccount:{port:{run:async()=>({})},operator,origin}});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  try{
   const url='http://127.0.0.1:'+server.address().port+'/telegram/api/demo-operator';
@@ -796,11 +804,13 @@ test('operator endpoint requires current signed role and whitelists action input
   assert.equal((await send({role:'driver',action:'presence'})).status,403);
   assert.equal((await send({role:'merchant',action:'queue',actorId:'forged'})).status,400);
   assert.equal((await send({role:'merchant',action:'payout'})).status,400);
+  assert.equal((await send({role:'merchant',action:'presence'})).status,403);
   assert.equal(calls,0);
   assert.equal((await send({role:'merchant',action:'queue'})).status,200);
   s.onboarding.role='driver';
   assert.equal((await send({role:'merchant',action:'queue'})).status,403);
   assert.equal((await send({role:'driver',action:'toggle',online:true,expectedVersion:'1'})).status,200);
+  revokeBeforeExecution=true;assert.equal((await send({role:'driver',action:'presence'})).status,403);
   delete s.onboarding;
   assert.equal((await send({role:'driver',action:'presence'})).status,403);
   assert.equal(calls,2);
