@@ -766,7 +766,7 @@ test('Telegram Mini App client script compiles including private operator panels
   assert.equal(response.status,200);
   const script=await response.text();
   assert.doesNotThrow(()=>new Function(script));
-  assert.match(script,/Simular pago y crear pedido/);
+  const customer=await fetch('http://127.0.0.1:'+server.address().port+'/telegram/customer.js');assert.equal(customer.status,200);const customerScript=await customer.text();assert.doesNotThrow(()=>new Function(customerScript));assert.match(customerScript,/Simular pago y crear pedido/);assert.match(customerScript,/Generar PIN de recogida/);assert.match(customerScript,/Restaurante aceptó/);
   assert.match(script,/Confirmar recogida/);
   assert.match(script,/Disponibilidad de prueba/);
  }finally{await new Promise(resolve=>server.close(resolve));}
@@ -944,7 +944,7 @@ test('RC9.6 connected assistant follows conversational context without automatic
  const price=await say('¿Cuánto cuesta la primera?');assert.match(price.text,/Tacos de asada.*61\.00/);
  assert.match((await say('¿Cuál me recomiendas?')).text,/Tacos al pastor.*51\.00/);
  assert.equal(s.catalogCart,undefined);
- assert.match((await say('dos de la primera')).text,/Agregué 2/);
+ assert.match((await say('mejor dos de la primera')).text,/Agregué 2/);
  assert.equal(s.catalogCart[0].quantity,2);
  assert.match((await say('¿Qué sigue?')).text,/2 unidades/);
  assert.match((await say('No me entiendes')).text,/carrito sigue intacto/);
@@ -955,4 +955,39 @@ test('RC9.6 connected assistant follows conversational context without automatic
  assert.equal(s.catalogReview,undefined);
  s.role='merchant';assert.match((await say('quiero ver mis pedidos')).text,/restaurante/);
  s.role='driver';assert.match((await say('quiero conectarme')).text,/disponibilidad/);
+});
+
+
+test('RC9.7 successful reconciled offline payment clears only its confirmed cart; failure preserves it',async()=>{
+ const {request}=await import('node:http');
+ const {catalogFingerprint}=await import('../src/modules/telegram/catalog-cart.mjs');
+ const token='synthetic-token',id=123456789,origin='https://telegram.example.test';
+ const o=catalogFixture(),s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},catalogCart:[{...o,quantity:2}]};
+ const review={id:'55555555-5555-4555-8555-555555555555',fingerprint:catalogFingerprint(s.catalogCart),status:'confirmed',expires:Date.now()+120000,totalMinor:'13910'};
+ s.catalogReview=review;
+ let fail=true,calls=0,commits=0;
+ const port={purchaseEnabled:true,offlinePaymentEnabled:true,run:async(_data,action,select)=>{
+  if(action==='dashboard')return {registered:true,orders:[],testOnly:true,commercialReady:false};
+  calls++;assert.equal(select().review.id,review.id);
+  if(fail)throw Error('TELEGRAM_TEST_PAYMENT_FAILED');
+  return {orderId:'11111111-1111-4111-8111-111111111111',totalMinor:'13910',status:'received',offlineSimulation:true,testOnly:true,commercialReady:false,remotePaymentVerified:false};
+ }};
+ const state={get:()=>structuredClone(s),commitCatalog:async(_id,before,after)=>{assert.deepEqual(before,s);commits++;Object.assign(s,after);for(const k of ['catalogCart','catalogChoices','catalogReview'])if(after[k]===undefined)delete s[k];}};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ const server=createMiniAppServer({token,allowed,state,demoAccount:{port,origin}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const url='http://127.0.0.1:'+server.address().port+'/telegram/api/demo-account';
+  const send=payload=>new Promise((resolve,reject)=>{
+   const body=JSON.stringify({initData:signedMiniData(token,id),...payload});
+   const req=request(url,{method:'POST',headers:{Host:'telegram.example.test',Origin:origin,'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},res=>{const chunks=[];res.on('data',v=>chunks.push(v));res.on('end',()=>resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(chunks).toString())}));res.on('error',reject);});req.on('error',reject);req.end(body);
+  });
+  const checkout={action:'simulate-payment',reviewId:review.id};
+  assert.equal((await send({action:'dashboard'})).body.registered,true);
+  assert.equal((await send(checkout)).status,409);assert.equal(commits,0);assert.equal(s.catalogCart.length,1);
+  fail=false;const paid=await send(checkout);assert.equal(paid.status,200);assert.equal(paid.body.cartCleared,true);
+  assert.equal(commits,1);assert.deepEqual(s.catalogCart,[]);assert.equal(s.catalogReview,undefined);
+  assert.equal((await send(checkout)).status,409);assert.equal(calls,2);
+ }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
