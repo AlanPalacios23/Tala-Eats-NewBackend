@@ -30,7 +30,10 @@ async function main(){
  const accountRequested=Boolean(process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL||process.env.TELEGRAM_DEMO_USERS_DB_URL||process.env.TELEGRAM_DEMO_ACCOUNT_KEY);
  if(accountRequested&&(!pgStateRequested||!mini||!catalog?.port?.preview))throw Error('TELEGRAM_DEMO_ACCOUNT_PREREQUISITES');
  const demoAccount=accountRequested?await (await import('../modules/integration/adapters/telegram-demo-account-runtime.ts')).openTelegramDemoAccountLab(process.env,{token,allowed,returnOrigin:new URL(mini.url).origin}):null;
- const server=mini?createMiniAppServer({token,allowed,state,access,...(demoAccount?{demoAccount:{port:demoAccount.port,operator:demoAccount.operator,origin:new URL(mini.url).origin}}:{})}):null;
+ let tail=Promise.resolve(),pending=0;
+ const serialize=async(fn)=>{if(pending>=16)throw Error('TELEGRAM_OPERATION_BUSY');pending++;const run=tail.then(fn);tail=run.catch(()=>{});try{return await run;}finally{pending--;}};
+ const visualCatalogEnabled=Boolean(demoAccount&&catalog?.port&&typeof state.commitCatalog==='function');
+ const server=mini?createMiniAppServer({token,allowed,state,access,serialize,catalogPort:visualCatalogEnabled?catalog.port:undefined,...(demoAccount?{demoAccount:{port:demoAccount.port,operator:demoAccount.operator,origin:new URL(mini.url).origin}}:{})}):null;
  if(server){server.requestTimeout=10000;server.headersTimeout=5000;await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(mini.port,'127.0.0.1',resolve);});console.log('TELEGRAM_MINIAPP_LOOPBACK=READY');}
  const started=Math.floor(Date.now()/1000);
  const stop=()=>{running=false;server?.close();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
@@ -45,6 +48,7 @@ async function main(){
  console.log('TELEGRAM_TEST_ORDER_PREPARATION='+Boolean(demoAccount?.port.purchaseEnabled));
  console.log('TELEGRAM_OFFLINE_PAYMENT_LAB='+Boolean(demoAccount?.port.offlinePaymentEnabled));
  console.log('TELEGRAM_OPERATOR_FIXTURES='+Boolean(demoAccount?.operator));
+ console.log('TELEGRAM_VISUAL_CATALOG='+visualCatalogEnabled);
  console.log('TELEGRAM_STRIPE_CHECKOUT_EXECUTION=false');
  try{while(running){
   try{
@@ -60,13 +64,16 @@ async function main(){
     if(!m.callbackId&&(!Number.isSafeInteger(m.date)||m.date<started||m.date>Math.floor(Date.now()/1000)+60)){console.log('TELEGRAM_UPDATE_SKIPPED=STALE_OR_CLOCK');offset=u.update_id+1;continue;}
     if(state.seen(m.chatId,m.updateId)){console.log('TELEGRAM_UPDATE_SKIPPED=REPLAY');offset=u.update_id+1;continue;}
     console.log('TELEGRAM_MESSAGE_RECEIVED');
-    const session=state.get(m.chatId);
     if(m.callbackId)await api('answerCallbackQuery',{callback_query_id:m.callbackId}).catch(()=>{});
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
-    const reply=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),onboarding:{access,subject:m.chatId,chatVerified:true}});
+    const reply=await serialize(async()=>{
+    const session=state.get(m.chatId);
+    const answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),visualCatalogEnabled,onboarding:{access,subject:m.chatId,chatVerified:true}});
     // Persist before sending; if the process dies, do not apply the same mutation twice.
-    try{if(!await state.commit(m.chatId,m.updateId,session,{withdrawal:isWithdrawal(m.text)})){offset=u.update_id+1;continue;}}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+    try{if(!await state.commit(m.chatId,m.updateId,session,{withdrawal:isWithdrawal(m.text)}))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+    return answer;});
     offset=u.update_id+1;
+    if(!reply)continue;
     try{await api('sendMessage',{chat_id:m.chatId,...reply});console.log('TELEGRAM_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
    }
    failures=0;
