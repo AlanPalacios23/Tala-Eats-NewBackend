@@ -9,12 +9,17 @@ import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
 export async function respondToPilot(text,session,{port,assistant,mini,onboarding}={}){
  if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply)return reply;}
+ const demoAction={'demo:menu':'menu','demo:cart':'carrito','demo:review':'revisar carrito','demo:status':'seguimiento'}[text];
+ if(demoAction){if(session.role!=='customer'||!session.journey)return {text:'Esta acción pertenece a una demostración anterior. Cuéntame qué necesitas ahora.'};text=demoAction;}
  const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();
  const nav=navigationRequest(text);
- if(nav||/^\/start(?: |$)/.test(text)||/^(cambiar perfil|cambiar espacio|ver opciones|que puedes hacer|ayuda)$/.test(t)){
+ if(nav||/^\/start(?: |$)/.test(text)||/^(cambiar perfil|cambiar espacio|que puedes hacer|ayuda)$/.test(t)){
   const answer=route(text,session);
-  if(nav==='customer'&&port)return {text:'¡Perfecto! Cuéntame qué se te antoja y consulto nuestro catálogo de prueba.'};
-  return answer;
+  // A role here is only a synthetic navigation preference, never an operator grant.
+  if(nav&&onboarding?.chatVerified===true&&session.onboarding){session.onboarding={...session.onboarding,role:nav};onboarding.access.revoke(onboarding.subject);}
+  const response=nav==='customer'&&port?{text:'¡Perfecto! Cuéntame qué se te antoja y consulto nuestro catálogo de prueba.'}:answer;
+  if(nav&&onboarding?.chatVerified===true){const markup=miniAppButton(mini,nav);if(markup)return {...response,reply_markup:markup};}
+  return response;
  }
  if(/^(?:abrir|ver|mostrar)(?: mi| el)? (?:espacio|panel|mini app|aplicacion)$/.test(t)){
   const markup=miniAppButton(mini,session.role??'customer');
