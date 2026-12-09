@@ -1095,7 +1095,8 @@ test('Telegram acceptance: natural conversation to verified prepaid pickup, rece
 import {PrivateLocationCipher} from '../../locations/src/crypto.js';
 import {createZone,updateZone} from '../../locations/src/zones.js';
 import {saveTelegramDeliveryPlaceLab,listTelegramDeliveryPlacesLab,deleteTelegramDeliveryPlaceLab,previewTelegramDeliveryLab,confirmTelegramDeliveryEstimateLab} from '../adapters/telegram-delivery-estimate-lab.js';
-test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip and revalidation',{skip:!enabled||!process.env.LOCATIONS_CI_URL,timeout:120000},async()=>{
+test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip and revalidation',{skip:!enabled,timeout:120000},async()=>{
+ assert.ok(process.env.LOCATIONS_CI_URL?.includes('/tala_locations_v2_test'),'M7 database required for delivery acceptance');
  const f=fixture(),locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL,max:8});
  const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
