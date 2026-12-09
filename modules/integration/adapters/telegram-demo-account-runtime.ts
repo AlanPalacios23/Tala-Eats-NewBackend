@@ -50,7 +50,7 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
     if(action==='open')await provisionTelegramEnrolledCustomerLab(config,proof);
     const space=await readTelegramCustomerSpaceLab(config,proof);
     if(action==='orders')return await listTelegramBuyerReceiptsLab(config,proof);
-    if(action==='pickup-pin'){if(!offline||!purchase||!orderId)throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return issueTelegramDigitalPickupPinLab({...config,...purchase},{...proof,orderId});}
+    if(action==='pickup-pin'){if(!offline||!purchase||!orderId)throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return await issueTelegramDigitalPickupPinLab({...config,...purchase},{...proof,orderId});}
     if(action==='simulate-payment'&&purchase&&selection){const {cart,review}=selection();return await simulateTelegramPaymentLab({...config,...purchase},{...proof,cart,review},credentialKey);}
     if(action==='prepare-order'&&purchase&&selection){const {cart,review}=selection();return await prepareTelegramPickupPurchaseLab({...config,...purchase},{...proof,cart,review,reviewId:review.id});}
     return {registered:true,displayName:space.profile.displayName,identityVerified:space.profile.identityVerified,accountLinked:space.profile.accountLinked,testOnly:true,commercialReady:false};
