@@ -1,4 +1,5 @@
 // Channel presentation only; M6 remains the authority for search/availability.
+import {rememberSearchPreference} from './recommendations.mjs';
 import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
 import {rememberCatalogOffers} from './catalog-cart.mjs';
 import {serviceTopic} from '../whatsapp/service-guidance.ts';
@@ -23,6 +24,7 @@ export async function catalogReply(raw,session,port){
   }
   if(!/^[\p{L}\p{N} ,'-]{2,80}$/u.test(intent.query))return null;
   delete session.catalogChoices;
+  rememberSearchPreference(session,intent.query);
   const rows=await port.search(intent.query);
   if(!Array.isArray(rows))throw Error('INVALID_CATALOG');
   const offers=rememberCatalogOffers(session,rows);
