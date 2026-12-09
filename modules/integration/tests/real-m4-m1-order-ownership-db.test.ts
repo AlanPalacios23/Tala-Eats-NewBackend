@@ -359,7 +359,8 @@ test('Telegram LAB: onboarding existing customer requires durable current consen
  const lab=pools();
  const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:integrationUrl};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
- let state:{commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>}|undefined;
+ type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
+ let state:StatePort|undefined;
  try{
   const email='onboarding.'+uid()+'@example.test',a=await makeM4Account(lab.config.usersPool,email,lab.pepper,lab.emailSecret),b=await makeM1Customer(lab.config.ordersPool,email);
   const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000;
@@ -367,7 +368,7 @@ test('Telegram LAB: onboarding existing customer requires durable current consen
   const config={...lab.config,botToken,allowed,subjectKey:randomBytes(32)};
   const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
   const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
-  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as NonNullable<typeof state>;
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as StatePort;
   const signed=(id:number)=>{
    const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
    const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
