@@ -1301,6 +1301,8 @@ test('RC9 offline payment and independent merchant/driver fixtures complete digi
    assert.ok('version' in next);version=next.version;
   }
   await state!.commit(123456789,3,{onboarding:consent});
+  // Respect the same per-subject request cooldown used by the private Mini App.
+  await new Promise(resolve=>setTimeout(resolve,1600));
   const pin=await port.run(proof(),'pickup-pin',undefined,result.orderId);
   assert.ok('pin' in pin);assert.match(pin.pin,/^[0-9]{8}$/);
   await state!.commit(123456789,4,{onboarding:{...consent,role:'merchant'}});
