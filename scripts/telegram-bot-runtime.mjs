@@ -8,6 +8,11 @@ import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
+function safeError(e){
+ const m=e?.message;
+ if(typeof m==='string'&&/^TELEGRAM_[A-Z0-9_]{1,64}$/.test(m))return m+(m==='TELEGRAM_NETWORK'&&/^[A-Z0-9_]{1,40}$/.test(e.networkCode??'')?' '+e.networkCode:'');
+ return 'UNKNOWN';
+}
 async function main(){
  const {token,allowed}=parseConfig(process.env);
  const api=telegramApi(token);
@@ -16,7 +21,7 @@ async function main(){
  if(!me?.is_bot)throw Error('TELEGRAM_BOT_INVALID');
  const hook=await api('getWebhookInfo');
  if(hook?.url)throw Error('TELEGRAM_EXISTING_WEBHOOK');
- let running=true,offset,failures=0;
+ let running=true,offset,failures=0,lastPollLog=0;
  const pgStateRequested=Boolean(process.env.TELEGRAM_STATE_DB_URL||process.env.TALA_TELEGRAM_STATE_APPROVAL);
  const state=pgStateRequested?await (await import('../modules/integration/adapters/telegram-pg-state.mjs')).openTelegramPostgresState(process.env,{botId:me.id,token,allowed}):openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
  const catalog=process.env.TELEGRAM_CATALOG_DB_URL?await (await import('../modules/integration/adapters/telegram-catalog-runtime.ts')).openTelegramCatalogLab(process.env):null;
@@ -36,13 +41,16 @@ async function main(){
   try{
    const updates=await api('getUpdates',{...(offset===undefined?{}:{offset}),timeout:25,allowed_updates:['message','callback_query'],limit:50});
    if(!Array.isArray(updates))throw Error('TELEGRAM_INVALID_UPDATES');
+   if(updates.length||Date.now()-lastPollLog>=300000){console.log('TELEGRAM_POLL_OK updates='+updates.length);lastPollLog=Date.now();}
    for(const u of updates){
     if(!running)break;
     if(!Number.isSafeInteger(u?.update_id)||u.update_id<0)continue;
     if(offset!==undefined&&u.update_id<offset)continue;
     const m=parseUpdate(u,allowed);
-    if(!m||(!m.callbackId&&(!Number.isSafeInteger(m.date)||m.date<started||m.date>Math.floor(Date.now()/1000)+60))){offset=u.update_id+1;continue;}
-    if(state.seen(m.chatId,m.updateId)){offset=u.update_id+1;continue;}
+    if(!m){console.log('TELEGRAM_UPDATE_SKIPPED=NOT_ALLOWED_OR_UNSUPPORTED');offset=u.update_id+1;continue;}
+    if(!m.callbackId&&(!Number.isSafeInteger(m.date)||m.date<started||m.date>Math.floor(Date.now()/1000)+60)){console.log('TELEGRAM_UPDATE_SKIPPED=STALE_OR_CLOCK');offset=u.update_id+1;continue;}
+    if(state.seen(m.chatId,m.updateId)){console.log('TELEGRAM_UPDATE_SKIPPED=REPLAY');offset=u.update_id+1;continue;}
+    console.log('TELEGRAM_MESSAGE_RECEIVED');
     const session=state.get(m.chatId);
     if(m.callbackId)await api('answerCallbackQuery',{callback_query_id:m.callbackId}).catch(()=>{});
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
@@ -50,15 +58,15 @@ async function main(){
     // Persist before sending; if the process dies, do not apply the same mutation twice.
     try{if(!await state.commit(m.chatId,m.updateId,session,{withdrawal:isWithdrawal(m.text)})){offset=u.update_id+1;continue;}}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
     offset=u.update_id+1;
-    try{await api('sendMessage',{chat_id:m.chatId,...reply});}catch{console.error('TELEGRAM_REPLY_FAILED');}
+    try{await api('sendMessage',{chat_id:m.chatId,...reply});console.log('TELEGRAM_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
    }
    failures=0;
   }catch(e){
    failures++;
-   console.error(/^TELEGRAM_HTTP_\d+$/.test(e.message)?e.message:'TELEGRAM_POLL_FAILED');
+   console.error('TELEGRAM_POLL_FAILED '+safeError(e));
    if(e.message==='TELEGRAM_STATE_COMMIT_FAILED'||e.message==='TELEGRAM_HTTP_409'||e.message==='TELEGRAM_HTTP_401'||failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
    if(running)await sleep(Math.min(30000,1000*2**Math.min(failures,5)));
   }
  }}finally{server?.close();await catalog?.close();await state.close?.();}
 }
-main().catch(()=>{console.error('TELEGRAM_RUNTIME_STOPPED');process.exit(1);});
+main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(1);});
