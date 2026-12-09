@@ -1,7 +1,10 @@
 /** Read-only, internal tracking bridge; requires both signed Telegram identity and current M4 session. */
 import {readTelegramCustomerLinkLab} from './telegram-identity-lab.js';
 import {resolveLinkedBuyer} from './catalog-checkout-lab.js';
-import {readOrderTimeline} from '../../../src/modules/orders/orders-read.ts';
+import {issueLabDigitalPickupPin} from '../../../src/modules/orders/handoff.ts';
+import {requireVerifiedOrder} from './telegram-operator-lab.js';
+import type {Pool} from 'pg';
+import {readOrderTimeline,readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
 import {validUuid} from '../src/events.js';
 type Config=Parameters<typeof readTelegramCustomerLinkLab>[0];
 export async function readTelegramOrderTrackingLab(config:Config,input:{initData:string,sessionToken:string,orderId:string}){
@@ -13,4 +16,25 @@ export async function readTelegramOrderTrackingLab(config:Config,input:{initData
  const timeline=await readOrderTimeline(config.ordersPool,buyer,'customer',validUuid(input.orderId));
  // Never expose an address, GPS, handoff PIN or another user's record here.
  return Object.freeze({orderId:timeline.orderId,status:timeline.status,version:timeline.version,testOnly:true as const,commercialReady:false as const});
+}
+
+/** Existing receipt contract, no card or internal finance data. */
+export async function readTelegramBuyerReceiptLab(config:Config,input:{initData:string;sessionToken:string;orderId:string}){
+ const link=await readTelegramCustomerLinkLab(config,input);
+ if(!link.linked||link.revoked)throw Error('TELEGRAM_TRACKING_LINK_REQUIRED');
+ const c=await config.integrationPool.connect();let buyer:string;
+ try{buyer=await resolveLinkedBuyer(config,input.sessionToken,c);}finally{c.release();}
+ const receipt=await readBuyerReceipt(config.ordersPool,buyer,validUuid(input.orderId));
+ if(receipt.paymentMethod!=='stripe')throw Error('TELEGRAM_CARD_ONLY');
+ return {...receipt,testOnly:true as const,commercialReady:false as const};
+}
+export async function issueTelegramDigitalPickupPinLab(config:Config&{restaurantsPool:Pool;paymentsPool:Pool},input:{initData:string;sessionToken:string;orderId:string}){
+ const link=await readTelegramCustomerLinkLab(config,input);
+ if(!link.linked||link.revoked)throw Error('TELEGRAM_TRACKING_LINK_REQUIRED');
+ const c=await config.integrationPool.connect();let buyer:string;
+ try{buyer=await resolveLinkedBuyer(config,input.sessionToken,c);}finally{c.release();}
+ const orderId=validUuid(input.orderId);
+ await readOrderTimeline(config.ordersPool,buyer,'customer',orderId);
+ await requireVerifiedOrder(config,orderId);
+ return issueLabDigitalPickupPin(config.ordersPool,buyer,orderId);
 }
