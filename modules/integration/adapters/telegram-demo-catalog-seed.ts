@@ -1,5 +1,6 @@
 import {randomUUID,randomBytes} from 'node:crypto';
 import pg from 'pg';
+import {hashPassword} from '../../../src/modules/orders/lab-auth.ts';
 import {createStore,createBranch,setBranchHours,changeStoreStatus} from '../../restaurants/src/stores.js';
 import {createProduct,createVariant} from '../../restaurants/src/catalog.js';
 import {enableBranchInventory,adjustBranchStock} from '../../restaurants/src/branch-stock.js';
@@ -33,6 +34,9 @@ export async function seedTelegramDemoCatalog(env:NodeJS.ProcessEnv){
     if((await p.query(sql)).rowCount)throw Error('TELEGRAM_SEED_NOT_EMPTY');
    }
    const actor={actorId:randomUUID()};
+   const merchant=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES('telegram-demo-merchant@example.test','Restaurante DEMO',$1,'merchant') RETURNING id",[await hashPassword(randomBytes(32).toString('base64url'))])).rows[0]!.id;
+   const driver=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES('telegram-demo-driver@example.test','Repartidor DEMO',$1,'driver') RETURNING id",[await hashPassword(randomBytes(32).toString('base64url'))])).rows[0]!.id;
+   await ordersPool.query('INSERT INTO tala_core_v2.driver_profiles(account_id,approved) VALUES($1::uuid,true)',[driver]);
    let products=0;
    for(let i=0;i<10;i++){
     const name='Restaurante DEMO '+String(i+1).padStart(2,'0');
@@ -40,6 +44,7 @@ export async function seedTelegramDemoCatalog(env:NodeJS.ProcessEnv){
     const branch=await createBranch(restaurantsPool,actor,{storeId:store.id,operationId:randomUUID(),name:'Sucursal DEMO',address:'Domicilio ficticio '+(i+1)+', Tala',city:'tala',pickupEnabled:true,deliveryEnabled:false});
     await setBranchHours(restaurantsPool,actor,{storeId:store.id,branchId:branch.id,expectedVersion:1,days:Array.from({length:7},(_,weekday)=>({weekday,closed:false,openMinute:0,closeMinute:1440}))});
     const m1=(await ordersPool.query<{id:string}>('INSERT INTO tala_core_v2.restaurants(name,is_open) VALUES($1,true) RETURNING id',[name])).rows[0]!.id;
+    await ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1::uuid,$2::uuid,true)',[m1,merchant]);
     const variants:{variantId:string;productId:string;priceCents:number}[]=[];
     for(let j=0;j<10;j++){
      const productName=menu[0][j]!,priceCents=4500+j*1000+i*100,stock=50;
