@@ -922,11 +922,37 @@ test('RC9.5 visual catalog replaces chat list, uses signed access and updates th
   assert.equal((await send({action:'view'},origin,99999)).status,401);
   const view=await send({action:'view'});assert.equal(view.status,200);assert.equal(view.body.offers[0].priceMinor,'6500');
   assert.equal((await send({action:'add',revision:view.body.revision,index:1,quantity:2,priceMinor:'1'})).status,400);
-  const added=await send({action:'add',revision:view.body.revision,index:1,quantity:2});assert.equal(added.status,200);assert.equal(s.catalogCart[0].quantity,2);
+  const added=await send({action:'add',revision:view.body.revision,index:1,quantity:2});assert.equal(added.status,200);assert.equal(s.catalogCart[0].quantity,2);assert.deepEqual(added.body.summary,{itemsMinor:'13000',serviceFeeMinor:'910',totalMinor:'13910',verified:false});
   assert.equal((await send({action:'add',revision:view.body.revision,index:1,quantity:2})).status,409);
+  const adjusted=await send({action:'adjust',revision:added.body.revision,index:1,quantity:3});assert.equal(adjusted.status,200);assert.equal(s.catalogCart[0].quantity,3);assert.equal(adjusted.body.summary.totalMinor,'20865');
+  const restored=await send({action:'adjust',revision:adjusted.body.revision,index:1,quantity:2});assert.equal(restored.status,200);
   assert.match((await respondToPilot('revisar carrito',structuredClone(s),{port})).text,/139\.10/);
-  const reviewed=await send({action:'review',revision:added.body.revision});assert.equal(reviewed.body.review.totalMinor,'13910');
+  const reviewed=await send({action:'review',revision:restored.body.revision});assert.equal(reviewed.body.review.totalMinor,'13910');assert.equal(reviewed.body.summary.verified,true);
   const confirmed=await send({action:'confirm',revision:reviewed.body.revision,reviewId:reviewed.body.review.id});assert.equal(confirmed.body.review.status,'confirmed');
   s.onboarding.role='driver';assert.equal((await send({action:'view'})).status,403);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('RC9.6 connected assistant follows conversational context without automatic confirmation',async()=>{
+ const a=catalogFixture({name:'Tacos de asada',priceMinor:'6100'}),b=catalogFixture({name:'Tacos al pastor',priceMinor:'5100',variantId:'44444444-4444-4444-8444-444444444444'});
+ const s={role:'customer'};
+ const port={search:async()=>[a,b],read:async ref=>[a,b].find(x=>x.variantId===ref.variantId)};
+ const mini={url:'https://example.org/telegram/'};
+ const say=t=>respondToPilot(t,s,{port,mini,demoAccountEnabled:true,demoPurchaseEnabled:true,visualCatalogEnabled:true});
+ assert.match((await say('Quiero tacos')).text,/Encontré 2 opciones/);
+ const price=await say('¿Cuánto cuesta la primera?');assert.match(price.text,/Tacos de asada.*61\.00/);
+ assert.match((await say('¿Cuál me recomiendas?')).text,/Tacos al pastor.*51\.00/);
+ assert.equal(s.catalogCart,undefined);
+ assert.match((await say('dos de la primera')).text,/Agregué 2/);
+ assert.equal(s.catalogCart[0].quantity,2);
+ assert.match((await say('¿Qué sigue?')).text,/2 unidades/);
+ assert.match((await say('No me entiendes')).text,/carrito sigue intacto/);
+ assert.match((await say('Muchas gracias')).text,/carrito sigue guardado/);
+ assert.match((await say('¿Cómo va mi pedido?')).text,/estado actualizado/);
+ assert.match((await say('tarifa de servicio')).text,/7%.*25/);
+ assert.match((await say('¿Eres una persona?')).text,/asistente virtual/);
+ assert.equal(s.catalogReview,undefined);
+ s.role='merchant';assert.match((await say('quiero ver mis pedidos')).text,/restaurante/);
+ s.role='driver';assert.match((await say('quiero conectarme')).text,/disponibilidad/);
 });
