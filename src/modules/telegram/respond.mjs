@@ -1,7 +1,7 @@
 // Single conversational entrypoint for runtime and acceptance tests.
 import {route,navigationRequest} from './pilot.mjs';
 import {conversationalReply} from './conversational.mjs';
-import {pilotJourney} from './food-journey.mjs';
+import {pilotJourney,pilotOperatorJourney} from './food-journey.mjs';
 import {catalogCartReply} from './catalog-cart.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
@@ -17,6 +17,8 @@ export async function respondToPilot(text,session,{port,assistant,mini}={}){
   const markup=miniAppButton(mini,session.role??'customer');
   return markup?{text:'Aquí tienes tu espacio de prueba en TALA EATS.',reply_markup:markup}:{text:'Tu espacio todavía no está disponible en este piloto. Podemos seguir por aquí.'};
  }
+ const operator=pilotOperatorJourney(text,session);
+ if(operator)return operator;
  const customer=!session.role||session.role==='customer';
  if(!customer&&/^(?:quiero probar (?:un )?pedido|probar pedido|quiero (?:hacer |realizar )?(?:un )?pedido de prueba)$/.test(t))return {text:'Podemos hacerlo desde el espacio de cliente. Dime «quiero pedir comida» y retomamos la prueba.'};
  if(customer){

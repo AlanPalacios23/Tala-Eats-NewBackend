@@ -21,6 +21,52 @@ const deliveryStates=['confirmado','aceptado','preparando','listo','asignado','e
 const terminal=['recogido','entregado','cancelado'];
 const reviewSnapshot=j=>JSON.stringify({lines:j.lines,mode:j.mode??'pickup'});
 const pinHash=(id,pin)=>createHash('sha256').update(id+':'+pin).digest('hex');
+
+/** Role-scoped synthetic merchant and courier steps. These never call M1/M6/M8. */
+export function pilotOperatorJourney(raw,session){
+ if(!['merchant','driver'].includes(session?.role)||typeof raw!=='string')return null;
+ const j=session.journey,o=j?.order;
+ const t=normalize(raw);
+ const view=/^(?:ver (?:el )?pedido (?:de )?(?:prueba|demo)|ver pedidos (?:de )?prueba|como va (?:el )?pedido (?:de )?(?:prueba|demo))$/.test(t);
+ const state=()=>o?'Pedido DEMO '+o.id+' · '+o.status+' · '+(j.mode==='delivery'?'entrega a domicilio':'recogida')+'. No hay operación real.':'No hay un pedido simulado activo. Cambia al espacio cliente para iniciar la demostración.';
+ if(view)return reply(state());
+ if(!o||terminal.includes(o.status))return null;
+ if(session.role==='merchant'){
+  if(/^(?:acepto|aceptar|acepta) (?:el )?pedido (?:de )?(?:prueba|demo|simulado)$/.test(t)){
+   if(o.status!=='confirmado')return reply('Ese pedido DEMO no está pendiente de aceptación. Estado actual: '+o.status+'.');
+   o.status='aceptado';return reply('Pedido DEMO aceptado. Puedes decir «empezar preparación de prueba». No se notificó a ningún restaurante.');
+  }
+  if(/^(?:empezar|iniciar) (?:la )?preparacion(?: de prueba| demo)?$/.test(t)){
+   if(o.status!=='aceptado')return reply('Primero acepta el pedido DEMO. Estado actual: '+o.status+'.');
+   o.status='preparando';return reply('Pedido DEMO en preparación. Cuando esté listo, di «marcar pedido listo de prueba».');
+  }
+  if(/^(?:marcar|poner|pedido) (?:el )?pedido? ?(?:como )?listo(?: de prueba| demo)?$/.test(t)||t==='ya esta listo'){
+   if(o.status!=='preparando')return reply('El pedido DEMO debe estar en preparación antes de marcarlo listo.');
+   o.status='listo';return reply(j.mode==='delivery'?'Pedido DEMO listo. Cambia al espacio repartidor para simular la entrega.':'Pedido DEMO listo para recoger. No se avisó a un cliente real.');
+  }
+  return null;
+ }
+ if(j.mode!=='delivery')return /^(?:aceptar|tomar) (?:la )?entrega (?:de )?(?:prueba|demo)$/.test(t)?reply('Este pedido DEMO es para recoger; no hay una entrega asignable.'):null;
+ if(/^(?:aceptar|tomar) (?:la )?entrega (?:de )?(?:prueba|demo)$/.test(t)){
+  if(o.status!=='listo')return reply('La entrega DEMO solo se puede tomar cuando el restaurante la marca lista. Estado actual: '+o.status+'.');
+  o.status='asignado';return reply('Entrega DEMO asignada a este espacio de prueba. Di «salir a entregar pedido de prueba» para continuar.');
+ }
+ if(/^(?:salir a entregar|iniciar entrega|pedido en camino)(?: el pedido)?(?: de prueba| demo)?$/.test(t)){
+  if(o.status!=='asignado')return reply('Primero toma una entrega DEMO disponible.');
+  const pin=String(randomInt(1000,10000));o.status='en camino';o.pinDigest=pinHash(o.id,pin);o.pinAttempts=0;
+  return reply('La entrega DEMO va en camino. PIN de prueba: '+pin+'. Envíame esos cuatro dígitos para simular la recepción. Nunca uses un PIN real.');
+ }
+ const pin=t.match(/^(?:(?:mi )?pin(?: es)? |es |el codigo es )?([0-9]{4})$/)?.[1];
+ if(pin){
+  if(o.status!=='en camino'||!o.pinDigest||o.pinAttempts>=3)return reply('La validación del PIN DEMO no está disponible. No se completó ninguna entrega real.');
+  o.pinAttempts++;
+  if(!timingSafeEqual(Buffer.from(pinHash(o.id,pin),'hex'),Buffer.from(o.pinDigest,'hex')))return reply('PIN DEMO incorrecto. Intentos restantes: '+Math.max(0,3-o.pinAttempts)+'.');
+  o.status='entregado';delete o.pinDigest;delete o.pinAttempts;
+  return reply('Recepción DEMO verificada. La prueba terminó sin GPS, cobro ni liquidación real.');
+ }
+ return null;
+}
+
 export function pilotJourney(raw,session,now=Date.now()){
  const t=normalize(raw);
  if(/^(?:quiero (?:hacer |realizar )?(?:un )?pedido de prueba|quiero probar (?:un )?pedido|probar pedido|probar tala eats|iniciar demostracion)$/.test(t)){
