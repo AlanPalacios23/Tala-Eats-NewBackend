@@ -7,7 +7,7 @@ import {pilotJourney,pilotOperatorJourney,demoBudgetReply} from './food-journey.
 import {catalogCartReply,cleanCheckoutReview} from './catalog-cart.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
-export async function respondToPilot(text,session,{port,assistant,mini,onboarding,demoAccountEnabled=false,demoPurchaseEnabled=false}={}){
+export async function respondToPilot(text,session,{port,assistant,mini,onboarding,demoAccountEnabled=false,demoPurchaseEnabled=false,offlinePaymentEnabled=false}={}){
  if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply)return reply;}
  const demoActions=new Map([['demo:menu','menu'],['demo:cart','carrito'],['demo:review','revisar carrito'],['demo:status','seguimiento']]);
  const demoAction=demoActions.get(text);
@@ -60,7 +60,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
    const review=cleanCheckoutReview(session.catalogReview,session.catalogCart);
    if(!review||review.status!=='confirmed'||review.expires<=Date.now())return {text:'Antes de pagar, revisemos el importe de tu carrito. Dime «cuánto llevo» y después confirma la selección.'};
    const markup=miniAppButton(mini,'customer');
-   return {text:demoPurchaseEnabled?'Tu selección está confirmada. Abre tu espacio y pulsa «Preparar pedido de prueba». Guardaremos un pedido pendiente de pago; no se realizará ningún cobro.':'Tu selección de prueba está confirmada. Puedes consultar el resumen en tu espacio. El pago de Stripe Checkout todavía no está habilitado; no se ha realizado ningún cargo.',...(markup?{reply_markup:markup}:{})};
+   return {text:offlinePaymentEnabled?'Tu selección está confirmada. Abre tu espacio y pulsa «Simular pago y crear pedido». La prueba se concilia localmente, sin conexión a Stripe ni cobros.':demoPurchaseEnabled?'Tu selección está confirmada. Abre tu espacio y pulsa «Preparar pedido de prueba». Guardaremos un pedido pendiente de pago; no se realizará ningún cobro.':'Tu selección de prueba está confirmada. Puedes consultar el resumen en tu espacio. El pago de Stripe Checkout todavía no está habilitado; no se ha realizado ningún cargo.',...(markup?{reply_markup:markup}:{})};
   }
   const cart=await catalogCartReply(text,session,port);
   if(cart){
