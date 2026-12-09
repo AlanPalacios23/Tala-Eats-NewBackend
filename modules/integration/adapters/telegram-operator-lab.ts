@@ -6,7 +6,7 @@ import {verifyInitData} from '../../../src/modules/telegram/miniapp-auth.mjs';
 import {resolveSession} from '../../../src/modules/orders/lab-auth.ts';
 import {readOrderTimeline} from '../../../src/modules/orders/orders-read.ts';
 import {getDriverLogistics,changeDriverPresence} from '../../../src/modules/logistics/driver-operations.ts';
-import {finishLabDigitalPickup} from '../../../src/modules/orders/handoff.ts';
+import {finishLabDigitalPickup} from '../m1-extension/digital-pickup.js';
 import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.ts';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
