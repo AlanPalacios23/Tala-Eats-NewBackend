@@ -9,7 +9,9 @@ import {registerTelegramPendingCustomerLab,issueTelegramEnrollmentChallengeLab,v
 import {provisionTelegramEnrolledCustomerLab} from './telegram-provision-customer-lab.js';
 import {readTelegramCustomerSpaceLab} from './telegram-customer-space-lab.js';
 import {prepareTelegramPickupPurchaseLab,assertTelegramPurchasePreflight} from './telegram-purchase-lab.js';
-import {simulateTelegramPaymentLab} from './telegram-offline-payment-lab.js';
+import {PrivateLocationCipher} from '../../locations/src/crypto.js';
+import {listTelegramDeliveryPlacesLab,previewTelegramCanonicalDeliveryLab,type TelegramCanonicalDeliveryConfig} from './telegram-delivery-estimate-lab.js';
+import {simulateTelegramPaymentLab,simulateTelegramCanonicalDeliveryPaymentLab} from './telegram-offline-payment-lab.js';
 import {createTelegramDemoOperatorPort} from './telegram-demo-operator-runtime.js';
 import {listTelegramBuyerReceiptsLab,issueTelegramDigitalPickupPinLab,issueTelegramDigitalDeliveryPinLab} from './telegram-tracking-lab.js';
 import type {LinkedPickupCart} from './catalog-checkout-lab.js';
@@ -17,13 +19,16 @@ import {logoutLabSession} from '../../users/src/auth.js';
 type Config=Parameters<typeof registerTelegramPendingCustomerLab>[0];
 type PurchaseOptions=Pick<Parameters<typeof prepareTelegramPickupPurchaseLab>[0],'paymentsPool'|'restaurantsPool'|'returnOrigin'>;
 type ConfirmedSelection={cart:LinkedPickupCart;review:{id:string;status:string;expires:number;totalMinor:string}};
-export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer,purchase?:PurchaseOptions,offline=false){
+type DeliveryOptions=Pick<TelegramCanonicalDeliveryConfig,'locationsPool'|'cipher'|'reviewKey'>;
+type DeliveryRequest={cart?:LinkedPickupCart;placeId?:string;review?:{fingerprint:string;expires:number;signature:string}};
+export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer,purchase?:PurchaseOptions,offline=false,delivery?:DeliveryOptions){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'||credentialKey.length!==32)throw Error('TELEGRAM_DEMO_ACCOUNT_DISABLED');
  const busy=new Set<string>(),rate=new Map<string,number>();
  if(purchase)assertTelegramPurchasePreflight(purchase);
  if(offline&&(!purchase||process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL!=='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY'))throw Error('TELEGRAM_OFFLINE_PAYMENT_DISABLED');
- return {purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,get digitalDeliveryEnabled(){return Boolean(purchase&&offline&&telegramDigitalDeliveryEnabled());},async run(initData:string,action:'open'|'profile'|'dashboard'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin'|'delivery-pin',selection?:()=>ConfirmedSelection,orderId?:string){
-  if(action!=='open'&&action!=='profile'&&action!=='dashboard'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin'&&action!=='delivery-pin')throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
+ const deliveryReady=()=>Boolean(delivery&&purchase&&offline&&process.env.TALA_TELEGRAM_DELIVERY_APPROVAL==='I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY'&&process.env.TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL==='I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY');
+ return {get deliveryPurchaseEnabled(){return deliveryReady();},purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,get digitalDeliveryEnabled(){return Boolean(purchase&&offline&&telegramDigitalDeliveryEnabled());},async run(initData:string,action:'open'|'profile'|'dashboard'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin'|'delivery-pin'|'delivery-places'|'delivery-quote'|'delivery-simulate',selection?:()=>ConfirmedSelection,orderId?:string,deliveryRequest?:DeliveryRequest){
+  if(action!=='open'&&action!=='profile'&&action!=='dashboard'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin'&&action!=='delivery-pin'&&!['delivery-places','delivery-quote','delivery-simulate'].includes(action))throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
   if((action==='prepare-order'&&(offline||!purchase||!selection))||(action==='simulate-payment'&&(!offline||!purchase||!selection)))throw Error('TELEGRAM_DEMO_PURCHASE_DISABLED');
   const subject=await requireTelegramCustomerConsentLab(config,initData);
   const key=subject.botId+':'+subject.subjectHash;
@@ -52,6 +57,16 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
     const space=await readTelegramCustomerSpaceLab(config,proof);
     if(action==='orders')return await listTelegramBuyerReceiptsLab(config,proof);
     if(action==='dashboard'){const history=purchase?await listTelegramBuyerReceiptsLab(config,proof):{orders:[]};return {registered:true,displayName:space.profile.displayName,identityVerified:space.profile.identityVerified,accountLinked:space.profile.accountLinked,orders:history.orders,testOnly:true,commercialReady:false};}
+    if(['delivery-places','delivery-quote','delivery-simulate'].includes(action)){
+     if(!deliveryReady()||!delivery||!purchase)throw Error('TELEGRAM_DELIVERY_PURCHASE_DISABLED');
+     const c={...config,...purchase,...delivery};
+     if(action==='delivery-places')return {places:await listTelegramDeliveryPlacesLab(c,proof),testOnly:true,commercialReady:false};
+     if(!deliveryRequest?.cart||typeof deliveryRequest.placeId!=='string')throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
+     const input={...proof,cart:deliveryRequest.cart,placeId:deliveryRequest.placeId};
+     if(action==='delivery-quote')return await previewTelegramCanonicalDeliveryLab(c,input);
+     if(!deliveryRequest.review)throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
+     return await simulateTelegramCanonicalDeliveryPaymentLab(c,{...input,review:deliveryRequest.review},credentialKey);
+    }
     if(action==='delivery-pin'){if(!offline||!purchase||!orderId||!telegramDigitalDeliveryEnabled())throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return await issueTelegramDigitalDeliveryPinLab({...config,...purchase},{...proof,orderId});}
     if(action==='pickup-pin'){if(!offline||!purchase||!orderId)throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return await issueTelegramDigitalPickupPinLab({...config,...purchase},{...proof,orderId});}
     if(action==='simulate-payment'&&purchase&&selection){const {cart,review}=selection();return await simulateTelegramPaymentLab({...config,...purchase},{...proof,cart,review},credentialKey);}
@@ -87,12 +102,15 @@ export async function openTelegramDemoAccountLab(env:NodeJS.ProcessEnv,{token,al
    purchase={returnOrigin,paymentsPool:await connect(env.TELEGRAM_DEMO_PAYMENTS_DB_URL,'tala_payments_v2_test'),restaurantsPool:await connect(env.TELEGRAM_CATALOG_DB_URL,'tala_restaurants_v2_test')};
   }
   const offline=env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL==='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY';
+  const deliveryRequested=Boolean(env.TELEGRAM_DEMO_LOCATIONS_DB_URL||env.TELEGRAM_DEMO_LOCATION_KEY||env.TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL);
+  if(deliveryRequested&&(!purchase||!offline||env.TALA_TELEGRAM_DELIVERY_APPROVAL!=='I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY'||env.TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL!=='I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_DEMO_LOCATION_KEY??'')))throw Error('TELEGRAM_DELIVERY_PURCHASE_DISABLED');
+  const delivery=deliveryRequested?{locationsPool:await connect(env.TELEGRAM_DEMO_LOCATIONS_DB_URL,'tala_locations_v2_test'),cipher:new PrivateLocationCipher(Buffer.from(env.TELEGRAM_DEMO_LOCATION_KEY!,'hex')),reviewKey:derive('delivery-review')}:undefined;
   const operatorRequested=Boolean(env.TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL);
   if(operatorRequested&&(!purchase||!offline))throw Error('TELEGRAM_DEMO_OPERATOR_PREREQUISITES');
   const financeRequested=Boolean(env.TELEGRAM_DEMO_FINANCE_DB_URL||env.TALA_TELEGRAM_FINANCE_APPROVAL);
   if(financeRequested&&(!operatorRequested||env.TALA_TELEGRAM_FINANCE_APPROVAL!=='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY'))throw Error('TELEGRAM_FINANCE_DISABLED');
   const financePool=financeRequested?await connect(env.TELEGRAM_DEMO_FINANCE_DB_URL,'tala_finance_v2_test'):undefined;
   const operator=operatorRequested&&purchase?await createTelegramDemoOperatorPort({...config,...purchase,...(financePool?{financePool}:{})},derive('operator')):null;
-  return {port:createTelegramDemoAccountPort(config,derive('credential'),purchase,offline),operator,close};
+  return {port:createTelegramDemoAccountPort(config,derive('credential'),purchase,offline,delivery),operator,close};
  }catch(e){await close();throw e;}
 }
