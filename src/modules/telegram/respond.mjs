@@ -15,9 +15,19 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   if(session.role!=='customer'||session.journey)return {text:'Selecciona primero el perfil cliente.'};
   return await catalogCartReply(text,session,port)??{text:'Busca nuevamente el platillo.'};
  }
+ const confirmButton=text.match(/^catalog:confirm:([a-f0-9-]{36})$/);
+ if(confirmButton){
+  if(session.role!=='customer'||session.journey||!session.catalogCart?.length)return {text:'Este carrito ya no está activo.'};
+  const review=cleanCheckoutReview(session.catalogReview,session.catalogCart);
+  if(!review||review.id!==confirmButton[1]||review.expires<=Date.now())return {text:'Esta cotización caducó o cambió. Revisa tu carrito otra vez.',reply_markup:{inline_keyboard:[[{text:'Revisar carrito',callback_data:'catalog:review'}]]}};
+  text='sí, confirmo';
+ }
  if(text==='catalog:cart'||text==='catalog:review'){
   if(session.role!=='customer'||session.journey||!session.catalogCart?.length)return {text:'Ese carrito ya no está activo. Puedes buscar otro platillo desde el chat.'};
-  return await catalogCartReply(text==='catalog:cart'?'carrito':'revisar carrito',session,port)??{text:'No pude consultar ese carrito de prueba.'};
+  const answer=await catalogCartReply(text==='catalog:cart'?'carrito':'revisar carrito',session,port)??{text:'No pude consultar ese carrito de prueba.'};
+  const review=cleanCheckoutReview(session.catalogReview,session.catalogCart);
+  if(demoPurchaseEnabled&&review?.status==='reviewed'&&review.expires>Date.now())return {...answer,reply_markup:{inline_keyboard:[[{text:'Confirmar pedido de prueba',callback_data:'catalog:confirm:'+review.id}]]}};
+  return answer;
  }
  if(demoAction){if(session.role!=='customer'||!session.journey)return {text:'Esta acción pertenece a una demostración anterior. Cuéntame qué necesitas ahora.'};text=demoAction;}
  const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();
@@ -70,8 +80,9 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   if(cart){
    const review=cleanCheckoutReview(session.catalogReview,session.catalogCart);
    if(review?.status==='confirmed'&&review.expires>Date.now()&&/^(?:si,? confirmo|confirmo|confirmar pedido)$/.test(t)){
-    const markup=miniAppButton(mini,'customer');if(markup)return {...cart,reply_markup:markup};
+    const markup=miniAppButton(mini,'customer');if(markup)return {...cart,...(offlinePaymentEnabled?{text:'Tu selección está confirmada. Abre el panel para simular el pago y crear el pedido. Si aún no tienes cuenta de prueba, puedes crearla ahí mismo.'}:{}),reply_markup:markup};
    }
+   if(demoPurchaseEnabled&&review?.status==='reviewed'&&review.expires>Date.now())return {...cart,reply_markup:{inline_keyboard:[[{text:'Confirmar pedido de prueba',callback_data:'catalog:confirm:'+review.id}]]}};
    return cart;
   }
   const rec=await recommendationReply(text,session,port);if(rec)return rec;
