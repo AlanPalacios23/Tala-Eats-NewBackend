@@ -1005,11 +1005,13 @@ test('RC9.8 cart survives expired searches, in-app browsing and reopening from c
  assert.equal(new URL(cartViewButton(mini).inline_keyboard[0][0].web_app.url).searchParams.get('key'),'cart');
  const restored=await run({action:'view',key:'cart'});assert.equal(restored.cart[0].quantity,2);assert.equal(restored.summary.totalMinor,'13910');assert.deepEqual(restored.offers,[]);
  await assert.rejects(run({action:'add',key:'cart',revision:restored.revision,index:1,quantity:1}),/INVALID_REQUEST/);
- const empty=await run({action:'search',key:'cart',revision:restored.revision,query:'pizza'});assert.equal(empty.revision,restored.revision);assert.equal(s.catalogCart[0].quantity,2);
- const found=await run({action:'search',key:'cart',revision:restored.revision,query:'Tacos al pastor'});assert.match(found.key,/^[a-f0-9]{12}$/);assert.equal(found.offers.length,1);assert.equal(found.cart[0].quantity,2);
- const miss=await run({action:'search',key:found.key,revision:found.revision,query:'pizza'});assert.equal(miss.key,'cart');assert.deepEqual(miss.offers,[]);assert.equal(miss.cart[0].quantity,2);assert.equal(miss.revision,found.revision);assert.match(miss.message,/No encontré/);
+ const empty=await run({action:'search',key:'cart',revision:restored.revision,query:'pizza'});assert.notEqual(empty.revision,restored.revision);assert.equal(s.catalogChoices,undefined);assert.equal(s.catalogCart[0].quantity,2);
+ const found=await run({action:'search',key:'cart',revision:empty.revision,query:'Tacos al pastor'});assert.match(found.key,/^[a-f0-9]{12}$/);assert.equal(found.offers.length,1);assert.equal(found.cart[0].quantity,2);
+ const miss=await run({action:'search',key:found.key,revision:found.revision,query:'pizza'});assert.equal(miss.key,'cart');assert.deepEqual(miss.offers,[]);assert.equal(miss.cart[0].quantity,2);assert.notEqual(miss.revision,found.revision);assert.equal(s.catalogChoices,undefined);assert.match(miss.message,/No encontré/);
+ await assert.rejects(run({action:'add',key:found.key,revision:found.revision,index:1,quantity:1}),/CATALOG_EXPIRED/);
+ const searchedAgain=await run({action:'search',key:'cart',revision:miss.revision,query:'Tacos al pastor'});
  await assert.rejects(run({action:'add',key:'cart',revision:restored.revision,index:1,quantity:1}),/CART_CHANGED/);
- const added=await run({action:'add',key:found.key,revision:found.revision,index:1,quantity:1});assert.equal(added.cart[0].quantity,3);
+ const added=await run({action:'add',key:searchedAgain.key,revision:searchedAgain.revision,index:1,quantity:1});assert.equal(added.cart[0].quantity,3);
  const again=await run({action:'view',key:'cart'});assert.equal(again.cart[0].quantity,3);
  s.onboarding.role='merchant';await assert.rejects(run({action:'view',key:'cart'}),/ROLE_REQUIRED/);
 });
@@ -1148,4 +1150,30 @@ test('natural customer requests open visual catalog and private tracking without
  }
  const disabled=await respondToPilot('¿Cómo va mi pedido?',s,{...options,demoPurchaseEnabled:false});
  assert.doesNotMatch(disabled.text,/estado actualizado/);
+});
+
+
+test('chat search miss and read failure invalidate previous offers while preserving cart',async()=>{
+ const offer=catalogFixture(),s={role:'customer',catalogCart:[{...offer,quantity:1}]};
+ let mode='found';
+ const port={search:async()=>{if(mode==='failed')throw Error('offline');return mode==='found'?[offer]:[];},read:async()=>offer};
+ await catalogReply('quiero tacos',s,port);
+ assert.equal(s.catalogChoices.offers.length,1);
+ mode='empty';assert.match((await catalogReply('busca pizza',s,port)).text,/No encontré/);
+ assert.equal(s.catalogChoices,undefined);assert.equal(s.catalogCart[0].quantity,1);
+ mode='found';await catalogReply('quiero tacos',s,port);
+ mode='failed';await catalogReply('busca pizza',s,port);
+ assert.equal(s.catalogChoices,undefined);assert.equal(s.catalogCart[0].quantity,1);
+});
+
+test('budget recommendations respect branch, remaining quantity and untracked stock',async()=>{
+ const {recommendationReply}=await import('../src/modules/telegram/recommendations.mjs');
+ const existing=catalogFixture({stock:1});
+ const available=catalogFixture({variantId:'44444444-4444-4444-8444-444444444444',tracked:false,stock:0,priceMinor:'4000'});
+ const other=catalogFixture({variantId:'55555555-5555-4555-8555-555555555555',branchId:'66666666-6666-4666-8666-666666666666',priceMinor:'1000'});
+ const s={role:'customer',catalogCart:[{...existing,quantity:1}],recommendation:{food:'tacos'}};
+ const reply=await recommendationReply('tengo 100 pesos',s,{search:async()=>[existing,other,available]});
+ assert.match(reply.text,/\$42\.80/);assert.equal(s.catalogChoices.offers.length,1);
+ assert.equal(s.catalogChoices.offers[0].variantId,available.variantId);
+ assert.deepEqual(s.catalogCart,[{...existing,quantity:1}]);
 });
