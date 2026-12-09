@@ -870,3 +870,23 @@ test('RC9.4 named order across multiple restaurants retains quantity and require
  assert.match((await respondToPilot(cb,s,{port})).text,/Agregué 2/);
  assert.equal(s.catalogCart[0].quantity,2);assert.equal(s.catalogCart[0].storeId,b.storeId);
 });
+
+
+test('RC9.4 Groq semantic read intent uses M6 and cannot select, confirm or mutate a purchase',async()=>{
+ let output={intent:'search',query:'tacos al pastor'},calls=0;
+ const assistant=createGroqAssistant('gsk_'+'x'.repeat(30),async(_url,opts)=>{
+  const body=JSON.parse(opts.body);assert.match(body.messages[0].content,/Nunca selecciones productos/);
+  assert.doesNotMatch(JSON.stringify(body),/SECRET-ID|123456789/);
+  return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(output)}}]}));
+ });
+ const o=catalogFixture({name:'Tacos al pastor'}),s={role:'customer',id:'SECRET-ID'};
+ const port={search:async q=>{calls++;assert.equal(q,'tacos al pastor');return [o]},read:async()=>o};
+ const answer=await respondToPilot('algo de trompo',s,{port,assistant});
+ assert.match(answer.text,/Tacos al pastor/);assert.equal(calls,1);assert.equal(s.catalogCart,undefined);
+ output={intent:'confirm',orderId:'forged'};const denied=await respondToPilot('adelante con eso',s,{port,assistant});
+ assert.doesNotMatch(denied.text,/confirmado|pagado/i);assert.equal(s.catalogReview,undefined);
+ output={intent:'search',query:'inventado'};
+ await respondToPilot('algo distinto',s,{port,assistant});assert.equal(calls,1);
+ output={style:'availability'};
+ assert.doesNotMatch((await respondToPilot('que opciones interesantes',s,{port,assistant})).text,/no tengo acceso|no está conectado/);
+});
