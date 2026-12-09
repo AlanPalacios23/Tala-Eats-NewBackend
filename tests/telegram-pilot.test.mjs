@@ -771,3 +771,38 @@ test('Telegram Mini App client script compiles including private operator panels
   assert.match(script,/Disponibilidad de prueba/);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
+
+
+test('operator endpoint requires current signed role and whitelists action inputs',async()=>{
+ const {request}=await import('node:http');
+ const token='synthetic-token',id=123456789,origin='https://telegram.example.test';
+ const s={onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'}};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let calls=0;
+ const operator={run:async(_proof,input)=>{calls++;return {role:input.role,action:input.action}}};
+ const server=createMiniAppServer({token,allowed,state:{get:()=>s},demoAccount:{port:{run:async()=>({})},operator,origin}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const url='http://127.0.0.1:'+server.address().port+'/telegram/api/demo-operator';
+  const send=(payload,who=id,site=origin)=>new Promise((resolve,reject)=>{
+   const body=JSON.stringify({initData:signedMiniData(token,who),...payload});
+   const req=request(url,{method:'POST',headers:{Host:'telegram.example.test',Origin:site,'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},res=>{
+    const chunks=[];res.on('data',v=>chunks.push(v));res.on('end',()=>resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(chunks).toString())}));res.on('error',reject);
+   });req.on('error',reject);req.end(body);
+  });
+  assert.equal((await send({role:'merchant',action:'queue'},id,'https://other.example.test')).status,403);
+  assert.equal((await send({role:'merchant',action:'queue'},999999999)).status,401);
+  assert.equal((await send({role:'driver',action:'presence'})).status,403);
+  assert.equal((await send({role:'merchant',action:'queue',actorId:'forged'})).status,400);
+  assert.equal((await send({role:'merchant',action:'payout'})).status,400);
+  assert.equal(calls,0);
+  assert.equal((await send({role:'merchant',action:'queue'})).status,200);
+  s.onboarding.role='driver';
+  assert.equal((await send({role:'merchant',action:'queue'})).status,403);
+  assert.equal((await send({role:'driver',action:'toggle',online:true,expectedVersion:'1'})).status,200);
+  delete s.onboarding;
+  assert.equal((await send({role:'driver',action:'presence'})).status,403);
+  assert.equal(calls,2);
+ }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
