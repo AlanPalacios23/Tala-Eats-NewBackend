@@ -7,7 +7,10 @@ import {readAuthenticatedProfile} from '../../users/src/auth.js';
 type Config=Parameters<typeof linkTelegramCustomerLab>[0];
 type Proof={initData:string;sessionToken:string};
 type Manifest={version:string;termsHash:string;privacyHash:string};
-export async function requireTelegramCustomerConsentLab(config:Config,initData:string){
+export async function requireTelegramCustomerConsentLab(config:Config,initData:string){return requireTelegramRoleConsentLab(config,initData,'customer');}
+/** Internal durable consent check. Role alone does not grant domain authority. */
+export async function requireTelegramRoleConsentLab(config:Config,initData:string,role:'customer'|'merchant'|'driver'){
+ if(!['customer','merchant','driver'].includes(role))throw Error('TELEGRAM_CURRENT_CONSENT_REQUIRED');
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL!=='I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY')throw Error('TELEGRAM_ACCOUNT_ONBOARDING_DISABLED');
  if(process.env.TALA_TELEGRAM_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB'||!Buffer.isBuffer(config.subjectKey)||config.subjectKey.length!==32||!(config.allowed instanceof Set)||config.allowed.size<1||config.allowed.size>20)throw Error('TELEGRAM_IDENTITY_CONFIG');
  if(!/^[1-9]\d{4,15}:[A-Za-z0-9_-]{20,100}$/.test(config.botToken))throw Error('TELEGRAM_IDENTITY_CONFIG');
@@ -31,10 +34,10 @@ export async function requireTelegramCustomerConsentLab(config:Config,initData:s
     AND e.kind='accepted' AND e.policy_version=$3
     AND e.terms_hash=$4 AND e.privacy_hash=$5
     AND s.records->($2::text)->'session'->'onboarding'->>'version'=$3
-    AND s.records->($2::text)->'session'->'onboarding'->>'role'='customer'
+    AND s.records->($2::text)->'session'->'onboarding'->>'role'=$6
     AND to_timestamp((s.records->($2::text)->'session'->'onboarding'->>'acceptedAt')::double precision/1000)=e.accepted_at
     AND to_timestamp((s.records->($2::text)->>'at')::double precision/1000)>clock_timestamp()-interval '7 days'
- ) AS ok`,[botId,hash,POLICY_MANIFEST.version,POLICY_MANIFEST.termsHash,POLICY_MANIFEST.privacyHash]);
+ ) AS ok`,[botId,hash,POLICY_MANIFEST.version,POLICY_MANIFEST.termsHash,POLICY_MANIFEST.privacyHash,role]);
  if(result.rows[0]?.ok!==true)throw Error('TELEGRAM_CURRENT_CONSENT_REQUIRED');
  return Object.freeze({botId,subjectHash:hash});
 }
