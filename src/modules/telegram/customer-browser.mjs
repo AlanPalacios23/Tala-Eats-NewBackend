@@ -20,7 +20,7 @@ function customerClient(){
    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
    try{
     const r=await fetch('/telegram/api/demo-account',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({initData:tg.initData,action,...extra})});
-    const d=await r.json();if(!r.ok){definitiveRejection=['AUTH_EXPIRED','ROLE_REQUIRED','ORIGIN_DENIED','ACCOUNT_REQUIRED','CONFIRMED_REVIEW_REQUIRED','BUSY'].includes(d.error);if(d.error==='AUTH_EXPIRED'||r.status===401)authExpired=true;if(d.error==='CONFIRMED_REVIEW_REQUIRED')reviewInvalid=true;throw Error(errors[d.error]||'No se pudo completar. Intenta de nuevo.');}
+    const d=await r.json();if(!r.ok){definitiveRejection=['AUTH_EXPIRED','ROLE_REQUIRED','ORIGIN_DENIED','ACCOUNT_REQUIRED','CONFIRMED_REVIEW_REQUIRED','BUSY'].includes(d.error);if(['AUTH_EXPIRED','ROLE_REQUIRED','ORIGIN_DENIED'].includes(d.error)||r.status===401)authExpired=true;if(d.error==='CONFIRMED_REVIEW_REQUIRED')reviewInvalid=true;throw Error(errors[d.error]||'No se pudo completar. Intenta de nuevo.');}
     if(!root.contains(flow))return;
     if(action==='dashboard'||action==='profile'||action==='open'){
      account=d;if(Array.isArray(d.orders))orders=d.orders;
@@ -60,12 +60,12 @@ function customerClient(){
    if(purchase){const history=panel('Mis pedidos');history.append(button('Actualizar pedidos',()=>request('orders'),true));
    if(!orders.length)history.append(el('p','muted','Cuando hagas un pedido podrás consultar su progreso aquí.'));
    for(const o of orders){
-    const card=el('article','order-card');card.append(el('h3','','Pedido #'+o.orderId.slice(0,8).toUpperCase()),el('p','order-status',labels[o.status]??'Estado por confirmar'),el('p','muted',o.paymentStatus==='paid'?'Pago de prueba conciliado':'Pago pendiente'));
+    const card=el('article','order-card');card.append(el('h3','','Pedido #'+o.orderId.slice(0,8).toUpperCase()),el('p','order-status',labels[o.status]??'Estado por confirmar'),el('p','muted',({paid:'Pago de prueba conciliado',refunded:'Pago reembolsado',failed:'Pago no completado',cancelled:'Pago cancelado',canceled:'Pago cancelado'})[o.paymentStatus]??'Pago pendiente'));
     for(const l of o.lines??[]){const row=el('div','order-line');row.append(el('span','',l.quantity+' × '+l.name),el('strong','',money(l.lineTotalMinor)));card.append(row)}
     const total=el('div','order-line');total.append(el('strong','','Total'),el('strong','',money(o.totalMinor)));card.append(total);
     const index=stages.findIndex(s=>s[0]===o.status);
     if(index>=0&&o.fulfillment==='pickup'){const list=el('ol','progress');for(let i=0;i<stages.length;i++){const li=el('li',i===index?'current':i<index?'done':'',stages[i][1]);if(i===index)li.setAttribute('aria-current','step');list.append(li)}card.append(list)}
-    if(o.status==='ready'&&o.paymentStatus==='paid'&&offline){const pin=el('p','pin');pin.dataset.pinOrder=o.orderId;pin.hidden=true;card.append(button('Generar PIN de recogida',()=>request('pickup-pin',{orderId:o.orderId})),pin)}
+    if(o.status==='ready'&&o.fulfillment==='pickup'&&o.paymentStatus==='paid'&&offline){const pin=el('p','pin');pin.dataset.pinOrder=o.orderId;pin.hidden=true;card.append(button('Generar PIN de recogida',()=>request('pickup-pin',{orderId:o.orderId})),pin)}
     history.append(card);
    }
    }
