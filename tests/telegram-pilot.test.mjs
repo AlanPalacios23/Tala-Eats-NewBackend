@@ -610,3 +610,47 @@ test('Telegram network failure exposes only a bounded reason, not credentials',a
  const api=telegramApi('12345:synthetic-secret',async()=>{throw Object.assign(new TypeError('https://api.telegram.org/bot12345:synthetic-secret'),{cause:{code:'EAI_AGAIN'}});});
  await assert.rejects(api('getUpdates'),e=>e.message==='TELEGRAM_NETWORK'&&e.networkCode==='EAI_AGAIN'&&!e.message.includes('secret'));
 });
+
+
+test('chat cart edits invalidate the review; polite delivery and total phrases use canonical pricing',async()=>{
+ const s={};pilotJourney('probar pedido',s);
+ const added=pilotJourney('quiero dos tacos',s);
+ assert.equal(added.reply_markup.inline_keyboard[0][0].callback_data,'demo:cart');
+ pilotJourney('agrega una hamburguesa',s);pilotJourney('revisar carrito',s,100);
+ assert.match(pilotJourney('quita la hamburguesa',s).text,/quité Hamburguesa/);
+ assert.equal(s.journey.review,null);
+ assert.match(pilotJourney('dejame tres',s).text,/3 × Tacos/);
+ assert.match(pilotJourney('quiero que me los lleven a domicilio',s).text,/entrega a domicilio/);
+ assert.match(pilotJourney('cuanto seria',s).text,/\$243\.65/);
+ assert.match(pilotJourney('quiero pagar',s,200).text,/Sin pago real/);
+ assert.equal(s.journey.order,null);
+ assert.match(pilotJourney('sí, confirmo',s,201).text,/SIMULADA/);
+});
+test('demo callback transport allows read and review only, never stale confirmation or role escalation',async()=>{
+ const q={update_id:3,callback_query:{id:'cb',from:update.message.from,message:update.message,data:'demo:cart'}};
+ assert.equal(parseUpdate(q,allowed)?.text,'demo:cart');
+ assert.equal(parseUpdate({...q,callback_query:{...q.callback_query,data:'demo:confirm'}},allowed),null);
+ const s={},access=createDemoAccessRegistry(),mini={url:'https://example.org/telegram/'};
+ const say=t=>respondToPilot(t,s,{mini,onboarding:{access,subject:123456789,chatVerified:true}});
+ await say('onboard:accept:v2');await say('role:customer');
+ assert.match((await say('demo:cart')).text,/anterior/);
+ await say('quiero dos tacos');
+ assert.match((await say('demo:review')).text,/Revisa tu pedido/);
+ assert.equal(s.journey.order,null);
+ await say('role:merchant');
+ assert.equal(s.onboarding.role,'merchant');assert.equal(access.has(123456789),false);
+ assert.match((await say('demo:review')).text,/anterior/);
+ const driver=await say('role:driver');
+ assert.equal(s.onboarding.role,'driver');
+ assert.match(driver.reply_markup.inline_keyboard[0][0].web_app.url,/space=driver/);
+});
+test('Groq receives only bounded stage metadata and cannot execute a payment',async()=>{
+ const assistant=createGroqAssistant('gsk_'+'x'.repeat(30),async(_url,opts)=>{
+  const b=JSON.parse(opts.body);assert.match(b.messages[0].content,/carrito ficticio con productos/);
+  assert.doesNotMatch(JSON.stringify(b),/SECRET-USER-ID/);
+  return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:'{"style":"help_cart"}'}}]}));
+ });
+ const s={role:'customer',id:'SECRET-USER-ID',journey:{lines:[{id:'tacos',quantity:2}],order:null}};
+ assert.match((await assistant('que sigue',s)).text,/ajustar cantidades/);
+ assert.equal(s.journey.order,null);
+});
