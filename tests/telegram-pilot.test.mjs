@@ -991,3 +991,24 @@ test('RC9.7 successful reconciled offline payment clears only its confirmed cart
   assert.equal((await send(checkout)).status,409);assert.equal(calls,2);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('RC9.8 cart survives expired searches, in-app browsing and reopening from chat',async()=>{
+ const {runCatalogView,cartViewButton}=await import('../src/modules/telegram/catalog-view.mjs');
+ const o=catalogFixture({name:'Tacos al pastor'}),now=Date.now(),id=123456789;
+ const s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:now,role:'customer'},catalogCart:[{...o,quantity:2}],catalogChoices:{offers:[o],expires:now-1}};
+ const state={get:()=>structuredClone(s),commitCatalog:async(_id,before,after)=>{assert.deepEqual(before,s);Object.assign(s,after);for(const k of ['catalogCart','catalogChoices','catalogReview'])if(after[k]===undefined)delete s[k];}};
+ const port={read:async()=>o,search:async query=>query==='tacos al pastor'?[o]:[]};
+ const run=payload=>runCatalogView({state,port,userId:id,payload,clock:()=>now});
+ const mini={url:'https://example.org/telegram/'};
+ const chat=await respondToPilot('seguir comprando',s,{port,mini,visualCatalogEnabled:true});assert.equal(new URL(chat.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('key'),'cart');
+ assert.equal(new URL(cartViewButton(mini).inline_keyboard[0][0].web_app.url).searchParams.get('key'),'cart');
+ const restored=await run({action:'view',key:'cart'});assert.equal(restored.cart[0].quantity,2);assert.equal(restored.summary.totalMinor,'13910');assert.deepEqual(restored.offers,[]);
+ await assert.rejects(run({action:'add',key:'cart',revision:restored.revision,index:1,quantity:1}),/INVALID_REQUEST/);
+ const empty=await run({action:'search',key:'cart',revision:restored.revision,query:'pizza'});assert.equal(empty.revision,restored.revision);assert.equal(s.catalogCart[0].quantity,2);
+ const found=await run({action:'search',key:'cart',revision:restored.revision,query:'Tacos al pastor'});assert.match(found.key,/^[a-f0-9]{12}$/);assert.equal(found.offers.length,1);assert.equal(found.cart[0].quantity,2);
+ await assert.rejects(run({action:'add',key:'cart',revision:restored.revision,index:1,quantity:1}),/CART_CHANGED/);
+ const added=await run({action:'add',key:found.key,revision:found.revision,index:1,quantity:1});assert.equal(added.cart[0].quantity,3);
+ const again=await run({action:'view',key:'cart'});assert.equal(again.cart[0].quantity,3);
+ s.onboarding.role='merchant';await assert.rejects(run({action:'view',key:'cart'}),/ROLE_REQUIRED/);
+});
