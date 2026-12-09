@@ -58,8 +58,8 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
    if(demoPath){
     if(cleanOnboarding(state.get(user.id).onboarding)?.role!=='customer')return send(403,'{"error":"ROLE_REQUIRED"}');
     const preparing=['prepare-order','simulate-payment'].includes(payload.action);
-    if(Object.keys(payload).some(k=>!(preparing?['initData','action','reviewId']:payload.action==='pickup-pin'?['initData','action','orderId']:['initData','action']).includes(k))||!['open','profile','prepare-order','simulate-payment','orders','pickup-pin'].includes(payload.action))return send(400,'{}');
-    if((preparing||payload.action==='orders')&&!demoAccount.port.purchaseEnabled)return send(403,'{}');
+    if(Object.keys(payload).some(k=>!(preparing?['initData','action','reviewId']:payload.action==='pickup-pin'?['initData','action','orderId']:['initData','action']).includes(k))||!['open','profile','dashboard','prepare-order','simulate-payment','orders','pickup-pin'].includes(payload.action))return send(400,'{}');
+    if((preparing||payload.action==='orders'||payload.action==='dashboard')&&!demoAccount.port.purchaseEnabled)return send(403,'{}');
     if(preparing&&Boolean(demoAccount.port.offlinePaymentEnabled)!==(payload.action==='simulate-payment'))return send(403,'{}');
     const selection=()=>{
      const snapshot=state.get(user.id),review=cleanCheckoutReview(snapshot.catalogReview,snapshot.catalogCart);
@@ -67,7 +67,21 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
      return {cart:linkedPickupCart(snapshot.catalogCart),review};
     };
     if(preparing){try{selection();}catch{return send(409,'{"error":"CONFIRMED_REVIEW_REQUIRED"}');}}
-    const result=await serialize(()=>demoAccount.port.run(payload.initData,payload.action,preparing?selection:undefined,payload.action==='pickup-pin'?payload.orderId:undefined));
+    const result=await serialize(async()=>{
+     const before=state.get(user.id);
+     const result=await demoAccount.port.run(payload.initData,payload.action,preparing?selection:undefined,payload.action==='pickup-pin'?payload.orderId:undefined);
+     // Clear only the exact paid cart after the existing offline coordinator confirms it.
+     // No clearing on failure or pending payment. History remains the source of truth.
+     if(payload.action==='simulate-payment'&&result?.offlineSimulation===true&&result.testOnly===true&&result.commercialReady===false&&result.status==='received'&&result.remotePaymentVerified===false&&typeof result.orderId==='string'&&typeof state.commitCatalog==='function'){
+      const current=cleanCheckoutReview(before.catalogReview,before.catalogCart);
+      if(current?.id===payload.reviewId&&current.status==='confirmed'&&current.totalMinor===result.totalMinor){
+       const after={...before,catalogCart:[]};delete after.catalogReview;delete after.catalogChoices;
+       try{await state.commitCatalog(user.id,before,after);return {...result,cartCleared:true};}
+       catch{console.warn('TELEGRAM_PAID_CART_CLEAR_FAILED');return {...result,cartCleared:false};}
+      }
+     }
+     return result;
+    });
     return send(200,JSON.stringify(result));
    }
    if(accountPath){
