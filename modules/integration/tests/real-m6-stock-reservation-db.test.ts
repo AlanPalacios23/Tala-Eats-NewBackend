@@ -918,3 +918,62 @@ test('Telegram LAB: independent approved driver presence, replay, role denial an
   await f.close();
  }
 });
+
+import {linkTelegramCustomerLab} from '../adapters/telegram-identity-lab.js';
+import {readTelegramBuyerReceiptLab,issueTelegramDigitalPickupPinLab} from '../adapters/telegram-tracking-lab.js';
+import {finishTelegramDigitalPickupLab} from '../adapters/telegram-operator-lab.js';
+test('Telegram LAB: prepaid pickup PIN closes one owned Stripe TEST order without cash or settlement',{skip:!enabled,timeout:150000},async()=>{
+ const f=fixture();
+ const paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:12});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,flags);
+ try{
+  const s=await setup(f.config,3),buyer=await customer(f.config),other=await customer(f.config),merchant=await merchantM1(f.config,s),gateway=await offlineStripeTest();
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...f.config,paymentsPool,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','111111111'])};
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const customerProof={initData:signed(123456789),sessionToken:buyer.sessionToken};
+  const otherProof={initData:signed(111111111),sessionToken:other.sessionToken};
+  const merchantProof={initData:signed(987654321),sessionToken:merchant.sessionToken};
+  await linkTelegramCustomerLab(config,customerProof);await linkTelegramCustomerLab(config,otherProof);await linkTelegramOperatorLab(config,merchantProof);
+  const order=await startStripeTestLabPickup(config,gateway.client,{m4SessionToken:buyer.sessionToken,cart:s.cart,idempotencyKey:'telegram-pickup-'+id()});
+  const owned={...customerProof,orderId:order.orderId};
+  await assert.rejects(issueTelegramDigitalPickupPinLab(config,owned),/VERIFIED_TEST_PAYMENT_REQUIRED/);
+  const receipt=await readTelegramBuyerReceiptLab(config,owned);
+  assert.equal(receipt.paymentStatus,'pending');
+  await assert.rejects(readTelegramBuyerReceiptLab(config,{...otherProof,orderId:order.orderId}));
+  const signedEvent=signedTestStripeWebhook(order.paymentId,gateway.pi,gateway.amount());
+  await ingestM8StripeTestWebhook(paymentsPool,signedEvent.secret,signedEvent.raw,signedEvent.signature);
+  await reconcileStripeTestLabPickup(config,{authenticated:true,canReconcileStripeTest:true},order.intentId);
+  await assert.rejects(issueTelegramDigitalPickupPinLab(config,owned),/DIGITAL_HANDOFF_NOT_READY/);
+  let version='2';
+  for(const target of ['confirmed','preparing','ready'] as const){
+   const next=await advanceTelegramMerchantLab(config,{...merchantProof,orderId:order.orderId,target,expectedVersion:version,commandKey:'telegram-pickup-'+id()});version=next.version;
+  }
+  await assert.rejects(issueTelegramDigitalPickupPinLab(config,{...otherProof,orderId:order.orderId}));
+  const proof=await issueTelegramDigitalPickupPinLab(config,owned);
+  const wrong=proof.pin==='11111111'?'22222222':'11111111';
+  const command={...merchantProof,orderId:order.orderId,expectedVersion:version,commandKey:'telegram-finish-'+id()};
+  await assert.rejects(finishTelegramDigitalPickupLab(config,{...command,pin:wrong}),/PIN_INVALID/);
+  const count=await f.config.ordersPool.query<{failures:number}>('SELECT failures FROM tala_core_v2.digital_pickup_pins WHERE order_id=$1::uuid',[order.orderId]);
+  assert.equal(count.rows[0]?.failures,1);
+  const done=await finishTelegramDigitalPickupLab(config,{...command,pin:proof.pin});
+  assert.equal(done.status,'delivered');assert.equal(done.settlementPerformed,false);
+  assert.equal((await finishTelegramDigitalPickupLab(config,{...command,pin:proof.pin})).replayed,true);
+  await assert.rejects(finishTelegramDigitalPickupLab(config,{...command,pin:wrong}),/IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(issueTelegramDigitalPickupPinLab(config,owned),/DIGITAL_HANDOFF_NOT_READY/);
+  const final=await readTelegramBuyerReceiptLab(config,owned);
+  assert.equal(final.status,'delivered');assert.equal(final.paymentStatus,'paid');
+  assert.equal((await f.config.ordersPool.query('SELECT 1 FROM tala_core_v2.order_handoffs WHERE order_id=$1::uuid',[order.orderId])).rowCount,0);
+  assert.equal((await f.config.ordersPool.query("SELECT 1 FROM tala_core_v2.outbox WHERE aggregate_id=$1::uuid AND event_type='order.digital_pickup.delivered.test'",[order.orderId])).rowCount,1);
+  assert.deepEqual((await listTelegramOperatorOrdersLab(config,merchantProof)).orders,[]);
+ }finally{
+  for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await Promise.all([f.close(),paymentsPool.end()]);
+ }
+});
