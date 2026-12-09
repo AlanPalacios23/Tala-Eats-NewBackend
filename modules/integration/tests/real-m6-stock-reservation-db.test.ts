@@ -1174,7 +1174,7 @@ test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchas
   delete process.env.TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL;
   try{await assert.rejects(prepareTelegramPickupPurchaseLab(config,input),/PURCHASE_DISABLED/);}finally{process.env.TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL=flags.TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL;}
   assert.deepEqual(await physical(f.config,s),{m6:4,m1:4});
-  const noOrder=await f.config.ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE restaurant_id=$1::uuid',[s.m1RestaurantId]);
+  const noOrder=await f.config.ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE restaurant_id=$1::uuid',[s.restaurantId]);
   assert.equal(noOrder.rows[0]?.n,0);
   await assert.rejects(prepareTelegramPickupPurchaseLab(config,{...input,review:{...review,status:'reviewed'}}),/PURCHASE_REVIEW_REQUIRED/);
   await assert.rejects(prepareTelegramPickupPurchaseLab(config,{...input,review:{...review,expires:Date.now()-1}}),/PURCHASE_REVIEW_REQUIRED/);
