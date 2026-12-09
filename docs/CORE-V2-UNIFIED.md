@@ -37,3 +37,7 @@ Optional server-injected synthetic route pricing now flows through signed Telegr
 ## Tranche 5F (dispatch worker)
 
 Bounded host-only FIFO dispatch tick uses explicit cohorts (10 orders, 20 drivers), verified M6/M8 and existing M2 offer locking. Unpaid/nonready orders skipped, unrelated IDs never scanned, no automatic acceptance. Separate awaitable nonoverlapping worker loop, minimum 5s interval, AbortSignal drain, no sensitive exception text; it is a host building block, not a deployed PM2 process. Regression exercises concurrent ticks and a single offer, disabled/invalid scopes, unpaid order, and graceful stop. Real map/route provider remains unconfigured; no commercial activation or Kali changes.
+
+### Local route provider boundary
+
+Added optional OSRM loopback protocol client, explicit LAB gate, no redirect, bounded response and timeout, validates distance, duration and GeoJSON endpoints; returns route-only travel estimate, not live traffic. Tests use a local HTTP fixture, not a deployed OSRM graph. No buyer/driver coordinates sent to external public servers, no order-facing route disclosure or tariff changes. Before wiring to tracking, provision and certify local route data and authorize order-scoped origin/destination projection. API reference: https://project-osrm.org/docs/v26.6.1/http
