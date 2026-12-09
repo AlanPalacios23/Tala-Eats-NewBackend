@@ -1,4 +1,5 @@
 // Single conversational entrypoint for runtime and acceptance tests.
+import {connectedConversation} from './connected-conversation.mjs';
 import {visualCatalogReply} from './catalog-view.mjs';
 import {accountIntent,normalizeCustomerText} from './customer-intents.mjs';
 import {recommendationReply} from './recommendations.mjs';
@@ -52,6 +53,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   const markup=miniAppButton(mini,session.role??'customer');
   return markup?{text:'Aquí tienes tu espacio de prueba en TALA EATS.',reply_markup:markup}:{text:'Tu espacio todavía no está disponible en este piloto. Podemos seguir por aquí.'};
  }
+ const contextual=await connectedConversation(text,session,{port,mini,demoAccountEnabled,demoPurchaseEnabled});if(contextual)return contextual;
  const operator=pilotOperatorJourney(text,session);
  if(operator)return operator;
  const customer=!session.role||session.role==='customer';
