@@ -43,6 +43,7 @@ async function main(){
  console.log('TELEGRAM_M1_QUOTE_LAB='+Boolean(catalog?.port?.preview));
  console.log('TELEGRAM_CUSTOMER_ACCESS_LAB='+Boolean(demoAccount));
  console.log('TELEGRAM_TEST_ORDER_PREPARATION='+Boolean(demoAccount?.port.purchaseEnabled));
+ console.log('TELEGRAM_OFFLINE_PAYMENT_LAB='+Boolean(demoAccount?.port.offlinePaymentEnabled));
  console.log('TELEGRAM_STRIPE_CHECKOUT_EXECUTION=false');
  try{while(running){
   try{
@@ -61,7 +62,7 @@ async function main(){
     const session=state.get(m.chatId);
     if(m.callbackId)await api('answerCallbackQuery',{callback_query_id:m.callbackId}).catch(()=>{});
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
-    const reply=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),onboarding:{access,subject:m.chatId,chatVerified:true}});
+    const reply=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),onboarding:{access,subject:m.chatId,chatVerified:true}});
     // Persist before sending; if the process dies, do not apply the same mutation twice.
     try{if(!await state.commit(m.chatId,m.updateId,session,{withdrawal:isWithdrawal(m.text)})){offset=u.update_id+1;continue;}}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
     offset=u.update_id+1;
