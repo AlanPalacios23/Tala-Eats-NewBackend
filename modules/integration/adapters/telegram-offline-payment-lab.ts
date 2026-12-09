@@ -14,7 +14,8 @@ type DeliveryInput={placeId:string;review:{fingerprint:string;expires:number;sig
 export async function simulateTelegramPaymentLab(config:Config,p:Input,key:Buffer){return simulate(config,p,key);}
 export async function simulateTelegramCanonicalDeliveryPaymentLab(config:Config&DeliveryConfig,p:Omit<Input,'review'>&DeliveryInput,key:Buffer){
  const q=await confirmTelegramCanonicalDeliveryLab(config,p);
- const id=q.review.fingerprint.slice(0,32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,'$1-$2-$3-$4-$5');
+ // Distinct signed review instances may purchase the same cart; replay of one signature keeps the same key.
+ const id=q.review.signature.slice(0,32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,'$1-$2-$3-$4-$5');
  return simulate(config,{...p,review:{id,status:'confirmed',expires:q.review.expires,totalMinor:q.totals.totalMinor}},key,{config,placeId:q.placeId,expectedPlaceVersion:q.placeVersion});
 }
 async function simulate(config:Config,p:Input,key:Buffer,delivery?:{config:Config&DeliveryConfig;placeId:string;expectedPlaceVersion:number}){

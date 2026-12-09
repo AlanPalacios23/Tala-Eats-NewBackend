@@ -1,3 +1,4 @@
+// @ts-expect-error M3 owns its native ESM implementation without TS declarations.
 import {readMerchantFinancialBalance,readDriverHeldBalance} from '../../finance/src/store.mjs';
 /** Internal operator bridge. Signed Telegram identity + active M1 session;
  * role selection in chat never authorizes this adapter. No public endpoint. */
@@ -213,14 +214,17 @@ export async function readTelegramOperatorBalanceLab(c:Config&{financePool:Pool}
  const actor=await association(c,p,'read');
  await check(c.financePool,'tala_finance_v2_test');
  if(actor.role==='driver'){
-  const balance=await readDriverHeldBalance(c.financePool,actor.id);
+  const balance:{pendingHeldMinor:string}=await readDriverHeldBalance(c.financePool,actor.id);
+  if(!/^(0|[1-9]\d*)$/.test(balance.pendingHeldMinor))throw Error('TELEGRAM_FINANCE_INVALID');
+  await association(c,p,'read');
   return {role:'driver' as const,pendingMinor:balance.pendingHeldMinor,availableMinor:'0',currency:'MXN',withdrawable:false,testOnly:true,commercialReady:false};
  }
  const memberships=await c.ordersPool.query<{id:string;name:string}>(`SELECT r.id,r.name FROM tala_core_v2.restaurant_memberships m JOIN tala_core_v2.restaurants r ON r.id=m.restaurant_id WHERE m.member_id=$1::uuid AND m.is_active ORDER BY r.id LIMIT 21`,[actor.id]);
  if(memberships.rows.length>20)throw Error('TELEGRAM_FINANCE_SCOPE_LIMIT');
  const stores=[];
  for(const row of memberships.rows){
-  const b=await readMerchantFinancialBalance(c.financePool,row.id);
+  const b:{pendingMinor:string}=await readMerchantFinancialBalance(c.financePool,row.id);
+  if(!/^(0|[1-9]\d*)$/.test(b.pendingMinor))throw Error('TELEGRAM_FINANCE_INVALID');
   stores.push({restaurant:row.name,pendingMinor:b.pendingMinor,availableMinor:'0'});
  }
  // Recheck the exact actor after the cross-module reads, not just the chat role.
