@@ -42,6 +42,8 @@ jobs:
         run: psql "$PG_CI_URL" -v ON_ERROR_STOP=1 -f migrations/008_logistics_lab.sql
       - name: Apply Tala Dispatch Engine migration (disposable database)
         run: psql "$PG_CI_URL" -v ON_ERROR_STOP=1 -f migrations/009_tala_dispatch_engine_lab.sql
+      - name: Apply digital pickup PIN migration (disposable database)
+        run: psql "$PG_CI_URL" -v ON_ERROR_STOP=1 -f migrations/010_digital_pickup_pin_lab.sql
       - name: Apply retained channel migrations to disposable CI database only
         run: |
           set -Eeuo pipefail
