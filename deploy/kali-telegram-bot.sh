@@ -118,6 +118,11 @@ case "${1:---help}" in
   check_runner
   "$TSX" --no-experimental-strip-types --test tests/telegram-pilot.test.mjs
   ;;
+ --check-catalog)
+  check_source; private_config; check_runner
+  NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false \
+   "$TSX" --no-experimental-strip-types --env-file="$CFG" "$ROOT/scripts/telegram-catalog-preflight.ts"
+  ;;
  --start)
   check_source; private_config
   [[ "${2:-}" == "$APPROVAL" ]] || fail EXPLICIT_APPROVAL_REQUIRED
@@ -137,5 +142,5 @@ case "${1:---help}" in
  --stop)
   PM2_HOME="$PM2DIR" pm2 delete "$APP"
   ;;
- *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --configure-miniapp | --configure-catalog I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY | --configure-quote I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY | --configure-state I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY | --check | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
+ *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --configure-miniapp | --configure-catalog I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY | --configure-quote I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY | --configure-state I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY | --check | --check-catalog | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
 esac
