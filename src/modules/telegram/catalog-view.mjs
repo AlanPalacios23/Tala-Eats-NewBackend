@@ -47,7 +47,7 @@ export async function runCatalogView({state,port,userId,payload,clock=Date.now})
  const reply=await catalogCartReply(command,after,port,clock());
  if(!reply)throw Error('OPERATION_FAILED');
  // Existing cart logic validates prices, branch, stock and review. Do not trust client prices.
- if(action==='add'&&JSON.stringify(before.catalogCart)===JSON.stringify(after.catalogCart))return {...current,message:reply.text};
+ if(action==='add'&&revision(before)===revision(after))return {...current,message:reply.text};
  await state.commitCatalog(userId,before,after);
  // On inventory drift the cart module may invalidate choices; return explicit expiry.
  try{return {...catalogProjection(after,payload.key,clock()),message:reply.text};}
