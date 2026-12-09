@@ -237,7 +237,7 @@ export async function resolveCoveredDeliveryAddress(config:CoveredLocationConfig
  if(!branch||branch.city!==place.data.city)throw new IntegrationError('M11_DELIVERY_CITY_MISMATCH');
  const coverage=await checkCoverageV2(config.locationsPool,{city:place.data.city,point:place.data.point});
  if(!coverage.covered)throw new IntegrationError('M11_DELIVERY_OUTSIDE_COVERAGE');
- return {cart,deliveryAddress:place.data.addressLine,coverageModel:coverage.model};
+ return {cart,deliveryAddress:place.data.addressLine,coverageModel:coverage.model,destination:place.data.point};
 }
 export async function createCoveredReservedLabDelivery(config:CoveredLocationConfig,input:CheckoutInput&{placeId:string;expectedPlaceVersion:number}){
  const resolved=await resolveCoveredDeliveryAddress(config,input);

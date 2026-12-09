@@ -4,7 +4,7 @@
  */
 import {createHash} from 'node:crypto';
 import type {Pool} from 'pg';
-import {quoteOrder} from '../../../src/modules/orders/pricing.ts';
+import {normalizeDeliveryPricing,quoteWithDeliveryPricing,type DeliveryPricingEvidence} from '../adapters/delivery-tariff-lab.js';
 import {validateCart} from '../../../src/modules/orders/checkout.ts';
 import {IntegrationError,validUuid} from '../src/events.js';
 
@@ -13,7 +13,7 @@ export type FrozenOfferLine={
 };
 export type StripeLabOrderInput={
  restaurantId:string,lines:FrozenOfferLine[],idempotencyKey:string,
- fulfillment?:'pickup'|'delivery',deliveryAddress?:string
+ fulfillment?:'pickup'|'delivery',deliveryAddress?:string,deliveryPricing?:DeliveryPricingEvidence
 };
 const guard=()=>{
  if(process.env.NODE_ENV==='production')
@@ -40,12 +40,13 @@ function canonical(input:StripeLabOrderInput){
  const deliveryAddress=input.deliveryAddress?.trim();
  validateCart({restaurantId,fulfillment,...(deliveryAddress===undefined?{}:{deliveryAddress}),
   lines:lines.map(x=>({productId:x.productId,quantity:x.quantity}))});
- return {restaurantId,lines,idempotencyKey:input.idempotencyKey,fulfillment,deliveryAddress};
+ const deliveryPricing=normalizeDeliveryPricing(input.deliveryPricing,fulfillment);
+ return {restaurantId,lines,idempotencyKey:input.idempotencyKey,fulfillment,deliveryAddress,deliveryPricing};
 }
 const hashInput=(input:ReturnType<typeof canonical>)=>createHash('sha256')
  .update(JSON.stringify({restaurantId:input.restaurantId,
   fulfillment:input.fulfillment,paymentMethod:'stripe',lines:[...input.lines]
-  .sort((a,b)=>a.productId.localeCompare(b.productId)),...(input.fulfillment==='delivery'?{deliveryAddress:input.deliveryAddress}:{})})).digest('hex');
+  .sort((a,b)=>a.productId.localeCompare(b.productId)),...(input.fulfillment==='delivery'?{deliveryAddress:input.deliveryAddress}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{})})).digest('hex');
 async function gated(c:{query:Pool['query']}){
  guard();
  const db=await c.query<{name:string}>('SELECT current_database() AS name');
@@ -106,10 +107,7 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
       p.price_minor!==line.unitMinor||p.stock<line.quantity)
     throw new IntegrationError('M11_M1_OFFER_CHANGED');
   }
-  const quote=quoteOrder({fulfillment:input.fulfillment,
-   lines:input.lines.map(x=>({
-    unitMinor:BigInt(x.unitMinor),quantity:x.quantity
-   })),deliveryFeeMinor:input.fulfillment==='delivery'?3900n:0n,driverBaseMinor:input.fulfillment==='delivery'?3200n:0n,tipMinor:0n});
+  const quote=quoteWithDeliveryPricing(input.lines.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),input.fulfillment,input.deliveryPricing);
   if(quote.totalMinor>100_000_000n)
    throw new IntegrationError('M11_STRIPE_AMOUNT_TOO_LARGE');
   const money=(n:bigint)=>n.toString();
@@ -123,7 +121,7 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
    driverPayableMinor:money(quote.driverPayableMinor),
    tipMinor:money(quote.tipMinor),totalMinor:money(quote.totalMinor),
    platformGrossMinor:money(quote.platformGrossMinor),
-   lines:input.lines.map(x=>({...x}))
+   lines:input.lines.map(x=>({...x})),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{})
   };
   for(const line of input.lines){
    const result=await c.query(

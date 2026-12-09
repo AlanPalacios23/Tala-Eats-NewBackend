@@ -1,5 +1,5 @@
 import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
-import {quoteOrder} from '../../../src/modules/orders/pricing.ts';
+import {quoteWithDeliveryPricing,resolveDistanceTariff,type DistanceTariffConfig,type DeliveryPricingEvidence} from './delivery-tariff-lab.js';
 /** M11 LAB8 Stripe TEST checkout coordinator. Separate from CASH LAB7.
  * Only test DBs, no REAL money, no payout and no public HTTP endpoint.
  * M1's createStripeOrder port is temporarily in m1-extension; must move
@@ -37,11 +37,11 @@ const assertLab=()=>{
 };
 const validKey=(s:unknown):s is string=>
  typeof s==='string'&&/^[a-zA-Z0-9_.:-]{16,128}$/.test(s);
-const cartDigest=(c:LinkedPickupCart,mode:LinkedFulfillment)=>createHash('sha256')
+const cartDigest=(c:LinkedPickupCart,mode:LinkedFulfillment,pricing?:DeliveryPricingEvidence)=>createHash('sha256')
  .update(JSON.stringify({
   storeId:c.storeId,branchId:c.branchId,
   lines:[...c.lines].sort((a,b)=>a.variantId.localeCompare(b.variantId)),
-  paymentMethod:'stripe_test',fulfillment:mode.fulfillment,...(mode.fulfillment==='delivery'?{deliveryAddress:mode.deliveryAddress}:{})
+  paymentMethod:'stripe_test',fulfillment:mode.fulfillment,...(mode.fulfillment==='delivery'?{deliveryAddress:mode.deliveryAddress}:{}) ,...(pricing?{deliveryPricing:pricing}:{})
  })).digest('hex');
 async function db(pool:Pool,dbname:string){
  assertLab();
@@ -108,10 +108,10 @@ async function update(c:PoolClient,intentId:string,state:string,
  await event(c,intentId,state);
 }
 async function ensure(c:PoolClient,cart:LinkedPickupCart,
- buyerId:string,m4Id:string,key:string,mode:LinkedFulfillment){
+ buyerId:string,m4Id:string,key:string,mode:LinkedFulfillment,pricing?:DeliveryPricingEvidence){
  const cash=await c.query('SELECT 1 FROM tala_integration_v2.inventory_checkout_intents WHERE buyer_m1_id=$1 AND idempotency_key=$2',[buyerId,key]);
  if(cash.rowCount)throw new IntegrationError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT');
- const digest=cartDigest(cart,mode);
+ const digest=cartDigest(cart,mode,pricing);
  await c.query(
   'INSERT INTO tala_integration_v2.stripe_test_checkout_intents '+
   '(m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id) '+
@@ -178,9 +178,14 @@ export async function startStripeTestLabDelivery(config:StripeTestLabConfig,clie
   return Object.freeze({...result.summary,intentIdStripe:provider.intentId,clientSecret:provider.clientSecret,provider:'stripe_test' as const});
  });
 }
-export async function startCoveredStripeTestLabDelivery(config:StripeTestLabConfig&CoveredLocationConfig,client:M8TestClient,input:PickupInput&{placeId:string;expectedPlaceVersion:number}){
+export async function startCoveredStripeTestLabDelivery(config:StripeTestLabConfig&CoveredLocationConfig&DistanceTariffConfig,client:M8TestClient,input:PickupInput&{placeId:string;expectedPlaceVersion:number}){
  const place=await resolveCoveredDeliveryAddress(config,{...input,sessionToken:input.m4SessionToken});
- return startStripeTestLabDelivery(config,client,{...input,cart:place.cart,deliveryAddress:place.deliveryAddress});
+ const pricing=await resolveDistanceTariff(config,{storeId:place.cart.storeId,branchId:place.cart.branchId,destination:place.destination});
+ if(!pricing)return startStripeTestLabDelivery(config,client,{...input,cart:place.cart,deliveryAddress:place.deliveryAddress});
+ const result=await prepareStripeTestCheckout(config,{...input,cart:place.cart},{fulfillment:'delivery',deliveryAddress:normalizeLinkedDeliveryAddress(place.deliveryAddress)},(paymentId,m4Id)=>issueM8TestIntent(config.paymentsPool,client,{actorId:m4Id,canCreatePayments:true},paymentId),false,pricing);
+ const provider=result.providerResult;
+ if(provider.livemode!==false||provider.provider!=='stripe_test')throw new IntegrationError('M11_LIVE_PAYMENT_FORBIDDEN');
+ return Object.freeze({...result.summary,intentIdStripe:provider.intentId,clientSecret:provider.clientSecret,provider:'stripe_test' as const});
 }
 /** Prepare the same M6/M1/M8 records, but reserve hosted method instead of
  * making a PI. No request to Stripe; expired holds require manual review. */
@@ -190,7 +195,7 @@ export async function reserveHostedStripeTestLabPickup(config:StripeTestLabConfi
  return Object.freeze({...result.summary,method:result.providerResult.method,executable:false as const,methodReserved:true as const});
 }
 async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:PickupInput,mode:LinkedFulfillment,
- finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false){
+ finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false,pricing?:DeliveryPricingEvidence){
  assertLab();
  if(!validKey(input.idempotencyKey))
   throw new IntegrationError('M11_STRIPE_KEY_INVALID');
@@ -204,13 +209,14 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
  ]);
  return holdLock(config,input.m4SessionToken,input.idempotencyKey,
   async(c,buyerId,m4Id)=>{
-   const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode);
+   const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode,pricing);
    if(i.state==='verified'&&hosted)throw new IntegrationError('M11_STRIPE_ALREADY_VERIFIED');
    const mapped=await mapping(c,cart);
    let hold=await inspectM6StockHold(config.restaurantsPool,i.intent_id);
    if(!hold){
     const before=await previewLinkedM6M1Checkout(config,cart,mode);
-    if(input.expectedTotalMinor!==undefined&&before.quote.totalMinor!==input.expectedTotalMinor)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
+    const reviewed=pricing?String(quoteWithDeliveryPricing(before.lines.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),mode.fulfillment,pricing).totalMinor):before.quote.totalMinor;
+    if(input.expectedTotalMinor!==undefined&&reviewed!==input.expectedTotalMinor)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
     if(input.reviewExpires!==undefined&&input.reviewExpires<=Date.now())throw new IntegrationError('M11_STRIPE_REVIEW_EXPIRED');
     const lines:ReserveLine[]=before.lines.map(x=>({
      variantId:x.variantId,quantity:x.quantity,
@@ -237,11 +243,12 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
     return {productId:x.productId,quantity:x.quantity,
      name:line.name,unitMinor:line.priceMinor};
    });
-   const frozenQuote=quoteOrder({lines:frozen.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),fulfillment:mode.fulfillment,deliveryFeeMinor:mode.fulfillment==='delivery'?3900n:0n,driverBaseMinor:mode.fulfillment==='delivery'?3200n:0n,tipMinor:0n});
+   const frozenQuote=quoteWithDeliveryPricing(frozen.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),mode.fulfillment,pricing);
    if(input.expectedTotalMinor!==undefined&&String(frozenQuote.totalMinor)!==input.expectedTotalMinor)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
    const order=await createLabM1StripeAwaitingPayment(
     config.ordersPool,buyerId,{restaurantId:mapped.restaurantId,
-     lines:frozen,idempotencyKey:input.idempotencyKey,...mode});
+     lines:frozen,idempotencyKey:input.idempotencyKey,...mode,...(pricing?{deliveryPricing:pricing}:{})});
+   if(order.totalMinor!==String(frozenQuote.totalMinor))throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
    if(order.status==='cancelled')throw new IntegrationError('M11_STRIPE_ORDER_CANCELLED');
    if(await hasStripeTestRefundFence(config.ordersPool,order.orderId))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
    if(i.m1_order_id!==null&&i.m1_order_id!==order.orderId)
