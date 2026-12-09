@@ -8,7 +8,7 @@ function customerClient(){
  const errors={BUSY:'Espera unos segundos y vuelve a intentar.',ACCOUNT_REQUIRED:'Crea tu cuenta para continuar.',CONFIRMED_REVIEW_REQUIRED:'El importe caducó. Revisa tu carrito nuevamente antes de pagar.',ROLE_REQUIRED:'Regresa al chat y selecciona el perfil cliente.',AUTH_EXPIRED:'Vuelve a abrir tu espacio desde Telegram.',ORIGIN_DENIED:'No pudimos verificar el origen de esta pantalla.',PIN_INVALID:'No se pudo generar el PIN. Actualiza tu pedido.'};
  window.TalaCustomer={async mount({root,tg,checkout,cart=[],offline,purchase,backToCatalog}){
   const flow=el('div','customer-flow'),notice=el('p','muted','Consultando tu cuenta…');notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');root.append(flow);flow.append(notice);
-  let account=null,orders=[],paid=null,busy=false;
+  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false;
   const body=el('div');flow.append(body);
   function button(label,fn,secondary=false){const b=el('button',secondary?'secondary':'',label);b.onclick=fn;return b}
   function panel(title){const p=el('section','panel');p.append(el('h2','',title));body.append(p);return p}
@@ -16,7 +16,7 @@ function customerClient(){
    if(busy||!root.contains(flow))return;busy=true;for(const b of body.querySelectorAll('button'))b.disabled=true;
    try{
     const r=await fetch('/telegram/api/demo-account',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({initData:tg.initData,action,...extra})});
-    const d=await r.json();if(!r.ok)throw Error(errors[d.error]||'No se pudo completar. Intenta de nuevo.');
+    const d=await r.json();if(!r.ok){if(d.error==='CONFIRMED_REVIEW_REQUIRED')reviewInvalid=true;throw Error(errors[d.error]||'No se pudo completar. Intenta de nuevo.');}
     if(!root.contains(flow))return;
     if(action==='dashboard'||action==='profile'||action==='open'){
      account=d;if(Array.isArray(d.orders))orders=d.orders;
@@ -29,7 +29,7 @@ function customerClient(){
      if(target){target.textContent=d.pin;target.hidden=false;}notice.textContent='PIN generado para esta recogida.';return;
     }
     render();
-   }catch(e){notice.textContent=e.message||'No pudimos completar la solicitud.';if(account===null)render();}
+   }catch(e){notice.textContent=e.message||'No pudimos completar la solicitud.';if(account===null||reviewInvalid)render();}
    finally{busy=false;for(const b of body.querySelectorAll('button'))b.disabled=false;}
   }
   function render(){
@@ -39,13 +39,14 @@ function customerClient(){
    if(!account.registered){
     const p=panel('Continúa con Telegram');p.append(el('p','','Crea tu cuenta de prueba con un toque, sin correo ni contraseña reales.'),button('Crear o recuperar cuenta DEMO',()=>request('open')));return;
    }
-   if(checkout&&purchase){
+   if(checkout&&purchase&&!reviewInvalid){
     const p=panel('Revisa y paga');for(const l of cart)p.append(el('p','muted',l));
     p.append(el('p','muted','Total confirmado · Para recoger'),el('p','money',money(checkout.totalMinor)),el('p','muted',offline?'Simulación de pago. No se realizará ningún cargo.':'Preparación de pedido. Sin pago remoto.'));
-    p.append(button(offline?'Simular pago y crear pedido':'Preparar pedido de prueba',()=>request(offline?'simulate-payment':'prepare-order',{reviewId:checkout.id})));
-   }else if(!paid&&cart.length){const p=panel('Tu carrito');for(const l of cart)p.append(el('p','',l));p.append(el('p','muted','Revisa y confirma el importe antes de continuar.'));if(backToCatalog)p.append(button('Volver al catálogo',backToCatalog));else p.append(button('Volver al chat',()=>tg.close()));}
+    p.append(button(offline?'Simular pago y crear pedido':'Preparar pedido de prueba',()=>request(offline?'simulate-payment':'prepare-order',{reviewId:checkout.id})));if(backToCatalog)p.append(button('Editar carrito',backToCatalog,true));
+   }else if(!paid&&cart.length){const p=panel('Tu carrito');for(const l of cart)p.append(el('p','',l));p.append(el('p','muted','Revisa y confirma el importe antes de continuar.'));if(backToCatalog)p.append(button(reviewInvalid?'Actualizar mi carrito':'Revisar carrito',backToCatalog));else p.append(button('Volver al chat',()=>tg.close()));}
+   if(backToCatalog&&!checkout&&(!cart.length||paid)){const explore=panel('¿Se te antoja algo más?');explore.append(button('Explorar catálogo',backToCatalog));}
    if(purchase){const history=panel('Mis pedidos');history.append(button('Actualizar pedidos',()=>request('orders'),true));
-   if(!orders.length)history.append(el('p','muted','Aquí aparecerán tus pedidos de prueba. Pulsa Actualizar para consultar los últimos.'));
+   if(!orders.length)history.append(el('p','muted','Cuando hagas un pedido podrás consultar su progreso aquí.'));
    for(const o of orders){
     const card=el('article','order-card');card.append(el('h3','','Pedido #'+o.orderId.slice(0,8).toUpperCase()),el('p','order-status',labels[o.status]??o.status),el('p','muted',o.paymentStatus==='paid'?'Pago de prueba conciliado':'Pago pendiente'));
     for(const l of o.lines??[]){const row=el('div','order-line');row.append(el('span','',l.quantity+' × '+l.name),el('strong','',money(l.lineTotalMinor)));card.append(row)}
@@ -56,7 +57,7 @@ function customerClient(){
     history.append(card);
    }
    }
-   const p=panel('Mi cuenta');p.append(el('p','',account.displayName||'Cliente de prueba'),el('p','muted','Identidad verificada mediante Telegram'),button('Consultar mi cuenta',()=>request(purchase?'dashboard':'profile'),true));
+   const p=panel('Mi cuenta');p.append(el('p','',account.displayName||'Cliente de prueba'),el('p','muted',account.identityVerified===true?'Identidad verificada mediante Telegram':'Cuenta de prueba'),button('Consultar mi cuenta',()=>request(purchase?'dashboard':'profile'),true));
   }
   render();await request(purchase?'dashboard':'profile');
  }};
