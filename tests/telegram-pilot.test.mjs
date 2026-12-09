@@ -672,3 +672,34 @@ test('private chat budget recommendations include the canonical fee and do not c
  assert.equal(s.journey.lines[0].quantity,2);
  assert.match((await say('tengo 20 pesos')).text,/No hay una opción/);
 });
+
+
+test('M6 chat supports quantity changes and rejects stale price or insufficient stock without losing the cart',async()=>{
+ const s={},o=catalogFixture();let current=o;
+ const port={search:async()=>[o],read:async()=>current};
+ await respondToPilot('quiero tacos',s,{port});
+ const added=await respondToPilot('quiero dos del primero',s,{port});
+ assert.equal(added.reply_markup.inline_keyboard[0][0].callback_data,'catalog:cart');
+ assert.match((await respondToPilot('catalog:review',s,{port})).text,/139\.10/);
+ assert.match((await respondToPilot('dejame tres',s,{port})).text,/3 unidades/);
+ assert.equal(s.catalogCart[0].quantity,3);
+ current={...o,stock:1};
+ assert.match((await respondToPilot('ajusta producto 1 a dos',s,{port})).text,/no cambió/);
+ assert.equal(s.catalogCart[0].quantity,3);
+ current={...o,version:2};
+ assert.match((await respondToPilot('dejame dos',s,{port})).text,/no cambió/);
+ assert.equal(s.catalogCart[0].quantity,3);
+ current=o;
+ assert.match((await respondToPilot('probar pedido',s,{port})).text,/catálogo de prueba conectado/);
+ assert.equal(s.journey,undefined);
+ assert.match((await respondToPilot('cuanto seria',s,{port})).text,/208\.65/);
+ await respondToPilot('soy repartidor',s,{port});
+ assert.match((await respondToPilot('catalog:review',s,{port})).text,/ya no está activo/);
+ assert.equal(s.catalogCart[0].quantity,3);
+});
+test('catalog callbacks allow only current cart read and review',()=>{
+ const q={update_id:9,callback_query:{id:'cb',from:update.message.from,message:update.message,data:'catalog:review'}};
+ assert.equal(parseUpdate(q,allowed)?.text,'catalog:review');
+ assert.equal(parseUpdate({...q,callback_query:{...q.callback_query,data:'catalog:pay'}},allowed),null);
+ assert.equal(parseUpdate(q,new Set()),null);
+});
