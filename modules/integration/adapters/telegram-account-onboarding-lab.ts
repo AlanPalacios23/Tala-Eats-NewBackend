@@ -9,13 +9,16 @@ type Proof={initData:string;sessionToken:string};
 type Manifest={version:string;termsHash:string;privacyHash:string};
 async function consent(config:Config,initData:string){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL!=='I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY')throw Error('TELEGRAM_ACCOUNT_ONBOARDING_DISABLED');
+ if(process.env.TALA_TELEGRAM_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB'||!Buffer.isBuffer(config.subjectKey)||config.subjectKey.length!==32||!(config.allowed instanceof Set)||config.allowed.size<1||config.allowed.size>20)throw Error('TELEGRAM_IDENTITY_CONFIG');
  if(!/^[1-9]\d{4,15}:[A-Za-z0-9_-]{20,100}$/.test(config.botToken))throw Error('TELEGRAM_IDENTITY_CONFIG');
  const user=verifyInitData(initData,{token:config.botToken,allowed:config.allowed});
  const botId=config.botToken.split(':')[0]!;
  const hash=createHmac('sha256',config.botToken).update('tala-pilot:'+String(user.id)).digest('hex');
  const {POLICY_MANIFEST}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href) as {POLICY_MANIFEST:Manifest};
- const db=await config.integrationPool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local");
- if(db.rows[0]?.name!=='tala_integration_v2_test'||db.rows[0]?.local!==true)throw Error('TELEGRAM_ACCOUNT_ONBOARDING_DB_ONLY');
+ for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.usersPool,'tala_users_v2_test'],[config.ordersPool,'tala_core_v2_test']] as const){
+  const db=await pool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local");
+  if(db.rows[0]?.name!==name||db.rows[0]?.local!==true)throw Error('TELEGRAM_ACCOUNT_ONBOARDING_DB_ONLY');
+ }
  const result=await config.integrationPool.query<{ok:boolean}>(`
  SELECT EXISTS(
   SELECT 1 FROM tala_integration_v2.telegram_pilot_state s
