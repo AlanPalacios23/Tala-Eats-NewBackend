@@ -1,7 +1,7 @@
 // Single conversational entrypoint for runtime and acceptance tests.
 import {serviceTopic} from '../whatsapp/service-guidance.ts';
 import {connectedConversation} from './connected-conversation.mjs';
-import {visualCatalogReply} from './catalog-view.mjs';
+import {visualCatalogReply,cartViewButton} from './catalog-view.mjs';
 import {accountIntent,normalizeCustomerText} from './customer-intents.mjs';
 import {recommendationReply} from './recommendations.mjs';
 import {onboardingReply} from './onboarding.mjs';
@@ -26,6 +26,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   if(!review||review.id!==confirmButton[1]||review.expires<=Date.now())return {text:'Esta cotización caducó o cambió. Revisa tu carrito otra vez.',reply_markup:{inline_keyboard:[[{text:'Revisar carrito',callback_data:'catalog:review'}]]}};
   text='sí, confirmo';
  }
+ if(text==='catalog:cart'&&visualCatalogEnabled&&session.role==='customer'&&!session.journey&&mini)return {text:'Aquí tienes tu carrito. Puedes cambiar cantidades, buscar más comida o revisar el total.',reply_markup:cartViewButton(mini)};
  if(text==='catalog:cart'||text==='catalog:review'){
   if(session.role!=='customer'||session.journey||!session.catalogCart?.length)return {text:'Ese carrito ya no está activo. Puedes buscar otro platillo desde el chat.'};
   const answer=await catalogCartReply(text==='catalog:cart'?'carrito':'revisar carrito',session,port)??{text:'No pude consultar ese carrito de prueba.'};
@@ -35,6 +36,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  }
  if(demoAction){if(session.role!=='customer'||!session.journey)return {text:'Esta acción pertenece a una demostración anterior. Cuéntame qué necesitas ahora.'};text=demoAction;}
  const t=normalizeCustomerText(text);
+ if(visualCatalogEnabled&&session.role==='customer'&&!session.journey&&mini&&/^(?:mi carrito|ver mi carrito|ver carrito|abrir mi carrito|abrir carrito|carrito|seguir comprando|continuar comprando|ver catalogo|abrir catalogo|menu|ver menu)$/.test(t))return {text:session.catalogCart?.length?'Tu selección está guardada. Puedes continuar comprando o revisar el total.':'¡Claro! Aquí puedes buscar comida y agregar lo que se te antoje.',reply_markup:cartViewButton(mini,session.catalogCart?.length?'Abrir mi carrito':'Explorar catálogo')};
  if(demoAccountEnabled&&accountIntent(t)){
   if(session.role!=='customer')return {text:'Para consultar tu cuenta de cliente de prueba, primero cambia al perfil cliente diciendo «quiero pedir comida».'};
   const markup=miniAppButton(mini,'customer');
