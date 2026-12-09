@@ -1145,7 +1145,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([locationsPool.end(),f.close()]);}
 });
 
-import {prepareTelegramPickupPurchaseLab} from '../adapters/telegram-purchase-lab.js';
+import {prepareTelegramPickupPurchaseLab,assertTelegramPurchasePreflight} from '../adapters/telegram-purchase-lab.js';
 test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchase, rejects total drift and keeps payment pending',{skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
  const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY'};
@@ -1170,6 +1170,12 @@ test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchas
   await linkTelegramCustomerLab(config,proof);
   const review={id:id(),status:'confirmed',expires:Date.now()+240000,totalMinor:'3745'};
   const input={...proof,cart:s.cart,review,reviewId:review.id};
+  await assert.rejects(prepareTelegramPickupPurchaseLab({...config,returnOrigin:'http://example.test'},input),/RETURN_ORIGIN_INVALID/);
+  delete process.env.TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL;
+  try{await assert.rejects(prepareTelegramPickupPurchaseLab(config,input),/PURCHASE_DISABLED/);}finally{process.env.TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL=flags.TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL;}
+  assert.deepEqual(await physical(f.config,s),{m6:4,m1:4});
+  const noOrder=await f.config.ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE restaurant_id=$1::uuid',[s.m1RestaurantId]);
+  assert.equal(noOrder.rows[0]?.n,0);
   await assert.rejects(prepareTelegramPickupPurchaseLab(config,{...input,review:{...review,status:'reviewed'}}),/PURCHASE_REVIEW_REQUIRED/);
   await assert.rejects(prepareTelegramPickupPurchaseLab(config,{...input,review:{...review,expires:Date.now()-1}}),/PURCHASE_REVIEW_REQUIRED/);
   const invalidReview={...review,id:id(),totalMinor:'1'};
@@ -1189,4 +1195,12 @@ test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchas
   await state.commit(123456789,3,{}, {withdrawal:true});
   await assert.rejects(prepareTelegramPickupPurchaseLab(config,input),/CURRENT_CONSENT_REQUIRED/);
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
+});
+
+
+test('Telegram checkout preflight is fail-closed before any provider or database access',()=>{
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY'};
+ assert.doesNotThrow(()=>assertTelegramPurchasePreflight({returnOrigin:'https://example.test'},flags));
+ for(const key of Object.keys(flags))assert.throws(()=>assertTelegramPurchasePreflight({returnOrigin:'https://example.test'},{...flags,[key]:''}),/PURCHASE_DISABLED/);
+ for(const origin of ['http://example.test','https://user:password@example.test','https://example.test/path','https://example.test?x=1','invalid'])assert.throws(()=>assertTelegramPurchasePreflight({returnOrigin:origin},flags),/RETURN_ORIGIN_INVALID/);
 });
