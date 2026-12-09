@@ -5,8 +5,8 @@ const manifest=JSON.parse(readFileSync(new URL('../release/core-v2-unified-integ
 const files=readdirSync(new URL('../modules/integration/migrations/',import.meta.url)).filter(x=>x.endsWith('.sql')).sort();
 test('unified LAB has one ordered migration series and preserves Telegram migrations',()=>{
  const ids=files.map(x=>Number(x.split('_')[0]));
- assert.deepEqual(ids,Array.from({length:26},(_,i)=>i+1));
- assert.equal(files.filter(x=>x.includes('_telegram_')).length,5);
+ assert.deepEqual(ids,Array.from({length:27},(_,i)=>i+1));
+ assert.equal(files.filter(x=>x.includes('_telegram_')).length,6);
  assert.equal(Object.keys(manifest.integrated.migrationMap).length,14);
  for(const [oldPath,newPath] of Object.entries(manifest.integrated.migrationMap)){
   assert.equal(Number(newPath.split('/').at(-1).split('_')[0]),Number(oldPath.split('/').at(-1).split('_')[0])+5);

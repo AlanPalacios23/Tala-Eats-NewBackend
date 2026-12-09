@@ -13,7 +13,7 @@ import {PrivateLocationCipher} from '../../locations/src/crypto.js';
 import {listTelegramDeliveryPlacesLab,previewTelegramCanonicalDeliveryLab,type TelegramCanonicalDeliveryConfig} from './telegram-delivery-estimate-lab.js';
 import {simulateTelegramPaymentLab,simulateTelegramCanonicalDeliveryPaymentLab} from './telegram-offline-payment-lab.js';
 import {createTelegramDemoOperatorPort} from './telegram-demo-operator-runtime.js';
-import {listTelegramBuyerReceiptsLab,issueTelegramDigitalPickupPinLab,issueTelegramDigitalDeliveryPinLab} from './telegram-tracking-lab.js';
+import {listTelegramBuyerReceiptsLab,issueTelegramDigitalPickupPinLab,issueTelegramDigitalDeliveryPinLab,readTelegramSharedDeliveryTrackingLab} from './telegram-tracking-lab.js';
 import type {LinkedPickupCart} from './catalog-checkout-lab.js';
 import {logoutLabSession} from '../../users/src/auth.js';
 type Config=Parameters<typeof registerTelegramPendingCustomerLab>[0];
@@ -27,8 +27,8 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
  if(purchase)assertTelegramPurchasePreflight(purchase);
  if(offline&&(!purchase||process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL!=='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY'))throw Error('TELEGRAM_OFFLINE_PAYMENT_DISABLED');
  const deliveryReady=()=>Boolean(delivery&&purchase&&offline&&process.env.TALA_TELEGRAM_DELIVERY_APPROVAL==='I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY'&&process.env.TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL==='I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY');
- return {get deliveryPurchaseEnabled(){return deliveryReady();},purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,get digitalDeliveryEnabled(){return Boolean(purchase&&offline&&telegramDigitalDeliveryEnabled());},async run(initData:string,action:'open'|'profile'|'dashboard'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin'|'delivery-pin'|'delivery-places'|'delivery-quote'|'delivery-simulate',selection?:()=>ConfirmedSelection,orderId?:string,deliveryRequest?:DeliveryRequest){
-  if(action!=='open'&&action!=='profile'&&action!=='dashboard'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin'&&action!=='delivery-pin'&&!['delivery-places','delivery-quote','delivery-simulate'].includes(action))throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
+ return {get deliveryPurchaseEnabled(){return deliveryReady();},purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,get digitalDeliveryEnabled(){return Boolean(purchase&&offline&&telegramDigitalDeliveryEnabled());},async run(initData:string,action:'open'|'profile'|'dashboard'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin'|'delivery-pin'|'delivery-places'|'delivery-quote'|'delivery-simulate'|'tracking',selection?:()=>ConfirmedSelection,orderId?:string,deliveryRequest?:DeliveryRequest){
+  if(action!=='open'&&action!=='profile'&&action!=='dashboard'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin'&&action!=='delivery-pin'&&action!=='tracking'&&!['delivery-places','delivery-quote','delivery-simulate'].includes(action))throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
   if((action==='prepare-order'&&(offline||!purchase||!selection))||(action==='simulate-payment'&&(!offline||!purchase||!selection)))throw Error('TELEGRAM_DEMO_PURCHASE_DISABLED');
   const subject=await requireTelegramCustomerConsentLab(config,initData);
   const key=subject.botId+':'+subject.subjectHash;
@@ -67,6 +67,7 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
      if(!deliveryRequest.review)throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
      return await simulateTelegramCanonicalDeliveryPaymentLab(c,{...input,review:deliveryRequest.review},credentialKey);
     }
+    if(action==='tracking'){if(!purchase||!orderId)throw Error('TELEGRAM_TRACKING_DISABLED');return await readTelegramSharedDeliveryTrackingLab({...config,...purchase},{...proof,orderId});}
     if(action==='delivery-pin'){if(!offline||!purchase||!orderId||!telegramDigitalDeliveryEnabled())throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return await issueTelegramDigitalDeliveryPinLab({...config,...purchase},{...proof,orderId});}
     if(action==='pickup-pin'){if(!offline||!purchase||!orderId)throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return await issueTelegramDigitalPickupPinLab({...config,...purchase},{...proof,orderId});}
     if(action==='simulate-payment'&&purchase&&selection){const {cart,review}=selection();return await simulateTelegramPaymentLab({...config,...purchase},{...proof,cart,review},credentialKey);}
