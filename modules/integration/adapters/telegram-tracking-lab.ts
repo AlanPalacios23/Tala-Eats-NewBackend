@@ -38,3 +38,15 @@ export async function issueTelegramDigitalPickupPinLab(config:Config&{restaurant
  await requireVerifiedOrder(config,orderId);
  return issueLabDigitalPickupPin(config.ordersPool,buyer,orderId);
 }
+
+/** Bounded own-order history for the private Telegram lab. */
+export async function listTelegramBuyerReceiptsLab(config:Config,input:{initData:string;sessionToken:string}){
+ const link=await readTelegramCustomerLinkLab(config,input);
+ if(!link.linked||link.revoked)throw Error('TELEGRAM_TRACKING_LINK_REQUIRED');
+ const c=await config.integrationPool.connect();let buyer:string;
+ try{buyer=await resolveLinkedBuyer(config,input.sessionToken,c);}finally{c.release();}
+ const rows=await config.ordersPool.query<{id:string}>("SELECT id FROM tala_core_v2.orders WHERE buyer_id=$1::uuid AND payment_method='stripe' ORDER BY created_at DESC,id DESC LIMIT 10",[buyer]);
+ const receipts=[];
+ for(const row of rows.rows)receipts.push(await readTelegramBuyerReceiptLab(config,{...input,orderId:row.id}));
+ return {orders:receipts,testOnly:true as const,commercialReady:false as const};
+}
