@@ -7,7 +7,7 @@ import {readAuthenticatedProfile} from '../../users/src/auth.js';
 type Config=Parameters<typeof linkTelegramCustomerLab>[0];
 type Proof={initData:string;sessionToken:string};
 type Manifest={version:string;termsHash:string;privacyHash:string};
-async function consent(config:Config,initData:string){
+export async function requireTelegramCustomerConsentLab(config:Config,initData:string){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL!=='I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY')throw Error('TELEGRAM_ACCOUNT_ONBOARDING_DISABLED');
  if(process.env.TALA_TELEGRAM_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB'||!Buffer.isBuffer(config.subjectKey)||config.subjectKey.length!==32||!(config.allowed instanceof Set)||config.allowed.size<1||config.allowed.size>20)throw Error('TELEGRAM_IDENTITY_CONFIG');
  if(!/^[1-9]\d{4,15}:[A-Za-z0-9_-]{20,100}$/.test(config.botToken))throw Error('TELEGRAM_IDENTITY_CONFIG');
@@ -36,16 +36,17 @@ async function consent(config:Config,initData:string){
     AND to_timestamp((s.records->($2::text)->>'at')::double precision/1000)>clock_timestamp()-interval '7 days'
  ) AS ok`,[botId,hash,POLICY_MANIFEST.version,POLICY_MANIFEST.termsHash,POLICY_MANIFEST.privacyHash]);
  if(result.rows[0]?.ok!==true)throw Error('TELEGRAM_CURRENT_CONSENT_REQUIRED');
+ return Object.freeze({botId,subjectHash:hash});
 }
 export async function linkTelegramExistingAccountLab(config:Config,input:Proof&{m1SessionToken:string}){
- await consent(config,input.initData);
+ await requireTelegramCustomerConsentLab(config,input.initData);
  // Both sessions are independently obtained by an authenticated host, not chat.
  await linkControlledCustomerAccounts(config,{m4SessionToken:input.sessionToken,m1SessionToken:input.m1SessionToken});
  await linkTelegramCustomerLab(config,input);
  return readTelegramExistingAccountLab(config,input);
 }
 export async function readTelegramExistingAccountLab(config:Config,input:Proof){
- await consent(config,input.initData);
+ await requireTelegramCustomerConsentLab(config,input.initData);
  const link=await readTelegramCustomerLinkLab(config,input);
  if(!link.linked||link.revoked)throw Error('TELEGRAM_ACCOUNT_LINK_REQUIRED');
  const profile=await readAuthenticatedProfile(config.usersPool,{sessionToken:input.sessionToken,secret:config.usersPasswordPepper});
