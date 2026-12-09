@@ -1248,9 +1248,10 @@ test('RC9 private account port prepares a persisted M1/M8 order and returns owne
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
 });
 
-test('RC9 private offline payment uses M8 evidence and reconciles M1/M6 without contacting Stripe',{skip:!enabled,timeout:120000},async()=>{
+import {createTelegramDemoOperatorPort} from '../adapters/telegram-demo-operator-runtime.js';
+test('RC9 offline payment and independent merchant/driver fixtures complete digital pickup and presence',{skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY'};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL:'I_APPROVE_SINGLE_TESTER_OPERATOR_FIXTURES_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
  try{
@@ -1260,7 +1261,8 @@ test('RC9 private offline payment uses M8 evidence and reconciles M1/M6 without 
   const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
   const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
   state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed});
-  await state!.commit(123456789,1,{onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'}});
+  const consent={version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'};
+  await state!.commit(123456789,1,{onboarding:consent});
   const proof=()=>{
    const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123456789})};
    const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
@@ -1284,5 +1286,31 @@ test('RC9 private offline payment uses M8 evidence and reconciles M1/M6 without 
   assert.ok('orders' in history);assert.deepEqual(history.orders.map(o=>o.orderId),[result.orderId]);
   assert.equal(history.orders[0]?.paymentStatus,'paid');
   const rows=await paymentsPool.query<{provider_ref:string}>("SELECT provider_ref FROM tala_payments_v2.payments WHERE order_ref=$1::uuid",[result.orderId]);assert.equal(rows.rowCount,1);assert.match(rows.rows[0]!.provider_ref,/^pi_TalaOffline/);
+  const merchant=(await f.config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES('telegram-demo-merchant@example.test','Restaurante DEMO',$1,'merchant') RETURNING id",[await hashPassword(password)])).rows[0]!.id;
+  await f.config.ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1::uuid,$2::uuid,true)',[product.restaurantId,merchant]);
+  const driver=(await f.config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES('telegram-demo-driver@example.test','Repartidor DEMO',$1,'driver') RETURNING id",[await hashPassword(password)])).rows[0]!.id;
+  await f.config.ordersPool.query('INSERT INTO tala_core_v2.driver_profiles(account_id,approved) VALUES($1::uuid,true)',[driver]);
+  const operator=await createTelegramDemoOperatorPort({...config,paymentsPool},randomBytes(32));
+  await assert.rejects(operator.run(proof(),{role:'merchant',action:'queue'}),/CURRENT_CONSENT_REQUIRED/);
+  await state!.commit(123456789,2,{onboarding:{...consent,role:'merchant'}});
+  const queue=await operator.run(proof(),{role:'merchant',action:'queue'});
+  assert.ok('orders' in queue);assert.equal(queue.orders[0]?.orderId,result.orderId);
+  let version=queue.orders[0]!.version;
+  for(const target of ['confirmed','preparing','ready'] as const){
+   const next=await operator.run(proof(),{role:'merchant',action:'advance',orderId:result.orderId,expectedVersion:version,target});
+   assert.ok('version' in next);version=next.version;
+  }
+  await state!.commit(123456789,3,{onboarding:consent});
+  const pin=await port.run(proof(),'pickup-pin',undefined,result.orderId);
+  assert.ok('pin' in pin);assert.match(pin.pin,/^[0-9]{8}$/);
+  await state!.commit(123456789,4,{onboarding:{...consent,role:'merchant'}});
+  const done=await operator.run(proof(),{role:'merchant',action:'finish',orderId:result.orderId,expectedVersion:version,pin:pin.pin});
+  assert.ok('status' in done);assert.equal(done.status,'delivered');
+  await state!.commit(123456789,5,{onboarding:{...consent,role:'driver'}});
+  const presence=await operator.run(proof(),{role:'driver',action:'presence'});
+  assert.ok('presenceVersion' in presence);assert.equal(presence.dispatchEnabled,false);
+  const online=await operator.run(proof(),{role:'driver',action:'toggle',online:true,expectedVersion:presence.presenceVersion});
+  assert.ok('online' in online);assert.equal(online.online,true);assert.equal(online.dispatchEnabled,false);
+  await assert.rejects(operator.run(proof(),{role:'merchant',action:'queue'}),/CURRENT_CONSENT_REQUIRED/);
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
 });
