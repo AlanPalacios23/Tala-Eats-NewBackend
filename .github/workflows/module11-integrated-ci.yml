@@ -1,7 +1,7 @@
 name: M11 Integracion — assembled ten-module staging LAB
 on:
   push:
-    branches: ['feat/core-v2-integracion-monolito-m11']
+    branches: ['feat/core-v2-integracion-monolito-m11', 'feat/core-v2-unified']
   pull_request:
     paths:
       - 'src/**'

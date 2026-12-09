@@ -1,6 +1,6 @@
 {
-  "version": 2,
-  "purpose": "Ten-module isolated M11 CI snapshot pins; RC5 current pricing v4 capped, historical v3 retained for validation only.",
+  "version": 7,
+  "purpose": "Unified LAB tranche 1: preserve Telegram RC9.16 and pricing v4; import exact Crece M3 tree and internal benefits contracts; no commercial activation.",
   "rootSource": "feat/core-v2-logistica-lab1",
   "rootTree": "43774c0f6cada4582fe4dce2d88952bcdae2afec",
   "origins": [
@@ -22,9 +22,10 @@
     {
       "id": "M3",
       "domain": "finance",
-      "source": "feat/core-v2-finanzas-foundation",
+      "source": "feat/core-v2-crece-fundadores-lab-20261108",
       "path": "modules/finance",
-      "tree": "d0fdaeb26e4a6875abc5c15b704ca2e0b879ddc4"
+      "tree": "8018d6a39b216a9c234263f2979cd9d4fda88eac",
+      "note": "RC26H.3 intentional append-only TEST payout cohort evidence, prior M3 tree 8bd3d1ff5b6c10b685c20979477698926c28659e; no bank settlement or fund release; PR #24."
     },
     {
       "id": "M4",

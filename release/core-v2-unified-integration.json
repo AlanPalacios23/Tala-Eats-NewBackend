@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "commercialActivation": false,
+  "stage": "partial_lab",
+  "base": "4ed902a39a63af399c93989e6fc00eab6096abff",
+  "crece": "54a6aa8c736f81ed6ea89b7b6545461a802e60be",
+  "integrated": {
+    "M3": "8018d6a39b216a9c234263f2979cd9d4fda88eac",
+    "creceInternalContracts": [
+      "modules/integration/adapters/crece-branch-overview-lab.ts",
+      "modules/integration/adapters/crece-combo-preview-lab.ts",
+      "modules/integration/adapters/crece-corporate-lab.ts",
+      "modules/integration/adapters/crece-coupon-reservation-lab.ts",
+      "modules/integration/adapters/crece-founders-lab.ts",
+      "modules/integration/adapters/crece-future-contracts.ts",
+      "modules/integration/adapters/crece-loyalty-lab.ts",
+      "modules/integration/adapters/crece-marketing-budget-lab.ts",
+      "modules/integration/adapters/crece-quality-preview-lab.ts",
+      "modules/integration/adapters/crece-scheduled-preview-lab.ts"
+    ],
+    "migrationMap": {
+      "modules/integration/migrations/008_crece_founders_lab.sql": "modules/integration/migrations/013_crece_founders_lab.sql",
+      "modules/integration/migrations/009_crece_founder_review_lab.sql": "modules/integration/migrations/014_crece_founder_review_lab.sql",
+      "modules/integration/migrations/010_crece_founder_ledger_integrity_lab.sql": "modules/integration/migrations/015_crece_founder_ledger_integrity_lab.sql",
+      "modules/integration/migrations/011_crece_revocable_marketing_lab.sql": "modules/integration/migrations/016_crece_revocable_marketing_lab.sql",
+      "modules/integration/migrations/012_crece_assisted_benefits_lab.sql": "modules/integration/migrations/017_crece_assisted_benefits_lab.sql",
+      "modules/integration/migrations/013_crece_future_benefit_drafts_lab.sql": "modules/integration/migrations/018_crece_future_benefit_drafts_lab.sql",
+      "modules/integration/migrations/014_crece_coupon_reservation_lab.sql": "modules/integration/migrations/019_crece_coupon_reservation_lab.sql",
+      "modules/integration/migrations/015_crece_marketing_budget_lab.sql": "modules/integration/migrations/020_crece_marketing_budget_lab.sql",
+      "modules/integration/migrations/016_crece_loyalty_lab.sql": "modules/integration/migrations/021_crece_loyalty_lab.sql",
+      "modules/integration/migrations/017_crece_corporate_lab.sql": "modules/integration/migrations/022_crece_corporate_lab.sql",
+      "modules/integration/migrations/018_crece_assisted_owner_responses_lab.sql": "modules/integration/migrations/023_crece_assisted_owner_responses_lab.sql",
+      "modules/integration/migrations/019_crece_assisted_remediation_lab.sql": "modules/integration/migrations/024_crece_assisted_remediation_lab.sql"
+    }
+  },
+  "pending": [
+    "M1/M2 digital delivery and refund compatibility",
+    "M8 expanded evidence and hosted Checkout method lock",
+    "M9 dedicated operational scopes",
+    "M11 Crece gateway and shared checkout reconciliation",
+    "Kali PG18 staging and provider TEST certification"
+  ],
+  "restrictions": {
+    "commercialReady": false,
+    "livePayment": false,
+    "existingKaliUntouched": true
+  }
+}
