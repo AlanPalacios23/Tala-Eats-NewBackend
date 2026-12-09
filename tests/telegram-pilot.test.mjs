@@ -1094,3 +1094,39 @@ test('customer browser recovers uncertain checkout without automatic duplicate m
   }
  }
 });
+
+
+test('catalog browser bounds expired recovery and never repeats an ambiguous cart mutation',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {catalogBrowserScript}=await import('../src/modules/telegram/catalog-browser.mjs');
+ class Element {
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.dataset={};}
+  append(...children){this.children.push(...children);}
+  replaceChildren(...children){this.children=children;}
+  setAttribute(){}
+  contains(node){return this===node||this.children.some(c=>c.contains(node));}
+  all(){return [this,...this.children.flatMap(c=>c.all())];}
+  querySelectorAll(selector){return this.all().filter(e=>e.tag===selector);}
+ }
+ const offer={index:1,name:'Taco de prueba',restaurant:'DEMO',label:'Tacos',priceMinor:2500,maxQuantity:10,compatible:true};
+ for(const scenario of ['expired','mutation','auth']){
+  const root=new Element('root'),status=new Element('p'),calls=[];let closed=false;
+  const window={};
+  const fetch=async(_url,opts)=>{
+   const {action}=JSON.parse(opts.body);calls.push(action);assert.ok(opts.signal);
+   if(scenario==='expired')return {ok:false,status:409,json:async()=>({error:'CATALOG_EXPIRED'})};
+   if(scenario==='auth')return {ok:false,status:401,json:async()=>({error:'AUTH_EXPIRED'})};
+   if(action==='add')throw Error('response lost');
+   return {ok:true,json:async()=>({key:'tacos',revision:calls.length,offers:[offer],cart:calls.length>1?[{name:offer.name,restaurant:offer.restaurant,quantity:1,priceMinor:2500}]:[]})};
+  };
+  runInNewContext(catalogBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl});
+  await window.TalaCatalog.mount({root,status,tg:{initData:'fixture',close:()=>{closed=true}},key:'tacos',openAccount:()=>{}});
+  const find=t=>root.all().find(e=>e.textContent===t);
+  if(scenario==='expired'){assert.deepEqual(calls,['view','view']);assert.ok(find('Actualizar catálogo'));}
+  else if(scenario==='auth'){find('Volver al chat').onclick();assert.equal(closed,true);assert.deepEqual(calls,['view']);}
+  else{
+   const add=root.all().find(e=>e.className==='food-add');await add.onclick();
+   assert.deepEqual(calls,['view','add','view']);assert.ok(find('1 × Taco de prueba'));
+  }
+ }
+});
