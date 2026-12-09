@@ -605,3 +605,8 @@ test('chat-first never replaces an authoritative catalog with fictional items an
  assert.match(panel.reply_markup.inline_keyboard[0][0].web_app.url,/space=customer/);
  assert.equal(access.has(id),false);
 });
+
+test('Telegram network failure exposes only a bounded reason, not credentials',async()=>{
+ const api=telegramApi('12345:synthetic-secret',async()=>{throw Object.assign(new TypeError('https://api.telegram.org/bot12345:synthetic-secret'),{cause:{code:'EAI_AGAIN'}});});
+ await assert.rejects(api('getUpdates'),e=>e.message==='TELEGRAM_NETWORK'&&e.networkCode==='EAI_AGAIN'&&!e.message.includes('secret'));
+});
