@@ -716,3 +716,43 @@ test('connected synthetic account is discoverable from chat and role-gated',asyn
  assert.match((await say('mi cuenta')).text,/primero cambia al perfil cliente/);
  assert.equal(s.onboarding.role,'merchant');
 });
+
+
+test('Telegram test purchase endpoint binds review to current server cart, denies injected totals and expired review',async()=>{
+ const {request}=await import('node:http');
+ const {catalogFingerprint}=await import('../src/modules/telegram/catalog-cart.mjs');
+ const token='synthetic-token',id=123456789,offer=catalogFixture();
+ const s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},catalogCart:[{...offer,quantity:2}]};
+ const review={id:'55555555-5555-4555-8555-555555555555',fingerprint:catalogFingerprint(s.catalogCart),status:'confirmed',expires:Date.now()+120000,totalMinor:'13910'};
+ s.catalogReview=review;
+ const origin='https://telegram.example.test';
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let calls=0;
+ const port={purchaseEnabled:true,run:async(_data,action,selection)=>{
+  calls++;if(action==='orders')return {orders:[]};
+  const v=selection();assert.equal(v.review.totalMinor,'13910');assert.equal(v.cart.lines[0].quantity,2);
+  return {orderId:'test-order',paymentConfirmed:false};
+ }};
+ const server=createMiniAppServer({token,allowed,state:{get:()=>s},demoAccount:{port,origin}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const url='http://127.0.0.1:'+server.address().port+'/telegram/api/demo-account';
+  const send=(payload)=>new Promise((resolve,reject)=>{
+   const body=JSON.stringify({initData:signedMiniData(token,id),...payload});
+   const req=request(url,{method:'POST',headers:{Host:'telegram.example.test',Origin:origin,'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},res=>{
+    const chunks=[];res.on('data',v=>chunks.push(v));res.on('end',()=>resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(chunks).toString())}));res.on('error',reject);
+   });req.on('error',reject);req.end(body);
+  });
+  assert.equal((await send({action:'prepare-order',reviewId:review.id,totalMinor:'1'})).status,400);
+  assert.equal((await send({action:'prepare-order',reviewId:'wrong'})).status,409);
+  assert.equal(calls,0);
+  assert.equal((await send({action:'prepare-order',reviewId:review.id})).body.paymentConfirmed,false);
+  s.catalogCart[0].quantity=3;
+  assert.equal((await send({action:'prepare-order',reviewId:review.id})).status,409);
+  s.catalogCart[0].quantity=2;s.catalogReview.expires=Date.now()-1;
+  assert.equal((await send({action:'prepare-order',reviewId:review.id})).status,409);
+  assert.equal((await send({action:'orders'})).status,200);
+  assert.equal(calls,2);
+ }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
