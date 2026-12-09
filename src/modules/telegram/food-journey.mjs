@@ -10,6 +10,8 @@ const items=Object.freeze([
 const normalize=s=>s.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'');
 const money=n=>'$'+(n/100n).toString()+'.'+(n%100n).toString().padStart(2,'0');
 const reply=text=>({text});
+const stepsButton=(text,rows)=>({text,reply_markup:{inline_keyboard:rows.map(row=>row.map(([text,callback_data])=>({text,callback_data})))}});
+const cartActions=text=>stepsButton(text,[[['Ver carrito','demo:cart'],['Revisar pedido','demo:review']],[['Ver menú','demo:menu']]]);
 const get=id=>items.find(x=>x.id===id);
 const quote=(lines,mode='pickup')=>quoteOrder({lines:lines.map(l=>({unitMinor:get(l.id).price,quantity:l.quantity})),fulfillment:mode,deliveryFeeMinor:mode==='delivery'?3500n:0n,driverBaseMinor:mode==='delivery'?3500n:0n,tipMinor:0n});
 const summary=(lines,mode='pickup')=>{
@@ -79,14 +81,14 @@ export function pilotJourney(raw,session,now=Date.now()){
  if(/^(?:salir de (?:la )?demostracion|terminar (?:la )?prueba)$/.test(t)){
   delete session.journey;return reply('Listo, cerramos la demostración. No se efectuó ningún cobro.');
  }
- if(/^(?:como va (?:mi |el )?pedido|estado (?:de )?(?:mi |del )?pedido|donde esta mi pedido|mis pedidos|seguimiento)$/.test(t))
+ if(/^(?:como va (?:mi |el )?pedido|estado (?:de )?(?:mi |del )?pedido|donde esta mi pedido|mis pedidos|seguimiento|ya esta listo mi pedido|como va lo mio)$/.test(t))
   return reply(j.order?'Pedido SIMULADO '+j.order.id+': '+j.order.status+'. No corresponde a una operación real.':'Todavía no tienes un pedido simulado. Podemos revisar tu carrito.');
  if(/^(?:cancelar (?:mi |el )?pedido|cancela (?:mi |el )?pedido)$/.test(t)){
   if(!j.order)return reply('No hay ningún pedido simulado que cancelar.');
   if(terminal.includes(j.order.status))return reply('La demostración ya finalizó; no se puede volver a cancelar.');
   j.order.status='cancelado';delete j.order.pinDigest;delete j.order.pinAttempts;return reply('Cancelé únicamente el pedido simulado. No hubo cobro ni reembolso real.');
  }
- if(!j.order&&/^(?:a domicilio|quiero (?:envio|entrega|a domicilio)|entrega a domicilio|enviar a domicilio|para llevar a domicilio)$/.test(t)){
+ if(!j.order&&/^(?:a domicilio|quiero (?:envio|entrega|a domicilio)|entrega a domicilio|enviar a domicilio|para llevar a domicilio|quiero que me los lleven a domicilio|mandamelos a domicilio|me lo traes a domicilio)$/.test(t)){
   j.mode='delivery';j.review=null;
   return reply('Perfecto, probaremos entrega a domicilio. El envío ficticio cuesta $35.00 MXN. No necesito tu dirección real. Podemos revisar el total cuando quieras.');
  }
@@ -116,9 +118,9 @@ export function pilotJourney(raw,session,now=Date.now()){
   if(requested==='en camino'){const pin=String(randomInt(1000,10000));j.order.pinDigest=pinHash(j.order.id,pin);j.order.pinAttempts=0;return reply('Tu entrega DEMO va en camino. PIN de demostración: '+pin+'. Para comprobar la recepción, envíame esos cuatro dígitos. Nunca uses un PIN real.');}
   return reply('Simulación actualizada: '+requested+'. No se notificó a ningún restaurante real.');
  }
- if(/^(?:menu|ver menu|ver opciones|que tienen|que hay de comer)$/.test(t))return reply('Menú DEMO — Restaurante ficticio\n'+items.map(x=>x.name+' · '+money(x.price)).join('\n')+'\n¿Qué te gustaría probar?');
- if(/^(?:carrito|ver (?:mi |el )?carrito|cuanto llevo|cuanto es)$/.test(t))return reply(j.lines.length?'Tu carrito DEMO:\n'+summary(j.lines,j.mode):'Tu carrito de prueba está vacío.');
- if(/^(?:revisar|revisar (?:mi |el )?carrito|quiero terminar|terminar pedido|quiero confirmar|finalizar pedido)$/.test(t)){
+ if(/^(?:menu|ver menu|ver opciones|que tienen|que hay de comer|que venden)$/.test(t))return reply('Menú DEMO — Restaurante ficticio\n'+items.map(x=>x.name+' · '+money(x.price)).join('\n')+'\n¿Qué te gustaría probar?');
+ if(/^(?:carrito|ver (?:mi |el )?carrito|cuanto llevo|cuanto es|cuanto seria|cuanto sale|cuanto me sale|cual es el total)$/.test(t))return reply(j.lines.length?'Tu carrito DEMO:\n'+summary(j.lines,j.mode):'Tu carrito de prueba está vacío.');
+ if(/^(?:revisar|revisar (?:mi |el )?carrito|quiero terminar|terminar pedido|quiero confirmar|finalizar pedido|eso es todo|nada mas|quiero pagar|pagar)$/.test(t)){
   if(j.order)return reply('Ya tienes un pedido simulado; puedes consultar su estado.');
   if(!j.lines.length)return reply('Primero elige algo del menú de prueba.');
   j.review={snapshot:reviewSnapshot(j),expires:now+300000};
@@ -134,7 +136,13 @@ export function pilotJourney(raw,session,now=Date.now()){
  if(/^(?:vaciar (?:mi |el )?carrito|quita todo|empezar de nuevo)$/.test(t)){
   j.lines=[];j.review=null;return reply('Listo, vacié tu carrito de prueba.');
  }
- if(/(?:alergia|alergico|intoxicacion|tarjeta|cvv|domicilio|direccion|reembolso|pagar|cobro|cancel|no quiero|ignora|instrucciones)/.test(t))return null;
+ if(/(?:alergia|alergico|intoxicacion|tarjeta|cvv|domicilio|direccion|reembolso|pagar|cobro|cancel|ignora|instrucciones)/.test(t))return null;
+ const remove=t.match(/^(?:quita|elimina|retira|ya no quiero) (?:los |las |el |la )?(tacos?(?: al pastor)?|hamburguesas?|quesadillas?)$/);
+ if(remove){const item=items.find(x=>x.match.test(remove[1]));const line=j.lines.find(x=>x.id===item?.id);if(!line)return reply('Ese producto no está en tu carrito de prueba.');j.lines=j.lines.filter(x=>x.id!==item.id);j.review=null;return reply(j.lines.length?'Listo, quité '+item.name+'.\n'+summary(j.lines,j.mode):'Listo, tu carrito de prueba está vacío.');}
+ const adjust=t.match(/^(?:dejame|deja|cambia a|solo quiero) (un|una|uno|dos|tres|cuatro|cinco|[1-9]|10)(?: (?:por favor))?$/);
+ if(adjust&&j.lines.length===1){const q=({un:1,una:1,uno:1,dos:2,tres:3,cuatro:4,cinco:5})[adjust[1]]??Number(adjust[1]);j.lines[0].quantity=q;j.review=null;return cartActions('Listo, actualicé la cantidad.\n'+summary(j.lines,j.mode));}
+ if(adjust&&j.lines.length>1)return reply('¿De cuál producto quieres cambiar la cantidad?');
+ if(/\bno quiero\b/.test(t))return null;
  // Strict add/change grammar. No arbitrary input may be interpreted as confirmation.
  const requested=items.filter(x=>x.match.test(t));
  const candidate=t.replace(/^(?:quiero|agrega|agregame|ponme|dame|mejor|cambia a)\s+/,'');
@@ -154,7 +162,7 @@ export function pilotJourney(raw,session,now=Date.now()){
   const line=j.lines.find(x=>x.id===item.id);
   if(line){line.quantity=amount;if(without)line.without=without;}else j.lines.push({id:item.id,quantity:amount,without});
   j.review=null;
-  return reply('¡Va! Tu selección DEMO:\n'+summary(j.lines,j.mode)+'\n¿Quieres agregar algo más o revisar el carrito?');
+  return cartActions('¡Va! Tu selección DEMO:\n'+summary(j.lines,j.mode)+'\n¿Quieres agregar algo más o revisar el carrito?');
  }
  const exclusion=t.match(/^sin (cebolla|cilantro|queso|chile|salsa|mayonesa|jitomate)$/)?.[1];
  if(exclusion&&j.lines.length===1){j.lines[0].without=exclusion;j.review=null;return reply('Anoté la preferencia sin '+exclusion+' en tu selección de prueba.');}
