@@ -104,7 +104,7 @@ export async function changeTelegramDriverPresenceLab(c:Config,p:Proof&{online:b
 
 /** Bounded operator queue. Never reveals unpaid orders, customer details,
  * exact address or coordinates. Each row must pass canonical M6/M8 evidence. */
-export async function listTelegramOperatorOrdersLab(c:MerchantConfig,p:Proof){
+export async function listTelegramOperatorOrdersLab(c:MerchantConfig,p:Proof,{details=false}={}){
  const s=await association(c,p,'read');
  const rows=await c.ordersPool.query<{id:string}>(`SELECT o.id
  FROM tala_core_v2.orders o
@@ -124,7 +124,13 @@ export async function listTelegramOperatorOrdersLab(c:MerchantConfig,p:Proof){
   const timeline=await readOrderTimeline(c.ordersPool,s.id,s.role,row.id);
   await requireVerifiedOrder(c,row.id);
   if(s.role==='merchant'&&!['received','confirmed','preparing','ready'].includes(timeline.status)||s.role==='driver'&&!['assigned','picked_up','on_the_way'].includes(timeline.status))continue;
-  orders.push(Object.freeze({orderId:timeline.orderId,status:timeline.status,version:timeline.version}));
+  let detail:{restaurant:string;lines:{name:string;quantity:number}[]}|undefined;
+  if(details&&s.role==='merchant'){
+   const result=await c.ordersPool.query<{restaurant:string;lines:{name:string;quantity:number}[]}>(
+    "SELECT r.name AS restaurant,COALESCE((SELECT jsonb_agg(jsonb_build_object('name',l.product_name_snapshot,'quantity',l.quantity) ORDER BY l.line_number) FROM tala_core_v2.order_lines l WHERE l.order_id=o.id),'[]'::jsonb) AS lines FROM tala_core_v2.orders o JOIN tala_core_v2.restaurants r ON r.id=o.restaurant_id WHERE o.id=$1::uuid AND o.version=$3::bigint AND EXISTS(SELECT 1 FROM tala_core_v2.restaurant_memberships m WHERE m.restaurant_id=o.restaurant_id AND m.member_id=$2::uuid AND m.is_active)",[row.id,s.id,timeline.version]);
+   detail=result.rows[0];if(!detail)continue;
+  }
+  orders.push(Object.freeze({orderId:timeline.orderId,status:timeline.status,version:timeline.version,...(detail??{})}));
  }
  return Object.freeze({role:s.role,orders:Object.freeze(orders),testOnly:true as const,commercialReady:false as const});
 }
