@@ -1,4 +1,5 @@
 // Single conversational entrypoint for runtime and acceptance tests.
+import {accountIntent,normalizeCustomerText} from './customer-intents.mjs';
 import {recommendationReply} from './recommendations.mjs';
 import {onboardingReply} from './onboarding.mjs';
 import {route,navigationRequest} from './pilot.mjs';
@@ -11,7 +12,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply)return reply;}
  const demoActions=new Map([['demo:menu','menu'],['demo:cart','carrito'],['demo:review','revisar carrito'],['demo:status','seguimiento']]);
  const demoAction=demoActions.get(text);
- if(/^catalog:pick:[1-8]:[a-f0-9]{12}$/.test(text)){
+ if(/^catalog:pick:[1-8]:[a-f0-9]{12}(?::(?:[1-9]|10))?$/.test(text)){
   if(session.role!=='customer'||session.journey)return {text:'Selecciona primero el perfil cliente.'};
   return await catalogCartReply(text,session,port)??{text:'Busca nuevamente el platillo.'};
  }
@@ -30,11 +31,11 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   return answer;
  }
  if(demoAction){if(session.role!=='customer'||!session.journey)return {text:'Esta acción pertenece a una demostración anterior. Cuéntame qué necesitas ahora.'};text=demoAction;}
- const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();
- if(demoAccountEnabled&&/^(?:mi cuenta|ver mi cuenta|mi perfil|crear cuenta de prueba|crear mi cuenta|registrarme|quiero registrarme)$/.test(t)){
+ const t=normalizeCustomerText(text);
+ if(demoAccountEnabled&&accountIntent(t)){
   if(session.role!=='customer')return {text:'Para consultar tu cuenta de cliente de prueba, primero cambia al perfil cliente diciendo «quiero pedir comida».'};
   const markup=miniAppButton(mini,'customer');
-  if(markup)return {text:'Abre tu espacio dentro de Telegram y selecciona «Crear o recuperar cuenta DEMO» o «Consultar mi cuenta». No necesitas compartir correo, teléfono ni contraseña reales.',reply_markup:markup};
+  if(markup)return {text:'¡Claro! Vamos a preparar tu cuenta. Pulsa el botón de abajo para abrir tu perfil dentro de Telegram. Ahí elige «Crear o recuperar cuenta DEMO» o «Consultar mi cuenta». No necesitas escribir tus datos personales.',reply_markup:{inline_keyboard:[[{text:'Abrir mi cuenta',web_app:markup.inline_keyboard[0][0].web_app}]]}};
  }
  if(demoPurchaseEnabled&&session.role==='customer'&&/^(?:mis pedidos|ver mis pedidos|historial de pedidos)$/.test(t)){const markup=miniAppButton(mini,'customer');if(markup)return {text:'Consulta tus pedidos de prueba guardados en tu espacio de Telegram.',reply_markup:markup};}
  const nav=navigationRequest(text);
@@ -92,6 +93,14 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
    session.welcomed=true;session.role='customer';
    return {text:'¡Vamos a encontrar algo rico! ¿Se te antojan tacos, una hamburguesa o prefieres algo más ligero?'+(port?' Puedo buscar opciones del catálogo de prueba.':' Si quieres ver cómo funciona un pedido, podemos hacer una demostración.')};
   }
+ }
+ if(port&&customer&&!session.journey){
+  if(/\b(?:domicilio|entrega a casa|enviar a casa)\b/.test(t))return {text:'Por ahora podemos preparar pedidos para recoger. El envío a domicilio aún está en pruebas. ¿Te sirve recogerlo?'};
+  if(/\b(?:sin|extra)\s+(?:cebolla|cilantro|queso|chile|salsa|mayonesa|jitomate)\b/.test(t))return {text:'Entiendo tu preferencia. Todavía no puedo guardar cambios de ingredientes en un pedido del catálogo; no la agregaré como si estuviera confirmada.'};
+  if(/^(?:gracias|muchas gracias|hola|buenas|adios|hasta luego)$/.test(t))return route(text,session);
+  if(/\b(?:cuenta|registrar|registro|perfil)\b/.test(t)&&demoAccountEnabled){const markup=miniAppButton(mini,'customer');return {text:'¿Quieres crear o consultar tu cuenta? Puedes hacerlo desde aquí.',...(markup?{reply_markup:markup}:{})};}
+  if(/\b(?:carrito|pedido|pagar|confirmar)\b/.test(t))return {text:session.catalogCart?.length?'Tengo tu selección guardada. ¿Revisamos el importe antes de confirmar?':'Aún no hay productos en tu carrito. Dime qué quieres comer y te muestro opciones.',...(session.catalogCart?.length?{reply_markup:{inline_keyboard:[[{text:'Revisar carrito',callback_data:'catalog:review'}]]}}:{})};
+  return {text:session.catalogChoices?.offers?.length?'¿Te gustaría elegir alguna de las opciones que te mostré o buscar otro platillo?':'Cuéntame qué se te antoja o cuánto quieres gastar. Te ayudo a encontrar algo del catálogo.'};
  }
  return conversationalReply(text,session,route,assistant);
 }
