@@ -33,3 +33,7 @@ Shared order tracking inside Telegram: current M1 status and role-specific contr
 ## Tranche 5E
 
 Optional server-injected synthetic route pricing now flows through signed Telegram review, M6 offer and hold, checkout idempotency hash, M1 frozen snapshot, M8 amount and independent M11 snapshot validation. No browser-supplied tariff. The existing fixed LAB tariff remains compatible when no provider is injected. Explicit distance approval plus synthetic coverage/route gate is required. The existing LAB distance estimator credits the full delivery fee to the driver and the checkout tip remains zero; this is not a commercial pricing decision. Runtime provider and physical maps/ETA are not yet configured. Regression tests check fixed and distance quotes, route drift and inventory. No live payment, no Kali deployment. Buyer tracking now also scopes shared location to the same bot.
+
+## Tranche 5F (dispatch worker)
+
+Bounded host-only FIFO dispatch tick uses explicit cohorts (10 orders, 20 drivers), verified M6/M8 and existing M2 offer locking. Unpaid/nonready orders skipped, unrelated IDs never scanned, no automatic acceptance. Separate awaitable nonoverlapping worker loop, minimum 5s interval, AbortSignal drain, no sensitive exception text; it is a host building block, not a deployed PM2 process. Regression exercises concurrent ticks and a single offer, disabled/invalid scopes, unpaid order, and graceful stop. Real map/route provider remains unconfigured; no commercial activation or Kali changes.

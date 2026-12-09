@@ -51,13 +51,15 @@
     "telegramDeliveryUI": "opt-in synthetic demo customer Mini App, server-derived cart, saved test destinations, signed canonical quote and explicit offline confirmation",
     "deliveryWorker": "bounded explicit host tick, reuses durable M1 proof, M3 idempotency and M11 leases; no scheduler deployed",
     "telegramTracking": "same order Mini App status, approximate opt-in last GPS fix, 90s expiry, buyer/driver authorization, no background or ETA",
-    "distanceTariff": "opt-in host-injected synthetic route and tariff; signed quote, immutable checkout digest, M1 snapshot, M8 and M6; no real route provider"
+    "distanceTariff": "opt-in host-injected synthetic route and tariff; signed quote, immutable checkout digest, M1 snapshot, M8 and M6; no real route provider",
+    "dispatchWorker": "host-only bounded FIFO synthetic cohort dispatch via verified M6/M8 evidence and canonical M2; no auto acceptance",
+    "workerLoop": "awaited nonoverlapping loop with abort and sanitized failure callback, no PM2 deployment"
   },
   "pending": [
-    "Validate phase 5E CI",
-    "Physical Telegram GPS, real maps, route provider and commercial distance tariff",
-    "Worker scheduling, automatic dispatch certification and restart acceptance",
-    "Remote hosted Stripe TEST and Kali PG18 certification"
+    "Validate phase 5F dispatch/scheduler CI",
+    "Physical Telegram GPS, real maps/route provider and commercial tariff",
+    "Wire approved worker cohorts and process lifecycle on PG18/PM2",
+    "Remote hosted Stripe TEST and Kali certification"
   ],
   "restrictions": {
     "commercialReady": false,

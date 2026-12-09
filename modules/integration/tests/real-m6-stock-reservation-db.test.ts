@@ -1448,6 +1448,8 @@ import {runVerifiedDeliveryWorkerTick} from '../adapters/verified-delivery-worke
 
 import {shareTelegramDeliveryLocationLab,stopTelegramDeliveryLocationLab} from '../adapters/telegram-operator-lab.js';
 import {readTelegramSharedDeliveryTrackingLab} from '../adapters/telegram-tracking-lab.js';
+
+import {runVerifiedDispatchWorkerTick} from '../adapters/verified-dispatch-worker-lab.js';
 test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collection and default deny',
  {skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
@@ -1455,7 +1457,7 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
  const previous=process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED,previousGateway=process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED,previousPublic=process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED;
  process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
  const telegramFlags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB'};
- const telegramPrior=Object.fromEntries([...Object.keys(telegramFlags),'TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL','TALA_TELEGRAM_FINANCE_APPROVAL','TALA_TELEGRAM_TRACKING_APPROVAL'].map(k=>[k,process.env[k]]));
+ const telegramPrior=Object.fromEntries([...Object.keys(telegramFlags),'TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL','TALA_TELEGRAM_FINANCE_APPROVAL','TALA_TELEGRAM_TRACKING_APPROVAL','TALA_DISPATCH_WORKER_APPROVAL'].map(k=>[k,process.env[k]]));
  Object.assign(process.env,telegramFlags);delete process.env.TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL;
  const locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL??''}),securityPool=new pg.Pool({connectionString:process.env.SECURITY_CI_URL??''}),locationCipher=new PrivateLocationCipher(randomBytes(32));
  let server:ReturnType<typeof createIntegrationLabHttpServer>|undefined;
@@ -1498,6 +1500,12 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED='true';
   await assert.rejects(dispatchVerifiedStripeTestOrder(config,host,first.orderId,[driver]),isError('M11_STRIPE_DISPATCH_NOT_VERIFIED'));
   assert.equal((await dispatchNext(config.ordersPool,scope)).state,'idle');
+  const workerHost={authenticated:true,canRunDispatchWorker:true};
+  delete process.env.TALA_DISPATCH_WORKER_APPROVAL;
+  await assert.rejects(runVerifiedDispatchWorkerTick(config,workerHost,scope),isError('M11_DISPATCH_WORKER_DISABLED'));
+  process.env.TALA_DISPATCH_WORKER_APPROVAL='I_APPROVE_SYNTHETIC_DISPATCH_COHORT_ONLY';
+  assert.equal((await runVerifiedDispatchWorkerTick(config,workerHost,scope)).results[0]?.state,'not_ready');
+  await assert.rejects(runVerifiedDispatchWorkerTick(config,workerHost,{...scope,driverIds:[driver,driver]}),isError('M11_DISPATCH_WORKER_SCOPE_INVALID'));
   const signed=signedTestStripeWebhook(first.paymentId,provider.pi,provider.amount());
   await ingestM8StripeTestWebhook(paymentsPool,signed.secret,signed.raw,signed.signature);
   await reconcileStripeTestLabDelivery(config,{authenticated:true,canReconcileStripeTest:true},first.intentId);
@@ -1508,8 +1516,13 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   assert.equal((await dispatchNext(config.ordersPool,scope)).state,'idle');
   process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED='true';
   await assert.rejects(dispatchVerifiedStripeTestOrder(config,{authenticated:true},first.orderId,[driver]),isError('M11_STRIPE_DISPATCH_FORBIDDEN'));
-  const offer=await dispatchVerifiedStripeTestOrder(config,host,first.orderId,[driver]);
-  if(offer.state!=='offered')throw Error('expected Stripe TEST offer');
+  const batches=await Promise.all([runVerifiedDispatchWorkerTick(config,workerHost,scope),runVerifiedDispatchWorkerTick(config,workerHost,scope)]);
+  const offered=batches.flatMap(x=>x.results).filter(x=>x.state==='offered');
+  assert.equal(offered.length,1);
+  const offer=offered[0]!;
+  assert.ok(offer.offerId);
+  assert.equal((await runVerifiedDispatchWorkerTick(config,workerHost,scope)).results[0]?.state,'idle');
+  assert.equal((await runVerifiedDispatchWorkerTick(config,workerHost,{...scope,orderIds:[id()]})).results[0]?.state,'needs_review');
   const rows=await listDriverDispatchOffers(config.ordersPool,driver);
   assert.equal(rows[0]?.paymentMethod,'stripe');assert.ok(!JSON.stringify(rows).includes(input.deliveryAddress));
   const tgOffers=await listTelegramDigitalOffersLab(tgConfig,driverProof);
