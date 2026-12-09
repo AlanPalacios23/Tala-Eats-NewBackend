@@ -1,4 +1,5 @@
 // Single conversational entrypoint for runtime and acceptance tests.
+import {recommendationReply} from './recommendations.mjs';
 import {onboardingReply} from './onboarding.mjs';
 import {route,navigationRequest} from './pilot.mjs';
 import {conversationalReply} from './conversational.mjs';
@@ -28,6 +29,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   if(demo)return demo;
   const cart=await catalogCartReply(text,session,port);
   if(cart)return cart;
+  const rec=await recommendationReply(text,session,port);if(rec)return rec;
   const result=await catalogReply(text,session,port);
   if(result)return result;
   if(/^(?:hola[, ]+)?(?:tengo hambre|no se que comer|no se que pedir|que me recomiendas)$/.test(t)){
