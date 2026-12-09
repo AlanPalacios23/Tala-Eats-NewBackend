@@ -178,9 +178,10 @@ export async function startStripeTestLabDelivery(config:StripeTestLabConfig,clie
   return Object.freeze({...result.summary,intentIdStripe:provider.intentId,clientSecret:provider.clientSecret,provider:'stripe_test' as const});
  });
 }
-export async function startCoveredStripeTestLabDelivery(config:StripeTestLabConfig&CoveredLocationConfig&DistanceTariffConfig,client:M8TestClient,input:PickupInput&{placeId:string;expectedPlaceVersion:number}){
+export async function startCoveredStripeTestLabDelivery(config:StripeTestLabConfig&CoveredLocationConfig&DistanceTariffConfig,client:M8TestClient,input:PickupInput&{placeId:string;expectedPlaceVersion:number;expectedDistance?:{tariffVersion:string;distanceMeters:number}}){
  const place=await resolveCoveredDeliveryAddress(config,{...input,sessionToken:input.m4SessionToken});
  const pricing=await resolveDistanceTariff(config,{storeId:place.cart.storeId,branchId:place.cart.branchId,destination:place.destination});
+ if(input.expectedDistance&&(pricing?.tariffVersion!==input.expectedDistance.tariffVersion||pricing?.distanceMeters!==input.expectedDistance.distanceMeters))throw new IntegrationError('M11_DISTANCE_REVIEW_CHANGED');
  if(!pricing)return startStripeTestLabDelivery(config,client,{...input,cart:place.cart,deliveryAddress:place.deliveryAddress});
  const result=await prepareStripeTestCheckout(config,{...input,cart:place.cart},{fulfillment:'delivery',deliveryAddress:normalizeLinkedDeliveryAddress(place.deliveryAddress)},(paymentId,m4Id)=>issueM8TestIntent(config.paymentsPool,client,{actorId:m4Id,canCreatePayments:true},paymentId),false,pricing);
  const provider=result.providerResult;

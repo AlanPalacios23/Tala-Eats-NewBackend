@@ -19,7 +19,7 @@ import {logoutLabSession} from '../../users/src/auth.js';
 type Config=Parameters<typeof registerTelegramPendingCustomerLab>[0];
 type PurchaseOptions=Pick<Parameters<typeof prepareTelegramPickupPurchaseLab>[0],'paymentsPool'|'restaurantsPool'|'returnOrigin'>;
 type ConfirmedSelection={cart:LinkedPickupCart;review:{id:string;status:string;expires:number;totalMinor:string}};
-type DeliveryOptions=Pick<TelegramCanonicalDeliveryConfig,'locationsPool'|'cipher'|'reviewKey'>;
+type DeliveryOptions=Pick<TelegramCanonicalDeliveryConfig,'locationsPool'|'cipher'|'reviewKey'|'deliveryTariff'>;
 type DeliveryRequest={cart?:LinkedPickupCart;placeId?:string;review?:{fingerprint:string;expires:number;signature:string}};
 export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer,purchase?:PurchaseOptions,offline=false,delivery?:DeliveryOptions){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'||credentialKey.length!==32)throw Error('TELEGRAM_DEMO_ACCOUNT_DISABLED');
