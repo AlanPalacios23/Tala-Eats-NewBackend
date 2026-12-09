@@ -1,14 +1,23 @@
+import {confirmTelegramCanonicalDeliveryLab} from './telegram-delivery-estimate-lab.js';
 /** Synthetic certification only. No network, Stripe credentials or commercial evidence.
  * Keep these databases disposable. This is NOT a remote Stripe TEST payment.
  */
 import {createHmac} from 'node:crypto';
 import {readTelegramExistingAccountLab} from './telegram-account-onboarding-lab.js';
-import {startStripeTestLabPickup,reconcileStripeTestLabPickup} from './stripe-test-checkout-lab.js';
+import {startStripeTestLabPickup,reconcileStripeTestLabPickup,startCoveredStripeTestLabDelivery,reconcileStripeTestLabDelivery} from './stripe-test-checkout-lab.js';
 import {createM8StripeTestClient,ingestM8StripeTestWebhook} from './m8-test-boundary.js';
 import type {LinkedPickupCart} from './catalog-checkout-lab.js';
 type Config=Parameters<typeof startStripeTestLabPickup>[0]&Parameters<typeof readTelegramExistingAccountLab>[0];
 type Input={initData:string;sessionToken:string;cart:LinkedPickupCart;review:{id:string;status:string;expires:number;totalMinor:string}};
-export async function simulateTelegramPaymentLab(config:Config,p:Input,key:Buffer){
+type DeliveryConfig=Parameters<typeof confirmTelegramCanonicalDeliveryLab>[0];
+type DeliveryInput={placeId:string;review:{fingerprint:string;expires:number;signature:string}};
+export async function simulateTelegramPaymentLab(config:Config,p:Input,key:Buffer){return simulate(config,p,key);}
+export async function simulateTelegramCanonicalDeliveryPaymentLab(config:Config&DeliveryConfig,p:Omit<Input,'review'>&DeliveryInput,key:Buffer){
+ const q=await confirmTelegramCanonicalDeliveryLab(config,p);
+ const id=q.review.fingerprint.slice(0,32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,'$1-$2-$3-$4-$5');
+ return simulate(config,{...p,review:{id,status:'confirmed',expires:q.review.expires,totalMinor:q.totals.totalMinor}},key,{config,placeId:q.placeId,expectedPlaceVersion:q.placeVersion});
+}
+async function simulate(config:Config,p:Input,key:Buffer,delivery?:{config:Config&DeliveryConfig;placeId:string;expectedPlaceVersion:number}){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL!=='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY'||key.length!==32)throw Error('TELEGRAM_OFFLINE_PAYMENT_DISABLED');
  await readTelegramExistingAccountLab(config,p);
  const review=p.review;
@@ -30,14 +39,16 @@ export async function simulateTelegramPaymentLab(config:Config,p:Input,key:Buffe
   if(!row)return new Response('{}',{status:404});
   return new Response(JSON.stringify({id:pi(id),object:'payment_intent',livemode:false,amount:Number(row.amount_cents),currency:'mxn',metadata:{m8_payment_id:id},status:row.state==='succeeded'?'succeeded':'requires_payment_method',client_secret:null}),{status:200});
  }});
- const order=await startStripeTestLabPickup(config,client,{m4SessionToken:p.sessionToken,cart:p.cart,idempotencyKey:'telegram-review-'+review.id,expectedTotalMinor:review.totalMinor,reviewExpires:review.expires});
+ const input={m4SessionToken:p.sessionToken,cart:p.cart,idempotencyKey:'telegram-review-'+review.id,expectedTotalMinor:review.totalMinor,reviewExpires:review.expires};
+ const order=delivery?await startCoveredStripeTestLabDelivery({...delivery.config,locationCipher:delivery.config.cipher},client,{...input,placeId:delivery.placeId,expectedPlaceVersion:delivery.expectedPlaceVersion}):await startStripeTestLabPickup(config,client,input);
  if(order.intentIdStripe!==pi(order.paymentId))throw Error('TELEGRAM_OFFLINE_PAYMENT_REFERENCE_INVALID');
  const secret='whsec_'+createHmac('sha256',key).update('offline-webhook').digest('hex');
  const event={id:'evt_TalaOffline'+order.paymentId.replace(/-/g,''),type:'payment_intent.succeeded',livemode:false,data:{object:{id:order.intentIdStripe,object:'payment_intent',livemode:false,amount:Number(review.totalMinor),amount_received:Number(review.totalMinor),currency:'mxn',status:'succeeded',metadata:{m8_payment_id:order.paymentId}}}};
  const raw=Buffer.from(JSON.stringify(event)),ts=String(Math.floor(Date.now()/1000));
  const signature='t='+ts+',v1='+createHmac('sha256',secret).update(ts).update('.').update(raw).digest('hex');
  await ingestM8StripeTestWebhook(config.paymentsPool,secret,raw,signature);
- const result=await reconcileStripeTestLabPickup(config,{authenticated:true,canReconcileStripeTest:true},order.intentId);
+ const reconcile=delivery?reconcileStripeTestLabDelivery:reconcileStripeTestLabPickup;
+ const result=await reconcile(config,{authenticated:true,canReconcileStripeTest:true},order.intentId);
  if(result.status!=='received')throw Error('TELEGRAM_OFFLINE_PAYMENT_NOT_RECONCILED');
  return {orderId:order.orderId,totalMinor:review.totalMinor,currency:'MXN',status:result.status,offlineSimulation:true,testOnly:true,commercialReady:false,providerSessionCreated:false,remotePaymentVerified:false};
 }

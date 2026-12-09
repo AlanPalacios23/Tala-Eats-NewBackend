@@ -95,10 +95,10 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
    }
    if(accountPath){
     if(!access||cleanOnboarding(state.get(user.id).onboarding)?.role!=='customer')return send(403,'{}');
-    if(Object.keys(payload).some(k=>!['action','initData','body'].includes(k))||!['register','challenge','verify','login','profile','logout','delivery-list','delivery-quote','delivery-confirm','purchase-start','purchase-status','purchase-receipt'].includes(payload.action)||!payload.body||typeof payload.body!=='object'||Array.isArray(payload.body))return send(400,'{}');
+    if(Object.keys(payload).some(k=>!['action','initData','body'].includes(k))||!['register','challenge','verify','login','profile','logout','delivery-list','delivery-quote','delivery-confirm','delivery-purchase-quote','delivery-purchase-simulate','purchase-start','purchase-status','purchase-receipt'].includes(payload.action)||!payload.body||typeof payload.body!=='object'||Array.isArray(payload.body))return send(400,'{}');
     const handles=(req.headers.cookie??'').split(';').map(x=>x.trim()).filter(x=>x.startsWith('tala_demo_session='));
     if(handles.length>1)return send(401,'{}');
-    const needsCart=['delivery-quote','delivery-confirm','purchase-start'].includes(payload.action);
+    const needsCart=['delivery-quote','delivery-confirm','delivery-purchase-quote','delivery-purchase-simulate','purchase-start'].includes(payload.action);
     const result=await serialize(async()=>{
     const stateSnapshot=state.get(user.id);
     if(cleanOnboarding(stateSnapshot.onboarding)?.role!=='customer')throw Error('TELEGRAM_ROLE_DENIED');

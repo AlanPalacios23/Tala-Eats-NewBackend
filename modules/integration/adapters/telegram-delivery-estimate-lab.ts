@@ -11,7 +11,8 @@ import type {PrivateLocationCipher} from '../../locations/src/crypto.js';
 import {createDeliveryRouteLab} from './whatsapp-delivery-lab.js';
 import {deliveryFeeLab} from '../../../src/modules/whatsapp/delivery-quote.ts';
 import {quoteOrder} from '../../../src/modules/orders/pricing.ts';
-import {previewLinkedM6M1Pickup,normalizedCart,type LinkedPickupCart} from './catalog-checkout-lab.js';
+import {resolveCoveredDeliveryAddress} from './inventory-checkout-lab.js';
+import {previewLinkedM6M1Checkout,previewLinkedM6M1Pickup,normalizedCart,type LinkedPickupCart} from './catalog-checkout-lab.js';
 import {validUuid} from '../src/events.js';
 type Config=Parameters<typeof readTelegramExistingAccountLab>[0]&Parameters<typeof createDeliveryRouteLab>[0]&{cipher:PrivateLocationCipher;ordersPool:Pool;reviewKey:Buffer};
 type Proof={initData:string;sessionToken:string};
@@ -72,4 +73,32 @@ export async function confirmTelegramDeliveryEstimateLab(c:Config,p:QuoteInput&{
  const {result,fingerprint}=await calculate(c,p);
  if(fingerprint!==r.fingerprint||r.expires<=Date.now())throw Error('TELEGRAM_DELIVERY_REVIEW_CHANGED');
  return {...result,estimateConfirmed:true as const,orderCreated:false as const};
+}
+
+/** Executable only through the isolated synthetic payment adapter. Unlike
+ * the route estimate, this quote uses the actual M1 LAB checkout tariff.
+ * No promise of production distance pricing or nonzero tips. */
+type CanonicalInput=Proof&{placeId:string;cart:LinkedPickupCart};
+export async function previewTelegramCanonicalDeliveryLab(c:Config,p:CanonicalInput){
+ if(process.env.TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL!=='I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY')throw Error('TELEGRAM_DELIVERY_PURCHASE_DISABLED');
+ const a=await actor(c,p),cart=normalizedCart(p.cart);
+ if(cart.lines.length>8||cart.lines.some(x=>x.quantity>10))throw Error('TELEGRAM_DELIVERY_CART_LIMIT');
+ const place=(await listPlaces(c.locationsPool,c.cipher,a)).find(x=>x.id===validUuid(p.placeId));
+ if(!place||place.data.city!=='tala'||!place.data.addressLine.startsWith('Destino ficticio '))throw Error('TELEGRAM_PLACE_NOT_AVAILABLE');
+ const location=await resolveCoveredDeliveryAddress({...c,locationCipher:c.cipher},{sessionToken:p.sessionToken,cart,placeId:place.id,expectedPlaceVersion:place.version});
+ const quote=await previewLinkedM6M1Checkout(c,cart,{fulfillment:'delivery',deliveryAddress:location.deliveryAddress});
+ const totals=quote.quote;
+ const result={placeId:place.id,placeVersion:place.version,totals:{itemsMinor:totals.itemsMinor,serviceFeeMinor:totals.serviceFeeMinor,deliveryFeeMinor:totals.deliveryFeeMinor,tipMinor:totals.tipMinor,totalMinor:totals.totalMinor},source:'canonical_fixed_lab_tariff' as const,testOnly:true as const,commercialReady:false as const,paymentAuthorized:false as const};
+ const fingerprint=createHmac('sha256',c.reviewKey).update(JSON.stringify(['canonical-delivery-v1',a.actorId,cart,result])).digest('hex');
+ const expires=Date.now()+300000,signature=createHmac('sha256',c.reviewKey).update(fingerprint+':'+expires).digest('hex');
+ return {...result,review:{fingerprint,expires,signature}};
+}
+export async function confirmTelegramCanonicalDeliveryLab(c:Config,p:CanonicalInput&{review:{fingerprint:string;expires:number;signature:string}}){
+ const r=p.review;
+ if(!r||!/^[a-f0-9]{64}$/.test(r.fingerprint)||!/^[a-f0-9]{64}$/.test(r.signature)||!Number.isSafeInteger(r.expires)||r.expires<=Date.now()||r.expires>Date.now()+300000)throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
+ const sig=createHmac('sha256',c.reviewKey).update(r.fingerprint+':'+r.expires).digest();
+ if(!timingSafeEqual(sig,Buffer.from(r.signature,'hex')))throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
+ const q=await previewTelegramCanonicalDeliveryLab(c,p);
+ if(q.review.fingerprint!==r.fingerprint||r.expires<=Date.now())throw Error('TELEGRAM_DELIVERY_REVIEW_CHANGED');
+ return {...q,review:r,estimateConfirmed:true as const};
 }
