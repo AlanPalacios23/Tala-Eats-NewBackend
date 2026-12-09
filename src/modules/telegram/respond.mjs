@@ -100,6 +100,17 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   if(/^(?:gracias|muchas gracias|hola|buenas|adios|hasta luego)$/.test(t))return route(text,session);
   if(/\b(?:cuenta|registrar|registro|perfil)\b/.test(t)&&demoAccountEnabled){const markup=miniAppButton(mini,'customer');return {text:'¿Quieres crear o consultar tu cuenta? Puedes hacerlo desde aquí.',...(markup?{reply_markup:markup}:{})};}
   if(/\b(?:carrito|pedido|pagar|confirmar)\b/.test(t))return {text:session.catalogCart?.length?'Tengo tu selección guardada. ¿Revisamos el importe antes de confirmar?':'Aún no hay productos en tu carrito. Dime qué quieres comer y te muestro opciones.',...(session.catalogCart?.length?{reply_markup:{inline_keyboard:[[{text:'Revisar carrito',callback_data:'catalog:review'}]]}}:{})};
+  // Model may suggest only read navigation; server reuses existing authoritative ports.
+  // It cannot select a product, set a quantity, confirm, create an account or pay.
+  if(assistant){
+   const hint=await assistant(text,session,{catalogConnected:true}).catch(()=>null);
+   if(hint?.intent==='search'){const found=await catalogReply('buscar '+hint.query,session,port);if(found)return found;}
+   if(hint?.intent==='cart'){const summary=await catalogCartReply('revisar carrito',session,port);if(summary)return summary;}
+   if((hint?.intent==='account'&&demoAccountEnabled||hint?.intent==='orders'&&demoPurchaseEnabled)&&mini){
+    const markup=miniAppButton(mini,'customer');return {text:hint.intent==='account'?'Puedes crear o consultar tu cuenta aquí.':'Aquí puedes consultar tus pedidos.',reply_markup:markup};
+   }
+   if(hint?.text&&typeof hint.text==='string')return {text:hint.text};
+  }
   return {text:session.catalogChoices?.offers?.length?'¿Te gustaría elegir alguna de las opciones que te mostré o buscar otro platillo?':'Cuéntame qué se te antoja o cuánto quieres gastar. Te ayudo a encontrar algo del catálogo.'};
  }
  return conversationalReply(text,session,route,assistant);
