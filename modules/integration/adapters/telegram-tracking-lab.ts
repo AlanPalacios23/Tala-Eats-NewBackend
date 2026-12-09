@@ -2,7 +2,8 @@
 import {readTelegramCustomerLinkLab} from './telegram-identity-lab.js';
 import {resolveLinkedBuyer} from './catalog-checkout-lab.js';
 import {issueLabDigitalPickupPin} from '../m1-extension/digital-pickup.js';
-import {requireVerifiedOrder} from './telegram-operator-lab.js';
+import {issueLinkedStripeTestDeliveryPin} from './stripe-test-dispatch-lab.js';
+import {telegramDigitalDeliveryEnabled,requireVerifiedOrder} from './telegram-operator-lab.js';
 import type {Pool} from 'pg';
 import {readOrderTimeline,readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
 import {validUuid} from '../src/events.js';
@@ -49,4 +50,11 @@ export async function listTelegramBuyerReceiptsLab(config:Config,input:{initData
  const receipts=[];
  for(const row of rows.rows)receipts.push(await readTelegramBuyerReceiptLab(config,{...input,orderId:row.id}));
  return {orders:receipts,testOnly:true as const,commercialReady:false as const};
+}
+
+export async function issueTelegramDigitalDeliveryPinLab(config:Config&{restaurantsPool:Pool;paymentsPool:Pool},input:{initData:string;sessionToken:string;orderId:string}){
+ if(!telegramDigitalDeliveryEnabled())throw Error('TELEGRAM_DIGITAL_DELIVERY_DISABLED');
+ const link=await readTelegramCustomerLinkLab(config,input);
+ if(!link.linked||link.revoked)throw Error('TELEGRAM_TRACKING_LINK_REQUIRED');
+ return issueLinkedStripeTestDeliveryPin(config,{sessionToken:input.sessionToken,orderId:validUuid(input.orderId)});
 }

@@ -4,10 +4,10 @@
 import {createHmac} from 'node:crypto';
 import {newSessionToken,tokenHash} from '../../../src/modules/orders/lab-auth.ts';
 import {requireTelegramRoleConsentLab} from './telegram-account-onboarding-lab.js';
-import {linkTelegramOperatorLab,listTelegramOperatorOrdersLab,advanceTelegramMerchantLab,readTelegramDriverPresenceLab,changeTelegramDriverPresenceLab,finishTelegramDigitalPickupLab} from './telegram-operator-lab.js';
+import {linkTelegramOperatorLab,listTelegramOperatorOrdersLab,advanceTelegramMerchantLab,readTelegramDriverPresenceLab,changeTelegramDriverPresenceLab,finishTelegramDigitalPickupLab,telegramDigitalDeliveryEnabled,telegramDriverHeartbeatLab,listTelegramDigitalOffersLab,respondTelegramDigitalOfferLab,advanceTelegramDigitalDeliveryLab,finishTelegramDigitalDeliveryLab,recordTelegramDigitalLocationLab} from './telegram-operator-lab.js';
 type Config=Parameters<typeof requireTelegramRoleConsentLab>[0]&Parameters<typeof listTelegramOperatorOrdersLab>[0];
 type Role='merchant'|'driver';
-type Action={role:Role;action:'queue'|'advance'|'presence'|'toggle'|'finish'|'deliveries';orderId?:string;expectedVersion?:string;target?:'confirmed'|'preparing'|'ready';online?:boolean;pin?:string};
+type Action={role:Role;action:'queue'|'advance'|'presence'|'toggle'|'finish'|'deliveries'|'offers'|'accept-offer'|'decline-offer'|'heartbeat'|'delivery-advance'|'delivery-finish'|'location';orderId?:string;expectedVersion?:string;target?:'confirmed'|'preparing'|'ready';online?:boolean;pin?:string;offerId?:string;deliveryTarget?:'picked_up'|'on_the_way';latitude?:number;longitude?:number;accuracyMeters?:number;sequence?:string;observedAt?:string};
 export async function createTelegramDemoOperatorPort(config:Config,key:Buffer){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL!=='I_APPROVE_SINGLE_TESTER_OPERATOR_FIXTURES_ONLY'||process.env.TALA_TELEGRAM_OPERATOR_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB'||config.allowed.size!==1||key.length!==32)throw Error('TELEGRAM_DEMO_OPERATOR_DISABLED');
  const d=await config.ordersPool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local");
@@ -31,12 +31,18 @@ export async function createTelegramDemoOperatorPort(config:Config,key:Buffer){
    const proof={initData,sessionToken};
    await linkTelegramOperatorLab(c,proof);
    await requireTelegramRoleConsentLab(config,initData,role);
-   const commandKey='demo-'+createHmac('sha256',key).update(JSON.stringify([role,input.action,input.orderId??'',input.expectedVersion??'',input.target??'',input.online??null])).digest('hex');
+   const commandKey='demo-'+createHmac('sha256',key).update(JSON.stringify([role,input.action,input.orderId??'',input.expectedVersion??'',input.target??'',input.deliveryTarget??'',input.online??null])).digest('hex');
    if(role==='merchant'&&input.action==='queue')return await listTelegramOperatorOrdersLab(c,proof,{details:true});
    if(role==='merchant'&&input.action==='advance'&&input.orderId&&input.expectedVersion&&input.target)return await advanceTelegramMerchantLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,target:input.target,commandKey});
    if(role==='merchant'&&input.action==='finish'&&input.orderId&&input.expectedVersion&&input.pin)return await finishTelegramDigitalPickupLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,commandKey,pin:input.pin});
-   if(role==='driver'&&input.action==='presence')return await readTelegramDriverPresenceLab(c,proof);
-   if(role==='driver'&&input.action==='deliveries')return await listTelegramOperatorOrdersLab(c,proof);
+   if(role==='driver'&&input.action==='presence')return {...await readTelegramDriverPresenceLab(c,proof),digitalDeliveryEnabled:telegramDigitalDeliveryEnabled()};
+   if(role==='driver'&&input.action==='deliveries')return {...await listTelegramOperatorOrdersLab(c,proof),digitalDeliveryEnabled:telegramDigitalDeliveryEnabled()};
+   if(role==='driver'&&input.action==='heartbeat')return telegramDriverHeartbeatLab(c,proof);
+   if(role==='driver'&&input.action==='offers')return listTelegramDigitalOffersLab(c,proof);
+   if(role==='driver'&&['accept-offer','decline-offer'].includes(input.action)&&input.offerId)return respondTelegramDigitalOfferLab(c,{...proof,offerId:input.offerId,accept:input.action==='accept-offer'});
+   if(role==='driver'&&input.action==='delivery-advance'&&input.orderId&&input.expectedVersion&&input.deliveryTarget)return advanceTelegramDigitalDeliveryLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,commandKey,target:input.deliveryTarget});
+   if(role==='driver'&&input.action==='delivery-finish'&&input.orderId&&input.expectedVersion&&input.pin)return finishTelegramDigitalDeliveryLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,commandKey,pin:input.pin});
+   if(role==='driver'&&input.action==='location'&&input.orderId&&typeof input.latitude==='number'&&typeof input.longitude==='number'&&typeof input.accuracyMeters==='number'&&input.sequence&&input.observedAt)return recordTelegramDigitalLocationLab(c,{...proof,orderId:input.orderId,latitude:input.latitude,longitude:input.longitude,accuracyMeters:input.accuracyMeters,sequence:input.sequence,observedAt:input.observedAt});
    if(role==='driver'&&input.action==='toggle'&&typeof input.online==='boolean'&&input.expectedVersion)return await changeTelegramDriverPresenceLab(c,{...proof,online:input.online,expectedVersion:input.expectedVersion,commandKey});
    throw Error('TELEGRAM_DEMO_OPERATOR_DENIED');
   }finally{try{if(sessionToken)await config.ordersPool.query('DELETE FROM tala_core_v2.sessions WHERE token_hash=$1',[tokenHash(sessionToken)]);}finally{busy.delete(role);}}

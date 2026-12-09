@@ -1,3 +1,4 @@
+import {telegramDigitalDeliveryEnabled} from './telegram-operator-lab.js';
 /** Private invite-only lab: no user-entered credentials, real emails or public registration.
  * Telegram initData is the proof; generated test credentials stay server-side.
  */
@@ -10,7 +11,7 @@ import {readTelegramCustomerSpaceLab} from './telegram-customer-space-lab.js';
 import {prepareTelegramPickupPurchaseLab,assertTelegramPurchasePreflight} from './telegram-purchase-lab.js';
 import {simulateTelegramPaymentLab} from './telegram-offline-payment-lab.js';
 import {createTelegramDemoOperatorPort} from './telegram-demo-operator-runtime.js';
-import {listTelegramBuyerReceiptsLab,issueTelegramDigitalPickupPinLab} from './telegram-tracking-lab.js';
+import {listTelegramBuyerReceiptsLab,issueTelegramDigitalPickupPinLab,issueTelegramDigitalDeliveryPinLab} from './telegram-tracking-lab.js';
 import type {LinkedPickupCart} from './catalog-checkout-lab.js';
 import {logoutLabSession} from '../../users/src/auth.js';
 type Config=Parameters<typeof registerTelegramPendingCustomerLab>[0];
@@ -21,8 +22,8 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
  const busy=new Set<string>(),rate=new Map<string,number>();
  if(purchase)assertTelegramPurchasePreflight(purchase);
  if(offline&&(!purchase||process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL!=='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY'))throw Error('TELEGRAM_OFFLINE_PAYMENT_DISABLED');
- return {purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,async run(initData:string,action:'open'|'profile'|'dashboard'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin',selection?:()=>ConfirmedSelection,orderId?:string){
-  if(action!=='open'&&action!=='profile'&&action!=='dashboard'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin')throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
+ return {purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,get digitalDeliveryEnabled(){return Boolean(purchase&&offline&&telegramDigitalDeliveryEnabled());},async run(initData:string,action:'open'|'profile'|'dashboard'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin'|'delivery-pin',selection?:()=>ConfirmedSelection,orderId?:string){
+  if(action!=='open'&&action!=='profile'&&action!=='dashboard'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin'&&action!=='delivery-pin')throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
   if((action==='prepare-order'&&(offline||!purchase||!selection))||(action==='simulate-payment'&&(!offline||!purchase||!selection)))throw Error('TELEGRAM_DEMO_PURCHASE_DISABLED');
   const subject=await requireTelegramCustomerConsentLab(config,initData);
   const key=subject.botId+':'+subject.subjectHash;
@@ -51,6 +52,7 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
     const space=await readTelegramCustomerSpaceLab(config,proof);
     if(action==='orders')return await listTelegramBuyerReceiptsLab(config,proof);
     if(action==='dashboard'){const history=purchase?await listTelegramBuyerReceiptsLab(config,proof):{orders:[]};return {registered:true,displayName:space.profile.displayName,identityVerified:space.profile.identityVerified,accountLinked:space.profile.accountLinked,orders:history.orders,testOnly:true,commercialReady:false};}
+    if(action==='delivery-pin'){if(!offline||!purchase||!orderId||!telegramDigitalDeliveryEnabled())throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return issueTelegramDigitalDeliveryPinLab({...config,...purchase},{...proof,orderId});}
     if(action==='pickup-pin'){if(!offline||!purchase||!orderId)throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return await issueTelegramDigitalPickupPinLab({...config,...purchase},{...proof,orderId});}
     if(action==='simulate-payment'&&purchase&&selection){const {cart,review}=selection();return await simulateTelegramPaymentLab({...config,...purchase},{...proof,cart,review},credentialKey);}
     if(action==='prepare-order'&&purchase&&selection){const {cart,review}=selection();return await prepareTelegramPickupPurchaseLab({...config,...purchase},{...proof,cart,review,reviewId:review.id});}

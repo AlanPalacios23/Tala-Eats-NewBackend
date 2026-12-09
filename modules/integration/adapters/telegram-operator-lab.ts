@@ -5,7 +5,10 @@ import type {Pool,PoolClient} from 'pg';
 import {verifyInitData} from '../../../src/modules/telegram/miniapp-auth.mjs';
 import {resolveSession} from '../../../src/modules/orders/lab-auth.ts';
 import {readOrderTimeline} from '../../../src/modules/orders/orders-read.ts';
-import {getDriverLogistics,changeDriverPresence} from '../../../src/modules/logistics/driver-operations.ts';
+import {verifyStripeDelivery} from './stripe-test-dispatch-lab.js';
+import {listDriverDispatchOffers,acceptDispatchOffer,declineDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
+import {advanceDelivery,finishVerifiedStripeTestDelivery} from '../../../src/modules/orders/handoff.ts';
+import {getDriverLogistics,changeDriverPresence,heartbeatDriver,recordDriverLocation} from '../../../src/modules/logistics/driver-operations.ts';
 import {finishLabDigitalPickup} from '../m1-extension/digital-pickup.js';
 import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.ts';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
@@ -65,7 +68,7 @@ export async function requireVerifiedOrder(c:Pick<MerchantConfig,'ordersPool'|'r
  const hold=await inspectM6StockHold(c.restaurantsPool,i.intent_id);
  if(hold?.state!=='confirmed'||hold.orderId!==orderId)throw Error('TELEGRAM_CONFIRMED_HOLD_REQUIRED');
  const payment=await readM8TestPayment(c.paymentsPool,{actorId:i.m4_customer_id,canReadPayments:true},i.m8_payment_id);
- if(payment.provider!=='stripe_test'||payment.state!=='succeeded'||payment.orderRef!==orderId||payment.customerRef!==i.m4_customer_id||payment.currency!=='MXN'||String(payment.amountCents)!==o.total_minor||!payment.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.refundId===null&&x.amountCents===payment.amountCents)||payment.stripeTestFacts.some(x=>x.refundId!==null))throw Error('TELEGRAM_VERIFIED_TEST_PAYMENT_REQUIRED');
+ if(payment.provider!=='stripe_test'||payment.state!=='succeeded'||payment.orderRef!==orderId||payment.customerRef!==i.m4_customer_id||payment.currency!=='MXN'||String(payment.amountCents)!==o.total_minor||!payment.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.refundId===null&&x.amountCents===payment.amountCents)||payment.stripeTestFacts.some(x=>x.refundId!==null)||payment.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw Error('TELEGRAM_VERIFIED_TEST_PAYMENT_REQUIRED');
 }
 export async function readTelegramOperatorOrderLab(c:MerchantConfig,p:Proof&{orderId:string}){
  const s=await association(c,p,'read');
@@ -124,10 +127,10 @@ export async function listTelegramOperatorOrdersLab(c:MerchantConfig,p:Proof,{de
   const timeline=await readOrderTimeline(c.ordersPool,s.id,s.role,row.id);
   await requireVerifiedOrder(c,row.id);
   if(s.role==='merchant'&&!['received','confirmed','preparing','ready'].includes(timeline.status)||s.role==='driver'&&!['assigned','picked_up','on_the_way'].includes(timeline.status))continue;
-  let detail:{restaurant:string;lines:{name:string;quantity:number}[]}|undefined;
+  let detail:{restaurant:string;fulfillment:string;lines:{name:string;quantity:number}[]}|undefined;
   if(details&&s.role==='merchant'){
-   const result=await c.ordersPool.query<{restaurant:string;lines:{name:string;quantity:number}[]}>(
-    "SELECT r.name AS restaurant,COALESCE((SELECT jsonb_agg(jsonb_build_object('name',l.product_name_snapshot,'quantity',l.quantity) ORDER BY l.line_number) FROM tala_core_v2.order_lines l WHERE l.order_id=o.id),'[]'::jsonb) AS lines FROM tala_core_v2.orders o JOIN tala_core_v2.restaurants r ON r.id=o.restaurant_id WHERE o.id=$1::uuid AND o.version=$3::bigint AND EXISTS(SELECT 1 FROM tala_core_v2.restaurant_memberships m WHERE m.restaurant_id=o.restaurant_id AND m.member_id=$2::uuid AND m.is_active)",[row.id,s.id,timeline.version]);
+   const result=await c.ordersPool.query<{restaurant:string;fulfillment:string;lines:{name:string;quantity:number}[]}>(
+    "SELECT r.name AS restaurant,o.fulfillment,COALESCE((SELECT jsonb_agg(jsonb_build_object('name',l.product_name_snapshot,'quantity',l.quantity) ORDER BY l.line_number) FROM tala_core_v2.order_lines l WHERE l.order_id=o.id),'[]'::jsonb) AS lines FROM tala_core_v2.orders o JOIN tala_core_v2.restaurants r ON r.id=o.restaurant_id WHERE o.id=$1::uuid AND o.version=$3::bigint AND EXISTS(SELECT 1 FROM tala_core_v2.restaurant_memberships m WHERE m.restaurant_id=o.restaurant_id AND m.member_id=$2::uuid AND m.is_active)",[row.id,s.id,timeline.version]);
    detail=result.rows[0];if(!detail)continue;
   }
   orders.push(Object.freeze({orderId:timeline.orderId,status:timeline.status,version:timeline.version,...(detail??{})}));
@@ -143,4 +146,62 @@ export async function finishTelegramDigitalPickupLab(c:MerchantConfig,p:Proof&{o
  await requireVerifiedOrder(c,orderId);
  const result=await finishLabDigitalPickup(c.ordersPool,{orderId,actorId:s.id,expectedVersion:BigInt(p.expectedVersion),commandKey:p.commandKey},p.pin);
  return {...result,version:String(result.version),testOnly:true as const,commercialReady:false as const,settlementPerformed:false as const};
+}
+
+/** Opt-in synthetic delivery operations only; no automatic dispatch or cash. */
+export function telegramDigitalDeliveryEnabled(){
+ return process.env.NODE_ENV==='test'&&process.env.CORE_V2_INTEGRATION_RUNTIME==='isolated-lab'&&process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='false'&&process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED==='true'&&process.env.TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL==='I_APPROVE_SYNTHETIC_TELEGRAM_DIGITAL_DELIVERY_ONLY';
+}
+async function digitalDriver(c:MerchantConfig,p:Proof){
+ if(!telegramDigitalDeliveryEnabled())throw Error('TELEGRAM_DIGITAL_DELIVERY_DISABLED');
+ return driverSubject(c,p);
+}
+const driverFlags={testOnly:true as const,commercialReady:false as const,cashCollected:false as const};
+export async function telegramDriverHeartbeatLab(c:MerchantConfig,p:Proof){
+ const id=await digitalDriver(c,p);return {...await heartbeatDriver(c.ordersPool,id),...driverFlags};
+}
+export async function listTelegramDigitalOffersLab(c:MerchantConfig,p:Proof){
+ const id=await digitalDriver(c,p);
+ const rows=await listDriverDispatchOffers(c.ordersPool,id),offers=[];
+ for(const row of rows){
+  if(row.paymentMethod!=='stripe')continue;
+  await verifyStripeDelivery(c,validUuid(row.orderId),['ready']);
+  offers.push({offerId:validUuid(row.offerId),orderId:validUuid(row.orderId),restaurant:String(row.restaurantName),expiresAt:new Date(row.expiresAt).toISOString()});
+ }
+ return {offers,...driverFlags};
+}
+export async function respondTelegramDigitalOfferLab(c:MerchantConfig,p:Proof&{offerId:string;accept:boolean}){
+ const id=await digitalDriver(c,p),offerId=validUuid(p.offerId);
+ if(typeof p.accept!=='boolean')throw Error('TELEGRAM_DRIVER_OFFER_INVALID');
+ const row=(await c.ordersPool.query<{order_id:string}>("SELECT f.order_id FROM tala_core_v2.dispatch_offers f JOIN tala_core_v2.orders o ON o.id=f.order_id WHERE f.id=$1::uuid AND f.driver_id=$2::uuid AND o.payment_method='stripe'",[offerId,id])).rows[0];
+ if(!row)throw Error('TELEGRAM_DRIVER_OFFER_DENIED');
+ await verifyStripeDelivery(c,row.order_id,['ready','assigned','picked_up','on_the_way','delivered']);
+ const result=p.accept?await acceptDispatchOffer(c.ordersPool,id,offerId):await declineDispatchOffer(c.ordersPool,id,offerId);
+ return {...result,...driverFlags};
+}
+type DigitalCommand=Proof&{orderId:string;expectedVersion:string;commandKey:string};
+async function deliveryCommand(c:MerchantConfig,p:DigitalCommand){
+ const id=await digitalDriver(c,p),orderId=validUuid(p.orderId);
+ if(typeof p.expectedVersion!=='string'||!/^[1-9]\d{0,17}$/.test(p.expectedVersion))throw Error('TELEGRAM_DRIVER_VERSION_INVALID');
+ await readOrderTimeline(c.ordersPool,id,'driver',orderId);
+ await verifyStripeDelivery(c,orderId,['assigned','picked_up','on_the_way','delivered']);
+ return {orderId,actorId:id,expectedVersion:BigInt(p.expectedVersion),commandKey:p.commandKey};
+}
+export async function advanceTelegramDigitalDeliveryLab(c:MerchantConfig,p:DigitalCommand&{target:'picked_up'|'on_the_way'}){
+ if(!['picked_up','on_the_way'].includes(p.target))throw Error('TELEGRAM_DRIVER_ACTION_DENIED');
+ const cmd=await deliveryCommand(c,p),result=await advanceDelivery(c.ordersPool,cmd,p.target);
+ return {...result,version:String(result.version),...driverFlags};
+}
+export async function finishTelegramDigitalDeliveryLab(c:MerchantConfig,p:DigitalCommand&{pin:string}){
+ if(typeof p.pin!=='string'||!/^\d{8}$/.test(p.pin))throw Error('TELEGRAM_PIN_INVALID');
+ const cmd=await deliveryCommand(c,p),result=await finishVerifiedStripeTestDelivery(c.ordersPool,cmd,p.pin);
+ return {...result,version:String(result.version),...driverFlags};
+}
+export async function recordTelegramDigitalLocationLab(c:MerchantConfig,p:Proof&{orderId:string;latitude:number;longitude:number;accuracyMeters:number;sequence:string;observedAt:string}){
+ const id=await digitalDriver(c,p),orderId=validUuid(p.orderId);
+ if(typeof p.sequence!=='string'||!/^[1-9]\d{0,17}$/.test(p.sequence))throw Error('TELEGRAM_LOCATION_SEQUENCE_INVALID');
+ await readOrderTimeline(c.ordersPool,id,'driver',orderId);
+ await verifyStripeDelivery(c,orderId,['assigned','picked_up','on_the_way']);
+ const result=await recordDriverLocation(c.ordersPool,id,{latitude:p.latitude,longitude:p.longitude,accuracyMeters:p.accuracyMeters,sequence:BigInt(p.sequence),observedAt:p.observedAt});
+ return {...result,...driverFlags};
 }
