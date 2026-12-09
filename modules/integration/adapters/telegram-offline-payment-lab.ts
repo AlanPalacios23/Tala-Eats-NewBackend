@@ -30,7 +30,7 @@ export async function simulateTelegramPaymentLab(config:Config,p:Input,key:Buffe
   if(!row)return new Response('{}',{status:404});
   return new Response(JSON.stringify({id:pi(id),object:'payment_intent',livemode:false,amount:Number(row.amount_cents),currency:'mxn',metadata:{m8_payment_id:id},status:row.state==='succeeded'?'succeeded':'requires_payment_method',client_secret:null}),{status:200});
  }});
- const order=await startStripeTestLabPickup(config,client,{m4SessionToken:p.sessionToken,cart:p.cart,idempotencyKey:'telegram-offline-review-'+review.id,expectedTotalMinor:review.totalMinor,reviewExpires:review.expires});
+ const order=await startStripeTestLabPickup(config,client,{m4SessionToken:p.sessionToken,cart:p.cart,idempotencyKey:'telegram-review-'+review.id,expectedTotalMinor:review.totalMinor,reviewExpires:review.expires});
  if(order.intentIdStripe!==pi(order.paymentId))throw Error('TELEGRAM_OFFLINE_PAYMENT_REFERENCE_INVALID');
  const secret='whsec_'+createHmac('sha256',key).update('offline-webhook').digest('hex');
  const event={id:'evt_TalaOffline'+order.paymentId.replace(/-/g,''),type:'payment_intent.succeeded',livemode:false,data:{object:{id:order.intentIdStripe,object:'payment_intent',livemode:false,amount:Number(review.totalMinor),amount_received:Number(review.totalMinor),currency:'mxn',status:'succeeded',metadata:{m8_payment_id:order.paymentId}}}};
