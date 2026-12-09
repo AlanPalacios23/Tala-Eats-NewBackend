@@ -1,4 +1,5 @@
 // Private, read-only Mini App served by the existing Telegram worker.
+import {linkedPickupCart} from './catalog-cart.mjs';
 import {cleanOnboarding} from './onboarding.mjs';
 import {createServer} from 'node:http';
 import {verifyInitData,spaces} from './miniapp-auth.mjs';
@@ -38,10 +39,12 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess})
    const user=verifyInitData(payload.initData,{token,allowed});
    if(accountPath){
     if(!access||cleanOnboarding(state.get(user.id).onboarding)?.role!=='customer')return send(403,'{}');
-    if(!['register','challenge','verify','login','profile','logout'].includes(payload.action)||!payload.body||typeof payload.body!=='object'||Array.isArray(payload.body))return send(400,'{}');
+    if(!['register','challenge','verify','login','profile','logout','delivery-list','delivery-quote','delivery-confirm'].includes(payload.action)||!payload.body||typeof payload.body!=='object'||Array.isArray(payload.body))return send(400,'{}');
     const handles=(req.headers.cookie??'').split(';').map(x=>x.trim()).filter(x=>x.startsWith('tala_demo_session='));
     if(handles.length>1)return send(401,'{}');
-    const result=await customerAccess.run({action:payload.action,initData:payload.initData,body:payload.body,handle:handles[0]?.slice('tala_demo_session='.length)});
+    const needsCart=['delivery-quote','delivery-confirm'].includes(payload.action);
+    const cart=needsCart?linkedPickupCart(state.get(user.id).catalogCart):undefined;
+    const result=await customerAccess.run({action:payload.action,initData:payload.initData,body:payload.body,handle:handles[0]?.slice('tala_demo_session='.length),...(cart?{cart}:{})});
     if(result.handle)res.setHeader('Set-Cookie','tala_demo_session='+result.handle+'; HttpOnly; SameSite=Strict; Path=/telegram/api/customer; Max-Age=900');
     if(result.clear)res.setHeader('Set-Cookie','tala_demo_session=; HttpOnly; SameSite=Strict; Path=/telegram/api/customer; Max-Age=0');
     return send(200,JSON.stringify(result.data));
