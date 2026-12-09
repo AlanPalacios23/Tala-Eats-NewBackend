@@ -24,7 +24,7 @@ function accessPrompt(mini,role){
  const markup=miniAppButton(mini,role);
  return markup?{text:'Verifica tu identidad de Telegram para entrar a la demostración. Esto no crea una cuenta de TALA EATS ni te autoriza a comprar o trabajar como operador.',reply_markup:markup}:say('La verificación de acceso todavía no está disponible. No puedo habilitar la demostración hasta conectar la Mini App.');
 }
-export function onboardingReply(text,session,{mini,access,subject,chatVerified=false,now=Date.now()}){
+export function onboardingReply(text,session,{mini,access,subject,chatVerified=false,hasCatalog=false,now=Date.now()}){
  const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();
  if(t==='onboard:terms'||t==='terminos y condiciones'||t==='terminos')return {text:terms,reply_markup:buttons};
  if(t==='onboard:privacy'||t==='aviso de privacidad'||t==='privacidad')return {text:privacy,reply_markup:buttons};
@@ -44,7 +44,7 @@ export function onboardingReply(text,session,{mini,access,subject,chatVerified=f
   const role=navigationRequest(text);
   if(!role)return {text:'¿Quieres pedir comida, afiliar un restaurante o explorar las entregas?',reply_markup:roleButtons};
   session.onboarding={...accepted,role};session.role=role;
-  if(chatVerified===true){session.welcomed=true;return say(role==='customer'?'¡Va! ¿Qué se te antoja? Hoy podemos probar tacos al pastor, hamburguesas o quesadillas de un menú ficticio. Pídeme lo que quieras por aquí.':role==='merchant'?'¡Bienvenido! Cuéntame qué necesitas para tu restaurante. Podemos explorar la afiliación o simular un pedido desde este chat.':'¡Bienvenido! Podemos hablar de los requisitos y simular una entrega desde aquí. ¿En qué te ayudo?');}
+  if(chatVerified===true){session.welcomed=true;return say(role==='customer'?(hasCatalog?'¡Va! ¿Qué se te antoja? Cuéntame qué buscas y consulto el catálogo de prueba.':'¡Va! ¿Qué se te antoja? Hoy podemos probar tacos al pastor, hamburguesas o quesadillas de un menú ficticio. Pídeme lo que quieras por aquí.'):role==='merchant'?'¡Bienvenido! Cuéntame qué necesitas para tu restaurante. Podemos explorar la afiliación o simular un pedido desde este chat.':'¡Bienvenido! Podemos hablar de los requisitos y simular una entrega desde aquí. ¿En qué te ayudo?');}
   return accessPrompt(mini,role);
  }
  if(chatVerified!==true&&!access.has(subject))return accessPrompt(mini,accepted.role);
