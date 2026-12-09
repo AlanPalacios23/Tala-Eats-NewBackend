@@ -1,0 +1,62 @@
+/** Private in-process browser session for synthetic, loopback-only acceptance.
+ * M4 credentials are never returned to browser or stored in chat state.
+ */
+import {randomBytes,createHash} from 'node:crypto';
+import {requireTelegramCustomerConsentLab} from './telegram-account-onboarding-lab.js';
+import {registerTelegramPendingCustomerLab,issueTelegramEnrollmentChallengeLab,verifyTelegramEnrollmentLab,loginTelegramEnrolledCustomerLab} from './telegram-registration-lab.js';
+import {provisionTelegramEnrolledCustomerLab} from './telegram-provision-customer-lab.js';
+import {readTelegramCustomerSpaceLab} from './telegram-customer-space-lab.js';
+import {logoutLabSession} from '../../users/src/auth.js';
+type Config=Parameters<typeof registerTelegramPendingCustomerLab>[0];
+type Subject=Awaited<ReturnType<typeof requireTelegramCustomerConsentLab>>;
+type Session={subject:string;token:string;expires:number};
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+export function createTelegramCustomerAccessLab(config:Config,offlineSink:(mail:{to:string;token:string})=>Promise<void>){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_BROWSER_APPROVAL!=='I_APPROVE_SYNTHETIC_LOOPBACK_CUSTOMER_ACCESS_ONLY')throw Error('TELEGRAM_BROWSER_LAB_ONLY');
+ if(typeof offlineSink!=='function')throw Error('TELEGRAM_BROWSER_FIXTURE_REQUIRED');
+ const sessions=new Map<string,Session>(),limits=new Map<string,{count:number;until:number}>(),busy=new Set<string>();
+ let closed=false;
+ const revoke=async(s:Session)=>logoutLabSession(config.usersPool,{sessionToken:s.token,secret:config.usersPasswordPepper});
+ async function clear(key:string){const s=sessions.get(key);sessions.delete(key);if(s)await revoke(s);}
+ async function prune(now:number){for(const [key,s] of sessions)if(s.expires<=now)await clear(key);}
+ function subjectKey(s:Subject){return s.botId+':'+s.subjectHash;}
+ function value(p:Record<string,unknown>,k:string,max:number){const v=p[k];if(typeof v!=='string'||!v||v.length>max)throw Error('TELEGRAM_BROWSER_INPUT_INVALID');return v;}
+ async function run(input:{action:string;initData:string;body:Record<string,unknown>;handle?:string}){
+  if(closed)throw Error('TELEGRAM_BROWSER_CLOSED');
+  const subject=subjectKey(await requireTelegramCustomerConsentLab(config,input.initData));
+  const now=Date.now();
+  const l=limits.get(subject);
+  if(l&&l.until>now){if(l.count>=40)throw Error('TELEGRAM_BROWSER_RATE_LIMITED');l.count++;}else limits.set(subject,{count:1,until:now+60000});
+  if(busy.has(subject))throw Error('TELEGRAM_BROWSER_BUSY');
+  busy.add(subject);
+  try{
+   await prune(now);
+   const p={initData:input.initData},b=input.body;
+   if(input.action==='register'){
+    const r=await registerTelegramPendingCustomerLab(config,{...p,email:value(b,'email',254),displayName:value(b,'displayName',100),password:value(b,'password',256)});
+    return {data:r};
+   }
+   if(input.action==='challenge')return {data:await issueTelegramEnrollmentChallengeLab(config,p,offlineSink)};
+   if(input.action==='verify')return {data:await verifyTelegramEnrollmentLab(config,{...p,token:value(b,'verificationCode',43),idempotencyKey:value(b,'commandKey',100)})};
+   if(input.action==='login'){
+    const login=await loginTelegramEnrolledCustomerLab(config,{...p,email:value(b,'email',254),password:value(b,'password',256)});
+    try{
+     const profile=await provisionTelegramEnrolledCustomerLab(config,{...p,sessionToken:login.sessionToken});
+     for(const [key,s] of sessions)if(s.subject===subject)await clear(key);
+     if(sessions.size>=20)throw Error('TELEGRAM_BROWSER_SESSION_LIMIT');
+     const handle=randomBytes(32).toString('hex');
+     sessions.set(hash(handle),{subject,token:login.sessionToken,expires:now+900000});
+     return {data:{authenticated:true,profile},handle};
+    }catch(e){await logoutLabSession(config.usersPool,{sessionToken:login.sessionToken,secret:config.usersPasswordPepper}).catch(()=>{});throw e;}
+   }
+   const handle=input.handle;
+   if(typeof handle!=='string'||!/^[a-f0-9]{64}$/.test(handle))throw Error('TELEGRAM_BROWSER_SESSION_REQUIRED');
+   const key=hash(handle),session=sessions.get(key);
+   if(!session||session.subject!==subject)throw Error('TELEGRAM_BROWSER_SESSION_REQUIRED');
+   if(input.action==='logout'){await clear(key);return {data:{authenticated:false},clear:true};}
+   if(input.action==='profile')return {data:await readTelegramCustomerSpaceLab(config,{...p,sessionToken:session.token})};
+   throw Error('TELEGRAM_BROWSER_ACTION_DENIED');
+  }finally{busy.delete(subject);}
+ }
+ return {run,async close(){closed=true;await Promise.allSettled([...sessions.keys()].map(clear));limits.clear();}};
+}
