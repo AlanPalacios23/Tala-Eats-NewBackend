@@ -965,7 +965,7 @@ test('RC9.7 successful reconciled offline payment clears only its confirmed cart
  const o=catalogFixture(),s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},catalogCart:[{...o,quantity:2}]};
  const review={id:'55555555-5555-4555-8555-555555555555',fingerprint:catalogFingerprint(s.catalogCart),status:'confirmed',expires:Date.now()+120000,totalMinor:'13910'};
  s.catalogReview=review;
- let fail=true,calls=0,commits=0;
+ let fail=true,calls=0,commits=0;const notices=[];
  const port={purchaseEnabled:true,offlinePaymentEnabled:true,run:async(_data,action,select)=>{
   if(action==='dashboard')return {registered:true,orders:[],testOnly:true,commercialReady:false};
   calls++;assert.equal(select().review.id,review.id);
@@ -975,7 +975,7 @@ test('RC9.7 successful reconciled offline payment clears only its confirmed cart
  const state={get:()=>structuredClone(s),commitCatalog:async(_id,before,after)=>{assert.deepEqual(before,s);commits++;Object.assign(s,after);for(const k of ['catalogCart','catalogChoices','catalogReview'])if(after[k]===undefined)delete s[k];}};
  const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
- const server=createMiniAppServer({token,allowed,state,demoAccount:{port,origin}});
+ const server=createMiniAppServer({token,allowed,state,demoAccount:{port,origin},mini:{url:origin+'/telegram/'},notify:async(userId,message)=>notices.push({userId,message})});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  try{
   const url='http://127.0.0.1:'+server.address().port+'/telegram/api/demo-account';
@@ -985,10 +985,10 @@ test('RC9.7 successful reconciled offline payment clears only its confirmed cart
   });
   const checkout={action:'simulate-payment',reviewId:review.id};
   assert.equal((await send({action:'dashboard'})).body.registered,true);
-  assert.equal((await send(checkout)).status,409);assert.equal(commits,0);assert.equal(s.catalogCart.length,1);
+  assert.equal((await send(checkout)).status,409);assert.equal(commits,0);assert.equal(s.catalogCart.length,1);assert.equal(notices.length,0);
   fail=false;const paid=await send(checkout);assert.equal(paid.status,200);assert.equal(paid.body.cartCleared,true);
   assert.equal(commits,1);assert.deepEqual(s.catalogCart,[]);assert.equal(s.catalogReview,undefined);
-  assert.equal((await send(checkout)).status,409);assert.equal(calls,2);
+  assert.equal((await send(checkout)).status,409);assert.equal(calls,2);assert.equal(notices.length,1);assert.equal(notices[0].userId,id);assert.match(notices[0].message.text,/Recibimos tu pedido de prueba/);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
 
@@ -1026,4 +1026,22 @@ test('RC9.8 private welcome opens catalog and account, returning customer can re
  assert.match(resumed.text,/Dejaste productos/);assert.equal(resumed.reply_markup.inline_keyboard[0][0].text,'Continuar mi carrito');
  await say('role:merchant');const returned=await say('role:customer');
  assert.equal(returned.reply_markup.inline_keyboard[0][0].text,'Continuar mi carrito');assert.equal(s.catalogCart[0].quantity,2);
+});
+
+
+test('RC9.9 private notices require committed non-replayed lab transitions and current consent',async()=>{
+ const {privateOrderNotice}=await import('../src/modules/telegram/order-notices.mjs');
+ const mini={url:'https://example.org/telegram/'},session={onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'}};
+ const result={orderId:'11111111-1111-4111-8111-111111111111',status:'ready',testOnly:true,commercialReady:false,replayed:false,pin:'12345678'};
+ const ready=privateOrderNotice({action:'advance',result,session,mini});
+ assert.match(ready.text,/listo para recoger/);assert.doesNotMatch(ready.text,/12345678/);
+ assert.equal(ready.reply_markup.inline_keyboard[1][0].callback_data,'role:customer');
+ for(const bad of [{...result,replayed:true},{...result,testOnly:false},{...result,commercialReady:true},{...result,status:'received'},{...result,orderId:'invalid'}])assert.equal(privateOrderNotice({action:'advance',result:bad,session,mini}),null);
+ assert.equal(privateOrderNotice({action:'advance',result,session:{},mini}),null);
+ assert.equal(privateOrderNotice({action:'queue',result,session,mini}),null);
+ session.onboarding.role='driver';assert.equal(privateOrderNotice({action:'advance',result,session,mini}),null);
+ session.onboarding.role='customer';
+ const paid={...result,status:'received',offlineSimulation:true,remotePaymentVerified:false,cartCleared:true};
+ assert.equal(privateOrderNotice({action:'simulate-payment',result:paid,session,mini}).reply_markup.inline_keyboard[1][0].callback_data,'role:merchant');
+ assert.equal(privateOrderNotice({action:'simulate-payment',result:{...paid,cartCleared:false},session,mini}),null);
 });
