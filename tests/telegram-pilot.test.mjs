@@ -806,3 +806,21 @@ test('operator endpoint requires current signed role and whitelists action input
   assert.equal(calls,2);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('RC9.4 catalog selection buttons bind to the visible search and revalidate inventory',async()=>{
+ const s={role:'customer'},o=catalogFixture();
+ const port={search:async()=>[o],read:async()=>o};
+ const result=await catalogReply('quiero tacos',s,port);
+ const callback=result.reply_markup.inline_keyboard[0][0].callback_data;
+ assert.match(callback,/^catalog:pick:1:[a-f0-9]{12}$/);
+ const q={update_id:11,callback_query:{id:'cb',from:update.message.from,message:update.message,data:callback}};
+ assert.equal(parseUpdate(q,allowed)?.text,callback);
+ assert.match((await respondToPilot(callback,s,{port})).text,/Agregué 1/);
+ assert.equal(s.catalogCart[0].quantity,1);
+ s.catalogChoices.expires+=1000;
+ assert.match((await respondToPilot(callback,s,{port})).text,/ya cambió/);
+ assert.equal(s.catalogCart[0].quantity,1);
+ s.role='merchant';
+ assert.match((await respondToPilot(callback,s,{port})).text,/perfil cliente/);
+});
