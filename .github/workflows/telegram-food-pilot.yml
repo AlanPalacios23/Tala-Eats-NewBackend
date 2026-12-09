@@ -30,6 +30,8 @@ jobs:
         with:
           node-version: '24'
       - run: node --experimental-strip-types --test tests/telegram-pilot.test.mjs
+      - run: npm --prefix modules/integration install --include=dev --ignore-scripts --no-audit --no-fund
       - run: bash -n deploy/kali-telegram-bot.sh
+      - run: bash deploy/kali-telegram-bot.sh --check
       - run: node --check scripts/telegram-bot-runtime.mjs
       - run: node --check modules/integration/adapters/telegram-pg-state.mjs
