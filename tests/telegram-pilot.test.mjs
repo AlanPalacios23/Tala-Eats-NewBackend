@@ -441,3 +441,68 @@ test('role-aware entrypoint keeps merchant and driver from modifying a customer 
  await respondToPilot('quiero pedir comida',s,{port});
  assert.match((await respondToPilot('Sí, ¿cuánto llevo?',s,{port})).text,/139\.10/);
 });
+
+import {createDemoAccessRegistry,POLICY_VERSION} from '../src/modules/telegram/onboarding.mjs';
+test('first contact gates every intent, explicit policy acceptance and signed Mini App demo access',async()=>{
+ const id=123456789,other=987654321,token='synthetic-token',allowed=new Set([String(id),String(other)]);
+ let clock=Date.now(),calls=0;
+ const access=createDemoAccessRegistry({clock:()=>clock,ttlMs:900000}),sessions=new Map([[id,{}],[other,{}]]);
+ const mini={url:'https://example.org/telegram/'},port={search:async()=>{calls++;return [catalogFixture()]}};
+ const say=(text,subject=id)=>respondToPilot(text,sessions.get(subject),{port,mini,onboarding:{access,subject,now:clock}});
+ const server=createMiniAppServer({token,allowed,access,state:{get:id=>sessions.get(id)??{}}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const url='http://127.0.0.1:'+server.address().port+'/telegram/api/view';
+  const view=(subject,space='customer',initData=signedMiniData(token,subject))=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData,space})});
+  assert.match((await say('hola')).text,/Bienvenido a TALA EATS/);
+  assert.match((await say('quiero tacos')).text,/Términos de la demostración/);
+  assert.match((await say('role:merchant')).text,/piloto privado/);
+  assert.equal(calls,0);
+  assert.equal((await view(id)).status,403);
+  assert.match((await say('onboard:privacy')).text,/seudonimizado/);
+  assert.match((await say('onboard:terms')).text,/sin compras/);
+  assert.match((await say('sí')).text,/Bienvenido/);
+  assert.match((await say('onboard:accept:v1')).text,/Cómo te gustaría/);
+  assert.equal(sessions.get(id).onboarding.version,POLICY_VERSION);
+  assert.equal((await view(id)).status,403);
+  const entry=await say('quiero pedir comida');
+  assert.match(entry.text,/no crea una cuenta/);
+  assert.match(entry.reply_markup.inline_keyboard[0][0].web_app.url,/space=customer/);
+  assert.equal((await view(id,'merchant')).status,403);
+  assert.equal((await view(id,'customer','invalid')).status,401);
+  assert.equal((await view(other)).status,403);
+  assert.match((await say('quiero tacos')).text,/Verifica tu identidad/);
+  assert.equal((await view(id)).status,200);
+  assert.equal(access.has(id),true);
+  assert.match((await say('quiero tacos')).text,/Tacos DEMO/);
+  assert.equal(calls,1);
+  clock+=900001;
+  assert.match((await say('quiero tacos')).text,/Verifica tu identidad/);
+  assert.equal(calls,1);
+  assert.equal((await view(id)).status,200);
+  assert.match((await say('no aceptar')).text,/No habilitaré/);
+  assert.deepEqual(sessions.get(id),{});
+  assert.equal(access.has(id),false);
+  assert.equal((await view(id)).status,403);
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});
+test('versioned demo acceptance persists but access does not survive restart or obsolete policy',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'tala-onboard-'));
+ try{
+  chmodSync(directory,0o700);
+  const id=123456789,cfg={directory,botId:700,token:'synthetic-token',allowed:new Set([String(id)])},s={};
+  const access=createDemoAccessRegistry(),mini={url:'https://example.org/telegram/'};
+  const say=(t)=>respondToPilot(t,s,{mini,onboarding:{access,subject:id}});
+  await say('acepto la demostración');await say('quiero pedir comida');
+  access.grant(id);
+  const state=openPilotState(cfg);state.commit(id,1,s);
+  const restored=openPilotState(cfg).get(id);
+  assert.equal(restored.onboarding.role,'customer');
+  const newAccess=createDemoAccessRegistry();
+  const answer=await respondToPilot('hola',restored,{mini,onboarding:{access:newAccess,subject:id}});
+  assert.match(answer.text,/Verifica tu identidad/);
+  restored.onboarding.version='obsolete';
+  assert.match((await respondToPilot('quiero tacos',restored,{mini,onboarding:{access:newAccess,subject:id}})).text,/Bienvenido/);
+  assert.equal(newAccess.has(id),false);
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
