@@ -1,5 +1,5 @@
 // Deterministic recommendations from M6, never generated prices or availability.
-import {cleanOffer,rememberCatalogOffers,catalogChoiceKey} from './catalog-cart.mjs';
+import {cleanOffer,cleanCatalogCart,rememberCatalogOffers,catalogChoiceKey} from './catalog-cart.mjs';
 import {quoteOrder} from '../orders/pricing.ts';
 const foods=['tacos al pastor','tacos','hamburguesas','hamburguesa','quesadillas','quesadilla','pizza','birria','pozole','enchiladas','tortas','sushi','pollo','burritos','tamales','ensaladas'];
 const foodSet=new Set(foods);
@@ -43,10 +43,11 @@ export async function recommendationReply(raw,session,port){
  if(!food)return {text:'¡Va!'+(limit?' Tomo en cuenta tu presupuesto de '+money(BigInt(limit))+' MXN.':'')+' ¿Qué se te antoja: tacos, hamburguesas o algo diferente?'};
  try{
   const rows=await port.search(food);if(!Array.isArray(rows))throw Error('INVALID_CATALOG');
-  const options=rows.slice(0,8).map(cleanOffer).filter(o=>o&&o.tracked&&o.stock>0).map(o=>{
+  const cart=cleanCatalogCart(session.catalogCart??[])??[];
+  const options=rows.map(cleanOffer).filter(o=>{if(!o||cart.length&&(cart[0].storeId!==o.storeId||cart[0].branchId!==o.branchId))return false;const existing=cart.find(l=>l.variantId===o.variantId&&l.branchId===o.branchId)?.quantity??0;return existing<10&&(!o.tracked||o.stock>existing)&&(existing>0||cart.length<8);}).map(o=>{
    const q=quoteOrder({lines:[{unitMinor:BigInt(o.priceMinor),quantity:1}],fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
    return {o,total:q.totalMinor};
-  }).filter(x=>!limit||x.total<=BigInt(limit)).sort((a,b)=>a.total<b.total?-1:a.total>b.total?1:0);
+  }).filter(x=>!limit||x.total<=BigInt(limit)).sort((a,b)=>a.total<b.total?-1:a.total>b.total?1:0).slice(0,8);
   const offers=rememberCatalogOffers(session,options.map(x=>x.o));
   if(!offers.length)return {text:'No encontré opciones disponibles'+(limit?' dentro de '+money(BigInt(limit))+' MXN':'')+' en la búsqueda de prueba. ¿Quieres cambiar de platillo o presupuesto?'};
   const lines=offers.map((o,i)=>(i+1)+'. '+o.name+' · '+o.storeName+' · '+money(options.find(x=>x.o.variantId===o.variantId&&x.o.branchId===o.branchId).total));
