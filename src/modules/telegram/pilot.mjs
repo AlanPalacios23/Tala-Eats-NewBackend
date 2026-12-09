@@ -8,7 +8,7 @@ export function parseUpdate(u,allowed){
  if(!Number.isSafeInteger(u?.update_id)||u.update_id<0)return null;
  const q=u.callback_query,m=q?.message??u.message,f=q?.from??m?.from;
  if(!m||m.chat?.type!=='private'||!Number.isSafeInteger(f?.id)||f.is_bot||m.chat.id!==f.id||!allowed.has(String(f.id)))return null;
- if(q&&(typeof q.id!=='string'||typeof q.data!=='string'||!/^(?:role:(?:customer|merchant|driver)|onboard:(?:terms|privacy|accept:v1|decline:v1))$/.test(q.data)))return null;
+ if(q&&(typeof q.id!=='string'||typeof q.data!=='string'||!/^(?:role:(?:customer|merchant|driver)|onboard:(?:terms|privacy|accept:v2|decline:v2))$/.test(q.data)))return null;
  const text=q?q.data:m.text;
  if(typeof text!=='string'||!text.trim()||text.length>500||/[\u0000-\u001f\u007f]/.test(text))return null;
  return {updateId:u.update_id,chatId:m.chat.id,text,callbackId:q?.id,date:m.date};
