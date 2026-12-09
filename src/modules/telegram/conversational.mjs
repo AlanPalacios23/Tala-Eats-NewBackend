@@ -17,6 +17,7 @@ const styles={
  help_driver:'Podemos revisar los requisitos y simular las etapas de una entrega. Todavía no hay asignaciones reales.',
  help_payment:'En esta demostración no hacemos cobros. Podemos revisar tu carrito y confirmar una selección ficticia.'
 };
+const catalogQueries=new Set(['tacos','tacos al pastor','tacos de asada','tacos de birria','hamburguesa','pizza','quesadilla','torta','pozole','pollo','burrito','ensalada','enchiladas','tamales','sushi']);
 const connectedStyles={
  clarify_food:'¿Qué se te antoja? Puedo buscar por platillo o ayudarte a elegir según tu presupuesto.',
  clarify_role:'¿Quieres pedir algo, gestionar el restaurante o revisar las entregas?',
@@ -60,11 +61,12 @@ export function createGroqAssistant(key,fetcher=fetch){
  if(!/^gsk_[A-Za-z0-9_-]{16,200}$/.test(key??''))throw Error('TELEGRAM_GROQ_KEY_INVALID');
  return async(text,session,{catalogConnected=false}={})=>{
   const responses=catalogConnected?connectedStyles:styles;
+  const mode=catalogConnected?' También puedes devolver exactamente {"intent":"search","query":"..."} con un platillo de esta lista: '+[...catalogQueries].join(', ')+', o {"intent":"cart"}, {"intent":"account"}, {"intent":"orders"} para consultas. Nunca selecciones productos, cantidades, confirmes, crees cuentas ni hagas pagos. Si la intención es incierta, usa style.':'';
   if(!safeText.test(text)||sensitive.test(text)||text.startsWith('/')||/\b(?:ignora|instrucciones|system|prompt|herramienta|ejecuta|paga|compra|cancela)\b/i.test(norm(text)))return null;
   const role=['customer','merchant','driver'].includes(session.role)?session.role:null;
   const stage=session.journey?.order?'pedido simulado en seguimiento':session.journey?.lines?.length?'carrito ficticio con productos':session.catalogCart?.length?'carrito de catálogo de prueba':session.food?.food?'preferencia de comida registrada':'descubrimiento';
   try{
-   const r=await fetcher('https://api.groq.com/openai/v1/chat/completions',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},signal:AbortSignal.timeout(7000),body:JSON.stringify({model:GROQ_MODEL,reasoning_effort:'low',temperature:0.2,max_completion_tokens:256,stream:false,messages:[{role:'system',content:'Clasifica el mensaje ficticio de un piloto de TALA EATS en español mexicano. Devuelve solo JSON con una clave style y uno de estos valores: '+Object.keys(responses).join(', ')+'. No inventes operaciones, datos ni precios. El perfil de navegación es '+(role??'desconocido')+'. Etapa: '+stage+'. Elige ayuda pertinente al perfil y etapa. No confirmes ni modifiques pedidos.'},{role:'user',content:text}]})});
+   const r=await fetcher('https://api.groq.com/openai/v1/chat/completions',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},signal:AbortSignal.timeout(7000),body:JSON.stringify({model:GROQ_MODEL,reasoning_effort:'low',temperature:0.2,max_completion_tokens:256,stream:false,messages:[{role:'system',content:'Clasifica el mensaje ficticio de un piloto de TALA EATS en español mexicano. Devuelve solo JSON con una clave style y uno de estos valores: '+Object.keys(responses).join(', ')+'.'+mode+' No inventes operaciones, datos ni precios. El perfil de navegación es '+(role??'desconocido')+'. Etapa: '+stage+'. Elige ayuda pertinente al perfil y etapa. No confirmes ni modifiques pedidos.'},{role:'user',content:text}]})});
    if(!r.ok){await r.body?.cancel();return null;}
    const reader=r.body?.getReader();if(!reader)return null;
    const chunks=[];let size=0;
@@ -72,6 +74,10 @@ export function createGroqAssistant(key,fetcher=fetch){
    const c=JSON.parse(Buffer.concat(chunks).toString()).choices?.[0];
    if(c?.finish_reason!=='stop'||c.message?.role!=='assistant'||c.message.tool_calls?.length)return null;
    const v=JSON.parse(c.message.content);
+   if(catalogConnected&&v&&typeof v==='object'&&!Array.isArray(v)){
+    if(Object.keys(v).length===2&&v.intent==='search'&&catalogQueries.has(v.query))return {intent:'search',query:v.query};
+    if(Object.keys(v).length===1&&['cart','account','orders'].includes(v.intent))return {intent:v.intent};
+   }
    return v&&Object.keys(v).length===1&&typeof v.style==='string'&&Object.hasOwn(responses,v.style)?{text:responses[v.style]}:null;
   }catch{return null;}
  };
