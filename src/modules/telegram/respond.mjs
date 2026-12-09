@@ -42,7 +42,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  if(demoAccountEnabled&&accountIntent(t)){
   if(session.role!=='customer')return {text:'Para consultar tu cuenta de cliente de prueba, primero cambia al perfil cliente diciendo «quiero pedir comida».'};
   const markup=miniAppButton(mini,'customer');
-  if(markup)return {text:'¡Claro! Abre tu cuenta desde aquí. Puedes crearla o recuperar tu perfil de prueba sin escribir datos personales en el chat.',reply_markup:{inline_keyboard:[[{text:'Abrir mi cuenta',web_app:markup.inline_keyboard[0][0].web_app}]]}};
+  if(markup)return {text:'¡Claro! Abre tu cuenta y elige «Crear o recuperar cuenta DEMO». No necesitas escribir datos personales en el chat.',reply_markup:{inline_keyboard:[[{text:'Abrir mi cuenta',web_app:markup.inline_keyboard[0][0].web_app}]]}};
  }
  if(demoPurchaseEnabled&&session.role==='customer'&&/^(?:mis pedidos|ver mis pedidos|historial de pedidos|donde esta mi pedido|como va mi pedido|como va el pedido|que paso con mi pedido|estado de mi pedido|seguimiento de mi pedido|ya esta listo mi pedido|quiero ver mis pedidos|puedo ver mi pedido)$/.test(t)){const markup=miniAppButton(mini,'customer');if(markup)return {text:'Claro, aquí puedes consultar el estado actualizado de tus pedidos de prueba. 🍽️',reply_markup:markup};}
  const nav=navigationRequest(text);
