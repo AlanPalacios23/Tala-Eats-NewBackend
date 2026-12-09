@@ -189,7 +189,7 @@ async function prepareStripeTestPickup<T>(config:StripeTestLabConfig,input:Picku
  return holdLock(config,input.m4SessionToken,input.idempotencyKey,
   async(c,buyerId,m4Id)=>{
    const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey);
-   if(i.state==='verified')throw new IntegrationError('M11_STRIPE_ALREADY_VERIFIED');
+   if(i.state==='verified'&&hosted)throw new IntegrationError('M11_STRIPE_ALREADY_VERIFIED');
    const mapped=await mapping(c,cart);
    let hold=await inspectM6StockHold(config.restaurantsPool,i.intent_id);
    if(!hold){
@@ -238,7 +238,7 @@ async function prepareStripeTestPickup<T>(config:StripeTestLabConfig,input:Picku
     throw new IntegrationError('M11_STRIPE_M8_PAYMENT_CONFLICT');
    if(!i.m8_payment_id)await update(c,i.intent_id,'payment_created',order.orderId,payment.id);
    const providerResult=await finish(payment.id,m4Id,order.orderId,String(order.totalMinor));
-   const summary=Object.freeze({intentId:i.intent_id,orderId:order.orderId,paymentId:payment.id,paymentStatus:payment.state,orderStatus:order.status,testOnly:true as const,m6HoldConfirmed:false as const,commercialReady:false as const,policyApproved:false as const});
+   const summary=Object.freeze({intentId:i.intent_id,orderId:order.orderId,paymentId:payment.id,paymentStatus:payment.state,orderStatus:order.status,testOnly:true as const,m6HoldConfirmed:hold.state==='confirmed',commercialReady:false as const,policyApproved:false as const});
    return {summary,providerResult};
   });
 }
