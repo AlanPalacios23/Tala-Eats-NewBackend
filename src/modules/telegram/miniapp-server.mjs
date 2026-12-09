@@ -1,4 +1,5 @@
 // Private, read-only Mini App served by the existing Telegram worker.
+import {cleanOnboarding} from './onboarding.mjs';
 import {createServer} from 'node:http';
 import {verifyInitData,spaces} from './miniapp-auth.mjs';
 const html='<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>TALA EATS</title><link rel="stylesheet" href="/telegram/style.css"><script src="https://telegram.org/js/telegram-web-app.js" defer></script><script src="/telegram/app.js" defer></script></head><body><main><header><span class="brand">Tala Eats</span><span class="pill">Piloto privado</span></header><h1 id="title">Tu espacio</h1><p id="status" role="status">Verificando tu acceso…</p><nav aria-label="Espacios" hidden id="nav"><button data-space="customer">Cliente</button><button data-space="merchant">Restaurante</button><button data-space="driver">Repartidor</button></nav><section id="content"></section><p class="muted">Datos de demostración. No se realizan cobros ni entregas reales.</p><button id="close">Volver al chat</button></main></body></html>';
@@ -17,7 +18,7 @@ export function pilotView(space,session){
  const catalogPanel=session?.catalogCart?.length?[{title:'Carrito M6 · Catálogo de prueba',lines:[...session.catalogCart.map(l=>l.quantity+' × '+l.name+' ('+l.label+')'),'Revisa el total actualizado en el chat.']}]:[];
  return {panels:[...catalogPanel,{title:'Tu carrito de prueba',lines:j?.lines?.length?j.lines.map(l=>l.quantity+' × '+names[l.id]+(l.without?' · sin '+l.without:'')):['Aún no tienes productos. Pídelos en el chat.']},{title:'Tu pedido simulado',lines:j?.order?[j.order.id,'Estado: '+j.order.status,'Modalidad: '+(j.mode==='delivery'?'Entrega a domicilio DEMO':'Recogida DEMO')]:['No tienes un pedido confirmado.']},{title:'Tus preferencias',lines:session?.food?[session.food.food,session.food.without?'Sin '+session.food.without:'Sin cambios adicionales']:['Cuéntame qué se te antoja en el chat.']}]};
 }
-export function createMiniAppServer({token,allowed,state}){
+export function createMiniAppServer({token,allowed,state,access}){
  return createServer(async(req,res)=>{
   const send=(status,body,type='application/json; charset=utf-8')=>{res.writeHead(status,{...headers,'Content-Type':type});res.end(body);};
   let path;try{path=new URL(req.url,'http://localhost').pathname;}catch{return send(400,'{}');}
@@ -30,7 +31,9 @@ export function createMiniAppServer({token,allowed,state}){
    const payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));
    const user=verifyInitData(payload.initData,{token,allowed});
    if(!spaces.includes(payload.space))return send(400,'{}');
-   return send(200,JSON.stringify(pilotView(payload.space,state.get(user.id))));
+   const session=state.get(user.id);
+   if(access){const consent=cleanOnboarding(session.onboarding);if(!consent?.role)return send(403,'{"error":"ONBOARDING_REQUIRED"}');if(!access.has(user.id)&&consent.role!==payload.space)return send(403,'{"error":"ONBOARDING_ROLE_REQUIRED"}');access.grant(user.id);}
+   return send(200,JSON.stringify(pilotView(payload.space,session)));
   }catch{return send(401,'{"error":"UNAUTHORIZED"}');}
  });
 }
