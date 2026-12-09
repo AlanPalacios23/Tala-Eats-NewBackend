@@ -10,7 +10,7 @@ function catalogClient(){
  window.TalaCatalog={async mount({root,status,tg,key,quantity=1,openAccount}){
   let data=null,busy=false,alive=true,notice='',quantities=new Map(),sort='recommended',onlyCompatible=false;
   root.replaceChildren();
-  const message=el('p','catalog-notice','Buscando las mejores opciones disponibles…');message.setAttribute('role','status');message.setAttribute('aria-live','polite');
+  const message=el('p','catalog-notice','Buscando opciones disponibles…');message.setAttribute('role','status');message.setAttribute('aria-live','polite');
   const screen=el('div');root.append(message,screen);
   const setNotice=t=>{notice=t;message.textContent=t};
   const request=async(action,extra={})=>{
@@ -21,7 +21,7 @@ function catalogClient(){
     const result=await response.json();if(!response.ok)throw Error(messages[result.error]||'No se pudo actualizar. Intenta de nuevo.');
     if(!root.contains(screen))return;
     if(result.expired){screen.replaceChildren();setNotice(messages.CATALOG_EXPIRED);alive=false;return;}
-    data=result;setNotice(result.message||'Elige lo que más se te antoje.');if(action==='add')tg.HapticFeedback?.selectionChanged?.();
+    const changed=Boolean(data&&data.revision!==result.revision);data=result;setNotice(result.message||'Elige lo que más se te antoje.');if(action==='add'&&changed){try{tg.HapticFeedback?.selectionChanged?.()}catch{}}
    }catch(e){setNotice(e.message||'No pudimos cargar el catálogo.');}
    finally{busy=false;if(alive&&root.contains(screen))render();}
   };
@@ -31,7 +31,7 @@ function catalogClient(){
    const top=el('div','catalog-top');top.append(el('strong','',data.offers.length+' opciones'),el('span','food-meta','Para recoger · MXN'));screen.append(top);
    const tools=el('div','catalog-tools');tools.setAttribute('aria-label','Ordenar y filtrar productos');
    const filter=(label,active,fn)=>{const b=el('button','',label);b.setAttribute('aria-pressed',String(active));b.onclick=()=>{fn();render()};tools.append(b)};
-   filter('Para ti',sort==='recommended',()=>sort='recommended');filter('Menor precio',sort==='price',()=>sort='price');
+   filter('Coincidencias',sort==='recommended',()=>sort='recommended');filter('Menor precio',sort==='price',()=>sort='price');
    if(data.cart.length)filter('Mi restaurante',onlyCompatible,()=>onlyCompatible=!onlyCompatible);
    screen.append(tools);
    const grid=el('div','catalog-grid');
