@@ -23,7 +23,7 @@ function catalogClient(){
     if(result.expired){screen.replaceChildren();setNotice(messages.CATALOG_EXPIRED);alive=false;return;}
     data=result;setNotice(result.message||'Elige lo que más se te antoje.');
    }catch(e){setNotice(e.message||'No pudimos cargar el catálogo.');}
-   finally{busy=false;if(root.contains(screen))render();}
+   finally{busy=false;if(alive&&root.contains(screen))render();}
   };
   function render(){
    screen.replaceChildren();
