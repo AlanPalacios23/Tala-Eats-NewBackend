@@ -69,6 +69,16 @@ export function pilotOperatorJourney(raw,session){
  return null;
 }
 
+export function demoBudgetReply(raw,session){
+ const t=normalize(raw);
+ const match=t.match(/^(?:tengo|cuento con|mi presupuesto es de|mi presupuesto es|que me alcanza con|que puedo pedir con|que puedo comer con)\s+\$?([1-9][0-9]{0,3})(?:\s*(?:pesos|mxn))?$/);
+ if(!match)return null;
+ const budget=BigInt(match[1])*100n,mode=session.journey?.mode??'pickup';
+ const picks=items.map(item=>({item,total:quote([{id:item.id,quantity:1}],mode).totalMinor})).filter(x=>x.total<=budget).sort((a,b)=>a.total<b.total?-1:a.total>b.total?1:0);
+ if(!picks.length)return reply('No hay una opción en el menú ficticio dentro de '+money(budget)+' MXN'+(mode==='delivery'?' con el envío de prueba incluido':'')+'. ¿Quieres consultar el menú?');
+ return reply('Con '+money(budget)+' MXN, estas opciones DEMO entran en tu presupuesto '+(mode==='delivery'?'incluyendo envío ficticio':'para recoger')+':\n'+picks.map(x=>x.item.name+' · '+money(x.total)+' MXN con servicio'+(mode==='delivery'?' y envío':'')).join('\n')+'\nSon precios de prueba por una unidad. Dime cuál se te antoja; todavía no agregué nada al carrito.');
+}
+
 export function pilotJourney(raw,session,now=Date.now()){
  const t=normalize(raw);
  if(/^(?:quiero (?:hacer |realizar )?(?:un )?pedido de prueba|quiero probar (?:un )?pedido|probar pedido|probar tala eats|iniciar demostracion)$/.test(t)){
