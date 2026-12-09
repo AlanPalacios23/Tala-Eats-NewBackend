@@ -569,3 +569,39 @@ test('bot guides confirmed cart to private space and never claims that a payment
  assert.match(pay.text,/ningún cargo/);
  assert.equal(s.catalogReview.status,'confirmed');
 });
+
+
+test('live private Telegram chat needs consent but never requires a Mini App to simulate a purchase',async()=>{
+ const id=123456789,s={},access=createDemoAccessRegistry();
+ const say=t=>respondToPilot(t,s,{onboarding:{access,subject:id,chatVerified:true}});
+ assert.match((await say('Hola')).text,/Bienvenido/);
+ assert.match((await say('quiero dos tacos')).text,/Términos/);
+ assert.equal(s.journey,undefined);
+ await say('onboard:accept:v2');
+ const entry=await say('role:customer');
+ assert.match(entry.text,/Qué se te antoja/);assert.equal(entry.reply_markup,undefined);
+ assert.equal(access.has(id),false);
+ assert.match((await say('quiero dos tacos al pastor')).text,/2 × Tacos al pastor/);
+ assert.equal(s.journey.lines[0].quantity,2);
+ assert.match((await say('a domicilio')).text,/entrega a domicilio/);
+ assert.match((await say('revisar mi carrito')).text,/\$174\.10/);
+ assert.match((await say('sí, confirmo')).text,/SIMULADA/);
+ const order=s.journey.order.id;
+ await say('sí, confirmo');assert.equal(s.journey.order.id,order);
+ assert.equal(access.has(id),false);
+ assert.match((await say('no aceptar')).text,/No habilitaré/);
+ assert.deepEqual(s,{});
+ assert.match((await say('quiero tacos')).text,/Bienvenido/);
+});
+
+test('chat-first never replaces an authoritative catalog with fictional items and Mini App is optional',async()=>{
+ const id=123456789,s={},access=createDemoAccessRegistry(),mini={url:'https://example.org/telegram/'};
+ const port={search:async()=>[catalogFixture()]};
+ const say=t=>respondToPilot(t,s,{port,mini,onboarding:{access,subject:id,chatVerified:true}});
+ await say('onboard:accept:v2');await say('role:customer');
+ assert.match((await say('quiero tacos')).text,/Tacos DEMO/);
+ assert.equal(s.journey,undefined);
+ const panel=await say('abrir mi espacio');
+ assert.match(panel.reply_markup.inline_keyboard[0][0].web_app.url,/space=customer/);
+ assert.equal(access.has(id),false);
+});
