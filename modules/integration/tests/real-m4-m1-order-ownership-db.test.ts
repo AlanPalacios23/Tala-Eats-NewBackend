@@ -395,11 +395,12 @@ test('Telegram LAB: onboarding existing customer requires durable current consen
  }
 });
 
+import {provisionTelegramEnrolledCustomerLab} from '../adapters/telegram-provision-customer-lab.js';
 import {registerTelegramPendingCustomerLab,issueTelegramEnrollmentChallengeLab,verifyTelegramEnrollmentLab,loginTelegramEnrolledCustomerLab} from '../adapters/telegram-registration-lab.js';
 import {readTelegramCustomerSpaceLab,updateTelegramCustomerProfileLab,saveTelegramAddressLab,updateTelegramAddressLab,defaultTelegramAddressLab,deleteTelegramAddressLab,updateTelegramPreferencesLab} from '../adapters/telegram-customer-space-lab.js';
 test('Telegram LAB: new M4 registration, email fixture, login, linked profile and private address book',{skip:!enabled,timeout:120000},async()=>{
  const lab=pools();
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:integrationUrl};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:integrationUrl};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
  let state:StatePort|undefined;
@@ -436,9 +437,11 @@ test('Telegram LAB: new M4 registration, email fixture, login, linked profile an
   const login=await loginTelegramEnrolledCustomerLab(config,input);
   const auth={...proof,sessionToken:login.sessionToken};
   await assert.rejects(readTelegramCustomerSpaceLab(config,auth));
-  // The legacy M1 account remains separately authenticated; no implicit link by email.
-  const legacy=await makeM1Customer(lab.config.ordersPool,input.email);
-  await linkTelegramExistingAccountLab(config,{...auth,m1SessionToken:legacy.session});
+  await assert.rejects(provisionTelegramEnrolledCustomerLab(config,{...other,sessionToken:login.sessionToken}),/PROJECTION_DENIED/);
+  assert.equal((await provisionTelegramEnrolledCustomerLab(config,auth)).accountLinked,true);
+  assert.equal((await provisionTelegramEnrolledCustomerLab(config,auth)).accountLinked,true);
+  const projection=await lab.config.ordersPool.query<{id:string;session_count:number}>("SELECT a.id,(SELECT count(*)::int FROM tala_core_v2.sessions s WHERE s.account_id=a.id) AS session_count FROM tala_core_v2.accounts a JOIN tala_core_v2.telegram_demo_customer_projections p ON p.account_id=a.id WHERE a.email=$1",[input.email]);
+  assert.equal(projection.rowCount,1);assert.equal(projection.rows[0]?.session_count,0);
   assert.equal((await readTelegramCustomerSpaceLab(config,auth)).profile.displayName,input.displayName);
   const profile=await updateTelegramCustomerProfileLab(config,{...auth,displayName:'Cliente DEMO actualizado',expectedVersion:2,idempotencyKey:uid()});
   assert.equal(profile.version,3);
@@ -456,6 +459,15 @@ test('Telegram LAB: new M4 registration, email fixture, login, linked profile an
   assert.equal((await readTelegramCustomerSpaceLab(config,auth)).addresses[0]?.id,saved.address.id);
   const prefs=await updateTelegramPreferencesLab(config,{...auth,locale:'es-MX',marketingOptIn:false});
   assert.equal(prefs.marketingOptIn,false);
+  const conflicting={...other,email:'collision.'+uid()+'@example.test',displayName:'Otro cliente DEMO',password};
+  const legacy=await makeM1Customer(lab.config.ordersPool,conflicting.email);
+  await registerTelegramPendingCustomerLab(config,conflicting);
+  const secondMail:{to:string;token:string}[]=[];
+  await issueTelegramEnrollmentChallengeLab(config,other,async m=>{secondMail.push(m)});
+  await verifyTelegramEnrollmentLab(config,{...other,token:secondMail[0]!.token,idempotencyKey:uid()});
+  const otherLogin=await loginTelegramEnrolledCustomerLab(config,conflicting);
+  await assert.rejects(provisionTelegramEnrolledCustomerLab(config,{...other,sessionToken:otherLogin.sessionToken}),/EXISTING_ACCOUNT_REQUIRES_DUAL_LOGIN/);
+  assert.equal((await resolveSession(lab.config.ordersPool,legacy.session))?.id,legacy.id);
   await state.commit(123456789,3,{}, {withdrawal:true});
   await assert.rejects(readTelegramCustomerSpaceLab(config,auth),/CURRENT_CONSENT_REQUIRED/);
  }finally{
