@@ -1214,3 +1214,34 @@ test('driver conversational tracking opens the private delivery space without cl
   assert.equal(new URL(answer.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('space'),'driver');
  }
 });
+
+
+test('customer receipt shows canonical fees and assigned delivery progress without a pickup PIN',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {customerBrowserScript}=await import('../src/modules/telegram/customer-browser.mjs');
+ class Element {
+  constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.textContent='';this.attrs={};this.classList={add:()=>{}};}
+  append(...children){this.children.push(...children);}
+  replaceChildren(...children){this.children=children;}
+  setAttribute(k,v){this.attrs[k]=v;}
+  contains(node){return this===node||this.children.some(c=>c.contains(node));}
+  all(){return [this,...this.children.flatMap(c=>c.all())];}
+  querySelectorAll(selector){return this.all().filter(e=>e.tag===selector);}
+  querySelector(){return null;}
+ }
+ const root=new Element('root'),window={},calls=[],timers=[];
+ const receipt={orderId:'11111111-1111-4111-8111-111111111111',status:'on_the_way',fulfillment:'delivery',paymentStatus:'paid',itemsMinor:'10000',serviceFeeMinor:'700',deliveryFeeMinor:'3500',tipMinor:'1000',totalMinor:'15200',lines:[{name:'Tacos',quantity:2,lineTotalMinor:'10000'}]};
+ const fetch=async(_url,opts)=>{
+  const {action}=JSON.parse(opts.body);calls.push(action);
+  return {ok:true,json:async()=>action==='dashboard'?{registered:true,orders:[receipt]}:{orders:[{...receipt,status:'delivered'}]}};
+ };
+ runInNewContext(customerBrowserScript,{window,document:{createElement:tag=>new Element(tag),hidden:false},fetch,AbortController,setTimeout:(fn,ms)=>{if(ms===15000&&fn.name==='refresh')timers.push(fn);return 1},clearTimeout:()=>{},Intl,Date});
+ await window.TalaCustomer.mount({root,tg:{initData:'fixture'},offline:true,purchase:true});
+ const find=t=>root.all().find(e=>e.textContent===t);
+ for(const label of ['Entrega a domicilio','Productos','Servicio','Envío','Propina','Repartidor asignado','Pedido recogido'])assert.ok(find(label),label);
+ assert.ok(root.all().some(e=>e.tag==='li'&&e.textContent==='En camino'&&e.attrs['aria-current']==='step'));
+ assert.equal(find('Generar PIN de recogida'),undefined);
+ assert.equal(timers.length,1);await timers[0]();
+ assert.deepEqual(calls,['dashboard','orders']);
+ assert.ok(root.all().some(e=>e.tag==='li'&&e.textContent==='Entregado'&&e.attrs['aria-current']==='step'));
+});
