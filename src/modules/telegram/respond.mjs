@@ -3,7 +3,7 @@ import {recommendationReply} from './recommendations.mjs';
 import {onboardingReply} from './onboarding.mjs';
 import {route,navigationRequest} from './pilot.mjs';
 import {conversationalReply} from './conversational.mjs';
-import {pilotJourney,pilotOperatorJourney} from './food-journey.mjs';
+import {pilotJourney,pilotOperatorJourney,demoBudgetReply} from './food-journey.mjs';
 import {catalogCartReply,cleanCheckoutReview} from './catalog-cart.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
@@ -30,6 +30,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  const customer=!session.role||session.role==='customer';
  if(!customer&&/^(?:quiero probar (?:un )?pedido|probar pedido|quiero (?:hacer |realizar )?(?:un )?pedido de prueba)$/.test(t))return {text:'Podemos hacerlo desde el espacio de cliente. Dime «quiero pedir comida» y retomamos la prueba.'};
  if(customer){
+  if(onboarding?.chatVerified===true&&!port&&!session.catalogCart?.length){const budget=demoBudgetReply(text,session);if(budget)return budget;}
   const demo=pilotJourney(text,session);
   if(demo)return demo;
   // Only the authenticated transport can opt into automatic fictional selections.
