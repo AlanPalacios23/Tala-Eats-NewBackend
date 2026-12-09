@@ -3,7 +3,7 @@
  * The generated M1 password is random, never returned, never stored in plaintext.
  */
 import {randomBytes} from 'node:crypto';
-import {hashPassword,issueSession,tokenHash} from '../../../src/modules/orders/lab-auth.ts';
+import {hashPassword,newSessionToken,tokenHash} from '../../../src/modules/orders/lab-auth.ts';
 import {requireTelegramCustomerConsentLab,linkTelegramExistingAccountLab} from './telegram-account-onboarding-lab.js';
 import {requireLabAccountRole,readAuthenticatedProfile} from '../../users/src/auth.js';
 type Config=Parameters<typeof requireTelegramCustomerConsentLab>[0];
@@ -40,7 +40,8 @@ export async function provisionTelegramEnrolledCustomerLab(config:Config,input:P
  // Never return it to the UI, and delete it on completion or failure.
  await requireTelegramCustomerConsentLab(config,input.initData);
  await requireLabAccountRole(config.usersPool,{sessionToken:input.sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
- const temporary=await issueSession(config.ordersPool,id);
+ const temporary=newSessionToken();
+ await config.ordersPool.query("INSERT INTO tala_core_v2.sessions(token_hash,account_id,expires_at) VALUES($1,$2::uuid,clock_timestamp()+interval '60 seconds')",[tokenHash(temporary),id]);
  try{return await linkTelegramExistingAccountLab(config,{...input,m1SessionToken:temporary});}
  finally{await config.ordersPool.query('DELETE FROM tala_core_v2.sessions WHERE token_hash=$1',[tokenHash(temporary)]);}
 }
