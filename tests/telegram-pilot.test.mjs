@@ -776,7 +776,7 @@ test('Telegram Mini App client script compiles including private operator panels
   assert.doesNotThrow(()=>new Function(script));
   const customer=await fetch('http://127.0.0.1:'+server.address().port+'/telegram/customer.js');assert.equal(customer.status,200);const customerScript=await customer.text();assert.doesNotThrow(()=>new Function(customerScript));assert.match(customerScript,/Simular pago y crear pedido/);assert.match(customerScript,/Generar PIN de recogida/);assert.match(customerScript,/Restaurante aceptó/);
   assert.match(script,/Confirmar recogida/);
-  assert.match(script,/Disponibilidad de prueba/);
+  assert.match(script,/Disponibilidad de prueba/);assert.match(script,/Consultar mis entregas/);assert.match(script,/No tienes entregas verificadas asignadas/);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
 
@@ -788,7 +788,7 @@ test('operator endpoint requires current signed role and whitelists action input
  const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let calls=0;
- const operator={run:async(_proof,input)=>{calls++;return {role:input.role,action:input.action}}};
+ const operator={run:async(_proof,input)=>{calls++;return {role:input.role,action:input.action,...(input.action==='deliveries'?{orders:[{orderId:'11111111-1111-4111-8111-111111111111',status:'assigned',version:'1'}],testOnly:true,commercialReady:false}:{})}}};
  let revokeBeforeExecution=false;
  const serialize=async fn=>{if(revokeBeforeExecution)s.onboarding.role='customer';return fn();};
  const server=createMiniAppServer({token,allowed,state:{get:()=>s},serialize,demoAccount:{port:{run:async()=>({})},operator,origin}});
@@ -807,15 +807,19 @@ test('operator endpoint requires current signed role and whitelists action input
   assert.equal((await send({role:'merchant',action:'queue',actorId:'forged'})).status,400);
   assert.equal((await send({role:'merchant',action:'payout'})).status,400);
   assert.equal((await send({role:'merchant',action:'presence'})).status,403);
+  assert.equal((await send({role:'merchant',action:'deliveries'})).status,403);
   assert.equal(calls,0);
   assert.equal((await send({role:'merchant',action:'queue'})).status,200);
   s.onboarding.role='driver';
   assert.equal((await send({role:'merchant',action:'queue'})).status,403);
   assert.equal((await send({role:'driver',action:'toggle',online:true,expectedVersion:'1'})).status,200);
-  revokeBeforeExecution=true;assert.equal((await send({role:'driver',action:'presence'})).status,403);
+  assert.equal((await send({role:'driver',action:'deliveries',actorId:'forged'})).status,400);
+  const deliveries=await send({role:'driver',action:'deliveries'});assert.equal(deliveries.status,200);assert.equal(deliveries.body.orders[0].status,'assigned');assert.equal(deliveries.body.commercialReady,false);
+  assert.equal((await send({role:'driver',action:'queue'})).status,403);
+  revokeBeforeExecution=true;assert.equal((await send({role:'driver',action:'deliveries'})).status,403);
   delete s.onboarding;
   assert.equal((await send({role:'driver',action:'presence'})).status,403);
-  assert.equal(calls,2);
+  assert.equal(calls,3);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
 
@@ -1199,4 +1203,14 @@ test('visual budget recommendations retain the budget and explain service fees',
  assert.match(answer.text,/servicio se calcula en el carrito/);
  assert.equal(new URL(answer.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('view'),'catalog');
  assert.equal(s.catalogCart,undefined);
+});
+
+
+test('driver conversational tracking opens the private delivery space without claiming assignment',async()=>{
+ const s={role:'driver'},mini={url:'https://example.org/telegram/'};
+ for(const phrase of ['¿Tengo entregas asignadas?', 'Quiero consultar mis entregas','¿Qué entregas tengo?']){
+  const answer=await respondToPilot(phrase,s,{port:{},mini,demoPurchaseEnabled:true});
+  assert.match(answer.text,/Consultar mis entregas/);assert.match(answer.text,/No hay nuevas asignaciones/);
+  assert.equal(new URL(answer.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('space'),'driver');
+ }
 });
