@@ -89,7 +89,10 @@ export async function openTelegramDemoAccountLab(env:NodeJS.ProcessEnv,{token,al
   const offline=env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL==='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY';
   const operatorRequested=Boolean(env.TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL);
   if(operatorRequested&&(!purchase||!offline))throw Error('TELEGRAM_DEMO_OPERATOR_PREREQUISITES');
-  const operator=operatorRequested&&purchase?await createTelegramDemoOperatorPort({...config,...purchase},derive('operator')):null;
+  const financeRequested=Boolean(env.TELEGRAM_DEMO_FINANCE_DB_URL||env.TALA_TELEGRAM_FINANCE_APPROVAL);
+  if(financeRequested&&(!operatorRequested||env.TALA_TELEGRAM_FINANCE_APPROVAL!=='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY'))throw Error('TELEGRAM_FINANCE_DISABLED');
+  const financePool=financeRequested?await connect(env.TELEGRAM_DEMO_FINANCE_DB_URL,'tala_finance_v2_test'):undefined;
+  const operator=operatorRequested&&purchase?await createTelegramDemoOperatorPort({...config,...purchase,...(financePool?{financePool}:{})},derive('operator')):null;
   return {port:createTelegramDemoAccountPort(config,derive('credential'),purchase,offline),operator,close};
  }catch(e){await close();throw e;}
 }
