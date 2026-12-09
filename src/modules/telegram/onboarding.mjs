@@ -1,12 +1,15 @@
 // Private synthetic onboarding only. This is NOT a published legal notice or M4 login.
+import {createHash} from 'node:crypto';
 import {navigationRequest} from './pilot.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
-export const POLICY_VERSION='private-demo-2026-12-v1';
+export const POLICY_VERSION='private-demo-2026-12-v2';
 const roles=new Set(['customer','merchant','driver']);
 const say=text=>({text});
 const terms='Términos de la demostración (borrador): acceso privado por invitación, catálogos y pedidos ficticios, sin compras, cobros, entregas ni liquidaciones reales. No introduzcas credenciales, datos bancarios ni datos de terceros.';
-const privacy='Privacidad de la demostración (borrador): se valida tu identidad de Telegram y se conserva un identificador seudonimizado, tu aceptación y datos limitados de la sesión de prueba. No necesitamos nombre, correo, teléfono ni dirección reales. La sesión de prueba caduca tras siete días de inactividad; el acceso verificado caduca después de quince minutos sin renovación. Si se habilita Groq, se envían fragmentos de texto sintético para clasificación; no escribas información real ni confidencial. El tratamiento comercial y los documentos definitivos requieren aprobación antes del lanzamiento.';
-const buttons={inline_keyboard:[[{text:'Términos de prueba',callback_data:'onboard:terms'},{text:'Privacidad de prueba',callback_data:'onboard:privacy'}],[{text:'Aceptar demostración',callback_data:'onboard:accept:v1'}],[{text:'No aceptar',callback_data:'onboard:decline:v1'}]]};
+const privacy='Privacidad de la demostración (borrador): se valida tu identidad de Telegram y se conserva un identificador seudonimizado, tu aceptación y datos limitados de la sesión de prueba. No necesitamos nombre, correo, teléfono ni dirección reales. La sesión de prueba caduca tras siete días de inactividad; el acceso verificado caduca después de quince minutos sin renovación. Si se habilita Groq, se envían fragmentos de texto sintético para clasificación; no escribas información real ni confidencial. En PostgreSQL de laboratorio se registra la aceptación y su retiro de forma seudonimizada para verificar la prueba; ese registro se conserva hasta eliminar la base desechable. El tratamiento comercial y los documentos definitivos requieren aprobación antes del lanzamiento.';
+export const POLICY_MANIFEST=Object.freeze({version:POLICY_VERSION,termsHash:createHash('sha256').update(terms).digest('hex'),privacyHash:createHash('sha256').update(privacy).digest('hex')});
+export function isWithdrawal(text){const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();return t==='onboard:decline:v2'||t==='no aceptar'||t==='retirar aceptacion';}
+const buttons={inline_keyboard:[[{text:'Términos de prueba',callback_data:'onboard:terms'},{text:'Privacidad de prueba',callback_data:'onboard:privacy'}],[{text:'Aceptar demostración',callback_data:'onboard:accept:v2'}],[{text:'No aceptar',callback_data:'onboard:decline:v2'}]]};
 const roleButtons={inline_keyboard:[[{text:'Quiero pedir comida',callback_data:'role:customer'}],[{text:'Tengo un restaurante',callback_data:'role:merchant'},{text:'Quiero ser repartidor',callback_data:'role:driver'}]]};
 export function cleanOnboarding(v){
  if(!v||v.version!==POLICY_VERSION||!Number.isSafeInteger(v.acceptedAt)||v.acceptedAt<=0)return null;
@@ -25,14 +28,14 @@ export function onboardingReply(text,session,{mini,access,subject,now=Date.now()
  const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();
  if(t==='onboard:terms'||t==='terminos y condiciones'||t==='terminos')return {text:terms,reply_markup:buttons};
  if(t==='onboard:privacy'||t==='aviso de privacidad'||t==='privacidad')return {text:privacy,reply_markup:buttons};
- if(t==='onboard:decline:v1'||t==='no aceptar'||t==='retirar aceptacion'){
+ if(isWithdrawal(text)){
   access.revoke(subject);for(const k of Object.keys(session))delete session[k];
   return say('De acuerdo. No habilitaré la demostración. Puedes volver cuando quieras y revisar los documentos. La eliminación definitiva de datos requiere el procedimiento de privacidad.');
  }
  const accepted=cleanOnboarding(session.onboarding);
  if(!accepted)access.revoke(subject);
  if(!accepted){
-  if(t!=='onboard:accept:v1'&&t!=='acepto la demostracion')return welcome();
+  if(t!=='onboard:accept:v2'&&t!=='acepto la demostracion')return welcome();
   for(const k of Object.keys(session))delete session[k];
   access.revoke(subject);session.onboarding={version:POLICY_VERSION,acceptedAt:now};
   return {text:'Gracias por aceptar las condiciones de la demostración. ¿Cómo te gustaría utilizar TALA EATS?',reply_markup:roleButtons};
@@ -44,6 +47,6 @@ export function onboardingReply(text,session,{mini,access,subject,now=Date.now()
   return accessPrompt(mini,role);
  }
  if(!access.has(subject))return accessPrompt(mini,accepted.role);
- if(t==='onboard:accept:v1'||t==='acepto la demostracion')return say('Ya aceptaste esta versión. Tu acceso de demostración está verificado. ¿En qué te ayudo?');
+ if(t==='onboard:accept:v2'||t==='acepto la demostracion')return say('Ya aceptaste esta versión. Tu acceso de demostración está verificado. ¿En qué te ayudo?');
  return null;
 }
