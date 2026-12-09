@@ -1,7 +1,7 @@
 // Channel presentation only; M6 remains the authority for search/availability.
 import {rememberSearchPreference} from './recommendations.mjs';
 import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
-import {rememberCatalogOffers} from './catalog-cart.mjs';
+import {rememberCatalogOffers,catalogChoiceKey} from './catalog-cart.mjs';
 import {serviceTopic} from '../whatsapp/service-guidance.ts';
 const clean=s=>typeof s==='string'?s.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,80):'';
 const money=minor=>{const n=BigInt(minor);return '$'+(n/100n)+'.'+String(n%100n).padStart(2,'0');};
@@ -29,6 +29,6 @@ export async function catalogReply(raw,session,port){
   if(!Array.isArray(rows))throw Error('INVALID_CATALOG');
   const offers=rememberCatalogOffers(session,rows);
   const lines=offers.map((x,i)=>(i+1)+'. '+x.name+' · '+money(x.priceMinor)+' MXN · '+x.storeName+' ('+x.label+')');
-  return {text:lines.length?'Encontré estas opciones en el catálogo de prueba:\n'+lines.join('\n')+'\nPrecios sujetos a revalidación. ¿Cuál prefieres? Puedes decir «quiero dos del primero». Aún no se crea ningún pedido.':'No encontré ese platillo en el catálogo de prueba. ¿Se te antoja otra cosa?'};
+  return {text:lines.length?'Encontré estas opciones en el catálogo de prueba:\n'+lines.join('\n')+'\nPrecios sujetos a revalidación. ¿Cuál prefieres? Puedes decir «quiero dos del primero». Aún no se crea ningún pedido.':'No encontré ese platillo en el catálogo de prueba. ¿Se te antoja otra cosa?',...(offers.length?{reply_markup:{inline_keyboard:offers.map((o,i)=>[{text:'Agregar '+(i+1)+' · '+o.name.slice(0,28)+' · '+money(o.priceMinor),callback_data:'catalog:pick:'+(i+1)+':'+catalogChoiceKey(session.catalogChoices)}])}}:{})};
  }catch{return {text:'El catálogo de prueba no está disponible en este momento. No puedo confirmar precios ni disponibilidad; podemos intentarlo después.'};}
 }
