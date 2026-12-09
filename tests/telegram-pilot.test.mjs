@@ -1,3 +1,4 @@
+import {quoteOrder} from '../src/modules/orders/pricing.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseUpdate,route,parseConfig,telegramApi} from '../src/modules/telegram/pilot.mjs';
@@ -548,4 +549,23 @@ test('loopback customer delivery endpoint derives cart from verified session and
   assert.equal((await send('delivery-list')).status,200);
   assert.equal(received[1].cart,undefined);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+test('bot guides confirmed cart to private space and never claims that a payment happened',async()=>{
+ const offer=catalogFixture(),s={},mini={url:'https://example.org/telegram/'};
+ const port={search:async()=>[offer],read:async()=>offer,preview:async cart=>{
+  const q=quoteOrder({lines:cart.lines.map(l=>({unitMinor:BigInt(offer.priceMinor),quantity:l.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  return {source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:cart.storeId,branchId:cart.branchId,lines:cart.lines.map(l=>({variantId:l.variantId,expectedVersion:l.expectedVariantVersion,unitMinor:offer.priceMinor,quantity:l.quantity,name:offer.name+' — '+offer.label})),quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)]))};
+ }};
+ const say=t=>respondToPilot(t,s,{port,mini});
+ await say('quiero tacos');await say('quiero el primero');
+ assert.match((await say('quiero pagar')).text,/Antes de pagar/);
+ await say('cuanto llevo');
+ const confirmed=await say('sí, confirmo');
+ assert.match(confirmed.text,/confirmada/);
+ assert.match(confirmed.reply_markup.inline_keyboard[0][0].web_app.url,/space=customer/);
+ const pay=await say('quiero pagar');
+ assert.match(pay.text,/no está habilitado/);
+ assert.match(pay.text,/ningún cargo/);
+ assert.equal(s.catalogReview.status,'confirmed');
 });
