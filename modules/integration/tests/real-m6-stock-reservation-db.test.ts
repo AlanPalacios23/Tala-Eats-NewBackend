@@ -981,3 +981,52 @@ test('Telegram LAB: prepaid pickup PIN closes one owned Stripe TEST order withou
   await Promise.all([f.close(),paymentsPool.end()]);
  }
 });
+
+import {reserveHostedStripeTestLabPickup} from '../adapters/stripe-test-checkout-lab.js';
+import {prepareTelegramCheckoutPlanLab} from '../adapters/telegram-checkout-plan-lab.js';
+import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
+import {createM8TestPayment,issueM8TestIntent} from '../adapters/m8-test-boundary.js';
+test('Telegram LAB: exclusive hosted checkout preparation reuses M6/M1/M8 without remote payment',{skip:!enabled,timeout:150000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:12});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const s=await setup(f.config,3),buyer=await customer(f.config),gateway=await offlineStripeTest(),botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...f.config,paymentsPool,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789']),returnOrigin:'https://example.test'};
+  const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123456789})};
+  const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+  const proof={initData:new URLSearchParams({...data,hash}).toString(),sessionToken:buyer.sessionToken};
+  await linkTelegramCustomerLab(config,proof);
+  const input={m4SessionToken:buyer.sessionToken,cart:s.cart,idempotencyKey:'telegram-hosted-'+id()};
+  const prepared=await reserveHostedStripeTestLabPickup(config,input);
+  assert.equal(prepared.executable,false);assert.equal(prepared.orderStatus,'awaiting_payment');assert.equal(prepared.method,'hosted_checkout');
+  assert.deepEqual(await physical(f.config,s),{m6:2,m1:2});
+  const retry=await reserveHostedStripeTestLabPickup(config,input);
+  assert.equal(retry.paymentId,prepared.paymentId);assert.equal(retry.orderId,prepared.orderId);
+  const plan=await prepareTelegramCheckoutPlanLab(config,{...proof,orderId:prepared.orderId,paymentId:prepared.paymentId});
+  assert.equal(plan.executable,false);
+  assert.equal(new URLSearchParams(plan.request.body).get('payment_method_types[0]'),'card');
+  assert.equal(new URLSearchParams(plan.request.body).get('metadata[m8_payment_id]'),prepared.paymentId);
+  await assert.rejects(startStripeTestLabPickup(config,gateway.client,input),/M8_HOSTED_RECONCILIATION_DISABLED/);
+  assert.equal(gateway.stats().creates,0);
+  await assert.rejects(paymentsPool.query("UPDATE tala_payments_v2.payments SET state='succeeded',version=version+1 WHERE id=$1::uuid",[prepared.paymentId]),/M8_HOSTED_RECONCILIATION_DISABLED/);
+  const hold=await inspectM6StockHold(f.config.restaurantsPool,prepared.intentId);assert.equal(hold?.state,'reserved');
+  await f.config.restaurantsPool.query("UPDATE tala_restaurants_v2.order_stock_holds SET expires_at=clock_timestamp()-interval '1 second' WHERE hold_id=$1::uuid",[prepared.intentId]);
+  await assert.rejects(prepareTelegramCheckoutPlanLab(config,{...proof,orderId:prepared.orderId,paymentId:prepared.paymentId}),/HOSTED_HOLD_EXPIRED/);
+  await assert.rejects(reserveHostedStripeTestLabPickup(config,input),/HOSTED_HOLD_EXPIRED/);
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([f.close(),paymentsPool.end()]);}
+});
+test('M8 LAB: competing hosted and independent PI operations cannot both win',{skip:!enabled,timeout:90000},async()=>{
+ const pool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const actor={actorId:id(),canCreatePayments:true},orderId=id(),gateway=await offlineStripeTest();
+  const p=await createM8TestPayment(pool,actor,{operationId:id(),orderRef:orderId,customerRef:actor.actorId,amountCents:3500,currency:'MXN'});
+  const outcomes=await Promise.allSettled([reserveHostedCheckoutMethodLab(pool,{paymentId:p.id,orderId,customerId:actor.actorId,totalMinor:'3500'}),issueM8TestIntent(pool,gateway.client,actor,p.id)]);
+  assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);
+  const row=(await pool.query<{method:string}>('SELECT method FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1::uuid',[p.id])).rows[0];
+  assert.equal(gateway.stats().creates,row?.method==='hosted_checkout'?0:1);
+  await assert.rejects(pool.query('DELETE FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1::uuid',[p.id]));
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await pool.end();}
+});
