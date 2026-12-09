@@ -1115,17 +1115,19 @@ test('Telegram acceptance: natural conversation to verified prepaid pickup, rece
 import {PrivateLocationCipher} from '../../locations/src/crypto.js';
 import {createZone,updateZone} from '../../locations/src/zones.js';
 import {saveTelegramDeliveryPlaceLab,listTelegramDeliveryPlacesLab,deleteTelegramDeliveryPlaceLab,previewTelegramDeliveryLab,confirmTelegramDeliveryEstimateLab} from '../adapters/telegram-delivery-estimate-lab.js';
+import {previewTelegramCanonicalDeliveryLab} from '../adapters/telegram-delivery-estimate-lab.js';
+import {simulateTelegramCanonicalDeliveryPaymentLab} from '../adapters/telegram-offline-payment-lab.js';
 test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip and revalidation',{skip:!enabled,timeout:120000},async()=>{
  assert.ok(process.env.LOCATIONS_CI_URL?.includes('/tala_locations_v2_test'),'M7 database required for delivery acceptance');
- const f=fixture(),locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL,max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const f=fixture(),locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL,max:8}),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL,max:8});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
  let state:StatePort|undefined;
  try{
   const s=await setup(f.config,5,'Tacos entrega DEMO '+id().slice(0,8),true),buyer=await customer(f.config),other=await customer(f.config);
   const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']);
-  const config={...f.config,locationsPool,botToken,allowed,subjectKey:randomBytes(32),reviewKey:randomBytes(32),cipher:new PrivateLocationCipher(randomBytes(32)),tariff:{version:'demo-v1',baseMinor:2000,perKmMinor:500,maxMeters:5000},syntheticRoute:async()=>({source:'synthetic_lab' as const,distanceMeters:3000})};
+  const config={...f.config,locationsPool,paymentsPool,botToken,allowed,subjectKey:randomBytes(32),reviewKey:randomBytes(32),cipher:new PrivateLocationCipher(randomBytes(32)),tariff:{version:'demo-v1',baseMinor:2000,perKmMinor:500,maxMeters:5000},syntheticRoute:async()=>({source:'synthetic_lab' as const,distanceMeters:3000})};
   const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
   const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
   state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as StatePort;
@@ -1157,12 +1159,21 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
   await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,review:{...q.review,signature:'0'.repeat(64)}}),/REVIEW_INVALID/);
   const remote=await saveTelegramDeliveryPlaceLab(config,{...cp,operationId:id(),data:{...data,label:'DEMO Fuera',point:{latitude:5,longitude:5}}});
   await assert.rejects(previewTelegramDeliveryLab(config,{...input,placeId:remote.id}),/OUTSIDE_COVERAGE/);
+  const canonical=await previewTelegramCanonicalDeliveryLab(config,input);
+  assert.equal(canonical.totals.totalMinor,'7645');assert.equal(canonical.totals.tipMinor,'0');assert.equal(canonical.source,'canonical_fixed_lab_tariff');
+  const paymentKey=randomBytes(32);
+  await assert.rejects(simulateTelegramCanonicalDeliveryPaymentLab(config,{...input,review:q.review},paymentKey),/REVIEW_CHANGED/);
+  await assert.rejects(simulateTelegramCanonicalDeliveryPaymentLab(config,{...input,...op,review:canonical.review},paymentKey),/PLACE_NOT_AVAILABLE/);
+  const purchased=await simulateTelegramCanonicalDeliveryPaymentLab(config,{...input,review:canonical.review},paymentKey);
+  assert.equal(purchased.totalMinor,'7645');assert.equal(purchased.status,'received');assert.equal(purchased.remotePaymentVerified,false);
+  assert.deepEqual(await physical(f.config,s),{m6:4,m1:4});
+  assert.equal((await readTelegramBuyerReceiptLab(config,{...cp,orderId:purchased.orderId})).fulfillment,'delivery');
   await deleteTelegramDeliveryPlaceLab(config,{...cp,placeId:place.id,expectedVersion:places[0]!.version});
   await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,review:q.review}),/PLACE_NOT_AVAILABLE/);
-  assert.deepEqual(await physical(f.config,s),{m6:5,m1:5});
+  assert.deepEqual(await physical(f.config,s),{m6:4,m1:4});
   await state.commit(123456789,3,{}, {withdrawal:true});
   await assert.rejects(listTelegramDeliveryPlacesLab(config,cp),/CURRENT_CONSENT_REQUIRED/);
- }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([locationsPool.end(),f.close()]);}
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([locationsPool.end(),paymentsPool.end(),f.close()]);}
 });
 
 import {listTelegramBuyerReceiptsLab} from '../adapters/telegram-tracking-lab.js';
@@ -1411,6 +1422,8 @@ import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCom
 
 import {listTelegramDigitalOffersLab,respondTelegramDigitalOfferLab,advanceTelegramDigitalDeliveryLab,finishTelegramDigitalDeliveryLab,recordTelegramDigitalLocationLab} from '../adapters/telegram-operator-lab.js';
 import {issueTelegramDigitalDeliveryPinLab} from '../adapters/telegram-tracking-lab.js';
+
+import {readTelegramOperatorBalanceLab} from '../adapters/telegram-operator-lab.js';
 test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collection and default deny',
  {skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
@@ -1418,7 +1431,7 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
  const previous=process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED,previousGateway=process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED,previousPublic=process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED;
  process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
  const telegramFlags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB'};
- const telegramPrior=Object.fromEntries([...Object.keys(telegramFlags),'TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL'].map(k=>[k,process.env[k]]));
+ const telegramPrior=Object.fromEntries([...Object.keys(telegramFlags),'TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL','TALA_TELEGRAM_FINANCE_APPROVAL'].map(k=>[k,process.env[k]]));
  Object.assign(process.env,telegramFlags);delete process.env.TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL;
  const locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL??''}),securityPool=new pg.Pool({connectionString:process.env.SECURITY_CI_URL??''}),locationCipher=new PrivateLocationCipher(randomBytes(32));
  let server:ReturnType<typeof createIntegrationLabHttpServer>|undefined;
@@ -1518,6 +1531,20 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   assert.equal(posted.paymentMethod,'stripe');assert.equal(posted.journalReplayed,false);assert.equal(posted.driverClaimReplayed,false);
   assert.equal(posted.merchantPendingMinor,'2905');assert.equal(posted.driverPendingMinor,'3200');
   assert.equal(posted.withdrawable,false);assert.equal(posted.externalTransfersEnabled,false);
+  delete process.env.TALA_TELEGRAM_FINANCE_APPROVAL;
+  const balanceConfig={...tgConfig,financePool};
+  await assert.rejects(readTelegramOperatorBalanceLab(balanceConfig,driverProof),/FINANCE_DISABLED/);
+  process.env.TALA_TELEGRAM_FINANCE_APPROVAL='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY';
+  const driverBalance=await readTelegramOperatorBalanceLab(balanceConfig,driverProof);
+  assert.equal(driverBalance.pendingMinor,'3200');assert.equal(driverBalance.availableMinor,'0');assert.equal(driverBalance.withdrawable,false);
+  const merchantConfig={...balanceConfig,subjectKey:randomBytes(32)};
+  const merchantProof={initData:driverProof.initData,sessionToken:await issueSession(config.ordersPool,merchant)};
+  await linkTelegramOperatorLab(merchantConfig,merchantProof);
+  const merchantBalance=await readTelegramOperatorBalanceLab(merchantConfig,merchantProof);
+  assert.equal(merchantBalance.pendingMinor,'2905');assert.equal(merchantBalance.availableMinor,'0');
+  await assert.rejects(readTelegramOperatorBalanceLab(balanceConfig,merchantProof),/LINK_DENIED/);
+  await revokeTelegramOperatorLab(merchantConfig,merchantProof);
+  await assert.rejects(readTelegramOperatorBalanceLab(merchantConfig,merchantProof),/LINK_DENIED/);
   assert.equal('delivered' in posted.notification&&posted.notification.delivered,true);
   assert.equal('delivered' in posted.analytics&&posted.analytics.delivered,true);
   const replay=await connectCompletedStripeTestDelivery(downstream,authority,first.orderId);

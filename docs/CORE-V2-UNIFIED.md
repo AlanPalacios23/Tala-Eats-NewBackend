@@ -17,3 +17,7 @@ Restore Crece's authenticated private loopback gateway and client, original gate
 ## Tranche 5A
 
 Opt-in synthetic Telegram delivery: reuse verified M2 offers, M1 handoff, M4-owned buyer PIN and GPS validation. Driver actions require signed Telegram data, active approved M1 actor and exact test flag `TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL=I_APPROVE_SYNTHETIC_TELEGRAM_DIGITAL_DELIVERY_ONLY` plus existing Stripe TEST dispatch flag and isolated LAB controls. No auto assignment or cash. GPS record API is guarded, no background/device GPS capture enabled. Customer checkout is still pickup-only through hosted reservation; this tranche consumes verified deliveries created by the existing private gateway. E2E extended to Telegram offer/advance/GPS/PIN/completion alongside existing financial proof; CI required. No public routes or Kali changes.
+
+## Tranche 5B
+
+Private loopback customer access supports a separate canonical delivery purchase quote and synthetic offline payment, signed against customer, place version, cart and total. Fixed LAB fee and zero tip are intentionally distinct from nonexecutable distance estimates. No remote provider, no public customer UI yet. M3 balances are read-only, scoped by linked M1 operator and approved membership, with zero withdrawable funds. Explicit synthetic flags and local finance DB required. Acceptance tests exercise mismatched review, cross-account denial, verified delivery and held balances. Remaining: CI, customer device UI, consent GPS, durable recovery/event workers and remote hosted Stripe TEST, PG18.
