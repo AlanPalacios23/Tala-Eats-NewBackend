@@ -9,7 +9,8 @@ import {provisionTelegramEnrolledCustomerLab} from './telegram-provision-custome
 import {readTelegramCustomerSpaceLab} from './telegram-customer-space-lab.js';
 import {prepareTelegramPickupPurchaseLab,assertTelegramPurchasePreflight} from './telegram-purchase-lab.js';
 import {simulateTelegramPaymentLab} from './telegram-offline-payment-lab.js';
-import {listTelegramBuyerReceiptsLab} from './telegram-tracking-lab.js';
+import {createTelegramDemoOperatorPort} from './telegram-demo-operator-runtime.js';
+import {listTelegramBuyerReceiptsLab,issueTelegramDigitalPickupPinLab} from './telegram-tracking-lab.js';
 import type {LinkedPickupCart} from './catalog-checkout-lab.js';
 import {logoutLabSession} from '../../users/src/auth.js';
 type Config=Parameters<typeof registerTelegramPendingCustomerLab>[0];
@@ -20,8 +21,8 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
  const busy=new Set<string>(),rate=new Map<string,number>();
  if(purchase)assertTelegramPurchasePreflight(purchase);
  if(offline&&(!purchase||process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL!=='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY'))throw Error('TELEGRAM_OFFLINE_PAYMENT_DISABLED');
- return {purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,async run(initData:string,action:'open'|'profile'|'prepare-order'|'simulate-payment'|'orders',selection?:()=>ConfirmedSelection){
-  if(action!=='open'&&action!=='profile'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment')throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
+ return {purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,async run(initData:string,action:'open'|'profile'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin',selection?:()=>ConfirmedSelection,orderId?:string){
+  if(action!=='open'&&action!=='profile'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin')throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
   if((action==='prepare-order'&&(offline||!purchase||!selection))||(action==='simulate-payment'&&(!offline||!purchase||!selection)))throw Error('TELEGRAM_DEMO_PURCHASE_DISABLED');
   const subject=await requireTelegramCustomerConsentLab(config,initData);
   const key=subject.botId+':'+subject.subjectHash;
@@ -49,6 +50,7 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
     if(action==='open')await provisionTelegramEnrolledCustomerLab(config,proof);
     const space=await readTelegramCustomerSpaceLab(config,proof);
     if(action==='orders')return await listTelegramBuyerReceiptsLab(config,proof);
+    if(action==='pickup-pin'){if(!offline||!purchase||!orderId)throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return issueTelegramDigitalPickupPinLab({...config,...purchase},{...proof,orderId});}
     if(action==='simulate-payment'&&purchase&&selection){const {cart,review}=selection();return await simulateTelegramPaymentLab({...config,...purchase},{...proof,cart,review},credentialKey);}
     if(action==='prepare-order'&&purchase&&selection){const {cart,review}=selection();return await prepareTelegramPickupPurchaseLab({...config,...purchase},{...proof,cart,review,reviewId:review.id});}
     return {registered:true,displayName:space.profile.displayName,identityVerified:space.profile.identityVerified,accountLinked:space.profile.accountLinked,testOnly:true,commercialReady:false};
@@ -81,6 +83,10 @@ export async function openTelegramDemoAccountLab(env:NodeJS.ProcessEnv,{token,al
    assertTelegramPurchasePreflight({returnOrigin},env);
    purchase={returnOrigin,paymentsPool:await connect(env.TELEGRAM_DEMO_PAYMENTS_DB_URL,'tala_payments_v2_test'),restaurantsPool:await connect(env.TELEGRAM_CATALOG_DB_URL,'tala_restaurants_v2_test')};
   }
-  return {port:createTelegramDemoAccountPort(config,derive('credential'),purchase,env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL==='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY'),close};
+  const offline=env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL==='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY';
+  const operatorRequested=Boolean(env.TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL);
+  if(operatorRequested&&(!purchase||!offline))throw Error('TELEGRAM_DEMO_OPERATOR_PREREQUISITES');
+  const operator=operatorRequested&&purchase?await createTelegramDemoOperatorPort({...config,...purchase},derive('operator')):null;
+  return {port:createTelegramDemoAccountPort(config,derive('credential'),purchase,offline),operator,close};
  }catch(e){await close();throw e;}
 }
