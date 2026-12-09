@@ -57,14 +57,17 @@ export function cleanCheckoutReview(v,lines){
  if(!['reviewed','confirmed'].includes(v.status))return null;
  return {id:v.id,fingerprint:v.fingerprint,expires:v.expires,totalMinor:v.totalMinor,status:v.status};
 }
+export function catalogChoiceKey(choices){const c=cleanCatalogChoices(choices);return c?createHash('sha256').update(JSON.stringify(c)).digest('hex').slice(0,12):null;}
 const counts={un:1,una:1,uno:1,dos:2,tres:3,cuatro:4,cinco:5};
 const indexWords={primero:1,primera:1,segundo:2,segunda:2,tercero:3,tercera:3,cuarto:4,cuarta:4,quinto:5,quinta:5};
 const quantity=x=>x?(counts[x]??Number(x)):1;
 const index=x=>indexWords[x]??Number(x);
 export async function catalogCartReply(raw,session,port,now=Date.now()){
  if(session.journey||['merchant','driver'].includes(session.role)||typeof raw!=='string'||raw.length>240)return null;
+ const button=raw.match(/^catalog:pick:([1-8]):([a-f0-9]{12})$/);
+ if(button){if(catalogChoiceKey(session.catalogChoices)!==button[2])return say('Esa opción ya cambió. Busca el platillo nuevamente.');raw='agrega opcion '+button[1];}
  const t=norm(raw).replace(/^si,?\s+¿?(?=cuanto llevo|cuanto es|revisar)/,'').replace(/^[¿¡]+/,'').trim(),cart=cleanCatalogCart(session.catalogCart??[])??[];
- const pick=t.match(/^(?:quiero|agrega|agregame|ponme|dame) (?:(un|una|uno|dos|tres|cuatro|cinco|[1-9]|10) (?:del |de la |de el )?)?(?:(?:el |la )?(primero|primera|segundo|segunda|tercero|tercera|cuarto|cuarta|quinto|quinta)|(?:opcion |numero )([1-8]))$/);
+ const pick=t.match(/^(?:quiero|agrega|agregame|ponme|dame|me llevo|elijo) (?:(un|una|uno|dos|tres|cuatro|cinco|[1-9]|10) (?:del |de la |de el |de )?)?(?:(?:el |la )?(primero|primera|segundo|segunda|tercero|tercera|cuarto|cuarta|quinto|quinta)|(?:opcion |numero )([1-8]))$/);
  const remove=t.match(/^(?:quita|elimina|retira) (?:la |el )?(?:opcion |producto )([1-8])(?: del carrito)?$/);
  const adjust=t.match(/^(?:deja|dejame|cambia|ajusta) (?:la |el )?(?:opcion |producto )([1-8]) (?:a|en) (un|una|uno|dos|tres|cuatro|cinco|[1-9]|10)(?: unidades)?$/);
  const singleAdjust=t.match(/^(?:dejame|deja|cambia a|solo quiero) (un|una|uno|dos|tres|cuatro|cinco|[1-9]|10)(?: unidades)?$/);
