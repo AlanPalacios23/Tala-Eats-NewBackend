@@ -33,7 +33,7 @@ async function main(){
  let tail=Promise.resolve(),pending=0;
  const serialize=async(fn)=>{if(pending>=16)throw Error('TELEGRAM_OPERATION_BUSY');pending++;const run=tail.then(fn);tail=run.catch(()=>{});try{return await run;}finally{pending--;}};
  const visualCatalogEnabled=Boolean(demoAccount&&catalog?.port&&typeof state.commitCatalog==='function');
- const server=mini?createMiniAppServer({token,allowed,state,access,serialize,catalogPort:visualCatalogEnabled?catalog.port:undefined,...(demoAccount?{demoAccount:{port:demoAccount.port,operator:demoAccount.operator,origin:new URL(mini.url).origin}}:{})}):null;
+ const server=mini?createMiniAppServer({token,allowed,state,access,serialize,mini,notify:demoAccount?.port.offlinePaymentEnabled&&allowed.size===1?async(chatId,message)=>{await api('sendMessage',{chat_id:chatId,...message});console.log('TELEGRAM_PRIVATE_NOTICE_SENT');}:undefined,catalogPort:visualCatalogEnabled?catalog.port:undefined,...(demoAccount?{demoAccount:{port:demoAccount.port,operator:demoAccount.operator,origin:new URL(mini.url).origin}}:{})}):null;
  if(server){server.requestTimeout=10000;server.headersTimeout=5000;await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(mini.port,'127.0.0.1',resolve);});console.log('TELEGRAM_MINIAPP_LOOPBACK=READY');}
  const started=Math.floor(Date.now()/1000);
  const stop=()=>{running=false;server?.close();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
@@ -49,6 +49,7 @@ async function main(){
  console.log('TELEGRAM_OFFLINE_PAYMENT_LAB='+Boolean(demoAccount?.port.offlinePaymentEnabled));
  console.log('TELEGRAM_OPERATOR_FIXTURES='+Boolean(demoAccount?.operator));
  console.log('TELEGRAM_VISUAL_CATALOG='+visualCatalogEnabled);
+ console.log('TELEGRAM_PRIVATE_ORDER_NOTICES='+Boolean(demoAccount?.port.offlinePaymentEnabled&&allowed.size===1));
  console.log('TELEGRAM_STRIPE_CHECKOUT_EXECUTION=false');
  try{while(running){
   try{
