@@ -13,7 +13,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  if(demoAction){if(session.role!=='customer'||!session.journey)return {text:'Esta acción pertenece a una demostración anterior. Cuéntame qué necesitas ahora.'};text=demoAction;}
  const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();
  const nav=navigationRequest(text);
- if(nav||/^\/start(?: |$)/.test(text)||/^(cambiar perfil|cambiar espacio|que puedes hacer|ayuda)$/.test(t)){
+ if(nav||/^\/start(?: |$)/.test(text)||/^(cambiar perfil|cambiar espacio|que puedes hacer|ayuda)$/.test(t)||(t==='ver opciones'&&!session.journey)){
   const answer=route(text,session);
   // A role here is only a synthetic navigation preference, never an operator grant.
   if(nav&&onboarding?.chatVerified===true&&session.onboarding){session.onboarding={...session.onboarding,role:nav};onboarding.access.revoke(onboarding.subject);}
