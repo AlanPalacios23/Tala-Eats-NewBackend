@@ -8,20 +8,21 @@ function customerClient(){
  const errors={BUSY:'Espera unos segundos y vuelve a intentar.',ACCOUNT_REQUIRED:'Crea tu cuenta para continuar.',CONFIRMED_REVIEW_REQUIRED:'El importe caducó. Revisa tu carrito nuevamente antes de pagar.',ROLE_REQUIRED:'Regresa al chat y selecciona el perfil cliente.',AUTH_EXPIRED:'Vuelve a abrir tu espacio desde Telegram.',ORIGIN_DENIED:'No pudimos verificar el origen de esta pantalla.',PIN_INVALID:'No se pudo generar el PIN. Actualiza tu pedido.'};
  window.TalaCustomer={async mount({root,tg,checkout,cart=[],offline,purchase,backToCatalog}){
   const flow=el('div','customer-flow'),notice=el('p','muted','Consultando tu cuenta…');notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');root.append(flow);flow.append(notice);
-  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false;
+  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false;
+  const refreshUntil=Date.now()+240000;
   const body=el('div');flow.append(body);
   function button(label,fn,secondary=false){const b=el('button',secondary?'secondary':'',label);b.onclick=fn;return b}
   function panel(title){const p=el('section','panel');p.append(el('h2','',title));body.append(p);return p}
-  async function request(action,extra={}){
+  async function request(action,extra={},automatic=false){
    if(busy||!root.contains(flow))return;busy=true;for(const b of body.querySelectorAll('button'))b.disabled=true;
    try{
     const r=await fetch('/telegram/api/demo-account',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({initData:tg.initData,action,...extra})});
-    const d=await r.json();if(!r.ok){if(d.error==='CONFIRMED_REVIEW_REQUIRED')reviewInvalid=true;throw Error(errors[d.error]||'No se pudo completar. Intenta de nuevo.');}
+    const d=await r.json();if(!r.ok){if(d.error==='AUTH_EXPIRED'||r.status===401)authExpired=true;if(d.error==='CONFIRMED_REVIEW_REQUIRED')reviewInvalid=true;throw Error(errors[d.error]||'No se pudo completar. Intenta de nuevo.');}
     if(!root.contains(flow))return;
     if(action==='dashboard'||action==='profile'||action==='open'){
      account=d;if(Array.isArray(d.orders))orders=d.orders;
      notice.textContent=d.registered?'Tu cuenta está lista.':'Crea tu cuenta para continuar; no necesitamos datos personales reales.';
-    }else if(action==='orders'){orders=d.orders??[];notice.textContent='Pedidos actualizados.';}
+    }else if(action==='orders'){const next=d.orders??[];if(automatic&&JSON.stringify(next)===JSON.stringify(orders))return;orders=next;notice.textContent=automatic?'Tu pedido tiene una actualización.':'Pedidos actualizados.';}
     else if(action==='simulate-payment'||action==='prepare-order'){
      paid=d;checkout=null;notice.textContent=d.offlineSimulation?'¡Listo! Tu pedido fue recibido. No hubo un cobro real.':'Pedido preparado; el pago sigue pendiente.';
     }else if(action==='pickup-pin'){
@@ -29,7 +30,7 @@ function customerClient(){
      if(target){target.textContent=d.pin;target.hidden=false;}notice.textContent='PIN generado para esta recogida.';return;
     }
     render();
-   }catch(e){notice.textContent=e.message||'No pudimos completar la solicitud.';if(account===null||reviewInvalid)render();}
+   }catch(e){if(!automatic||authExpired)notice.textContent=e.message||'No pudimos completar la solicitud.';if(account===null||reviewInvalid)render();}
    finally{busy=false;for(const b of body.querySelectorAll('button'))b.disabled=false;}
   }
   function render(){
@@ -60,6 +61,14 @@ function customerClient(){
    const p=panel('Mi cuenta');p.append(el('p','',account.displayName||'Cliente de prueba'),el('p','muted',account.identityVerified===true?'Identidad verificada mediante Telegram':'Cuenta de prueba'),button('Consultar mi cuenta',()=>request(purchase?'dashboard':'profile'),true));
   }
   render();await request(purchase?'dashboard':'profile');
+  // Bounded foreground refresh only; stop when this screen disappears, auth expires or the PIN is visible.
+  async function refresh(){
+   if(!root.contains(flow)||authExpired||Date.now()>=refreshUntil)return;
+   const active=orders.some(o=>['received','confirmed','preparing','ready','awaiting_payment'].includes(o.status))||Boolean(paid&&!orders.some(o=>o.orderId===paid.orderId));
+   if(purchase&&account?.registered&&active&&!checkout&&!busy&&!document.hidden&&!body.querySelector('.pin:not([hidden])'))await request('orders',{},true);
+   if(root.contains(flow)&&!authExpired&&Date.now()<refreshUntil)setTimeout(refresh,15000);
+  }
+  if(purchase)setTimeout(refresh,15000);
  }};
 }
 export const customerBrowserScript='('+customerClient.toString()+')();';
