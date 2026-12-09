@@ -1236,7 +1236,7 @@ test('RC9 private account port prepares a persisted M1/M8 order and returns owne
   const selection=()=>({cart:product.cart,review});
   await new Promise(resolve=>setTimeout(resolve,1600));
   const result=await port.run(proof(),'prepare-order',selection);
-  assert.ok('orderId' in result);assert.equal(result.paymentConfirmed,false);
+  assert.ok('orderId' in result&&'paymentConfirmed' in result);assert.equal(result.paymentConfirmed,false);
   await new Promise(resolve=>setTimeout(resolve,1600));
   const replay=await port.run(proof(),'prepare-order',selection);
   assert.ok('orderId' in replay);assert.equal(replay.orderId,result.orderId);
