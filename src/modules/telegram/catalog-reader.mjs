@@ -28,8 +28,8 @@ export async function catalogReply(raw,session,port){
   rememberSearchPreference(session,intent.query);
   const rows=await port.search(intent.query);
   if(!Array.isArray(rows))throw Error('INVALID_CATALOG');
-  const offers=rows.length?rememberCatalogOffers(session,rows):[];
+  const offers=rememberCatalogOffers(session,rows);
   const lines=offers.map((x,i)=>(i+1)+'. '+x.name+' · '+money(x.priceMinor)+' MXN · '+x.storeName+' ('+x.label+')');
   return {text:lines.length?'¡Se antojan! Mira estas opciones:\n'+lines.join('\n')+'\n\n¿Cuál te gusta? Elige un botón o dime cuántas órdenes quieres y de cuál opción.':'No encontré ese platillo disponible. ¿Buscamos algo parecido?',...(offers.length?{reply_markup:{inline_keyboard:offers.map((o,i)=>[{text:'Agregar '+(i+1)+' · '+o.name.slice(0,28)+' · '+money(o.priceMinor),callback_data:'catalog:pick:'+(i+1)+':'+catalogChoiceKey(session.catalogChoices)}])}}:{})};
- }catch{return {text:'El catálogo de prueba no está disponible en este momento. No puedo confirmar precios ni disponibilidad; podemos intentarlo después.'};}
+ }catch{delete session.catalogChoices;return {text:'El catálogo de prueba no está disponible en este momento. No puedo confirmar precios ni disponibilidad; podemos intentarlo después.'};}
 }
