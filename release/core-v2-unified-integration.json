@@ -54,13 +54,15 @@
     "distanceTariff": "opt-in host-injected synthetic route and tariff; signed quote, immutable checkout digest, M1 snapshot, M8 and M6; no real route provider",
     "dispatchWorker": "host-only bounded FIFO synthetic cohort dispatch via verified M6/M8 evidence and canonical M2; no auto acceptance",
     "workerLoop": "awaited nonoverlapping loop with abort and sanitized failure callback, no PM2 deployment",
-    "localRouteAdapter": "OSRM protocol over explicit loopback port, bounded distance/duration/GeoJSON, no external coordinate traffic, no route provider deployed"
+    "localRouteAdapter": "OSRM protocol over explicit loopback port, bounded distance/duration/GeoJSON, no external coordinate traffic, no route provider deployed",
+    "trackingRoute": "optional private OSRM duration/distance for owning buyer, immutable M7 place version reference, approximate shared origin, no geometry or traffic claim, fail closed"
   },
   "pending": [
-    "Validate phase 5F dispatch, scheduler and OSRM contract CI",
-    "Configure and certify local OSRM routing data, order-scoped map UI and device GPS; no real route proof yet",
-    "Wire approved worker cohorts and process lifecycle on PG18/PM2",
-    "Remote hosted Stripe TEST and Kali certification"
+    "Validate tracking route CI and real local OSRM graph",
+    "Interactive street map and physical Telegram GPS",
+    "Wire approved worker cohorts and process lifecycle",
+    "Remote hosted Stripe TEST and commercial certification",
+    "IA UX and Crece certification"
   ],
   "restrictions": {
     "commercialReady": false,

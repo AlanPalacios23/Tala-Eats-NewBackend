@@ -1457,7 +1457,7 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
  const previous=process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED,previousGateway=process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED,previousPublic=process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED;
  process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
  const telegramFlags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB'};
- const telegramPrior=Object.fromEntries([...Object.keys(telegramFlags),'TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL','TALA_TELEGRAM_FINANCE_APPROVAL','TALA_TELEGRAM_TRACKING_APPROVAL','TALA_DISPATCH_WORKER_APPROVAL'].map(k=>[k,process.env[k]]));
+ const telegramPrior=Object.fromEntries([...Object.keys(telegramFlags),'TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL','TALA_TELEGRAM_FINANCE_APPROVAL','TALA_TELEGRAM_TRACKING_APPROVAL','TALA_DISPATCH_WORKER_APPROVAL','TALA_OSRM_ROUTE_APPROVAL'].map(k=>[k,process.env[k]]));
  Object.assign(process.env,telegramFlags);delete process.env.TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL;
  const locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL??''}),securityPool=new pg.Pool({connectionString:process.env.SECURITY_CI_URL??''}),locationCipher=new PrivateLocationCipher(randomBytes(32));
  let server:ReturnType<typeof createIntegrationLabHttpServer>|undefined;
@@ -1548,10 +1548,24 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   assert.equal(tracked.status,'on_the_way');assert.equal(tracked.etaMinutes,null);
   assert.equal(tracked.location?.latitude,20.65);assert.equal(tracked.location?.longitude,-103.7);assert.equal(tracked.location?.approximate,true);
   assert.doesNotMatch(JSON.stringify(tracked),/driverId|subjectHash|sequence|Destino|Calle Prueba|pin/i);
+  let routeCalls=0,routeFails=false;
+  const routingConfig={...tgConfig,trackingRoute:{locationsPool,cipher:locationCipher,route:async(p:{origin:{latitude:number;longitude:number};destination:{latitude:number;longitude:number}})=>{
+   routeCalls++;assert.deepEqual(p.origin,{latitude:20.65,longitude:-103.7});assert.deepEqual(p.destination,center);
+   if(routeFails)throw Error('route unavailable');
+   return {source:'osrm_local_lab' as const,distanceMeters:700,durationSeconds:121,geometry:[],trafficVerified:false as const,commercialReady:false as const};
+  }}};
+  delete process.env.TALA_OSRM_ROUTE_APPROVAL;
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof)).etaMinutes,null);assert.equal(routeCalls,0);
+  process.env.TALA_OSRM_ROUTE_APPROVAL='I_APPROVE_LOCAL_LAB_ROUTE_PREVIEW_ONLY';
+  const estimate=await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof);
+  assert.equal(estimate.etaMinutes,3);assert.equal(estimate.routeDistanceMeters,700);assert.equal(estimate.routeSource,'osrm_local_lab');assert.equal(routeCalls,1);
+  assert.doesNotMatch(JSON.stringify(estimate),/geometry|place_id|driverId|Calle Prueba/i);
+  routeFails=true;assert.equal((await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof)).etaMinutes,null);routeFails=false;
   await assert.rejects(readTelegramSharedDeliveryTrackingLab(tgConfig,{...trackingProof,initData:driverProof.initData}),/LINK_DENIED/);
   await assert.rejects(readTelegramSharedDeliveryTrackingLab(tgConfig,{...trackingProof,orderId:id()}));
   await tgConfig.integrationPool.query("UPDATE tala_integration_v2.telegram_order_location_shares SET expires_at=clock_timestamp()-interval '1 second' WHERE order_id=$1",[first.orderId]);
   assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof)).location,null);
+  const expiredCalls=routeCalls;assert.equal((await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof)).etaMinutes,null);assert.equal(routeCalls,expiredCalls);
   await stopTelegramDeliveryLocationLab(tgConfig,{...driverProof,orderId:first.orderId});
   assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof)).location,null);
   assert.equal(transit.status,'on_the_way');

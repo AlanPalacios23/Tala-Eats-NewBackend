@@ -41,3 +41,7 @@ Bounded host-only FIFO dispatch tick uses explicit cohorts (10 orders, 20 driver
 ### Local route provider boundary
 
 Added optional OSRM loopback protocol client, explicit LAB gate, no redirect, bounded response and timeout, validates distance, duration and GeoJSON endpoints; returns route-only travel estimate, not live traffic. Tests use a local HTTP fixture, not a deployed OSRM graph. No buyer/driver coordinates sent to external public servers, no order-facing route disclosure or tariff changes. Before wiring to tracking, provision and certify local route data and authorize order-scoped origin/destination projection. API reference: https://project-osrm.org/docs/v26.6.1/http
+
+### Order-scoped ETA integration
+
+M11 migration 028 records an immutable covered checkout destination ID/version, not coordinates. Optional local route projection uses the buyer's own unchanged saved destination and the driver's explicitly shared coarse fix; checks current delivery, scope, consent and payment. No route if place missing, sharing expired, provider unavailable, or order completed. UI labels the travel estimate without live traffic. Config is optional (`TELEGRAM_DEMO_OSRM_PORT` plus the existing local LAB route approval and delivery prerequisites). No street tiles, provider deployment or real GPS evidence. Existing uncovered orders have no destination reference. No production activation.
