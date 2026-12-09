@@ -130,6 +130,7 @@ jobs:
           CORE_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_core_v2_test
           FINANCE_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_finance_v2_test
           PAYMENTS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_payments_v2_test
+          LOCATIONS_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_locations_v2_test
         run: npm --prefix modules/integration run check
       - name: Guard M11 DB migration from accidental use on another database
         run: |
