@@ -20,7 +20,8 @@ export function visualCatalogReply(reply,session,mini){
  url.searchParams.set('key',catalogChoiceKey(choices));
  const qty=Number(rows[0][0].callback_data.split(':')[4]??1);url.searchParams.set('qty',String(qty));
  const restaurants=new Set(choices.offers.map(o=>o.storeId)).size;
- return {text:'¡Encontré '+choices.offers.length+' opciones'+(restaurants>1?' de '+restaurants+' restaurantes':'')+'! '+(qty>1?'Ya dejé seleccionadas '+qty+' órdenes. ':'')+'Abre el catálogo para comparar precios y elegir lo que más se te antoje. 🛍️',reply_markup:{inline_keyboard:[[{text:'🍽️ Ver catálogo',web_app:{url:url.href}}]]}};
+ const budgetIntro=/^Estas opciones de prueba encajan en tu presupuesto de \$[0-9]+\.[0-9]{2} MXN:/.exec(reply.text??'')?.[0];
+ return {text:(budgetIntro?budgetIntro.replace(/:$/,'.')+' Los importes del catálogo son por producto; el servicio se calcula en el carrito. ':'¡Encontré '+choices.offers.length+(choices.offers.length===1?' opción':' opciones')+(restaurants>1?' de '+restaurants+' restaurantes':'')+'! ')+(qty>1?'Ya dejé seleccionadas '+qty+' órdenes. ':'')+'Abre el catálogo para comparar precios y elegir lo que más se te antoje. 🛍️',reply_markup:{inline_keyboard:[[{text:'🍽️ Ver catálogo',web_app:{url:url.href}}]]}};
 }
 export function catalogProjection(session,key,now=Date.now()){
  if(cleanOnboarding(session.onboarding)?.role!=='customer'||session.journey)throw Error('ROLE_REQUIRED');
