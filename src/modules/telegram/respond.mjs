@@ -38,13 +38,13 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  if(demoAction){if(session.role!=='customer'||!session.journey)return {text:'Esta acción pertenece a una demostración anterior. Cuéntame qué necesitas ahora.'};text=demoAction;}
  const t=normalizeCustomerText(text);
  if(visualCatalogEnabled&&mini&&session.role==='customer'&&!session.journey&&/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)$/.test(t))return {text:session.catalogCart?.length?'¡Hola de nuevo! 😊 Dejaste productos en tu carrito. ¿Continuamos o prefieres buscar algo más?':'¡Hola! 😊 ¿Qué se te antoja hoy? Puedes pedirme un platillo o explorar el catálogo.',reply_markup:customerHome()};
- if(visualCatalogEnabled&&session.role==='customer'&&!session.journey&&mini&&/^(?:mi carrito|ver mi carrito|ver carrito|abrir mi carrito|abrir carrito|carrito|seguir comprando|continuar comprando|ver catalogo|abrir catalogo|menu|ver menu)$/.test(t))return {text:session.catalogCart?.length?'Tu selección está guardada. Puedes continuar comprando o revisar el total.':'¡Claro! Aquí puedes buscar comida y agregar lo que se te antoje.',reply_markup:cartViewButton(mini,session.catalogCart?.length?'Abrir mi carrito':'Explorar catálogo')};
+ if(visualCatalogEnabled&&session.role==='customer'&&!session.journey&&mini&&/^(?:mi carrito|ver mi carrito|ver carrito|abrir mi carrito|abrir carrito|carrito|seguir comprando|continuar comprando|ver catalogo|abrir catalogo|menu|ver menu|que tienen|que hay de comer|quiero ver el menu|quiero ver mi carrito|quiero seguir comprando)$/.test(t))return {text:session.catalogCart?.length?'Tu selección está guardada. Puedes continuar comprando o revisar el total.':'¡Claro! Aquí puedes buscar comida y agregar lo que se te antoje.',reply_markup:cartViewButton(mini,session.catalogCart?.length?'Abrir mi carrito':'Explorar catálogo')};
  if(demoAccountEnabled&&accountIntent(t)){
   if(session.role!=='customer')return {text:'Para consultar tu cuenta de cliente de prueba, primero cambia al perfil cliente diciendo «quiero pedir comida».'};
   const markup=miniAppButton(mini,'customer');
-  if(markup)return {text:'¡Claro! Vamos a preparar tu cuenta. Pulsa el botón de abajo para abrir tu perfil dentro de Telegram. Ahí elige «Crear o recuperar cuenta DEMO» o «Consultar mi cuenta». No necesitas escribir tus datos personales.',reply_markup:{inline_keyboard:[[{text:'Abrir mi cuenta',web_app:markup.inline_keyboard[0][0].web_app}]]}};
+  if(markup)return {text:'¡Claro! Abre tu cuenta desde aquí. Puedes crearla o recuperar tu perfil de prueba sin escribir datos personales en el chat.',reply_markup:{inline_keyboard:[[{text:'Abrir mi cuenta',web_app:markup.inline_keyboard[0][0].web_app}]]}};
  }
- if(demoPurchaseEnabled&&session.role==='customer'&&/^(?:mis pedidos|ver mis pedidos|historial de pedidos)$/.test(t)){const markup=miniAppButton(mini,'customer');if(markup)return {text:'Consulta tus pedidos de prueba guardados en tu espacio de Telegram.',reply_markup:markup};}
+ if(demoPurchaseEnabled&&session.role==='customer'&&/^(?:mis pedidos|ver mis pedidos|historial de pedidos|donde esta mi pedido|como va mi pedido|como va el pedido|que paso con mi pedido|estado de mi pedido|seguimiento de mi pedido|ya esta listo mi pedido|quiero ver mis pedidos|puedo ver mi pedido)$/.test(t)){const markup=miniAppButton(mini,'customer');if(markup)return {text:'Claro, aquí puedes consultar el estado actualizado de tus pedidos de prueba. 🍽️',reply_markup:markup};}
  const nav=navigationRequest(text);
  if(nav||/^\/start(?: |$)/.test(text)||/^(cambiar perfil|cambiar espacio|que puedes hacer|ayuda)$/.test(t)||(t==='ver opciones'&&!session.journey)){
   const answer=route(text,session);
@@ -114,7 +114,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   if(assistant){
    const hint=await assistant(text,session,{catalogConnected:true}).catch(()=>null);
    if(hint?.intent==='search'){const found=await catalogReply('buscar '+hint.query,session,port);if(found)return visualCatalogEnabled?visualCatalogReply(found,session,mini):found;}
-   if(hint?.intent==='cart'){const summary=await catalogCartReply('revisar carrito',session,port);if(summary)return summary;}
+   if(hint?.intent==='cart'){if(visualCatalogEnabled&&mini)return {text:'Aquí tienes tu carrito. Puedes revisar tu selección y el total.',reply_markup:cartViewButton(mini)};const summary=await catalogCartReply('revisar carrito',session,port);if(summary)return summary;}
    if((hint?.intent==='account'&&demoAccountEnabled||hint?.intent==='orders'&&demoPurchaseEnabled)&&mini){
     const markup=miniAppButton(mini,'customer');return {text:hint.intent==='account'?'Puedes crear o consultar tu cuenta aquí.':'Aquí puedes consultar tus pedidos.',reply_markup:markup};
    }
