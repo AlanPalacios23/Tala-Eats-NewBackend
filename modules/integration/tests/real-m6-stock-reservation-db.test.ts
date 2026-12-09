@@ -74,11 +74,11 @@ function fixture(){
  ])};
 }
 type Setup=Awaited<ReturnType<typeof setup>>;
-async function setup(c:CatalogLabConfig,stock=4){
+async function setup(c:CatalogLabConfig,stock=4,foodName?:string){
  const actor={actorId:id()};
  const store=await createStore(c.restaurantsPool,actor,{
   operationId:id(),slug:'m11-holds-'+id().slice(0,16),
-  name:'Mercado de pruebas LAB6',kind:'greengrocer'});
+  name:foodName?'Restaurante DEMO '+foodName:'Mercado de pruebas LAB6',kind:foodName?'restaurant':'greengrocer'});
  const branch=await createBranch(c.restaurantsPool,actor,{
   storeId:store.id,operationId:id(),name:'Tala Centro',
   address:'Laboratorio Sin Clientes 124, Tala',
@@ -88,7 +88,7 @@ async function setup(c:CatalogLabConfig,stock=4){
   days:Array.from({length:7},(_,weekday)=>({
    weekday,closed:false,openMinute:0,closeMinute:1440}))});
  const product=await createProduct(c.restaurantsPool,actor,{
-  storeId:store.id,operationId:id(),name:'Jitomate saladet',
+  storeId:store.id,operationId:id(),name:foodName??'Jitomate saladet',
   category:'Verduras'});
  const variant=await createVariant(c.restaurantsPool,actor,{
   storeId:store.id,productId:product.id,operationId:id(),
@@ -108,8 +108,8 @@ async function setup(c:CatalogLabConfig,stock=4){
  const p=await c.ordersPool.query<{id:string}>(
   'INSERT INTO tala_core_v2.catalog_products '+
   '(restaurant_id,name,price_minor,stock,is_available) '+
-  "VALUES($1::uuid,'Jitomate saladet — 500 g',3500,$2,true) RETURNING id",
-  [restaurantId,stock]);
+  'VALUES($1::uuid,$3,3500,$2,true) RETURNING id',
+  [restaurantId,stock,(foodName??'Jitomate saladet')+' — 500 g']);
  const m1ProductId=p.rows[0]!.id;
  await linkM6VariantToM1Catalog(c,labStaff,{
   storeId:store.id,branchId:branch.id,variantId:variant.id,
@@ -1029,4 +1029,65 @@ test('M8 LAB: competing hosted and independent PI operations cannot both win',{s
   assert.equal(gateway.stats().creates,row?.method==='hosted_checkout'?0:1);
   await assert.rejects(pool.query('DELETE FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1::uuid',[p.id]));
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await pool.end();}
+});
+
+import {openTelegramCatalogLab} from '../adapters/telegram-catalog-runtime.js';
+import {requireApprovedV4Snapshot} from '../src/policy-v3.js';
+test('Telegram acceptance: natural conversation to verified prepaid pickup, receipt and financial balance',{skip:!enabled,timeout:150000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:12});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const name='Tacos demo '+id().slice(0,8),s=await setup(f.config,5,name),buyer=await customer(f.config),merchant=await merchantM1(f.config,s),gateway=await offlineStripeTest();
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const config={...f.config,paymentsPool,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321'])};
+  const signed=(id:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const cp={initData:signed(123456789),sessionToken:buyer.sessionToken},mp={initData:signed(987654321),sessionToken:merchant.sessionToken};
+  await linkTelegramCustomerLab(config,cp);await linkTelegramOperatorLab(config,mp);
+  const catalog=await openTelegramCatalogLab({...process.env,TALA_TELEGRAM_CATALOG_APPROVAL:'I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY',TALA_TELEGRAM_QUOTE_APPROVAL:'I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY',TELEGRAM_CATALOG_DB_URL:urls.restaurants,TELEGRAM_ORDERS_QUOTE_DB_URL:urls.orders,TELEGRAM_INTEGRATION_QUOTE_DB_URL:urls.integration});
+  try{
+   type Session={catalogCart?:unknown;catalogReview?:{id:string;status:string;totalMinor:string}};
+   const runtimeUrl=new URL('../../../src/modules/telegram/respond.mjs',import.meta.url).href;
+   const cartUrl=new URL('../../../src/modules/telegram/catalog-cart.mjs',import.meta.url).href;
+   const {respondToPilot}=await import(runtimeUrl) as {respondToPilot:(text:string,s:Session,options:{port:typeof catalog.port})=>Promise<{text:string}>};
+   const {linkedPickupCart}=await import(cartUrl) as {linkedPickupCart:(lines:unknown)=>LinkedPickupCart};
+   const session:Session={};
+   const say=(t:string)=>respondToPilot(t,session,{port:catalog.port});
+   assert.match((await say('Hola, tengo hambre')).text,/tacos/);
+   assert.match((await say('busca '+name)).text,new RegExp(name));
+   assert.match((await say('quiero dos del primero')).text,/Agregué 2/);
+   assert.match((await say('Sí, ¿cuánto llevo?')).text,/Total para recoger: \$74\.90/);
+   assert.match((await say('sí, confirmo')).text,/confirmada por \$74\.90/);
+   assert.equal(session.catalogReview?.status,'confirmed');assert.equal(session.catalogReview?.totalMinor,'7490');
+   // Explicit host-only handoff; current bot does NOT expose payment execution.
+   const key='telegram-acceptance-'+session.catalogReview!.id;
+   const input={m4SessionToken:buyer.sessionToken,cart:linkedPickupCart(session.catalogCart),idempotencyKey:key};
+   const order=await startStripeTestLabPickup(config,gateway.client,input);
+   assert.equal(order.orderStatus,'awaiting_payment');assert.equal(gateway.amount(),7490);
+   assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+   assert.deepEqual((await listTelegramOperatorOrdersLab(config,mp)).orders,[]);
+   const webhook=signedTestStripeWebhook(order.paymentId,gateway.pi,gateway.amount());
+   await ingestM8StripeTestWebhook(paymentsPool,webhook.secret,webhook.raw,webhook.signature);
+   await reconcileStripeTestLabPickup(config,{authenticated:true,canReconcileStripeTest:true},order.intentId);
+   let version='2';
+   for(const target of ['confirmed','preparing','ready'] as const){
+    const result=await advanceTelegramMerchantLab(config,{...mp,orderId:order.orderId,target,expectedVersion:version,commandKey:'telegram-acceptance-'+id()});version=result.version;
+   }
+   const owned={...cp,orderId:order.orderId};
+   const pin=await issueTelegramDigitalPickupPinLab(config,owned);
+   await finishTelegramDigitalPickupLab(config,{...mp,orderId:order.orderId,expectedVersion:version,commandKey:'telegram-acceptance-'+id(),pin:pin.pin});
+   const receipt=await readTelegramBuyerReceiptLab(config,owned);
+   assert.equal(receipt.status,'delivered');assert.equal(receipt.paymentStatus,'paid');assert.equal(receipt.itemsMinor,'7000');assert.equal(receipt.serviceFeeMinor,'490');assert.equal(receipt.totalMinor,'7490');
+   const row=(await f.config.ordersPool.query<{price_snapshot:unknown}>('SELECT price_snapshot FROM tala_core_v2.orders WHERE id=$1::uuid',[order.orderId])).rows[0]!;
+   const money=requireApprovedV4Snapshot(row.price_snapshot,'pickup',receipt.totalMinor);
+   assert.equal(money.merchantCommissionMinor,'1190');assert.equal(money.merchantPayableMinor,'5810');assert.equal(money.platformGrossMinor,'1680');
+   assert.equal(BigInt(money.merchantPayableMinor)+BigInt(money.platformGrossMinor),BigInt(money.totalMinor));
+   assert.equal(gateway.stats().creates,1);assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+   console.log('TELEGRAM_ACCEPTANCE_SAFE_RESULT='+JSON.stringify({itemsMinor:receipt.itemsMinor,serviceMinor:receipt.serviceFeeMinor,totalMinor:receipt.totalMinor,merchantMinor:money.merchantPayableMinor,commissionMinor:money.merchantCommissionMinor,platformGrossMinor:money.platformGrossMinor,status:receipt.status,payment:receipt.paymentStatus,providerCallsOffline:gateway.stats().creates,stockRemaining:3,settlementPerformed:false,remoteProvider:false,hostOnlyPaymentHandoff:true}));
+  }finally{await catalog.close();}
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([f.close(),paymentsPool.end()]);}
 });
