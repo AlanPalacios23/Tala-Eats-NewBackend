@@ -27,31 +27,31 @@ export function pilotOperatorJourney(raw,session){
  if(!['merchant','driver'].includes(session?.role)||typeof raw!=='string')return null;
  const j=session.journey,o=j?.order;
  const t=normalize(raw);
- const view=/^(?:ver (?:el )?pedido (?:de )?(?:prueba|demo)|ver pedidos (?:de )?prueba|como va (?:el )?pedido (?:de )?(?:prueba|demo))$/.test(t);
+ const view=/^(?:(?:ver|revisar) (?:el )?(?:pedido|pedido de prueba|pedido demo|pedidos de prueba)|como va (?:el )?pedido (?:de )?(?:prueba|demo))$/.test(t);
  const state=()=>o?'Pedido DEMO '+o.id+' · '+o.status+' · '+(j.mode==='delivery'?'entrega a domicilio':'recogida')+'. No hay operación real.':'No hay un pedido simulado activo. Cambia al espacio cliente para iniciar la demostración.';
  if(view)return reply(state());
  if(!o||terminal.includes(o.status))return null;
  if(session.role==='merchant'){
-  if(/^(?:acepto|aceptar|acepta) (?:el )?pedido (?:de )?(?:prueba|demo|simulado)$/.test(t)){
+  if(/^(?:lo acepto|acepto (?:el )?pedido(?: de (?:prueba|demo|simulado))?|aceptar (?:el )?pedido(?: de (?:prueba|demo|simulado))?|acepta (?:el )?pedido(?: de (?:prueba|demo|simulado))?)$/.test(t)){
    if(o.status!=='confirmado')return reply('Ese pedido DEMO no está pendiente de aceptación. Estado actual: '+o.status+'.');
    o.status='aceptado';return reply('Pedido DEMO aceptado. Puedes decir «empezar preparación de prueba». No se notificó a ningún restaurante.');
   }
-  if(/^(?:empezar|iniciar) (?:la )?preparacion(?: de prueba| demo)?$/.test(t)){
+  if(/^(?:(?:empezar|iniciar|comenzar) (?:la )?preparacion(?: de prueba| demo)?|lo preparo|lo voy a preparar)$/.test(t)){
    if(o.status!=='aceptado')return reply('Primero acepta el pedido DEMO. Estado actual: '+o.status+'.');
    o.status='preparando';return reply('Pedido DEMO en preparación. Cuando esté listo, di «marcar pedido listo de prueba».');
   }
-  if(/^(?:marcar|poner|pedido) (?:el )?pedido? ?(?:como )?listo(?: de prueba| demo)?$/.test(t)||t==='ya esta listo'){
+  if(/^(?:(?:marcar|poner) (?:el )?pedido (?:como )?listo(?: de prueba| demo)?|pedido listo|ya esta listo)$/.test(t)){
    if(o.status!=='preparando')return reply('El pedido DEMO debe estar en preparación antes de marcarlo listo.');
    o.status='listo';return reply(j.mode==='delivery'?'Pedido DEMO listo. Cambia al espacio repartidor para simular la entrega.':'Pedido DEMO listo para recoger. No se avisó a un cliente real.');
   }
   return null;
  }
  if(j.mode!=='delivery')return /^(?:aceptar|tomar) (?:la )?entrega (?:de )?(?:prueba|demo)$/.test(t)?reply('Este pedido DEMO es para recoger; no hay una entrega asignable.'):null;
- if(/^(?:aceptar|tomar) (?:la )?entrega (?:de )?(?:prueba|demo)$/.test(t)){
+ if(/^(?:aceptar|tomar) (?:la )?entrega(?: de (?:prueba|demo))?$/.test(t)||/^(?:la tomo|acepto esta entrega)$/.test(t)){
   if(o.status!=='listo')return reply('La entrega DEMO solo se puede tomar cuando el restaurante la marca lista. Estado actual: '+o.status+'.');
   o.status='asignado';return reply('Entrega DEMO asignada a este espacio de prueba. Di «salir a entregar pedido de prueba» para continuar.');
  }
- if(/^(?:salir a entregar|iniciar entrega|pedido en camino)(?: (?:el )?pedido)?(?: de prueba| demo)?$/.test(t)){
+ if(/^(?:salir a entregar|iniciar entrega|pedido en camino|ya voy en camino|voy en camino)(?: (?:el )?pedido)?(?: de prueba| demo)?$/.test(t)){
   if(o.status!=='asignado')return reply('Primero toma una entrega DEMO disponible.');
   const pin=String(randomInt(1000,10000));o.status='en camino';o.pinDigest=pinHash(o.id,pin);o.pinAttempts=0;
   return reply('La entrega DEMO va en camino. PIN de prueba: '+pin+'. Envíame esos cuatro dígitos para simular la recepción. Nunca uses un PIN real.');
@@ -110,8 +110,6 @@ export function pilotJourney(raw,session,now=Date.now()){
   const requested=({acepta:'aceptado',prepara:'preparando',recoge:'recogido'})[transition]??transition;
   const steps=j.mode==='delivery'?deliveryStates:states;
   const index=steps.indexOf(j.order.status);
-  if(['aceptado','preparando','listo'].includes(requested)&&session.role!=='merchant')return reply('Para mantener la prueba por espacios, cambia al espacio restaurante para simular esta etapa.');
-  if(['asignado','en camino'].includes(requested)&&session.role!=='driver')return reply('Cambia al espacio repartidor para simular la asignación y el trayecto.');
   if(requested==='entregado')return reply('Para completar la entrega DEMO hay que verificar el PIN de prueba.');
   if(index<0||steps[index+1]!==requested)return reply('No se puede saltar etapas. Estado simulado actual: '+j.order.status+'.');
   j.order.status=requested;
