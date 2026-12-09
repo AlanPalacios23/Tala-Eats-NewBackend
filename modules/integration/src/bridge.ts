@@ -70,6 +70,9 @@ export async function claimDelivery(pool:Pool,consumer:Consumer,
   throw new IntegrationError('M11_CONSUMER_INVALID');
  const onlyEvent=eventId===undefined?null:validUuid(eventId);
  return inTransaction(pool,async c=>{
+  // A process can die after taking its third lease. Once that lease expires,
+  // move it to dead instead of leaving an unclaimable leased row forever.
+  await c.query("UPDATE tala_integration_v2.deliveries SET state='dead',claim_id=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE consumer=$1 AND attempts>=$2 AND state='leased' AND lease_until<=clock_timestamp() AND ($3::uuid IS NULL OR event_id=$3::uuid)",[consumer,MAX_ATTEMPTS,onlyEvent]);
   const row=await c.query<{
    event_id:string,consumer:Consumer,attempts:number,source:Producer,
    kind:IntegrationEvent['kind'],order_id:string,merchant_id:string,

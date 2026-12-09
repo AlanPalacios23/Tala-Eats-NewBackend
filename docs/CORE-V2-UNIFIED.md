@@ -21,3 +21,7 @@ Opt-in synthetic Telegram delivery: reuse verified M2 offers, M1 handoff, M4-own
 ## Tranche 5B
 
 Private loopback customer access supports a separate canonical delivery purchase quote and synthetic offline payment, signed against customer, place version, cart and total. Fixed LAB fee and zero tip are intentionally distinct from nonexecutable distance estimates. No remote provider, no public customer UI yet. M3 balances are read-only, scoped by linked M1 operator and approved membership, with zero withdrawable funds. Explicit synthetic flags and local finance DB required. Acceptance tests exercise mismatched review, cross-account denial, verified delivery and held balances. Remaining: CI, customer device UI, consent GPS, durable recovery/event workers and remote hosted Stripe TEST, PG18.
+
+## Tranche 5C
+
+Connect the gated demo customer Mini App to existing saved synthetic destinations and signed canonical delivery purchase; cart remains server-derived, only explicit confirmation may simulate payment. Separate signed review instances permit repeat purchases, same signed instance reuses key. Fix M3 native ESM boundary typing. Worker tick accepts explicit TEST order cohort of max ten; source proof and journal idempotency remain canonical, M11 inbox leases persist delivery states; expired exhausted leases become dead. No scheduler, real GPS, provider payment or Kali deployment. Runtime delivery requires local test M7 DB, matching 32-byte LAB location cipher key, existing synthetic destination and explicit flags. CI required before release.

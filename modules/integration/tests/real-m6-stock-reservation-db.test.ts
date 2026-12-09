@@ -1424,6 +1424,8 @@ import {listTelegramDigitalOffersLab,respondTelegramDigitalOfferLab,advanceTeleg
 import {issueTelegramDigitalDeliveryPinLab} from '../adapters/telegram-tracking-lab.js';
 
 import {readTelegramOperatorBalanceLab} from '../adapters/telegram-operator-lab.js';
+
+import {runVerifiedDeliveryWorkerTick} from '../adapters/verified-delivery-worker-lab.js';
 test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collection and default deny',
  {skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
@@ -1550,6 +1552,19 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const replay=await connectCompletedStripeTestDelivery(downstream,authority,first.orderId);
   assert.equal(replay.journalId,posted.journalId);assert.equal(replay.driverClaimId,posted.driverClaimId);
   assert.equal(replay.duplicateEvent,true);assert.equal(replay.journalReplayed,true);assert.equal(replay.driverClaimReplayed,true);
+  const priorWorker=process.env.TALA_DELIVERY_WORKER_APPROVAL;
+  try{
+   delete process.env.TALA_DELIVERY_WORKER_APPROVAL;
+   const workerAuth={authenticated:true,canRunDeliveryWorker:true};
+   await assert.rejects(runVerifiedDeliveryWorkerTick(downstream,workerAuth,[first.orderId]),isError('M11_DELIVERY_WORKER_DISABLED'));
+   process.env.TALA_DELIVERY_WORKER_APPROVAL='I_APPROVE_SYNTHETIC_DELIVERY_REPLAY_ONLY';
+   const absent=id();
+   const batch=await runVerifiedDeliveryWorkerTick(downstream,workerAuth,[absent,first.orderId]);
+   assert.deepEqual(batch.results,[{orderId:absent,state:'needs_review'},{orderId:first.orderId,state:'completed'}]);
+   assert.equal(batch.withdrawable,false);
+   assert.equal((await runVerifiedDeliveryWorkerTick(downstream,workerAuth,[first.orderId])).results[0]?.state,'completed');
+   await assert.rejects(runVerifiedDeliveryWorkerTick(downstream,workerAuth,[first.orderId,first.orderId]),isError('M11_DELIVERY_WORKER_SCOPE_INVALID'));
+  }finally{if(priorWorker===undefined)delete process.env.TALA_DELIVERY_WORKER_APPROVAL;else process.env.TALA_DELIVERY_WORKER_APPROVAL=priorWorker;}
   const audit=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);
   assert.equal(audit.matched,1);assert.equal(audit.needsReview,0);
   assert.equal(audit.entries[0]?.custodyState,'stripe_test_bank_unsettled');

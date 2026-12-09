@@ -47,13 +47,15 @@
     "completedDelivery": "verified delivery outbox to M5/M10/M3, TEST charge and payout evidence",
     "telegramDelivery": "opt-in signed Telegram LAB driver offers, transitions, delivery PIN and GPS record port; no public dispatch or remote payment",
     "telegramDeliveryPurchase": "private loopback canonical fixed tariff quote + offline signed simulation; separate from distance estimate",
-    "telegramBalances": "read-only scoped M3 held balance with explicit approval and separate local finance pool"
+    "telegramBalances": "read-only scoped M3 held balance with explicit approval and separate local finance pool",
+    "telegramDeliveryUI": "opt-in synthetic demo customer Mini App, server-derived cart, saved test destinations, signed canonical quote and explicit offline confirmation",
+    "deliveryWorker": "bounded explicit host tick, reuses durable M1 proof, M3 idempotency and M11 leases; no scheduler deployed"
   },
   "pending": [
-    "Validate phase 5B CI",
-    "Wire delivery purchase into actual customer Mini App, durable recovery and GPS consent UX",
-    "Durable event processing and hosted Stripe TEST execution",
-    "Kali PG18 certification"
+    "Validate phase 5C CI",
+    "Physical-device GPS consent and canonical production distance tariff",
+    "Host worker scheduling and restart acceptance on PG18",
+    "Remote hosted Stripe TEST and Kali certification"
   ],
   "restrictions": {
     "commercialReady": false,
