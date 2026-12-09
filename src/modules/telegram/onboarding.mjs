@@ -44,7 +44,7 @@ export function onboardingReply(text,session,{mini,access,subject,chatVerified=f
   const role=navigationRequest(text);
   if(!role)return {text:'¿Quieres pedir comida, afiliar un restaurante o explorar las entregas?',reply_markup:roleButtons};
   session.onboarding={...accepted,role};session.role=role;
-  if(chatVerified===true){session.welcomed=true;return say(role==='customer'?(hasCatalog?'¡Va! ¿Qué se te antoja? Cuéntame qué buscas y consulto el catálogo de prueba.':'¡Va! ¿Qué se te antoja? Hoy podemos probar tacos al pastor, hamburguesas o quesadillas de un menú ficticio. Pídeme lo que quieras por aquí.'):role==='merchant'?'¡Bienvenido! Cuéntame qué necesitas para tu restaurante. Podemos explorar la afiliación o simular un pedido desde este chat.':'¡Bienvenido! Podemos hablar de los requisitos y simular una entrega desde aquí. ¿En qué te ayudo?');}
+  if(chatVerified===true){session.welcomed=true;const entry=say(role==='customer'?(hasCatalog?'¡Va! ¿Qué se te antoja? Cuéntame qué buscas y consulto el catálogo de prueba.':'¡Va! ¿Qué se te antoja? Hoy podemos probar tacos al pastor, hamburguesas o quesadillas de un menú ficticio. Pídeme lo que quieras por aquí.'):role==='merchant'?'¡Bienvenido! Cuéntame qué necesitas para tu restaurante. Podemos explorar la afiliación o simular un pedido desde este chat.':'¡Bienvenido! Podemos hablar de los requisitos y simular una entrega desde aquí. ¿En qué te ayudo?');const markup=miniAppButton(mini,role);return markup?{...entry,reply_markup:markup}:entry;}
   return accessPrompt(mini,role);
  }
  if(chatVerified!==true&&!access.has(subject))return accessPrompt(mini,accepted.role);
