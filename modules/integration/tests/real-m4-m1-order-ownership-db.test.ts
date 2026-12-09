@@ -528,7 +528,14 @@ test('RC9 signed Mini App opens synthetic customer through existing M4 and M1; r
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   try{
    const url='http://127.0.0.1:'+(server.address() as import('node:net').AddressInfo).port;
-   const send=(action:string,initData=signed(123456789),o=origin,extra={})=>fetch(url+'/telegram/api/demo-account',{method:'POST',headers:{'Content-Type':'application/json',Origin:o,Host:'telegram.example.test'},body:JSON.stringify({action,initData,...extra})});
+   const {request}=await import('node:http');
+   // Node fetch rewrites Host to the request URL. Model the reverse proxy with raw HTTP.
+   const send=(action:string,initData=signed(123456789),o=origin,extra={})=>new Promise<{status:number;text:()=>Promise<string>}>((resolve,reject)=>{
+    const body=JSON.stringify({action,initData,...extra});
+    const req=request(url+'/telegram/api/demo-account',{method:'POST',headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body),Origin:o,Host:'telegram.example.test'}},res=>{
+     const chunks:Buffer[]=[];res.on('data',chunk=>chunks.push(Buffer.from(chunk)));res.on('end',()=>resolve({status:res.statusCode??0,text:async()=>Buffer.concat(chunks).toString('utf8')}));res.on('error',reject);
+    });req.on('error',reject);req.end(body);
+   });
    assert.equal((await send('open',signed(123456789),'https://other.test')).status,403);
    assert.equal((await send('open',signed(987654321))).status,403);
    assert.equal((await send('open','tampered')).status,401);
