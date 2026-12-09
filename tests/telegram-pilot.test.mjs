@@ -1007,6 +1007,7 @@ test('RC9.8 cart survives expired searches, in-app browsing and reopening from c
  await assert.rejects(run({action:'add',key:'cart',revision:restored.revision,index:1,quantity:1}),/INVALID_REQUEST/);
  const empty=await run({action:'search',key:'cart',revision:restored.revision,query:'pizza'});assert.equal(empty.revision,restored.revision);assert.equal(s.catalogCart[0].quantity,2);
  const found=await run({action:'search',key:'cart',revision:restored.revision,query:'Tacos al pastor'});assert.match(found.key,/^[a-f0-9]{12}$/);assert.equal(found.offers.length,1);assert.equal(found.cart[0].quantity,2);
+ const miss=await run({action:'search',key:found.key,revision:found.revision,query:'pizza'});assert.equal(miss.key,'cart');assert.deepEqual(miss.offers,[]);assert.equal(miss.cart[0].quantity,2);assert.equal(miss.revision,found.revision);assert.match(miss.message,/No encontré/);
  await assert.rejects(run({action:'add',key:'cart',revision:restored.revision,index:1,quantity:1}),/CART_CHANGED/);
  const added=await run({action:'add',key:found.key,revision:found.revision,index:1,quantity:1});assert.equal(added.cart[0].quantity,3);
  const again=await run({action:'view',key:'cart'});assert.equal(again.cart[0].quantity,3);
