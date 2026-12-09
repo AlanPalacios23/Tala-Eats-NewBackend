@@ -1,5 +1,5 @@
 // Deterministic recommendations from M6, never generated prices or availability.
-import {cleanOffer,rememberCatalogOffers} from './catalog-cart.mjs';
+import {cleanOffer,rememberCatalogOffers,catalogChoiceKey} from './catalog-cart.mjs';
 import {quoteOrder} from '../orders/pricing.ts';
 const foods=['tacos al pastor','tacos','hamburguesas','hamburguesa','quesadillas','quesadilla','pizza','birria','pozole','enchiladas','tortas','sushi','pollo','burritos','tamales','ensaladas'];
 const foodSet=new Set(foods);
@@ -50,6 +50,6 @@ export async function recommendationReply(raw,session,port){
   const offers=rememberCatalogOffers(session,options.map(x=>x.o));
   if(!offers.length)return {text:'No encontré opciones disponibles'+(limit?' dentro de '+money(BigInt(limit))+' MXN':'')+' en la búsqueda de prueba. ¿Quieres cambiar de platillo o presupuesto?'};
   const lines=offers.map((o,i)=>(i+1)+'. '+o.name+' · '+o.storeName+' · '+money(options.find(x=>x.o.variantId===o.variantId&&x.o.branchId===o.branchId).total));
-  return {text:'Estas opciones de prueba encajan'+(limit?' en tu presupuesto de '+money(BigInt(limit))+' MXN':' y están ordenadas por precio')+':\n'+lines.join('\n')+'\nImportes estimados para una unidad, recogida y servicio incluido; sin envío. Revalidaremos el carrito antes de confirmar. ¿Cuál prefieres?'};
+  return {text:'Estas opciones de prueba encajan'+(limit?' en tu presupuesto de '+money(BigInt(limit))+' MXN':' y están ordenadas por precio')+':\n'+lines.join('\n')+'\nImportes estimados para una unidad, recogida y servicio incluido; sin envío. Revalidaremos el carrito antes de confirmar. ¿Cuál prefieres?',reply_markup:{inline_keyboard:offers.map((o,i)=>[{text:'Elegir '+(i+1)+' · '+o.name.slice(0,28),callback_data:'catalog:pick:'+(i+1)+':'+catalogChoiceKey(session.catalogChoices)}])}};
  }catch{return {text:'No pude consultar opciones disponibles. No voy a inventar precios; podemos volver a intentar.'};}
 }
