@@ -1,4 +1,5 @@
 // Private, read-only Mini App served by the existing Telegram worker.
+import {privateOrderNotice} from './order-notices.mjs';
 import {customerCSS,customerBrowserScript} from './customer-browser.mjs';
 import {catalogCSS,catalogBrowserScript} from './catalog-browser.mjs';
 import {runCatalogView} from './catalog-view.mjs';
@@ -22,9 +23,13 @@ export function pilotView(space,session){
  const catalogPanel=session?.catalogCart?.length?[{title:'Carrito M6 · Catálogo de prueba',lines:[...session.catalogCart.map(l=>l.quantity+' × '+l.name+' ('+l.label+')'),'Revisa el total actualizado en el chat.']}]:[];
  return {panels:[...catalogPanel,{title:'Tu carrito de prueba',lines:j?.lines?.length?j.lines.map(l=>l.quantity+' × '+names[l.id]+(l.without?' · sin '+l.without:'')):['Aún no tienes productos. Pídelos en el chat.']},{title:'Tu pedido simulado',lines:j?.order?[j.order.id,'Estado: '+j.order.status,'Modalidad: '+(j.mode==='delivery'?'Entrega a domicilio DEMO':'Recogida DEMO')]:['No tienes un pedido confirmado.']},{title:'Tus preferencias',lines:session?.food?[session.food.food,session.food.without?'Sin '+session.food.without:'Sin cambios adicionales']:['Cuéntame qué se te antoja en el chat.']}]};
 }
-export function createMiniAppServer({token,allowed,state,access,customerAccess,demoAccount,catalogPort,serialize=fn=>fn()}){
+export function createMiniAppServer({token,allowed,state,access,customerAccess,demoAccount,catalogPort,serialize=fn=>fn(),notify,mini}){
  if(demoAccount&&(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'||typeof demoAccount.port?.run!=='function'||!/^https:\/\/[a-zA-Z0-9.-]+$/.test(demoAccount.origin)))throw Error('TELEGRAM_DEMO_ACCOUNT_DISABLED');
  if(customerAccess&&(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_BROWSER_APPROVAL!=='I_APPROVE_SYNTHETIC_LOOPBACK_CUSTOMER_ACCESS_ONLY'))throw Error('TELEGRAM_BROWSER_LAB_ONLY');
+ const notice=async(userId,action,result)=>{
+  if(typeof notify!=='function'||allowed.size!==1||!allowed.has(String(userId))||!demoAccount?.port.offlinePaymentEnabled)return;
+  try{const message=privateOrderNotice({action,result,session:state.get(userId),mini});if(message)await notify(userId,message);}catch{console.warn('TELEGRAM_PRIVATE_NOTICE_FAILED');}
+ };
  return createServer(async(req,res)=>{
   const send=(status,body,type='application/json; charset=utf-8')=>{res.writeHead(status,{...headers,'Content-Type':type});res.end(body);};
   let path;try{path=new URL(req.url,'http://localhost').pathname;}catch{return send(400,'{}');}
@@ -53,8 +58,8 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
     if(!['merchant','driver'].includes(payload.role)||cleanOnboarding(state.get(user.id).onboarding)?.role!==payload.role)return send(403,'{}');
     const fields={queue:[],advance:['orderId','expectedVersion','target'],finish:['orderId','expectedVersion','pin'],presence:[],toggle:['online','expectedVersion']};
     if(!Object.hasOwn(fields,payload.action)||Object.keys(payload).some(k=>!['initData','role','action',...fields[payload.action]].includes(k)))return send(400,'{}');
-    const result=await demoAccount.operator.run(payload.initData,payload);
-    return send(200,JSON.stringify(result));
+    const result=await serialize(()=>demoAccount.operator.run(payload.initData,payload));
+    send(200,JSON.stringify(result));await notice(user.id,payload.action,result);return;
    }
    if(demoPath){
     if(cleanOnboarding(state.get(user.id).onboarding)?.role!=='customer')return send(403,'{"error":"ROLE_REQUIRED"}');
@@ -83,7 +88,7 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
      }
      return result;
     });
-    return send(200,JSON.stringify(result));
+    send(200,JSON.stringify(result));await notice(user.id,payload.action,result);return;
    }
    if(accountPath){
     if(!access||cleanOnboarding(state.get(user.id).onboarding)?.role!=='customer')return send(403,'{}');
