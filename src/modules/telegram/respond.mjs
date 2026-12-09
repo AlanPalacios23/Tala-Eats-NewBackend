@@ -7,7 +7,7 @@ import {pilotJourney,pilotOperatorJourney,demoBudgetReply} from './food-journey.
 import {catalogCartReply,cleanCheckoutReview} from './catalog-cart.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
-export async function respondToPilot(text,session,{port,assistant,mini,onboarding}={}){
+export async function respondToPilot(text,session,{port,assistant,mini,onboarding,demoAccountEnabled=false}={}){
  if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply)return reply;}
  const demoActions=new Map([['demo:menu','menu'],['demo:cart','carrito'],['demo:review','revisar carrito'],['demo:status','seguimiento']]);
  const demoAction=demoActions.get(text);
@@ -17,6 +17,11 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  }
  if(demoAction){if(session.role!=='customer'||!session.journey)return {text:'Esta acción pertenece a una demostración anterior. Cuéntame qué necesitas ahora.'};text=demoAction;}
  const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();
+ if(demoAccountEnabled&&/^(?:mi cuenta|ver mi cuenta|mi perfil|crear cuenta de prueba|crear mi cuenta|registrarme|quiero registrarme)$/.test(t)){
+  if(session.role!=='customer')return {text:'Para consultar tu cuenta de cliente de prueba, primero cambia al perfil cliente diciendo «quiero pedir comida».'};
+  const markup=miniAppButton(mini,'customer');
+  if(markup)return {text:'Abre tu espacio dentro de Telegram y selecciona «Crear o recuperar cuenta DEMO» o «Consultar mi cuenta». No necesitas compartir correo, teléfono ni contraseña reales.',reply_markup:markup};
+ }
  const nav=navigationRequest(text);
  if(nav||/^\/start(?: |$)/.test(text)||/^(cambiar perfil|cambiar espacio|que puedes hacer|ayuda)$/.test(t)||(t==='ver opciones'&&!session.journey)){
   const answer=route(text,session);
