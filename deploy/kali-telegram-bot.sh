@@ -7,12 +7,16 @@ DIR="$HOME/.config/tala-telegram"
 CFG="$DIR/pilot.env"
 PM2DIR="$HOME/.pm2-tala-telegram"
 APP=tala-eats-telegram
+TSX="$ROOT/modules/integration/node_modules/.bin/tsx"
 APPROVAL=I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE
 cd "$ROOT"
 fail(){ echo "TELEGRAM_DEPLOY_DENIED=$*" >&2; exit 1; }
 check_source(){
  [[ "$(node -p 'process.versions.node.split(".")[0]')" == 24 ]] || fail NODE_24_REQUIRED
  [[ -z "$(git status --porcelain --untracked-files=no)" && ! -e .env ]] || fail DIRTY_SOURCE
+}
+check_runner(){
+ [[ -x "$TSX" ]] || fail "TSX_REQUIRED: npm --prefix modules/integration install --include=dev --ignore-scripts --no-audit --no-fund"
 }
 private_config(){
  [[ -d "$DIR" && ! -L "$DIR" && "$(stat -c '%u:%a' "$DIR")" == "$(id -u):700" && -f "$CFG" && ! -L "$CFG" && "$(stat -c '%u:%a' "$CFG")" == "$(id -u):600" ]] || fail PRIVATE_CONFIG_REQUIRED
@@ -111,7 +115,8 @@ case "${1:---help}" in
   ;;
  --check)
   check_source
-  node --experimental-strip-types --test tests/telegram-pilot.test.mjs
+  check_runner
+  "$TSX" --no-experimental-strip-types --test tests/telegram-pilot.test.mjs
   ;;
  --start)
   check_source; private_config
@@ -120,12 +125,9 @@ case "${1:---help}" in
   export PM2_HOME="$PM2DIR"
   if pm2 describe "$APP" >/dev/null 2>&1; then fail EXISTING_PROCESS; fi
   if grep -Eq '^TELEGRAM_(CATALOG|STATE)_DB_URL=' "$CFG"; then
-    [[ -x "$ROOT/modules/integration/node_modules/.bin/tsx" ]] || fail M6_DEPENDENCIES_REQUIRED
     export NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false
-    pm2 start "$ROOT/modules/integration/node_modules/.bin/tsx" --name "$APP" --interpreter none --no-autorestart --kill-timeout 40000 --cwd "$ROOT" -- --env-file="$CFG" "$ROOT/scripts/telegram-bot-runtime.mjs"
-  else
-    pm2 start "$(command -v node)" --name "$APP" --interpreter none --no-autorestart --kill-timeout 40000 --cwd "$ROOT" -- --experimental-strip-types --env-file="$CFG" "$ROOT/scripts/telegram-bot-runtime.mjs"
   fi
+  pm2 start "$TSX" --name "$APP" --interpreter none --no-autorestart --kill-timeout 40000 --cwd "$ROOT" -- --no-experimental-strip-types --env-file="$CFG" "$ROOT/scripts/telegram-bot-runtime.mjs"
   echo TELEGRAM_START_REQUESTED_CHECK_LOGS
   ;;
  --status)
