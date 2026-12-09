@@ -19,5 +19,7 @@ export function privateOrderNotice({action,result,session,mini}){
   if(role!=='merchant'||result.replayed!==false||!(action==='advance'?['confirmed','preparing','ready'].includes(status):status==='delivered'))return null;
  }else return null;
  const markup=miniAppButton(mini,role);
+ if(markup&&status==='received')markup.inline_keyboard.push([{text:'Cambiar a restaurante',callback_data:'role:merchant'}]);
+ if(markup&&(status==='ready'||status==='delivered'))markup.inline_keyboard.push([{text:'Volver a cliente',callback_data:'role:customer'}]);
  return {text:messages[status]+'\n\nPedido #'+result.orderId.slice(0,8).toUpperCase()+' · Entorno privado, sin cobros reales.',...(markup?{reply_markup:markup}:{})};
 }
