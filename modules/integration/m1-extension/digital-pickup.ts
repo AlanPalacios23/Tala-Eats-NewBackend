@@ -38,6 +38,8 @@ async function lockedOrder(client:PoolClient,orderId:string):Promise<Row>{
   return r.rows[0];
 }
 async function authorized(client:PoolClient,order:Row,id:string,role:Role){
+  const actor=await client.query('SELECT 1 FROM tala_core_v2.accounts WHERE id=$1::uuid AND role=$2 AND is_active=true FOR SHARE',[id,role]);
+  if(!actor.rowCount)throw new OrderServiceError('ORDER_NOT_FOUND');
   if(role==='customer'){
     if(order.buyer_id!==id)throw new OrderServiceError('ORDER_NOT_FOUND');
   }else if(role==='merchant'){
@@ -98,7 +100,7 @@ async function digitalPickupGate(client:PoolClient){
  const r=await client.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local");
  if(r.rows[0]?.name!=='tala_core_v2_test'||r.rows[0]?.local!==true)throw new OrderServiceError('DIGITAL_HANDOFF_LAB_ONLY');
 }
-type DigitalPin={pin_salt:string;pin_hash:string;expires_at:Date;failures:number;consumed_at:Date|null};
+type DigitalPin={pin_salt:string;pin_hash:string;expired:boolean;failures:number;consumed_at:Date|null};
 export async function issueLabDigitalPickupPin(pool:Pool,buyerId:string,orderId:string){
  if(!uuid.test(buyerId)||!uuid.test(orderId))throw new OrderServiceError('COMMAND_INVALID');
  const client=await pool.connect();
@@ -107,6 +109,9 @@ export async function issueLabDigitalPickupPin(pool:Pool,buyerId:string,orderId:
   const order=await lockedOrder(client,orderId);
   await authorized(client,order,buyerId,'customer');
   if(order.fulfillment!=='pickup'||order.status!=='ready'||order.payment_method!=='stripe'||order.payment_status!=='paid')throw new OrderServiceError('DIGITAL_HANDOFF_NOT_READY');
+  // Check budget under the same order lock before doing expensive scrypt.
+  const budget=await client.query('SELECT 1 FROM tala_core_v2.digital_pickup_pins WHERE order_id=$1::uuid AND (consumed_at IS NOT NULL OR (generation_count>=6 AND window_started_at>clock_timestamp()-interval \'10 minutes\'))',[orderId]);
+  if(budget.rowCount)throw new OrderServiceError('PIN_GENERATION_RATE_LIMITED');
   const pin=String(randomInt(10000000,100000000)),salt=randomBytes(16).toString('hex');
   const digest=(await scrypt(pin,salt,64) as Buffer).toString('hex');
   const saved=await client.query("INSERT INTO tala_core_v2.digital_pickup_pins(order_id,pin_salt,pin_hash,expires_at) VALUES($1::uuid,$2,$3,clock_timestamp()+interval '10 minutes') ON CONFLICT(order_id) DO UPDATE SET pin_salt=EXCLUDED.pin_salt,pin_hash=EXCLUDED.pin_hash,expires_at=EXCLUDED.expires_at,failures=0,generation_count=CASE WHEN digital_pickup_pins.window_started_at<=clock_timestamp()-interval '10 minutes' THEN 1 ELSE digital_pickup_pins.generation_count+1 END,window_started_at=CASE WHEN digital_pickup_pins.window_started_at<=clock_timestamp()-interval '10 minutes' THEN clock_timestamp() ELSE digital_pickup_pins.window_started_at END WHERE digital_pickup_pins.consumed_at IS NULL AND (digital_pickup_pins.generation_count<6 OR digital_pickup_pins.window_started_at<=clock_timestamp()-interval '10 minutes') RETURNING order_id",[orderId,salt,digest]);
@@ -126,14 +131,14 @@ export async function finishLabDigitalPickup(pool:Pool,cmd:Command,pin:string):P
   if(order.fulfillment!=='pickup'||order.payment_method!=='stripe'||order.payment_status!=='paid')throw new OrderServiceError('DIGITAL_HANDOFF_NOT_READY');
   const k=codeKey('order.digital_pickup.test.v1',cmd);
   const replay=await checkReplay(client,order,k,cmd,'delivered');
-  const h=(await client.query<DigitalPin>('SELECT pin_salt,pin_hash,expires_at,failures,consumed_at FROM tala_core_v2.digital_pickup_pins WHERE order_id=$1::uuid FOR UPDATE',[order.id])).rows[0];
+  const h=(await client.query<DigitalPin>('SELECT pin_salt,pin_hash,expires_at<=clock_timestamp() AS expired,failures,consumed_at FROM tala_core_v2.digital_pickup_pins WHERE order_id=$1::uuid FOR UPDATE',[order.id])).rows[0];
   if(replay){
    if(!h?.consumed_at||!timingSafeEqual(await scrypt(pin,h.pin_salt,64) as Buffer,Buffer.from(h.pin_hash,'hex')))throw new OrderServiceError('IDEMPOTENCY_CONFLICT');
    await client.query('COMMIT');committed=true;return {orderId:order.id,...replay,replayed:true};
   }
   checkVersion(order,cmd);
   if(order.status!=='ready')throw new OrderServiceError('DIGITAL_HANDOFF_NOT_READY');
-  if(!h||h.consumed_at||new Date(h.expires_at).getTime()<=Date.now())throw new OrderServiceError('PIN_MISSING_OR_EXPIRED');
+  if(!h||h.consumed_at||h.expired)throw new OrderServiceError('PIN_MISSING_OR_EXPIRED');
   if(h.failures>=5)throw new OrderServiceError('PIN_ATTEMPTS_EXCEEDED');
   if(!timingSafeEqual(await scrypt(pin,h.pin_salt,64) as Buffer,Buffer.from(h.pin_hash,'hex'))){
    await client.query('UPDATE tala_core_v2.digital_pickup_pins SET failures=failures+1 WHERE order_id=$1::uuid',[order.id]);
