@@ -21,8 +21,8 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
  const busy=new Set<string>(),rate=new Map<string,number>();
  if(purchase)assertTelegramPurchasePreflight(purchase);
  if(offline&&(!purchase||process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL!=='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY'))throw Error('TELEGRAM_OFFLINE_PAYMENT_DISABLED');
- return {purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,async run(initData:string,action:'open'|'profile'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin',selection?:()=>ConfirmedSelection,orderId?:string){
-  if(action!=='open'&&action!=='profile'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin')throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
+ return {purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,async run(initData:string,action:'open'|'profile'|'dashboard'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin',selection?:()=>ConfirmedSelection,orderId?:string){
+  if(action!=='open'&&action!=='profile'&&action!=='dashboard'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin')throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
   if((action==='prepare-order'&&(offline||!purchase||!selection))||(action==='simulate-payment'&&(!offline||!purchase||!selection)))throw Error('TELEGRAM_DEMO_PURCHASE_DISABLED');
   const subject=await requireTelegramCustomerConsentLab(config,initData);
   const key=subject.botId+':'+subject.subjectHash;
@@ -42,7 +42,7 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
     }else if(registration.status!=='active')throw Error('TELEGRAM_DEMO_ACCOUNT_DENIED');
    }else{
     const enrolled=await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.telegram_demo_enrollments WHERE bot_id=$1::bigint AND subject_hash=$2',[subject.botId,subject.subjectHash]);
-    if(!enrolled.rowCount){if(action!=='profile')throw Error('TELEGRAM_DEMO_ACCOUNT_REQUIRED');return {registered:false,testOnly:true,commercialReady:false};}
+    if(!enrolled.rowCount){if(action!=='profile'&&action!=='dashboard')throw Error('TELEGRAM_DEMO_ACCOUNT_REQUIRED');return {registered:false,testOnly:true,commercialReady:false};}
    }
    const login=await loginTelegramEnrolledCustomerLab(config,p);
    try{
@@ -50,6 +50,7 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
     if(action==='open')await provisionTelegramEnrolledCustomerLab(config,proof);
     const space=await readTelegramCustomerSpaceLab(config,proof);
     if(action==='orders')return await listTelegramBuyerReceiptsLab(config,proof);
+    if(action==='dashboard'){const history=purchase?await listTelegramBuyerReceiptsLab(config,proof):{orders:[]};return {registered:true,displayName:space.profile.displayName,identityVerified:space.profile.identityVerified,accountLinked:space.profile.accountLinked,orders:history.orders,testOnly:true,commercialReady:false};}
     if(action==='pickup-pin'){if(!offline||!purchase||!orderId)throw Error('TELEGRAM_DIGITAL_PIN_DISABLED');return await issueTelegramDigitalPickupPinLab({...config,...purchase},{...proof,orderId});}
     if(action==='simulate-payment'&&purchase&&selection){const {cart,review}=selection();return await simulateTelegramPaymentLab({...config,...purchase},{...proof,cart,review},credentialKey);}
     if(action==='prepare-order'&&purchase&&selection){const {cart,review}=selection();return await prepareTelegramPickupPurchaseLab({...config,...purchase},{...proof,cart,review,reviewId:review.id});}
