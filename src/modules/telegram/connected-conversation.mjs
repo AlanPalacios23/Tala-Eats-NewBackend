@@ -18,7 +18,10 @@ export async function connectedConversation(raw,session,{port,mini,demoAccountEn
  if(role==='merchant'&&demoPurchaseEnabled&&/^(?:(?:quiero |puedo |me gustaria )?(?:ver|consultar|revisar|aceptar|preparar) (?:mis |los |un )?pedidos?|(?:tengo|hay) (?:algun |nuevos? )?pedidos?|mis pedidos|que pedidos tengo|pedidos pendientes)$/.test(t)){
   const markup=miniAppButton(mini,'merchant');if(markup)return {text:'Vamos a revisar los pedidos de tu restaurante. Desde aquí puedes aceptar los nuevos y actualizar su preparación.',reply_markup:markup};
  }
- if(role==='driver'&&/^(?:quiero (?:conectarme|desconectarme|repartir|ponerme disponible)|mi disponibilidad|estoy disponible|quiero estar en linea|ver mis entregas|tengo entregas)$/.test(t)){
+ if(role==='driver'&&/^(?:quiero (?:ver|consultar) mis entregas|mis entregas|ver mis entregas|tengo entregas|tengo entregas asignadas|que entregas tengo|hay entregas para mi)$/.test(t)){
+  const markup=miniAppButton(mini,'driver');if(markup)return {text:'Aquí puedes consultar tus entregas de prueba asignadas, desde «Consultar mis entregas». No hay nuevas asignaciones a domicilio habilitadas.',reply_markup:markup};
+ }
+ if(role==='driver'&&/^(?:quiero (?:conectarme|desconectarme|repartir|ponerme disponible)|mi disponibilidad|estoy disponible|quiero estar en linea)$/.test(t)){
   const markup=miniAppButton(mini,'driver');if(markup)return {text:'Te abro tu espacio de repartidor para revisar o cambiar tu disponibilidad. Las asignaciones a domicilio aún no están habilitadas.',reply_markup:markup};
  }
  if(role!=='customer')return null;
