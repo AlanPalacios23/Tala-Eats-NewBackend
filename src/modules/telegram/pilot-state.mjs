@@ -1,4 +1,5 @@
 // Single-worker private pilot storage. No raw messages, names, phone numbers or credentials.
+import {cleanRecommendationPreference} from './recommendations.mjs';
 import {cleanOnboarding} from './onboarding.mjs';
 import {createHmac,randomUUID} from 'node:crypto';
 import {openSync,closeSync,fsyncSync,writeFileSync,readFileSync,lstatSync,renameSync,unlinkSync,constants} from 'node:fs';
@@ -15,6 +16,7 @@ const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 export function cleanSession(s,restore=false){
  if(!plain(s))throw Error('TELEGRAM_STATE_INVALID');
  const out={};
+ const recommendation=cleanRecommendationPreference(s.recommendation);if(recommendation)out.recommendation=recommendation;
  const consent=cleanOnboarding(s.onboarding);if(consent)out.onboarding=consent;
  if(roles.has(s.role))out.role=s.role;
  if(s.welcomed===true)out.welcomed=true;
