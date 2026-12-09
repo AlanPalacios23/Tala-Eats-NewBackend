@@ -462,7 +462,7 @@ test('first contact gates every intent, explicit policy acceptance and signed Mi
   assert.match((await say('onboard:privacy')).text,/seudonimizado/);
   assert.match((await say('onboard:terms')).text,/sin compras/);
   assert.match((await say('sí')).text,/Bienvenido/);
-  assert.match((await say('onboard:accept:v1')).text,/Cómo te gustaría/);
+  assert.match((await say('onboard:accept:v2')).text,/Cómo te gustaría/);
   assert.equal(sessions.get(id).onboarding.version,POLICY_VERSION);
   assert.equal((await view(id)).status,403);
   const entry=await say('quiero pedir comida');
