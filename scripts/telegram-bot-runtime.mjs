@@ -27,7 +27,10 @@ async function main(){
  const catalog=process.env.TELEGRAM_CATALOG_DB_URL?await (await import('../modules/integration/adapters/telegram-catalog-runtime.ts')).openTelegramCatalogLab(process.env):null;
  const mini=miniAppConfig(process.env);
  const access=createDemoAccessRegistry();
- const server=mini?createMiniAppServer({token,allowed,state,access}):null;
+ const accountRequested=Boolean(process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL||process.env.TELEGRAM_DEMO_USERS_DB_URL||process.env.TELEGRAM_DEMO_ACCOUNT_KEY);
+ if(accountRequested&&(!pgStateRequested||!mini||!catalog?.port?.preview))throw Error('TELEGRAM_DEMO_ACCOUNT_PREREQUISITES');
+ const demoAccount=accountRequested?await (await import('../modules/integration/adapters/telegram-demo-account-runtime.ts')).openTelegramDemoAccountLab(process.env,{token,allowed}):null;
+ const server=mini?createMiniAppServer({token,allowed,state,access,...(demoAccount?{demoAccount:{port:demoAccount.port,origin:new URL(mini.url).origin}}:{})}):null;
  if(server){server.requestTimeout=10000;server.headersTimeout=5000;await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(mini.port,'127.0.0.1',resolve);});console.log('TELEGRAM_MINIAPP_LOOPBACK=READY');}
  const started=Math.floor(Date.now()/1000);
  const stop=()=>{running=false;server?.close();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
@@ -38,7 +41,7 @@ async function main(){
  console.log('TELEGRAM_GROQ='+Boolean(assistant));
  console.log('TELEGRAM_M6_CATALOG_LAB='+Boolean(catalog));
  console.log('TELEGRAM_M1_QUOTE_LAB='+Boolean(catalog?.port?.preview));
- console.log('TELEGRAM_CUSTOMER_ACCESS_LAB=false');
+ console.log('TELEGRAM_CUSTOMER_ACCESS_LAB='+Boolean(demoAccount));
  console.log('TELEGRAM_STRIPE_CHECKOUT_EXECUTION=false');
  try{while(running){
   try{
@@ -70,6 +73,6 @@ async function main(){
    if(e.message==='TELEGRAM_STATE_COMMIT_FAILED'||e.message==='TELEGRAM_HTTP_409'||e.message==='TELEGRAM_HTTP_401'||failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
    if(running)await sleep(Math.min(30000,1000*2**Math.min(failures,5)));
   }
- }}finally{server?.close();await catalog?.close();await state.close?.();}
+ }}finally{server?.close();await demoAccount?.close();await catalog?.close();await state.close?.();}
 }
 main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(1);});
