@@ -18,18 +18,34 @@ export function pilotView(space,session){
  const catalogPanel=session?.catalogCart?.length?[{title:'Carrito M6 · Catálogo de prueba',lines:[...session.catalogCart.map(l=>l.quantity+' × '+l.name+' ('+l.label+')'),'Revisa el total actualizado en el chat.']}]:[];
  return {panels:[...catalogPanel,{title:'Tu carrito de prueba',lines:j?.lines?.length?j.lines.map(l=>l.quantity+' × '+names[l.id]+(l.without?' · sin '+l.without:'')):['Aún no tienes productos. Pídelos en el chat.']},{title:'Tu pedido simulado',lines:j?.order?[j.order.id,'Estado: '+j.order.status,'Modalidad: '+(j.mode==='delivery'?'Entrega a domicilio DEMO':'Recogida DEMO')]:['No tienes un pedido confirmado.']},{title:'Tus preferencias',lines:session?.food?[session.food.food,session.food.without?'Sin '+session.food.without:'Sin cambios adicionales']:['Cuéntame qué se te antoja en el chat.']}]};
 }
-export function createMiniAppServer({token,allowed,state,access}){
+export function createMiniAppServer({token,allowed,state,access,customerAccess}){
+ if(customerAccess&&(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_BROWSER_APPROVAL!=='I_APPROVE_SYNTHETIC_LOOPBACK_CUSTOMER_ACCESS_ONLY'))throw Error('TELEGRAM_BROWSER_LAB_ONLY');
  return createServer(async(req,res)=>{
   const send=(status,body,type='application/json; charset=utf-8')=>{res.writeHead(status,{...headers,'Content-Type':type});res.end(body);};
   let path;try{path=new URL(req.url,'http://localhost').pathname;}catch{return send(400,'{}');}
   if(req.method==='GET'&&resources.has(path)){const [type,body]=resources.get(path);return send(200,body,type);}
-  if(req.method!=='POST'||path!=='/telegram/api/view')return send(404,'{}');
+  const accountPath=path==='/telegram/api/customer';
+  if(req.method!=='POST'||(path!=='/telegram/api/view'&&!(accountPath&&customerAccess)))return send(404,'{}');
+  if(accountPath){
+   const authority='127.0.0.1:'+req.socket.localPort;
+   if(req.socket.localAddress!=='127.0.0.1'||req.socket.remoteAddress!=='127.0.0.1'||req.headers.host!==authority||req.headers.origin!=='http://'+authority||req.headers['x-tala-demo-client']!=='miniapp-lab'||req.headers['x-forwarded-for']||req.headers['x-forwarded-host']||req.headers['forwarded'])return send(403,'{}');
+  }
   if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']??''))return send(415,'{}');
   try{
    const chunks=[];let size=0;
    for await(const chunk of req){size+=chunk.length;if(size>12000){return send(413,'{}');}chunks.push(chunk);}
    const payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));
    const user=verifyInitData(payload.initData,{token,allowed});
+   if(accountPath){
+    if(!access||cleanOnboarding(state.get(user.id).onboarding)?.role!=='customer')return send(403,'{}');
+    if(!['register','challenge','verify','login','profile','logout'].includes(payload.action)||!payload.body||typeof payload.body!=='object'||Array.isArray(payload.body))return send(400,'{}');
+    const handles=(req.headers.cookie??'').split(';').map(x=>x.trim()).filter(x=>x.startsWith('tala_demo_session='));
+    if(handles.length>1)return send(401,'{}');
+    const result=await customerAccess.run({action:payload.action,initData:payload.initData,body:payload.body,handle:handles[0]?.slice('tala_demo_session='.length)});
+    if(result.handle)res.setHeader('Set-Cookie','tala_demo_session='+result.handle+'; HttpOnly; SameSite=Strict; Path=/telegram/api/customer; Max-Age=900');
+    if(result.clear)res.setHeader('Set-Cookie','tala_demo_session=; HttpOnly; SameSite=Strict; Path=/telegram/api/customer; Max-Age=0');
+    return send(200,JSON.stringify(result.data));
+   }
    if(!spaces.includes(payload.space))return send(400,'{}');
    const session=state.get(user.id);
    if(access){const consent=cleanOnboarding(session.onboarding);if(!consent?.role)return send(403,'{"error":"ONBOARDING_REQUIRED"}');if(!access.has(user.id)&&consent.role!==payload.space)return send(403,'{"error":"ONBOARDING_ROLE_REQUIRED"}');access.grant(user.id);}
