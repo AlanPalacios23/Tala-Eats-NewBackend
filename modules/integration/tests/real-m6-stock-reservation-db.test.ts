@@ -1900,6 +1900,10 @@ test('5I.2 restaurant directory and menus use current scoped M6 availability',{s
   const directory=await port.directory();assert.ok(directory.some(x=>x.key===selector(first)));assert.ok(directory.some(x=>x.key===selector(second)));
   const menu=await port.menu(selector(first));assert.ok(menu);assert.equal(menu.offers.length,1);assert.equal(menu.offers[0]?.variantId,first.variantId);assert.equal(menu.offers[0]?.branchId,first.branchId);assert.ok(menu.offers.every(o=>o.storeId===first.storeId));
   assert.equal(await port.menu('f'.repeat(24)),null);
+  const product=(await pool.query<{product_id:string}>('SELECT product_id FROM tala_restaurants_v2.variants WHERE id=$1',[first.variantId])).rows[0]!.product_id;
+  for(let i=0;i<9;i++)await createVariant(pool,first.actor,{storeId:first.storeId,productId:product,operationId:id(),label:'Variante '+i,priceCents:3500+i,stockQuantity:2,trackStock:true});
+  const page1=await port.menu(selector(first),0),page2=await port.menu(selector(first),page1!.nextOffset!);assert.ok(page1&&page2);assert.equal(page1.offers.length,8);assert.equal(page2.offers.length,2);assert.equal(page2.nextOffset,null);assert.equal(new Set([...page1.offers,...page2.offers].map(o=>o.variantId)).size,10);assert.ok([...page1.offers,...page2.offers].every(o=>o.branchId===first.branchId));
+  const search=await port.menu(selector(first),0,'variante 3');assert.equal(search?.offers.length,1);assert.equal(search?.offers[0]?.label,'Variante 3');assert.equal((await port.menu(selector(first),0,'no existe'))?.offers.length,0);await assert.rejects(port.menu(selector(first),-1),/PAGE_INVALID/);
   await pool.query('UPDATE tala_restaurants_v2.branches SET is_active=false WHERE id=$1',[first.branchId]);
   assert.equal(await port.menu(selector(first)),null);
   assert.ok(!(await port.directory()).some(x=>x.key===selector(first)));
