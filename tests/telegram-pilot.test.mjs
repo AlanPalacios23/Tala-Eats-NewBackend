@@ -776,7 +776,7 @@ test('Telegram Mini App client script compiles including private operator panels
   assert.doesNotThrow(()=>new Function(script));
   const customer=await fetch('http://127.0.0.1:'+server.address().port+'/telegram/customer.js');assert.equal(customer.status,200);const customerScript=await customer.text();assert.doesNotThrow(()=>new Function(customerScript));assert.match(customerScript,/Simular pago y crear pedido/);assert.match(customerScript,/Generar PIN de recogida/);assert.match(customerScript,/Restaurante aceptó/);
   assert.match(script,/Confirmar recogida/);
-  assert.match(script,/Disponibilidad de prueba/);assert.match(script,/Consultar mis entregas/);assert.match(script,/No tienes entregas verificadas asignadas/);
+  assert.match(script,/Mi actividad de reparto/);assert.match(script,/Consultar mis entregas/);assert.match(script,/No tienes entregas verificadas asignadas/);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
 
@@ -1241,6 +1241,7 @@ test('customer receipt shows canonical fees and assigned delivery progress witho
  for(const label of ['Entrega a domicilio','Productos','Servicio','Envío','Propina','Repartidor asignado','Pedido recogido'])assert.ok(find(label),label);
  assert.ok(root.all().some(e=>e.tag==='li'&&e.textContent==='En camino'&&e.attrs['aria-current']==='step'));
  assert.equal(find('Generar PIN de recogida'),undefined);
+ const nav=root.all().find(e=>e.className==='workspace-nav');assert.ok(nav);assert.equal(nav.attrs['aria-label'],'Mi espacio');const ordersNav=nav.children.find(e=>e.textContent==='Pedidos');assert.ok(ordersNav);ordersNav.onclick();assert.equal(ordersNav.attrs['aria-current'],'true');assert.deepEqual(calls,['dashboard']);
  assert.equal(timers.length,1);await timers[0]();
  assert.deepEqual(calls,['dashboard','orders']);
  assert.ok(root.all().some(e=>e.tag==='li'&&e.textContent==='Entregado'&&e.attrs['aria-current']==='step'));
@@ -1296,4 +1297,44 @@ test('5I contextual quantity questions quote fresh offers without cart mutations
  assert.equal(s.catalogCart,undefined);
  drift=true;assert.match((await say('¿Cuánto salen dos de la primera?')).text,/Cambió el precio/);
  assert.equal(s.catalogCart,undefined);
+});
+
+test('5I.3 merchant workspace ignores duplicate clicks while mutation is in flight and refreshes read-only',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const server=createMiniAppServer({token:'synthetic-token',allowed,state:{get:()=>({})}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const origin='http://127.0.0.1:'+server.address().port;
+  const script=await (await fetch(origin+'/telegram/app.js')).text();
+  const css=await (await fetch(origin+'/telegram/style.css')).text();
+  assert.match(css,/workspace-nav/);assert.match(css,/prefers-reduced-motion/);assert.match(css,/focus-visible/);
+  class Element{
+   constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.attrs={};this.textContent='';this.isConnected=true;}
+   append(...children){this.children.push(...children);}
+   replaceChildren(...children){for(const c of this.children)c.isConnected=false;this.children=children;}
+   setAttribute(k,v){this.attrs[k]=v;}
+   contains(n){return this===n||this.children.some(c=>c.contains(n));}
+   all(){return [this,...this.children.flatMap(c=>c.all())];}
+   querySelectorAll(sel){return this.all().filter(e=>sel.split(',').some(x=>x.startsWith('.')?e.className===x.slice(1):e.tag===x));}
+   querySelector(sel){return this.querySelectorAll(sel)[0]??null;}
+  }
+  const nodes=Object.fromEntries(['status','nav','content','title','refresh','close'].map(x=>['#'+x,new Element(x)]));
+  const calls=[];let resolveMutation,queueState='received';
+  const order={orderId:'11111111-1111-4111-8111-111111111111',version:'1',status:'received',fulfillment:'pickup',restaurant:'DEMO',lines:[{quantity:1,name:'Tacos'}]};
+  const mockFetch=async(url,opts)=>{
+   const p=JSON.parse(opts.body);
+   if(url==='/telegram/api/view')return {ok:true,json:async()=>({demoOperator:true})};
+   calls.push(p.action);
+   if(p.action==='advance'){await new Promise(resolve=>{resolveMutation=resolve});queueState='confirmed';}
+   return {ok:true,json:async()=>({orders:[{...order,status:queueState}]})};
+  };
+  runInNewContext(script,{window:{Telegram:{WebApp:{initData:'fixture',ready(){},expand(){},close(){}}}},document:{querySelector:x=>nodes[x],createElement:tag=>new Element(tag)},location:{search:'?space=merchant'},fetch:mockFetch,URLSearchParams,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl});
+  await new Promise(resolve=>setImmediate(resolve));
+  const find=label=>nodes['#content'].all().find(e=>e.textContent===label);
+  const accept=find('Aceptar pedido');assert.ok(accept);assert.equal(accept.className,'primary');
+  const pending=accept.onclick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(accept.disabled,true);await accept.onclick();assert.deepEqual(calls,['queue','advance']);
+  resolveMutation();await pending;assert.deepEqual(calls,['queue','advance','queue']);
+  assert.ok(find('Iniciar preparación'));assert.equal(find('Aceptar pedido'),undefined);
+ }finally{await new Promise(resolve=>server.close(resolve));}
 });
