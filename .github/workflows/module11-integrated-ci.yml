@@ -186,3 +186,32 @@ jobs:
           test "$CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED" = 'false'
           test "$CORE_V2_INTEGRATION_PAYOUTS_ENABLED" = 'false'
           echo 'M11_COMMERCIAL_NO_GO_ENFORCED'
+
+  private-pilot-upgrade-rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NODE_ENV: test
+      CORE_V2_INTEGRATION_RUNTIME: isolated-lab
+      CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED: 'false'
+      CORE_V2_INTEGRATION_WRITES_ENABLED: 'false'
+      CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED: 'false'
+      CORE_V2_INTEGRATION_PAYOUTS_ENABLED: 'false'
+      CORE_V2_WRITES_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Start disposable native PostgreSQL 16
+        run: bash scripts/ci-native-postgres.sh 15451 integration_ci integration_ci_local_only
+      - name: Install existing modules for synthetic catalog
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          for module in restaurants users integration; do
+            npm --prefix "modules/$module" install --ignore-scripts --no-audit --no-fund
+          done
+      - name: Upgrade five-database pilot profile in place
+        run: node scripts/telegram-kali-upgrade-rehearsal-ci.mjs
