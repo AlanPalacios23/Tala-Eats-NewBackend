@@ -27,3 +27,24 @@ test('unification cannot imply commercial approval',()=>{
  const crece=JSON.parse(readFileSync(new URL('../release/crece-commercial-certification.json',import.meta.url),'utf8'));
  assert.equal(crece.benefits.length,27);assert.ok(crece.benefits.every(b=>b.status==='blocked'));
 });
+
+
+test('Kali deployment planner pins all ten TEST database migration groups without executing them',async()=>{
+ const {execFileSync,spawnSync}=await import('node:child_process');
+ const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
+ const plan=JSON.parse(execFileSync(process.execPath,['scripts/telegram-kali-deployment-plan.mjs','--manifest',sha],{encoding:'utf8'}));
+ assert.equal(plan.source,sha);assert.equal(plan.executed,false);assert.equal(plan.commercialReady,false);
+ assert.equal(plan.databases.length,10);assert.equal(new Set(plan.databases.map(x=>x.db)).size,10);
+ const group=db=>plan.databases.find(x=>x.db===db).files;
+ assert.equal(group('tala_integration_v2_test').length,35);
+ assert.equal(group('tala_finance_v2_test').length,9);
+ assert.equal(group('tala_locations_v2_test').length,2);
+ assert.ok(group('tala_core_v2_test').some(x=>x.path.endsWith('007_food_modifiers_flows_lab.sql')));
+ assert.ok(group('tala_payments_v2_test').some(x=>x.path.endsWith('005_hosted_terminal_evidence.sql')));
+ for(const db of plan.databases){
+  assert.match(db.db,/^tala_[a-z]+_v2_test$/);
+  for(const f of db.files)assert.equal(f.blob,execFileSync('git',['rev-parse',sha+':'+f.path],{encoding:'utf8'}).trim());
+ }
+ const denied=spawnSync(process.execPath,['scripts/telegram-kali-deployment-plan.mjs','--inspect',sha],{encoding:'utf8',env:{...process.env,NODE_ENV:'production'}});
+ assert.equal(denied.status,2);assert.match(denied.stderr,/DEPLOY_PLAN_DENIED/);
+});
