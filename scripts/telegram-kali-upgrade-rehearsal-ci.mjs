@@ -20,7 +20,7 @@ function sql(db,statement){
  return execFileSync('/usr/bin/psql',['-X','-qAt','-v','ON_ERROR_STOP=1','--no-password','-d',db,'-c',statement],{env:pgEnv,encoding:'utf8'}).trim();
 }
 const core='tala_core_v2_test';
-assert.equal(sql(core,"SELECT current_database()||':'||inet_server_addr()::text||':'||current_user"),core+':127.0.0.1/32:integration_ci');
+assert.equal(sql(core,"SELECT current_database()||':'||host(inet_server_addr())||':'||current_user"),core+':127.0.0.1:integration_ci');
 assert.equal(sql(core,"SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'tala_%'"),'0');
 const names=after.map(x=>x.db),oldDbs=new Set([core,'tala_restaurants_v2_test','tala_users_v2_test','tala_payments_v2_test','tala_integration_v2_test']);
 assert.equal(sql(core,"SELECT count(*) FROM pg_database WHERE datname LIKE 'tala_%_v2_test'"),'1');
