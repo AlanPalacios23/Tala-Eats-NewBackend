@@ -16,7 +16,7 @@ export function createTelegramCouponRuleReaderLab(config:Pick<Config,'integratio
   const result=await config.integrationPool.query<Rule>(`SELECT r.id,r.revision,r.code,r.percent_bps,r.max_uses,r.expires_on::text,
     (SELECT max(v.revision) FROM tala_integration_v2.crece_feature_draft_versions v WHERE v.draft_id=r.draft_id) AS latest_revision,
     (clock_timestamp() AT TIME ZONE 'America/Mexico_City')::date::text AS business_date,
-    (SELECT count(*)::int FROM tala_integration_v2.crece_coupon_lab_holds h WHERE h.rule_id=r.id AND h.expires_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases x WHERE x.hold_id=h.id)) AS used_count
+    (SELECT count(*)::int FROM tala_integration_v2.crece_coupon_lab_holds h WHERE h.rule_id=r.id AND (h.expires_at>clock_timestamp() OR EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_applications a WHERE a.hold_id=h.id)) AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases x WHERE x.hold_id=h.id)) AS used_count
     FROM tala_integration_v2.crece_coupon_lab_rules r WHERE r.store_id=$1::uuid AND r.code=$2 LIMIT 2`,[storeId,code]);
   const row=result.rows[0];if(result.rows.length!==1||!row||row.revision!==row.latest_revision)return fail('UNAVAILABLE');
   return row;

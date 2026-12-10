@@ -106,7 +106,7 @@ export function createCreceCouponReservationLab(pool:Pool){
     if(rule.expired)fail('M11_CRECE_COUPON_EXPIRED');
     const count=await c.query<{n:number}>(
      'SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_holds h '+
-     'WHERE h.rule_id=$1::uuid AND h.expires_at>clock_timestamp() AND NOT EXISTS('+
+     'WHERE h.rule_id=$1::uuid AND (h.expires_at>clock_timestamp() OR EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_applications a WHERE a.hold_id=h.id)) AND NOT EXISTS('+
      'SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases r WHERE r.hold_id=h.id)',[ruleId]);
     if((count.rows[0]?.n??rule.max_uses)>=rule.max_uses)
      fail('M11_CRECE_COUPON_LIMIT_REACHED');
@@ -130,6 +130,7 @@ export function createCreceCouponReservationLab(pool:Pool){
     await ruleFor(c,storeId,ruleId);
     const hold=await c.query<Hold>(holdSelect+'WHERE h.rule_id=$1::uuid AND h.id=$2::uuid',[ruleId,holdId]);
     const row=hold.rows[0]??fail('M11_CRECE_COUPON_HOLD_NOT_FOUND');
+    if((await c.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_applications WHERE hold_id=$1',[holdId])).rowCount)fail('M11_CRECE_COUPON_APPLICATION_BOUND');
     const previous=await c.query<{hold_id:string;operation_id:string}>(
      'SELECT hold_id,operation_id FROM tala_integration_v2.crece_coupon_lab_releases '+
      'WHERE hold_id=$1::uuid OR operation_id=$2::uuid',[holdId,op]);
