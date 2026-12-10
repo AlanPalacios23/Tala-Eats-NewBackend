@@ -23,13 +23,15 @@ const receipt={orderId,status:'on_the_way',fulfillment:'delivery',paymentStatus:
 const cart=['2 × Tacos al pastor'];
 const merchantOrder={orderId,version:'1',status:'received',fulfillment:'delivery',restaurant:'Restaurante de prueba',lines:[{quantity:2,name:'Tacos al pastor'}]};
 const offer={index:1,name:'Tacos al pastor',restaurant:'Restaurante de prueba',branch:'Centro',label:'Orden',priceMinor:'5000',maxQuantity:5,compatible:true,category:'Tacos',description:'Descripción sintética',photo:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX3sAAAAASUVORK5CYII='};
+const catalogCart=[{name:'Agua fresca',restaurant:'Restaurante de prueba',quantity:2,priceMinor:'2000'}];
 const fixtureApi=(path,p)=>{
  if(path==='/telegram/api/view')return p.space==='customer'?{demoAccount:true,demoPurchase:true,offlinePayment:true,digitalDelivery:true,deliveryPurchase:true,visualCatalog:true,cart,checkout:{id:'fixture-review',totalMinor:'10700'}}:{demoOperator:true};
  if(path==='/telegram/api/demo-account'){if(p.action==='dashboard')return {registered:true,identityVerified:true,displayName:'Cliente de prueba',orders:[receipt]};if(p.action==='orders')return {orders:[receipt]};if(p.action==='delivery-places')return {places:[{id:'fixture-destination',label:'Destino ficticio'}]};}
  if(path==='/telegram/api/demo-operator'){if(p.role==='merchant'&&p.action==='queue')return {orders:[merchantOrder],balanceEnabled:true};if(p.role==='driver'&&p.action==='presence')return {online:true,activeDeliveries:1,capacity:3,presenceVersion:'1',digitalDeliveryEnabled:true,balanceEnabled:true};if(p.role==='driver'&&p.action==='deliveries')return {orders:[{orderId,version:'1',status:'on_the_way'}],digitalDeliveryEnabled:true,trackingShareEnabled:true};}
- if(path==='/telegram/api/catalog'&&p.action==='view')return {key:p.key,revision:'fixture',offers:[offer],cart:[],summary:null,directoryEnabled:true};
- if(path==='/telegram/api/catalog'&&p.action==='directory')return {key:p.key,revision:'fixture',offers:[],cart:[],summary:null,directoryEnabled:true,restaurants:[{key:'a'.repeat(24),name:'Restaurante de prueba',branch:'Centro',pickup:true,delivery:false}]};
- if(path==='/telegram/api/catalog'&&p.action==='menu'&&p.restaurantKey==='a'.repeat(24))return {key:'fixture',revision:'fixture-menu',offers:p.offset===8?[{...offer,name:'Quesadilla de prueba'}]:p.query==='tacos'?[offer]:[offer],cart:[],summary:null,directoryEnabled:true,menuOffset:p.offset??0,menuQuery:p.query??'',menuNextOffset:p.offset===8||p.query?null:8,restaurant:{key:p.restaurantKey,name:'Restaurante de prueba',branch:'Centro',pickup:true,delivery:false}};
+ if(path==='/telegram/api/catalog'&&p.action==='view')return {key:p.key,revision:'fixture',offers:p.key==='cart'?[]:[offer],cart:catalogCart,summary:null,directoryEnabled:true};
+ if(path==='/telegram/api/catalog'&&p.action==='search'&&p.key==='cart'&&p.query==='pizza')return {key:'fixture-global',revision:'fixture-global',offers:[{...offer,name:'Pizza de prueba',restaurant:'Otro restaurante',compatible:false}],cart:catalogCart,summary:null,directoryEnabled:true};
+ if(path==='/telegram/api/catalog'&&p.action==='directory')return {key:p.key,revision:'fixture',offers:[],cart:catalogCart,summary:null,directoryEnabled:true,restaurants:[{key:'a'.repeat(24),name:'Restaurante de prueba',branch:'Centro',pickup:true,delivery:false}]};
+ if(path==='/telegram/api/catalog'&&p.action==='menu'&&p.restaurantKey==='a'.repeat(24))return {key:'fixture',revision:'fixture-menu',offers:p.offset===8?[{...offer,name:'Quesadilla de prueba'}]:p.query==='tacos'?[offer]:[offer],cart:catalogCart,summary:null,directoryEnabled:true,menuOffset:p.offset??0,menuQuery:p.query??'',menuNextOffset:p.offset===8||p.query?null:8,restaurant:{key:p.restaurantKey,name:'Restaurante de prueba',branch:'Centro',pickup:true,delivery:false}};
  throw Error('Unexpected UI request: '+path+'/'+p.action);
 };
 const browserType=process.env.TALA_UX_ENGINE==='webkit'?webkit:chromium;
@@ -65,6 +67,18 @@ try{
   await page.getByRole('button',{name:'Ver seguimiento'}).waitFor();const detail=page.getByText('Ver productos, cargos y progreso',{exact:true});await detail.click();await page.getByText('Restaurante aceptó',{exact:true}).waitFor();await detail.click();await capture('cliente');
   await page.goto(miniOrigin+'/telegram/?space=customer&view=catalog&key=fixture');
   await page.getByText('Tacos al pastor',{exact:true}).waitFor();await page.getByRole('img',{name:'Fotografía de Tacos al pastor'}).waitFor();await page.getByText('Descripción',{exact:true}).click();await page.getByText('Descripción sintética',{exact:true}).waitFor();await capture('catalogo');await page.getByRole('button',{name:'Ver restaurantes',exact:true}).click();await page.getByRole('heading',{name:'Restaurantes disponibles'}).waitFor();await capture('restaurantes');await page.getByRole('button',{name:'Ver menú de Restaurante de prueba · Centro'}).click();await page.getByRole('heading',{name:'Restaurante de prueba',exact:true}).waitFor();await page.getByRole('heading',{name:'Tacos al pastor',exact:true}).waitFor();await capture('menu-restaurante');await page.getByRole('button',{name:'Más productos',exact:true}).click();await page.getByRole('heading',{name:'Quesadilla de prueba',exact:true}).waitFor();await page.getByRole('button',{name:'Productos anteriores',exact:true}).click();await page.getByRole('heading',{name:'Tacos al pastor',exact:true}).waitFor();await page.getByRole('searchbox',{name:'Buscar comida'}).fill('tacos');await page.getByRole('button',{name:'Buscar',exact:true}).click();await page.getByRole('heading',{name:'Tacos al pastor',exact:true}).waitFor();
+  // Returning from a scoped menu must open unscoped discovery, without losing the cart.
+  await page.getByRole('button',{name:'Buscar platillos',exact:true}).click();
+  await page.getByText('¿Qué se te antoja hoy?',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Restaurante de prueba',exact:true}).count(),0);
+  assert.equal(await page.getByRole('heading',{name:'Tacos al pastor',exact:true}).count(),0);
+  await page.getByText('2 × Agua fresca',{exact:true}).waitFor();
+  await page.getByRole('searchbox',{name:'Buscar comida'}).fill('pizza');
+  await page.getByRole('button',{name:'Buscar',exact:true}).click();
+  await page.getByRole('heading',{name:'Pizza de prueba',exact:true}).waitFor();
+  await page.getByText('2 × Agua fresca',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Agregar Pizza de prueba de Otro restaurante'}).isDisabled(),true);
+  assert.deepEqual(unexpected,[],'catalog navigation must use the intended API scope');
   await page.goto(miniOrigin+'/telegram/?space=merchant');
   await page.getByRole('button',{name:'Aceptar pedido'}).waitFor();
   await page.getByRole('button',{name:'Listos',exact:true}).click();

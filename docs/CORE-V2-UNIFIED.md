@@ -121,3 +121,6 @@ The existing M6 discovery port now feeds a Telegram-only directory of available 
 ### 5I.2 — pagination and scoped menu search
 
 Directory uses existing M6 offsets in pages of 30 candidates up to 300 (closed branches can make pages shorter). Restaurant selector is re-resolved within the bounded directory. Menus scan up to 40 candidates per page, emitting at most eight available offers, with continuation at the number of candidates scanned. Scoped text search matches normalized product/category/variant label and cannot change the branch. Every page replaces only catalog choices under the existing revision; cart remains intact. Offset pagination is not a stable snapshot under concurrent menu edits; availability and selected prices are revalidated by M6. No changes to money, permissions or production.
+
+### 5I.2 — return to global discovery
+Leaving a restaurant directory or scoped menu now explicitly loads the cart-only projection before a new global search, clearing transient menu filters and quantities without changing stored cart lines. Browser acceptance exercises menu-to-global navigation, a new search and the existing single-restaurant cart restriction with synthetic API fixtures. CI evidence for this increment is required before acceptance; no commercial activation or deployment.
