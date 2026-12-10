@@ -8,13 +8,13 @@ import {chromium,webkit} from 'playwright';
 import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
 import {createIntegrationLabHttpServer} from '../modules/integration/src/http-lab.ts';
 import {DATABASES} from '../modules/integration/src/admission.ts';
-import {createLocalAdminAuthenticator} from '../modules/integration/src/admin-view-lab.ts';
+// The real M4 authenticator is exercised by isolated DB tests; browser uses synthetic login transport.
 const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_ADMIN_VIEW_APPROVAL:'I_APPROVE_LOCAL_READ_ONLY_ADMIN_LAB'};
 Object.assign(process.env,flags);
 const orders=Object.fromEntries(['awaiting_payment','received','confirmed','preparing','ready','assigned','picked_up','on_the_way','delivered','cancelled'].map(k=>[k,1]));
 const checkout=Object.fromEntries(['started','reserved','order_created','payment_created','verified','review','expired'].map(k=>[k,2]));
-const secret='a'.repeat(64),dbUrls=Object.fromEntries(Object.entries(DATABASES).map(([key,name])=>[key,'postgresql://ci:fixture@127.0.0.1:15451/'+name]));
-const admin=createIntegrationLabHttpServer({env:flags,dbUrls,admin:{authenticateHost:createLocalAdminAuthenticator(secret),read:async()=>({orders,checkout,asOf:new Date().toISOString(),testOnly:true,commercialReady:false})}});
+const secret='a'.repeat(43),dbUrls=Object.fromEntries(Object.entries(DATABASES).map(([key,name])=>[key,'postgresql://ci:fixture@127.0.0.1:15451/'+name]));
+const admin=createIntegrationLabHttpServer({env:flags,dbUrls,admin:{authenticateHost:async req=>req.headers.cookie==='tala_admin_lab='+secret?{canReadAdmin:true}:null,browserLogin:{login:async p=>{if(p.email!=='fixture@example.test'||p.password!=='synthetic-only'||p.totpCode!=='123456')throw Error('fixture denied');return secret},logout:async()=>{}},read:async()=>({orders,checkout,asOf:new Date().toISOString(),testOnly:true,commercialReady:false})}});
 const mini=createMiniAppServer({token:'synthetic-ui-fixture',allowed:new Set(),state:{get:()=>({})}});
 const listen=server=>new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>resolve('http://127.0.0.1:'+server.address().port))});
 const close=server=>new Promise(resolve=>server.close(()=>resolve()));
@@ -37,7 +37,7 @@ try{
  const [miniOrigin,adminOrigin]=await Promise.all([listen(mini),listen(admin)]);
  await mkdir(output,{recursive:true});browser=await browserType.launch({headless:true});
  for(const [width,height] of [[320,720],[390,844],[1024,900]]){
-  const context=await browser.newContext({viewport:{width,height},colorScheme:width===390?'dark':'light',httpCredentials:{username:'admin',password:secret,origin:adminOrigin}});
+  const context=await browser.newContext({viewport:{width,height},colorScheme:width===390?'dark':'light'});
   const errors=[],unexpected=[];
   await context.route('**/*',async route=>{
    const url=new URL(route.request().url());
@@ -74,8 +74,10 @@ try{
   await page.getByRole('button',{name:'Consultar mis entregas'}).click();
   await page.getByRole('button',{name:'Confirmar entrega'}).waitFor();await capture('repartidor');
   await page.goto(adminOrigin+'/admin-lab/');
+  await page.getByRole('heading',{name:'Acceso administrativo'}).waitFor();await capture('admin-login');
+  await page.getByLabel('Correo electrónico').fill('fixture@example.test');await page.getByLabel('Contraseña').fill('synthetic-only');await page.getByLabel('Código de autenticación').fill('123456');await page.getByRole('button',{name:'Iniciar sesión'}).click();
   await page.getByText('Pedidos activos',{exact:true}).waitFor();assert.equal(await page.locator('#summary article').count(),4);
-  await page.getByRole('link',{name:'Pagos',exact:true}).click();await page.getByText('Operaciones de checkout, no ingresos ni saldo disponible.').waitFor();await capture('admin');
+  await page.getByRole('link',{name:'Pagos',exact:true}).click();await page.getByText('Operaciones de checkout, no ingresos ni saldo disponible.').waitFor();await capture('admin');await page.getByRole('button',{name:'Cerrar sesión'}).click();await page.getByRole('heading',{name:'Acceso administrativo'}).waitFor();
   await context.close();
  }
  process.stdout.write('TALA_UX_BROWSER_PASS '+engine+'\n');
