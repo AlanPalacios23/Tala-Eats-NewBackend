@@ -57,3 +57,7 @@ Private tracking now shows a relative, quantized route diagram with zoom/reset, 
 ### Private street basemap
 
 Optional `TELEGRAM_DEMO_TILE_PORT` and `TALA_LOCAL_TILE_APPROVAL=I_APPROVE_PRIVATE_OSM_TILE_PREVIEW_ONLY` use an existing local OSM XYZ PNG tile service. At most four 256px PNGs, bounded response, no redirects or external requests, attribution in UI; render the OSRM line on the same tile projection. If unavailable, show the relative route diagram instead. Test fixture checks the HTTP/PNG-header contract only; a real local graph and tile server, physical device and map data licensing/attribution must be certified before commercial use.
+
+### Hosted executor boundary
+
+Migration 030 adds immutable creation claims and attached TEST session IDs. The host-only executor reconstructs the owned plan and verifies the fixed deadline and digest, serializes creation, and retries with the same Stripe idempotency key. TEST-only key, explicit executor approval and separate remote approval, no redirects, bounded response. It deliberately does not expose the hosted URL to the customer or settle M8 until verified session/PI reconciliation and terminal compensation exist. No remote call was made during development.
