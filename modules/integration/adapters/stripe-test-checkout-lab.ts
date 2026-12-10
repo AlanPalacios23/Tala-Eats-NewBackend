@@ -11,7 +11,7 @@ import {createHash} from 'node:crypto';
 import {createTelegramCustomCheckoutEvidenceLab} from './telegram-custom-checkout-evidence-lab.js';
 import {reserveCustomizedCouponLab,bindCustomizedCouponApplicationLab} from './telegram-custom-coupon-reservation-lab.js';
 import {COUPON_ORDER_POLICY,type CouponApplication} from '../src/crece-coupon-order-policy.js';
-import {checkCouponApplicationLab,recordCouponConsumptionLab,couponSettlementGuard} from './crece-coupon-consumption-lab.js';
+import {checkCouponApplicationLab,recordCouponConsumptionLab,couponSettlementGuard,checkCouponRefundLab,compensateCouponRefundLab} from './crece-coupon-consumption-lab.js';
 import type {CustomOrderEvidence} from '../m1-extension/stripe-test-orders.js';
 import type {Pool,PoolClient} from 'pg';
 import {readAuthenticatedProfile} from '../../users/src/auth.js';
@@ -399,7 +399,7 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
  * Partial/multiple refunds and advanced orders require separate review.
  * Use the checkout coordinator lock and original M1/M6 records on replay.
  */
-export async function reconcileFullStripeTestCancellation(config:StripeTestLabConfig,host:{
+export async function reconcileFullStripeTestCancellation(config:StripeTestLabConfig&{couponFinance?:Pool},host:{
  authenticated?:boolean;canReconcileStripeTest?:boolean
 },intentId:string){
  assertLab();
@@ -417,8 +417,8 @@ export async function reconcileFullStripeTestCancellation(config:StripeTestLabCo
   lock=i.m1_buyer_id+'|'+i.idempotency_key;
   await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
   const p=await readM8TestPayment(config.paymentsPool,{actorId:i.m4_customer_id,canReadPayments:true,canReadAllPayments:true},i.m8_payment_id);
-  const o=(await config.ordersPool.query<{id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:'pickup'|'delivery';total_minor:string;price_snapshot:unknown;version:string}>(
-   'SELECT id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot,version::text FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
+  const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:'pickup'|'delivery';total_minor:string;price_snapshot:Record<string,unknown>;version:string}>(
+   'SELECT id,restaurant_id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot,version::text FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
   if(!o||o.buyer_id!==i.m1_buyer_id||o.payment_method!=='stripe'||p.provider!=='stripe_test'||p.state!=='succeeded'||
      p.orderRef!==o.id||p.customerRef!==i.m4_customer_id||p.currency!=='MXN'||String(p.amountCents)!==o.total_minor)
    throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
@@ -430,7 +430,9 @@ export async function reconcileFullStripeTestCancellation(config:StripeTestLabCo
    throw new IntegrationError('M11_STRIPE_FULL_REFUND_PROOF_REQUIRED');
   if(!((o.status==='received'&&o.payment_status==='paid')||(o.status==='cancelled'&&o.payment_status==='refunded')))
    throw new IntegrationError('M11_STRIPE_REFUND_MANUAL_REVIEW');
-  requireApprovedV4Snapshot(o.price_snapshot,o.fulfillment,o.total_minor);
+  const coupon=o.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
+  if(coupon){if(!config.couponFinance||o.fulfillment!=='pickup')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');await checkCouponRefundLab(c,config.couponFinance,i,o,p,o.status==='cancelled');}
+  else requireApprovedV4Snapshot(o.price_snapshot,o.fulfillment,o.total_minor);
   await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
   const confirmation=await config.restaurantsPool.query<{order_id:string}>("SELECT order_id FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=$1 AND event_type='inventory.confirmed'",[id]);
   if(confirmation.rows.length!==1||confirmation.rows[0]?.order_id!==o.id)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');
@@ -438,7 +440,8 @@ export async function reconcileFullStripeTestCancellation(config:StripeTestLabCo
   const result=await cancelFullyRefundedStripeTestOrder(config.ordersPool,{orderId:o.id,actorId:o.buyer_id,commandKey:'refund-'+refund.id,expectedVersion:version},
    {paymentId:p.id,refundId:refund.id,amountCents:p.amountCents});
   const stock=await releaseCancelledStripeTestHold(config.restaurantsPool,config.ordersPool,id,o.id);
-  return {orderId:o.id,refundId:refund.id,status:result.status,version:String(result.version),replayed:result.replayed,
+  const couponCompensation=coupon&&config.couponFinance?await compensateCouponRefundLab(c,config.couponFinance,i,o,p,refund.id):undefined;
+  return {orderId:o.id,refundId:refund.id,...(couponCompensation?{couponCompensation}:{}),status:result.status,version:String(result.version),replayed:result.replayed,
    paymentStatus:'refunded' as const,m6Restored:true as const,m6Replayed:stock.replayed,
    commercialReady:false as const,livePayment:false as const};
  }finally{
@@ -451,7 +454,7 @@ export async function reconcileFullStripeTestCancellation(config:StripeTestLabCo
  * an M1 transaction. Fixed refund operation ID makes retries recoverable.
  * Existing direct M8 admin operations remain outside this coordinated port.
  */
-export async function requestFullStripeTestCancellation(config:StripeTestLabConfig,client:M8TestClient,host:{
+export async function requestFullStripeTestCancellation(config:StripeTestLabConfig&{couponFinance?:Pool},client:M8TestClient,host:{
  authenticated?:boolean;canRequestFullStripeTestCancellation?:boolean
 },intentId:string){
  assertLab();
@@ -469,13 +472,14 @@ export async function requestFullStripeTestCancellation(config:StripeTestLabConf
   await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
   const actor={actorId:i.m4_customer_id,canReadPayments:true,canRefundPayments:true};
   const p=await readM8TestPayment(config.paymentsPool,actor,i.m8_payment_id);
-  const o=(await config.ordersPool.query<{buyer_id:string;total_minor:string;fulfillment:'pickup'|'delivery';price_snapshot:unknown}>(
-   'SELECT buyer_id,total_minor::text,fulfillment,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
+  const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;total_minor:string;fulfillment:'pickup'|'delivery';price_snapshot:Record<string,unknown>}>(
+   'SELECT id,restaurant_id,buyer_id,total_minor::text,fulfillment,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
   if(!o||o.buyer_id!==i.m1_buyer_id||p.provider!=='stripe_test'||p.state!=='succeeded'||p.currency!=='MXN'||
      p.customerRef!==i.m4_customer_id||p.orderRef!==i.m1_order_id||String(p.amountCents)!==o.total_minor||
      !p.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.refundId===null&&x.amountCents===p.amountCents))
    throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
-  requireApprovedV4Snapshot(o.price_snapshot,o.fulfillment,o.total_minor);
+  if(o.price_snapshot.policyVersion===COUPON_ORDER_POLICY){if(!config.couponFinance||o.fulfillment!=='pickup')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');await checkCouponRefundLab(c,config.couponFinance,i,o,p);}
+  else requireApprovedV4Snapshot(o.price_snapshot,o.fulfillment,o.total_minor);
   await assertStoredM1OrderLines(config.ordersPool,i.m1_order_id,o.price_snapshot);
   const hold=await inspectM6StockHold(config.restaurantsPool,id);
   if(hold?.state!=='confirmed'||hold.orderId!==i.m1_order_id)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');

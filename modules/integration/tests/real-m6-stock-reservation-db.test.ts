@@ -2350,5 +2350,34 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
   assert.equal((await config.integrationPool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]?.n,1);
   await assert.rejects(run({...request,action:'customSimulate',review:q.review,evidenceId:confirmed.evidenceId}),/CART_CHANGED/);
   assert.equal((await config.ordersPool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyer.buyerId])).rows[0]?.n,1);
+  const {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation}=await import('../adapters/stripe-test-checkout-lab.js');
+  const linked=(await config.integrationPool.query<{intent_id:string;m8_payment_id:string}>('SELECT intent_id,m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_order_id=$1',[orderId])).rows[0]!;
+  const paymentIntent='pi_TalaOffline'+linked.m8_payment_id.replace(/-/g,'');
+  const refundClient=await createM8StripeTestClient({apiKey:'sk_test_TALA_OFFLINE_REFUND_ONLY',transport:async(url,opts)=>{
+   assert.equal(String(url),'https://api.stripe.com/v1/refunds');assert.equal(opts?.method,'POST');
+   const params=new URLSearchParams(String(opts?.body)),refundId=params.get('metadata[m8_refund_id]')!;
+   assert.equal(params.get('payment_intent'),paymentIntent);assert.equal(params.get('amount'),'9215');
+   return new Response(JSON.stringify({id:'re_TalaOffline'+refundId.replace(/-/g,''),object:'refund',livemode:false,amount:9215,currency:'mxn',status:'pending',payment_intent:paymentIntent,metadata:{m8_refund_id:refundId}}));
+  }});
+  const host={authenticated:true,canRequestFullStripeTestCancellation:true,canReconcileStripeTest:true},refundConfig={...config,couponFinance:financePool};
+  const priorApproval=process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL;
+  try{
+   delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL;
+   await assert.rejects(requestFullStripeTestCancellation(refundConfig,refundClient,host,linked.intent_id),/COUPON_REFUND_DISABLED/);
+   process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL='I_APPROVE_SYNTHETIC_FULL_COUPON_REFUND_ONLY';
+   const pending=await requestFullStripeTestCancellation(refundConfig,refundClient,host,linked.intent_id);
+   await assert.rejects(reconcileFullStripeTestCancellation(refundConfig,host,linked.intent_id),/FULL_REFUND_PROOF_REQUIRED/);
+   assert.deepEqual(await physical(config,first),{m6:2,m1:2});
+   const event={id:'evt_TalaRefund'+pending.refundId.replace(/-/g,''),type:'refund.updated',livemode:false,data:{object:{id:pending.stripeRefundId,object:'refund',livemode:false,amount:9215,currency:'mxn',status:'succeeded',payment_intent:paymentIntent,metadata:{m8_refund_id:pending.refundId}}}};
+   const raw=Buffer.from(JSON.stringify(event)),secret='whsec_'+randomBytes(32).toString('hex'),ts=String(Math.floor(Date.now()/1000));
+   await ingestM8StripeTestWebhook(paymentsPool,secret,raw,'t='+ts+',v1='+createHmac('sha256',secret).update(ts).update('.').update(raw).digest('hex'));
+   const cancelled=await reconcileFullStripeTestCancellation(refundConfig,host,linked.intent_id),retry=await reconcileFullStripeTestCancellation(refundConfig,host,linked.intent_id);
+   assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.paymentStatus,'refunded');assert.equal(cancelled.couponCompensation?.couponCapacityRestored,true);assert.equal(retry.couponCompensation?.reversalId,cancelled.couponCompensation?.reversalId);
+   assert.deepEqual(await physical(config,first),{m6:4,m1:4});assert.deepEqual(await physical(config,second),{m6:4,m1:4});
+   assert.equal((await financePool.query('SELECT count(*)::int AS n FROM tala_finance_v2.held_reversals WHERE order_id=$1',[orderId])).rows[0]?.n,1);
+   assert.equal((await config.integrationPool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]?.n,1);
+   const capacity=(await config.integrationPool.query<{hold_id:string}>('SELECT hold_id FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]!;
+   assert.equal((await config.integrationPool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[capacity.hold_id])).rows[0]?.operation_id,pending.refundId);
+  }finally{if(priorApproval===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL=priorApproval;}
  }finally{await state?.close();await Promise.all([paymentsPool.end(),financePool.end(),f.close()]);for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
