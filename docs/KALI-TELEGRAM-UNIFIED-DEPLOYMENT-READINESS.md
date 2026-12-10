@@ -1,0 +1,89 @@
+# TALA EATS — preparación de actualización Kali / Telegram Food
+2026-12-10 · PR #27 · feat/core-v2-unified
+
+**Estado: PREPARACIÓN LAB PRIVADO; NO-GO comercial.** No se ha cambiado Kali, PM2, Cloudflare, PostgreSQL ni configuración de pagos. No fusionar ni reiniciar el piloto por este documento. El objetivo es actualizar una sola instalación existente, conservar sus datos y validar todos los componentes antes de un despliegue autorizado.
+
+## Fuente y certificados
+- Baseline funcional f7cb338f17602927a972c3b95b95e91d9f8b9dd3: 4/4 workflows PASS; M11 115/115, M3 29/29, Telegram 83/83, cero omitidas/fallidas. Certificación visual previa ambos motores. Ver docs/5I2-LAB-CERTIFICATION.md y docs/5I3-LAB-ACCEPTANCE.md.
+- Baseline de desarrollo e9a0b5a283fed8651e035a785d2a2c5f15d44db2: M11, pedidos y RC3 PASS; Telegram FAIL en ambos navegadores por no abrir el desplegable de personalización antes de seleccionar el ingrediente. La corrección del ensayo debe integrarse a GitHub y volver a ejecutar los cuatro workflows; la herramienta de escritura rechazó ese cambio. No presentar este SHA como release certificada.
+- Script de inventario añadido en ab8704e y corregido en 22c210a y 3843c3b; solo lectura, no cambia runtime. Aún no ejecutado contra Kali.
+- Manifiesto de liberación todavía tiene commercialActivation=false, commercialReady=false; los 27 beneficios Crece tienen estado comercial bloqueado. Los controles RC3 son NO-GO por diseño; que pasen no habilita LIVE.
+
+## Inventario de nuevas funciones e integraciones
+| Componente | Evidencia | Preparación requerida en Kali |
+|---|---|---|
+| Cliente Telegram: onboarding, roles, sesión persistente, búsqueda contextual, catálogo, directorio, filtros y paginación | LAB PASS | Mantener allowlist, bot único, HTTPS Mini App y conexión a M1/M4/M6/M11 |
+| Checkout personalizado, varias variantes de una sucursal, carrito durable, revisión firmada | LAB PASS | Esquema de modificadores y migraciones M11 032-034; habilitar dependencias sintéticas en bloque |
+| Cupones: reserva, aplicación, consumo, contabilidad, compensación | LAB PASS | M3 001-009, M11 019/032-034, M8 y stocks; cupón de prueba explícito |
+| Fotografías, portada, JPEG/PNG/WebP convertidos localmente | LAB PASS; navegador ampliado pendiente | Directorio privado de medios, permisos M1/M6 coincidentes, imágenes autorizadas |
+| Restaurantes patrocinados separados del orgánico | LAB PASS | M11 035; aprobar fixture de prueba, sin ventas de anuncios |
+| Restaurantes y repartidores: pedidos, cocina, disponibilidad, PIN | LAB integrado | Identidades demo ya existentes, estado, stock y flujo sintético |
+| Domicilio, despacho, GPS opt-in, ruta y mapa | Contratos LAB; operación física pendiente | M7 ubicación, M11 027-028, cobertura, destinos; OSRM/tiles locales opcionales; worker acotado |
+| Stripe hosted TEST, webhooks, reversión y expiración | Contratos y pruebas LAB; sin aceptación remota | M8 extensión 005 y M11 029-031; prueba externa separada, nunca claves LIVE |
+| Saldos retenidos, conciliación, entrega y worker M5/M10 | LAB | Finanzas, notificaciones, analítica y configuración de trabajador; sin retiros |
+| Panel administrativo local M4/TOTP | 5I.3 CLOSED_LAB | Acceso loopback, sesión MFA y revisión TLS; no exponer a Internet |
+| Crece (27 beneficios) | Contratos y beneficios asistidos en LAB | Mantener publicación, cobros y contratos comerciales desactivados; falta aceptación comercial |
+| IA Groq | Piloto sintético opt-in | Mantener configuración privada, validar intención y respuestas sin enviar datos sensibles |
+
+Política vigente: comisión de restaurante 17%, servicio cliente 7% con tope de 2500 centavos MXN, propina sin comisión. Food primero, Telegram como único canal operativo. No habilitar WhatsApp; sus migraciones internas de datos reutilizan contratos compartidos.
+
+## Hallazgos concretos de revisión
+1. deploy/kali-telegram-lab.sh --prepare crea cinco DB (core/restaurants/users/integration/payments) en 15465 y rechaza configuración existente, carpeta existente y puerto ocupado. NO es un actualizador. No volver a sembrar ni borrar el LAB que ya funciona.
+2. No crea M3 (finanzas), M7 (ubicaciones), M5, M9 o M10. M3 es obligatorio para checkout personalizado con descuento; M7 para domicilio. El runtime de logística necesita todos los esquemas de su composición.
+3. El instalador solo aplica M8 extensión 004, mientras CI aplica 004 y 005. Tampoco aplica la serie retenida modules/whatsapp/migrations/001-016 a M1; la 007 define modificadores y es necesaria para el checkout. Revisar cada migración anterior, sus dependencias y tablas existentes; no repetir SQL DDL a ciegas.
+4. El seed asigna M6 owner a un UUID distinto al comercio demo M1; aunque la membresía M1 exista, la interfaz de fotos requiere el mismo actor M6 autorizado. Se necesita una asignación explícita por propietario/host sobre la tienda de prueba, no un bypass ni rol global. El seed crea recogida habilitada y domicilio deshabilitado; cobertura y destino de prueba requieren preparación separada.
+5. El preflight anterior solo comprueba catálogo, compra, offline y operador. No comprueba disponibilidad de checkout custom, media, patrocinados, balances ni ubicación; el nuevo script solo inventaría objetos, no certifica funcionalidad ni aplica cambios.
+6. deploy/kali-core-v2-pm2-stage.sh exige rama release/core-v2-rc5-pm2-single-stage. No usar su start contra feat/core-v2-unified; el runtime RC5 en 18286 usa credenciales inertes y no es el piloto real. El bot privado existente usa PM2_HOME=$HOME/.pm2-tala-telegram, nombre tala-eats-telegram y Mini App loopback 18288.
+7. El script del bot usa --no-autorestart y --start rechaza un proceso existente. Una actualización requiere ventana de mantenimiento y rollback ensayado; no iniciar otra instancia con el mismo token.
+8. Las funcionalidades nuevas tienen aprobaciones LAB independientes; no exportar todas automáticamente. El actual inventario muestra presencia de flags, no valida sus valores. Mantener NODE_ENV=test, runtime isolated-lab y HTTP comercial/live/payouts deshabilitados.
+
+## Fase 0 — inventario de solo lectura
+Ejecutar desde la raíz de la instalación piloto actual, con usuario de servicio no root; no usar sudo ni copiar el repositorio. Los comandos no cambian el checkout, PM2, configuración o base de datos. git fetch solo actualiza objetos y referencias remotas. No imprimir pilot.env.
+
+```bash
+git status --short
+git rev-parse HEAD
+node --version
+pm2 --version
+/usr/lib/postgresql/18/bin/postgres --version
+git fetch origin feat/core-v2-unified
+set -o pipefail
+git show 3843c3b04555d418a9c66705de6693233b7c9411:scripts/telegram-kali-inventory-readonly.mjs |
+  NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab \
+  CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false \
+  node --env-file="$HOME/.config/tala-telegram/pilot.env" --input-type=module
+```
+
+El inventario exige PostgreSQL 18, localhost, puerto 15465, usuario tala_telegram_lab, nombres exactos TEST y transacciones de solo lectura. Imprime nombres de objetos y estados, nunca valores de secretos. Si un guard falla, detener preparación y revisar la topología; no cambiar el guard para hacer que acepte producción. Las flags CONFIGURED_UNVERIFIED no equivalen a aprobación. Si faltan dependencias, no ejecutar npm install en un proceso activo sin mantenimiento. Antes de compartir salida de git status revisar que no contenga información privada.
+
+## Fase 1 — certificación y esquema de actualización
+- Corregir prueba browser, ejecutar M11, Telegram (pilot, seed, Chromium/WebKit), Pedidos y RC3 sobre un mismo SHA. Acta cerrada solo con 4/4. Usar CI para crear DB desechables; no ejecutar pruebas DB que creen fixtures contra el piloto persistente.
+- Inventariar versiones y objetos realmente presentes en el LAB 15465. Comparar con árbol canónico, registrar historial y checksums por DB; crear una lista explícita de pendientes. El manifiesto de CI no es un historial de migraciones de Kali.
+- Matriz de referencia CI: M1 migrations/*.sql + m1-extension/011 + retained whatsapp 001-016; M6 001-007 + m6-extension/008; M8 001-003 + m8-extension/004-005; M3 001-009; M4 001-009; M7 001-002; M11 001-035; M5/M9/M10 sus migraciones ordenadas si se prueba worker completo. Aplicar solo faltantes verificados; nuevas DB TEST se crean en el mismo cluster LAB, no nuevo servidor ni copia de backend.
+- Preparar copia de seguridad lógica de DB existentes y configuración de permisos 600, con credenciales solo por archivo privado/entorno; no pegar URLs en terminal/log. Verificar restore en DB/clúster desechable, historial de transacciones, datos y posibilidad de rollback.
+- Preparar migraciones forward-only con ledger/checksum y parada ante cualquier diferencia; ensayar sobre copia desechable, incluyendo interrupción y reanudación. Este documento no contiene un script mutador aprobado. La lista exacta depende del inventario real.
+
+## Fase 2 — configuración privada, sin commerce
+Reutilizar pilot.env existente y sus claves estables (especialmente ACCOUNT_KEY, STATE y ubicación); no generar otras por defecto. Crear copia 600 y validar antes de sustituirla. Usar valores exactos de los guards del SHA certificado, no copiar aprobaciones automáticamente:
+- Catálogo: modificadores, cupón preview y medio local; media root 700 propiedad del usuario del servicio.
+- Compra: M4, M1/M6, M8, M3, revisión firmada; custom UI mantiene su literal histórico SINGLE_PRODUCT_CHECKOUT_ONLY aunque la implementación admite múltiples líneas. Revisar guard y pruebas, no renombrarlo sin migración.
+- Foto operador: tres aprobaciones de medio/carga/merchant, actor M6 explícito.
+- Patrocinio: aprobación sintética, evento y tienda disponibles.
+- Finanzas: solo held balances; sin transferencias ni payouts.
+- Domicilio/logística: M7 + ubicación cifrada, cohort sintética, flags delivery/dispatch/tracking, prueba local OSRM/tiles solo si existen.
+- Admin: entrypoint modules/integration/scripts/admin-runtime-lab.ts, puerto loopback 18451 por defecto; no tunnel público.
+- Worker: entrypoint modules/integration/scripts/logistics-runtime-lab.ts, claves independientes y cohort explícita; un solo loop con drain. No arrancar hasta que sus DB, pruebas y config estén verificadas.
+
+## Fase 3 — ventana autorizada y actualización
+Con SHA certificado y lista de migraciones revisada, congelar escrituras del piloto, registrar SHA anterior, estado PM2, config y snapshot. Ensayar los pasos en entorno desechable. Actualizar el checkout existente una sola vez con commit fijado, instalar dependencias requeridas en mantenimiento y verificar que no se alteraron archivos versionados. Migrar solo DB TEST 15465. Validar preflight real y pruebas no mutadoras. Reiniciar únicamente tala-eats-telegram mediante PM2_HOME dedicado, sin tocar PM2 LIVE, puertos 15435/15445, otros proyectos, túneles o proxy. No reiniciar PostgreSQL LIVE ni lanzar el bot dos veces. Verificar salud loopback, Mini App HTTPS y tester autorizado. No efectuar cobros.
+
+## Fase 4 — aceptación operacional y rollback
+- Android/iOS: consentimiento, registro, búsqueda natural, catálogo, foto de prueba, carrito de dos productos, cupón, revisión, pago sintético, recibo, cocina/PIN, saldo HELD y cancelación. Verificar retención de sesión, seguridad de identidad y ausencia de cargos.
+- Patrocinados: etiquetado visible y revocación; no alterar ranking orgánico.
+- Reparto: disponibilidad, despacho, aceptación, estados, GPS con consentimiento, PIN y vencimiento. Worker no duplica tareas; mapas solo locales si disponibles.
+- Admin MFA/roles; no exposición pública; reinicio y recuperación.
+- Prueba de no regresión de los datos anteriores y monitorización de errores. Si falla un gate: detener solo el proceso nuevo, volver a SHA/config anterior y restaurar DB de LAB verificada si se requiere. No restaurar sobre una DB que recibió nuevas escrituras sin reconciliar; no borrar bases por defecto.
+- Guardar evidencia sanitizada por SHA, versiones, migraciones, backups/restores, smoke, navegador/dispositivo y aprobación. Mantener el go/no-go comercial separado.
+
+## Decisión
+Preparación de despliegue iniciada; inventario real pendiente y actualización todavía no autorizada. No cambiar LIVE ni aprobar release comercial. No declarar CLOSED LAB de 5I.2 hasta certificar el recorrido visual ampliado.
