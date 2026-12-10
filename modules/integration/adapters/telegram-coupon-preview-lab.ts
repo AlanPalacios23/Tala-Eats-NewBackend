@@ -3,6 +3,7 @@
 import type {Pool} from 'pg';
 import {previewLinkedM6M1Pickup,type LinkedPickupCart} from './catalog-checkout-lab.js';
 import {previewCreceCoupon} from '../src/crece-coupon-preview.js';
+import {quoteOrder} from '../../../src/modules/orders/pricing.ts';
 const fail=(code:string):never=>{throw Error('TELEGRAM_COUPON_'+code);};
 function guard(){if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY')fail('LAB_ONLY');}
 type Config={integrationPool:Pool;restaurantsPool:Pool;ordersPool:Pool};
@@ -27,7 +28,13 @@ export function createTelegramCouponPreviewLab(config:Config){
   const mapped=await previewLinkedM6M1Pickup(config,cart);
   const current=await rule(cart.storeId,code);
   if(initial.id!==current.id||initial.revision!==current.revision||initial.business_date!==current.business_date)return fail('STALE');
-  const result=previewCreceCoupon({proposal:{code:current.code,percentBps:current.percent_bps,maxUses:current.max_uses,expiresOn:current.expires_on},orderSnapshot:mapped.quote,orderTotal:mapped.quote.totalMinor,fulfillment:'pickup',businessDate:current.business_date,usedCount:current.used_count});
+  // M1 customer preview deliberately omits the internal financial split.
+  // Reconstruct it only from independently reconciled M6/M1 line items and
+  // compare every published amount before passing the full snapshot to M11.
+  const q=quoteOrder({lines:mapped.quote.lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  for(const k of ['policyVersion','itemsMinor','serviceFeeMinor','deliveryFeeMinor','tipMinor','totalMinor'] as const)if(String(q[k])!==mapped.quote[k])return fail('QUOTE_DIVERGENCE');
+  const snapshot={...Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),lines:mapped.quote.lines};
+  const result=previewCreceCoupon({proposal:{code:current.code,percentBps:current.percent_bps,maxUses:current.max_uses,expiresOn:current.expires_on},orderSnapshot:snapshot,orderTotal:mapped.quote.totalMinor,fulfillment:'pickup',businessDate:current.business_date,usedCount:current.used_count});
   return {...result,previewOnly:true as const,cartChanged:false as const,stockReserved:false as const,paymentConfirmed:false as const};
  };
 }

@@ -4,7 +4,7 @@ import {workspaceCSS,compactWorkspaceCSS,commercialCatalogCSS,restaurantDirector
 import {customerCSS,customerBrowserScript} from './customer-browser.mjs';
 import {catalogCSS,catalogBrowserScript} from './catalog-browser.mjs';
 import {runCatalogView} from './catalog-view.mjs';
-import {linkedPickupCart,cleanCheckoutReview} from './catalog-cart.mjs';
+import {linkedPickupCart,cleanCheckoutReview,requirePlainCheckoutCart} from './catalog-cart.mjs';
 import {cleanOnboarding} from './onboarding.mjs';
 import {createServer} from 'node:http';
 import {verifyInitData,spaces} from './miniapp-auth.mjs';
@@ -82,6 +82,7 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
     const result=await serialize(async()=>{
      const before=state.get(user.id);
      if(cleanOnboarding(before.onboarding)?.role!=='customer')throw Error('TELEGRAM_ROLE_DENIED');
+     if(preparing||deliveryCart)await requirePlainCheckoutCart(catalogPort,before.catalogCart);
      const deliveryRequest=deliveryCart?{cart:linkedPickupCart(before.catalogCart),placeId:payload.placeId,...(payload.action==='delivery-simulate'?{review:payload.review}:{})}:undefined;
      if(deliveryCart&&(typeof payload.placeId!=='string'||payload.placeId.length!==36))throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
      if(payload.action==='delivery-simulate'&&(!payload.review||typeof payload.review!=='object'||Array.isArray(payload.review)||Object.keys(payload.review).some(k=>!['fingerprint','expires','signature'].includes(k))))throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
@@ -114,6 +115,7 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
     const result=await serialize(async()=>{
     const stateSnapshot=state.get(user.id);
     if(cleanOnboarding(stateSnapshot.onboarding)?.role!=='customer')throw Error('TELEGRAM_ROLE_DENIED');
+    if(needsCart)await requirePlainCheckoutCart(catalogPort,stateSnapshot.catalogCart);
     const cart=needsCart?linkedPickupCart(stateSnapshot.catalogCart):undefined;
     const review=payload.action==='purchase-start'?cleanCheckoutReview(stateSnapshot.catalogReview,stateSnapshot.catalogCart):null;
     if(payload.action==='purchase-start'&&(!review||review.status!=='confirmed'||review.expires<=Date.now()||review.id!==payload.body.reviewId))throw Error('TELEGRAM_PURCHASE_REVIEW_REQUIRED');

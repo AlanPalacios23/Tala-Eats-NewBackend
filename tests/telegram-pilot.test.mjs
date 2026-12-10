@@ -1398,3 +1398,17 @@ test('5I.2 coupon quote is scoped to authenticated session cart and cannot chang
  const q=await run(payload);assert.equal(q.couponQuote.totalMinor,'3395');assert.equal(q.summary.totalMinor,'3745');assert.equal(q.revision,view.revision);assert.deepEqual(s,saved);
  await assert.rejects(run({...payload,storeId:'forged'}),/INVALID_REQUEST/);await assert.rejects(run({...payload,revision:'stale'}),/CART_CHANGED/);assert.equal(calls,1);
 });
+
+
+test('5I.2 checkout boundary refuses newly configured modifiers even for a previously saved cart',async()=>{
+ const {requirePlainCheckoutCart}=await import('../src/modules/telegram/catalog-cart.mjs');
+ const o=catalogFixture(),lines=[{...o,quantity:1}],saved=structuredClone(lines);
+ let groups=[];let version=o.version;
+ const port={modifierPreview:{describe:async ref=>{assert.equal(ref.variantId,o.variantId);return {previewOnly:true,version,baseUnitMinor:o.priceMinor,groups}}}};
+ await requirePlainCheckoutCart(port,lines);
+ groups=[{id:'salsa',min:1}];await assert.rejects(requirePlainCheckoutCart(port,lines),/MODIFIER_CHECKOUT_DISABLED/);
+ groups=[];version++;await assert.rejects(requirePlainCheckoutCart(port,lines),/MODIFIER_CHECKOUT_DISABLED/);
+ await assert.rejects(requirePlainCheckoutCart({modifierPreview:{describe:async()=>{throw Error('unavailable')}}},lines),/unavailable/);
+ assert.deepEqual(lines,saved);
+ await requirePlainCheckoutCart(undefined,lines);
+});

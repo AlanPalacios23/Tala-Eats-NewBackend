@@ -18,6 +18,11 @@ export function cleanOffer(o){
 const available=(o,q)=>!o.tracked||o.stock>=q;
 // Modifier-bearing items cannot enter the legacy unmodified cart in this optional LAB mode.
 async function plainAllowed(port,offer){if(!port.modifierPreview)return true;const m=await port.modifierPreview.describe(ref(offer));return m.previewOnly===true&&m.version===offer.version&&m.baseUnitMinor===offer.priceMinor&&Array.isArray(m.groups)&&m.groups.length===0;}
+export async function requirePlainCheckoutCart(port,lines){
+ if(!port?.modifierPreview)return;
+ const cart=cleanCatalogCart(lines);if(!cart?.length)throw Error('TELEGRAM_CART_INVALID');
+ for(const line of cart){if(!await plainAllowed(port,line))throw Error('TELEGRAM_MODIFIER_CHECKOUT_DISABLED');}
+}
 const equal=(a,b)=>same(a,b)&&a.version===b.version&&a.priceMinor===b.priceMinor&&a.name===b.name&&a.label===b.label&&a.storeName===b.storeName&&a.branchName===b.branchName;
 export function rememberCatalogOffers(session,rows,now=Date.now()){
  const list=rows.slice(0,8).map(cleanOffer).filter(o=>o&&available(o,1));
