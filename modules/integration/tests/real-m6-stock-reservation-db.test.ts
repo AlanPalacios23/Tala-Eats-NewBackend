@@ -2232,6 +2232,39 @@ test('5I.2 authorized M6 PNG upload decodes bytes, resumes idempotently and expo
   const present=createTelegramCatalogPresentationLab(pool,catalog,await createLocalCatalogPhotoReader(root));
   assert.equal((await present(offer))?.photo,'data:image/png;base64,'+normalized.bytes.toString('base64'));
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_restaurants_v2.product_photos WHERE product_id=$1',[productId])).rows[0]?.n,1);
+  const {telegramMerchantPhotoLab}=await import('../adapters/telegram-operator-lab.js');
+  const {requireTelegramRoleConsentLab}=await import('../adapters/telegram-account-onboarding-lab.js');
+  const {revokeTelegramOperatorLab}=await import('../adapters/telegram-operator-lab.js');
+  const merchant=await merchantM1(f.config,row),foreignRow=await setup(f.config,2,'Otro restaurante '+id().slice(0,8));
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url');
+  const config={...f.config,botToken,allowed:new Set(['123456789']),subjectKey:randomBytes(32),photoRoot:root};
+  const extraFlags={TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL:'I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+  const extraOld=Object.fromEntries(Object.keys(extraFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,extraFlags);
+  let state:{commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
+  try{
+   const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+   const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+   state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed:config.allowed});
+   const d={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123456789})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+d.auth_date+'\nuser='+d.user).digest('hex');
+   const proof={initData:new URLSearchParams({...d,hash}).toString(),sessionToken:merchant.sessionToken};
+   const command={action:'photo-upload' as const,storeId:row.storeId,productId,pngBase64:bytes.toString('base64')};
+   await linkTelegramOperatorLab(config,proof);
+   await assert.rejects(requireTelegramRoleConsentLab(config,proof.initData,'merchant'),/CURRENT_CONSENT_REQUIRED/);
+   await state!.commit(123456789,1,{onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'}});
+   await requireTelegramRoleConsentLab(config,proof.initData,'merchant');
+   const list=async()=>{const x=await telegramMerchantPhotoLab(config,proof,{action:'photo-products'});assert.ok('products' in x);return x.products;};
+   assert.deepEqual(await list(),[]);
+   await assert.rejects(telegramMerchantPhotoLab(config,proof,command),/M6_FORBIDDEN/);
+   // Trusted fixture assignment, never an automatic permission grant by the UI.
+   await pool.query("INSERT INTO tala_restaurants_v2.store_staff(store_id,actor_id,role) VALUES($1,$2,'editor')",[row.storeId,merchant.id]);
+   await pool.query("INSERT INTO tala_restaurants_v2.store_staff(store_id,actor_id,role) VALUES($1,$2,'editor')",[foreignRow.storeId,merchant.id]);
+   assert.deepEqual((await list()).map(x=>x.productId),[productId]);
+   await assert.rejects(telegramMerchantPhotoLab(config,proof,{...command,storeId:foreignRow.storeId}),/PHOTO_DENIED/);
+   const uploaded=await telegramMerchantPhotoLab(config,proof,command);assert.ok('photoId' in uploaded);assert.equal(uploaded.photoId,results[0]!.photoId);
+   await revokeTelegramOperatorLab(config,proof);
+   await assert.rejects(telegramMerchantPhotoLab(config,proof,command),/LINK_DENIED/);
+  }finally{await state?.close();for(const [k,v] of Object.entries(extraOld)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
   delete process.env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL;await assert.rejects(upload(row.actor,input),/UPLOAD_DISABLED/);
  }finally{await f.close();await rm(root,{recursive:true,force:true});for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });

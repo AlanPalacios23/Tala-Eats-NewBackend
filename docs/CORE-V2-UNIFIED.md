@@ -180,3 +180,6 @@ Opt-in existing private merchant Mini App now lists only products scoped by acti
 
 ### 5I.2 — multi-line custom basket within current catalog snapshot
 The previous 5e8f8bd achieved 4/4 workflows PASS for single-product visual checkout. The private visual flow now also accepts 1–8 distinct server-scoped offers of one store/branch (plain and customized), canonicalizes order, rejects mixed scopes/duplicates/client prices and signs one canonical review. Browser stages selections in the current page, allows removal and one optional coupon. This is intentionally transient per catalog snapshot, not yet a durable cross-page cart. New CI required.
+
+### 5I.2 — verification baseline and additional regressions
+041aa7a: 4/4 workflows PASS, M11 113/113, zero skipped/failures; verified host-only PNG ingestion certified. New merchant identity regression covers linked M1 account, consent, lack of M6 membership, explicit editor grant, foreign-store rejection even with M6 role, idempotent upload and revocation. New browser multi-item review regression covers plain plus customized offer and single canonical request. New CI required. No live readiness claim.
