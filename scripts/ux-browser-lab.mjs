@@ -22,7 +22,7 @@ const orderId='11111111-1111-4111-8111-111111111111';
 const receipt={orderId,status:'on_the_way',fulfillment:'delivery',paymentStatus:'paid',itemsMinor:'10000',serviceFeeMinor:'700',deliveryFeeMinor:'3500',tipMinor:'0',totalMinor:'14200',lines:[{name:'Tacos al pastor',quantity:2,lineTotalMinor:'10000'}]};
 const cart=['2 × Tacos al pastor'];
 const merchantOrder={orderId,version:'1',status:'received',fulfillment:'delivery',restaurant:'Restaurante de prueba',lines:[{quantity:2,name:'Tacos al pastor'}]};
-const offer={index:1,name:'Tacos al pastor',restaurant:'Restaurante de prueba',branch:'Centro',label:'Orden',priceMinor:'5000',maxQuantity:5,compatible:true};
+const offer={index:1,name:'Tacos al pastor',restaurant:'Restaurante de prueba',branch:'Centro',label:'Orden',priceMinor:'5000',maxQuantity:5,compatible:true,category:'Tacos',description:'Descripción sintética',photo:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX3sAAAAASUVORK5CYII='};
 const fixtureApi=(path,p)=>{
  if(path==='/telegram/api/view')return p.space==='customer'?{demoAccount:true,demoPurchase:true,offlinePayment:true,digitalDelivery:true,deliveryPurchase:true,visualCatalog:true,cart,checkout:{id:'fixture-review',totalMinor:'10700'}}:{demoOperator:true};
  if(path==='/telegram/api/demo-account'){if(p.action==='dashboard')return {registered:true,identityVerified:true,displayName:'Cliente de prueba',orders:[receipt]};if(p.action==='orders')return {orders:[receipt]};if(p.action==='delivery-places')return {places:[{id:'fixture-destination',label:'Destino ficticio'}]};}
@@ -62,7 +62,7 @@ try{
   await page.getByRole('button',{name:'Activos (1)',exact:true}).click();
   await page.getByRole('button',{name:'Ver seguimiento'}).waitFor();const detail=page.getByText('Ver productos, cargos y progreso',{exact:true});await detail.click();await page.getByText('Restaurante aceptó',{exact:true}).waitFor();await detail.click();await capture('cliente');
   await page.goto(miniOrigin+'/telegram/?space=customer&view=catalog&key=fixture');
-  await page.getByText('Tacos al pastor',{exact:true}).waitFor();await capture('catalogo');
+  await page.getByText('Tacos al pastor',{exact:true}).waitFor();await page.getByRole('img',{name:'Fotografía de Tacos al pastor'}).waitFor();await page.getByText('Descripción',{exact:true}).click();await page.getByText('Descripción sintética',{exact:true}).waitFor();await capture('catalogo');
   await page.goto(miniOrigin+'/telegram/?space=merchant');
   await page.getByRole('button',{name:'Aceptar pedido'}).waitFor();
   await page.getByRole('button',{name:'Listos',exact:true}).click();

@@ -34,7 +34,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --experimental-strip-types --test tests/telegram-pilot.test.mjs
+      - run: node --experimental-strip-types --test tests/telegram-pilot.test.mjs tests/telegram-catalog-ux.test.mjs
       - run: npm --prefix modules/integration install --include=dev --ignore-scripts --no-audit --no-fund
       - run: bash -n deploy/kali-telegram-bot.sh
       - run: bash deploy/kali-telegram-bot.sh --check

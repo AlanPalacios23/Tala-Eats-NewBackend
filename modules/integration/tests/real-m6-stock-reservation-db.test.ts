@@ -1856,3 +1856,31 @@ test('5I.3 admin snapshot reads actual isolated order and checkout counts withou
   await assert.rejects(readAdminSnapshotLab(f.config),/ADMIN_DISABLED/);
  }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+test('5I.2 M6 primary photo presentation rechecks live metadata, digest and retirement',{skip:!enabled},async()=>{
+ const {createTelegramCatalogPresentationLab,createLocalCatalogPhotoReader}=await import('../adapters/telegram-catalog-presentation-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {prepareProductPhoto,verifyProductPhoto,selectPrimaryPhoto,retireProductPhoto}=await import('../../restaurants/src/media.js');
+ const {mkdtemp,mkdir,writeFile,rm,realpath}=await import('node:fs/promises');const {tmpdir}=await import('node:os');const {join,dirname}=await import('node:path');const {createHash}=await import('node:crypto');
+ const root=await realpath(await mkdtemp(join(tmpdir(),'tala-catalog-'))),f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_MEDIA_APPROVAL:'I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(f.config,4,'Tacos Foto DEMO '+id().slice(0,8)),pool=f.config.restaurantsPool,base=createWhatsAppFoodCatalogLab(pool);
+  const offer=await base.read(row);assert.ok(offer);
+  const product=(await pool.query<{product_id:string}>('SELECT product_id FROM tala_restaurants_v2.variants WHERE id=$1',[row.variantId])).rows[0]!.product_id;
+  const reader=await createLocalCatalogPhotoReader(root),present=createTelegramCatalogPresentationLab(pool,base,reader);
+  assert.deepEqual(await present(offer),{category:'Verduras',description:''});
+  const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX3sAAAAASUVORK5CYII=','base64'),sha256=createHash('sha256').update(bytes).digest('hex');
+  const p=await prepareProductPhoto(pool,row.actor,{storeId:row.storeId,productId:product,sha256,contentType:'image/png'});
+  const path=join(root,p.objectKey);await mkdir(dirname(path),{recursive:true});await writeFile(path,bytes);
+  assert.equal((await present(offer))?.photo,undefined);
+  await verifyProductPhoto(pool,{storeId:row.storeId,photoId:p.id,verify:async proof=>Boolean(await reader({object_key:proof.objectKey,content_sha256:proof.sha256,content_type:proof.contentType}))});
+  await selectPrimaryPhoto(pool,row.actor,{storeId:row.storeId,productId:product,photoId:p.id});
+  assert.equal((await present(offer))?.photo,'data:image/png;base64,'+bytes.toString('base64'));
+  await writeFile(path,Buffer.concat([bytes,Buffer.from('tampered')]));assert.equal((await present(offer))?.photo,undefined);
+  await writeFile(path,bytes);delete process.env.TALA_TELEGRAM_MEDIA_APPROVAL;assert.equal((await present(offer))?.photo,undefined);process.env.TALA_TELEGRAM_MEDIA_APPROVAL=flags.TALA_TELEGRAM_MEDIA_APPROVAL;
+  await retireProductPhoto(pool,row.actor,{storeId:row.storeId,productId:product,photoId:p.id});assert.equal((await present(offer))?.photo,undefined);
+  assert.equal(await present({...offer,priceMinor:'9999'}),null);
+ }finally{await f.close();await rm(root,{recursive:true,force:true});for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});

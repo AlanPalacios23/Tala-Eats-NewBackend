@@ -1340,3 +1340,16 @@ test('5I.3 merchant workspace ignores duplicate clicks while mutation is in flig
   assert.ok(find('Iniciar preparación'));assert.equal(find('Aceptar pedido'),undefined);assert.equal(nodes['#content'].all().find(e=>e.className==='order-card').hidden,true);filterButton('En curso').onclick();assert.equal(nodes['#content'].all().find(e=>e.className==='order-card').hidden,false);assert.deepEqual(calls,['queue','advance','queue']);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
+
+test('5I.2 commercial presentation is transient, sanitizes photo and leaves cart revision unchanged',async()=>{
+ const {runCatalogView}=await import('../src/modules/telegram/catalog-view.mjs');
+ const {catalogChoiceKey}=await import('../src/modules/telegram/catalog-cart.mjs');
+ const now=Date.now(),o=catalogFixture(),s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:now,role:'customer'},catalogChoices:{offers:[o],expires:now+300000}};
+ const saved=structuredClone(s),key=catalogChoiceKey(s.catalogChoices),state={get:()=>structuredClone(s),commitCatalog:async()=>{throw Error('unexpected write')}};
+ const run=present=>runCatalogView({state,port:{present},userId:123456789,payload:{action:'view',key},clock:()=>now});
+ const original=await run(undefined);
+ const rich=await run(async()=>({category:'Tacos',description:'Descripción de prueba',photo:'data:image/png;base64,AAAA'}));
+ assert.equal(rich.offers[0].category,'Tacos');assert.equal(rich.offers[0].description,'Descripción de prueba');assert.equal(rich.offers[0].photo,'data:image/png;base64,AAAA');assert.equal(rich.revision,original.revision);assert.deepEqual(s,saved);
+ const external=await run(async()=>({category:'Tacos',photo:'https://example.test/photo.png'}));assert.equal(external.offers[0].photo,undefined);
+ assert.deepEqual(await run(async()=>{throw Error('media unavailable')}),original);
+});
