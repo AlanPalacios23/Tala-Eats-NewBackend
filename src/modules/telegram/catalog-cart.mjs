@@ -37,6 +37,26 @@ export function cleanCatalogCart(value){
  if(lines.some(x=>!x)||lines.some((x,i)=>!sameBranch(x,lines[0])||lines.findIndex(y=>same(x,y))!==i))return null;
  return lines;
 }
+// Durable custom selection stores the server offer and normalized options, not
+// a payment authorization, signed review, image, or client supplied price.
+export function cleanCustomBasket(value){
+ if(!Array.isArray(value)||value.length>8)return null;
+ const cart=cleanCatalogCart(value);if(!cart)return null;
+ const ident=/^[a-z][a-z0-9_]{0,23}$/;
+ const out=[];
+ for(let i=0;i<cart.length;i++){
+  const l=value[i],seen=new Set();
+  if(typeof l.schemaDigest!=='string'||!(/^[a-f0-9]{64}$/.test(l.schemaDigest))||!Array.isArray(l.selections)||l.selections.length>8||!Array.isArray(l.labels)||l.labels.length>64||l.labels.some(x=>typeof x!=='string'||!x.trim()||x.length>160||/[\u0000-\u001f\u007f]/.test(x)))return null;
+  const selections=[];
+  for(const s of l.selections){
+   if(!s||typeof s!=='object'||Array.isArray(s)||Object.keys(s).sort().join('|')!=='groupId|optionIds'||typeof s.groupId!=='string'||!ident.test(s.groupId)||seen.has(s.groupId)||!Array.isArray(s.optionIds)||s.optionIds.length>8||s.optionIds.some(x=>typeof x!=='string'||!ident.test(x))||new Set(s.optionIds).size!==s.optionIds.length)return null;
+   seen.add(s.groupId);selections.push({groupId:s.groupId,optionIds:[...s.optionIds].sort()});
+  }
+  selections.sort((a,b)=>a.groupId.localeCompare(b.groupId));
+  out.push({...cart[i],schemaDigest:l.schemaDigest,selections,labels:[...l.labels]});
+ }
+ return out;
+}
 export function cleanCatalogChoices(value){
  if(!value||!Number.isSafeInteger(value.expires)||!Array.isArray(value.offers)||value.offers.length>8)return null;
  const offers=value.offers.map(cleanOffer);
@@ -85,6 +105,7 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
  const confirm=/^(?:si,? confirmo|confirmo|confirmar pedido)$/.test(t);
  const pay=/^(?:quiero pagar|pagar|finalizar pedido)$/.test(t);
  if(!natural&&!pick&&!remove&&!adjust&&!singleAdjust&&!viewing&&!clearing&&!confirm&&!pay)return null;
+ if(cleanCustomBasket(session.catalogCustomBasket)?.length)return say('Tienes una selección personalizada guardada. Abre el catálogo para editarla, revisar el total o finalizar tu pedido de prueba.');
  if(!session.catalogChoices&&!cart.length&&!session.catalogCart&&!port)return null;
  if(port&&!cart.length&&(viewing||confirm||pay))return say('Tu carrito está vacío. Busca algo que se te antoje y elige una opción para agregarla.');
  if(clearing){session.catalogCart=[];delete session.catalogChoices;delete session.catalogReview;return say('Listo, vacié tu carrito del catálogo de prueba.');}

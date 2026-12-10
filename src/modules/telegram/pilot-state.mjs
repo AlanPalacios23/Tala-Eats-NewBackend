@@ -3,7 +3,7 @@ import {cleanRecommendationPreference} from './recommendations.mjs';
 import {cleanOnboarding} from './onboarding.mjs';
 import {createHmac,randomUUID} from 'node:crypto';
 import {openSync,closeSync,fsyncSync,writeFileSync,readFileSync,lstatSync,renameSync,unlinkSync,constants} from 'node:fs';
-import {cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview} from './catalog-cart.mjs';
+import {cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket} from './catalog-cart.mjs';
 import {join} from 'node:path';
 const roles=new Set(['customer','merchant','driver']);
 const foods=new Set('taco tacos tacos al pastor pastor asada hamburguesa hamburguesas pizza quesadilla quesadillas birria pozole enchilada enchiladas torta tortas sushi pollo burrito burritos tamal tamales ensalada ensaladas comida'.split(' ').concat(['tacos al pastor']));
@@ -51,6 +51,7 @@ export function cleanSession(s,restore=false){
   const review=!restore&&plain(j.review)&&Number.isSafeInteger(j.review.expires)&&j.review.snapshot===JSON.stringify({lines,mode})?{snapshot:j.review.snapshot,expires:j.review.expires}:null;
   out.journey={lines,review,order,mode};
  }
+ if(s.catalogCustomBasket!==undefined){const basket=cleanCustomBasket(s.catalogCustomBasket);if(!basket)throw Error('TELEGRAM_STATE_INVALID');if(basket.length)out.catalogCustomBasket=basket;}
  if(s.catalogCart!==undefined){const cart=cleanCatalogCart(s.catalogCart);if(!cart)throw Error('TELEGRAM_STATE_INVALID');out.catalogCart=cart;}
  if(!restore&&s.catalogReview!==undefined){const review=cleanCheckoutReview(s.catalogReview,out.catalogCart);if(review)out.catalogReview=review;}
  if(!restore&&s.catalogChoices!==undefined){const choices=cleanCatalogChoices(s.catalogChoices);if(choices)out.catalogChoices=choices;}

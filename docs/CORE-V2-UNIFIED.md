@@ -183,3 +183,6 @@ The previous 5e8f8bd achieved 4/4 workflows PASS for single-product visual check
 
 ### 5I.2 — verification baseline and additional regressions
 041aa7a: 4/4 workflows PASS, M11 113/113, zero skipped/failures; verified host-only PNG ingestion certified. New merchant identity regression covers linked M1 account, consent, lack of M6 membership, explicit editor grant, foreign-store rejection even with M6 role, idempotent upload and revocation. New browser multi-item review regression covers plain plus customized offer and single canonical request. New CI required. No live readiness claim.
+
+### 5I.2 — durable custom basket across catalog pages and restart
+Added canonical bounded custom basket to existing Telegram session and PG catalog compare-and-swap, retaining selections on catalog searches and restoration but not persisting authorization tokens. Stage each line through existing modifier preview, reject legacy cart mixing, duplicates and foreign branch; review only the server basket and existing canonical M6/M1 checkout. UI supports stage, remove and clear; only successful simulated receipt clears the basket, not a timeout or declined quote. Added restore/cross-page and browser regressions. New CI required; cancellation and physical WebView still separate gates.

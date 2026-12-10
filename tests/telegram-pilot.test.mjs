@@ -1455,3 +1455,24 @@ test('5I.2 multi-product custom review binds all selections to one branch and re
  assert.equal((await run({...base,lines:[line(2),line(1)]})).customQuote.totalMinor,'8000');
  assert.deepEqual(calls[0].input.cart.lines.map(l=>l.variantId).sort(),[a.variantId,b.variantId].sort());assert.equal(calls[0].input.choices.length,2);
 });
+
+
+test('5I.2 server custom basket survives new catalog choices and restore, requires canonical review',async()=>{
+ const {runCatalogView}=await import('../src/modules/telegram/catalog-view.mjs');
+ const {catalogChoiceKey}=await import('../src/modules/telegram/catalog-cart.mjs');
+ const {cleanSession}=await import('../src/modules/telegram/pilot-state.mjs');
+ const now=Date.now(),a=catalogFixture(),b=catalogFixture({variantId:'55555555-5555-4555-8555-555555555555',name:'Agua'}),digest='a'.repeat(64);
+ let s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:now,role:'customer'},catalogChoices:{offers:[a],expires:now+300000}},writes=0;
+ const state={get:()=>structuredClone(s),commitCatalog:async(_id,before,after)=>{assert.deepEqual(before,s);s=cleanSession(after);writes++;}};
+ const port={search:async()=>[b],modifierPreview:{describe:async()=>({version:a.version,baseUnitMinor:a.priceMinor,schemaDigest:digest,groups:[],previewOnly:true}),preview:async input=>({schemaDigest:input.schemaDigest,quantity:input.quantity,labels:[],previewOnly:true,cartChanged:false,commercialReady:false,stockReserved:false,paymentConfirmed:false})}};
+ const run=payload=>runCatalogView({state,port,userId:123456789,payload,clock:()=>now,customCheckout:async(action,r)=>{assert.equal(r.input.cart.lines.length,2);assert.deepEqual(r.input.cart.lines.map(l=>l.variantId).sort(),[a.variantId,b.variantId].sort());return {review:{signature:'b'.repeat(64),fingerprint:'c'.repeat(64),expires:now+200000},totalMinor:'5350',testOnly:true,commercialReady:false,paymentConfirmed:false}}});
+ const stage=v=>run({action:'customStage',key:v.key,revision:v.revision,index:1,quantity:1,schemaDigest:digest,selections:[]});
+ const initial=await run({action:'view',key:catalogChoiceKey(s.catalogChoices)}),first=await stage(initial);assert.equal(first.customBasket.length,1);
+ const next=await run({action:'search',key:first.key,revision:first.revision,query:'agua'});assert.equal(next.customBasket.length,1);
+ const second=await stage(next);assert.equal(second.customBasket.length,2);
+ s=cleanSession(s,true);assert.equal(s.catalogChoices,undefined);assert.equal(s.catalogCustomBasket.length,2);
+ const restored=await run({action:'view',key:'cart'});assert.equal(restored.customBasket.length,2);assert.equal(restored.offers.length,0);
+ const q=await run({action:'customQuote',key:'cart',revision:restored.revision,basket:true});assert.equal(q.customQuote.totalMinor,'5350');assert.equal(writes,3);
+ await assert.rejects(run({action:'customQuote',key:'cart',revision:restored.revision,basket:true,index:1}),/INVALID_REQUEST/);
+ const removed=await run({action:'customRemove',key:'cart',revision:restored.revision,index:1});assert.equal(removed.customBasket.length,1);
+});
