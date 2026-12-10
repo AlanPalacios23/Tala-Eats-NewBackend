@@ -1570,13 +1570,13 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const routingConfig={...tgConfig,trackingRoute:{locationsPool,cipher:locationCipher,route:async(p:{origin:{latitude:number;longitude:number};destination:{latitude:number;longitude:number}})=>{
    routeCalls++;assert.deepEqual(p.origin,{latitude:20.65,longitude:-103.7});assert.deepEqual(p.destination,center);
    if(routeFails)throw Error('route unavailable');
-   return {source:'osrm_local_lab' as const,distanceMeters:700,durationSeconds:121,geometry:[],trafficVerified:false as const,commercialReady:false as const};
+   return {source:'osrm_local_lab' as const,distanceMeters:700,durationSeconds:121,geometry:[[-103.7,20.65],[-103.699,20.651],[-103.7,20.65]] as const,trafficVerified:false as const,commercialReady:false as const};
   }}};
   delete process.env.TALA_OSRM_ROUTE_APPROVAL;
   assert.equal((await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof)).etaMinutes,null);assert.equal(routeCalls,0);
   process.env.TALA_OSRM_ROUTE_APPROVAL='I_APPROVE_LOCAL_LAB_ROUTE_PREVIEW_ONLY';
   const estimate=await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof);
-  assert.equal(estimate.etaMinutes,3);assert.equal(estimate.routeDistanceMeters,700);assert.equal(estimate.routeSource,'osrm_local_lab');assert.equal(routeCalls,1);
+  assert.equal(estimate.etaMinutes,3);assert.equal(estimate.routeDistanceMeters,700);assert.equal(estimate.routeSource,'osrm_local_lab');assert.equal(routeCalls,1);assert.equal(estimate.routeDiagram?.kind,'relative_route');assert.ok(estimate.routeDiagram?.points.every(p=>p.every(n=>n>=0&&n<=100)));
   assert.doesNotMatch(JSON.stringify(estimate),/geometry|place_id|driverId|Calle Prueba/i);
   routeFails=true;assert.equal((await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof)).etaMinutes,null);routeFails=false;
   await assert.rejects(readTelegramSharedDeliveryTrackingLab(tgConfig,{...trackingProof,initData:driverProof.initData}),/LINK_DENIED/);
