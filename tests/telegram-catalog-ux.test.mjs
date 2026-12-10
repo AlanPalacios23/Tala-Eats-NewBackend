@@ -48,3 +48,17 @@ test('catalog search replaces previous results and keeps zero-stock controls saf
  assert.deepEqual(calls.map(x=>x.action),['view','search','search']);
  assert.equal(calls[2].key,'cart');
 });
+
+
+test('modifier card requests an explicit read-only quote, never adds a customized item',async()=>{
+ const root=new Element('root'),status=new Element('p'),calls=[],window={};
+ const offer={index:1,name:'Taco de prueba',restaurant:'DEMO',branch:'Centro',label:'Orden',priceMinor:'3500',maxQuantity:4,compatible:true,modifier:{schemaDigest:'a'.repeat(64),groups:[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'}]}],previewOnly:true}};
+ const fetch=async(_url,opts)=>{const p=JSON.parse(opts.body);calls.push(p);return {ok:true,json:async()=>({key:'tacos',revision:'revision',offers:[offer],cart:[],...(p.action==='modifierQuote'?{modifierQuote:{index:1,quantity:1,labels:['Salsa: Verde'],itemsMinor:'3500',serviceFeeMinor:'245',totalMinor:'3745'}}:{})})}};
+ runInNewContext(catalogBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl});
+ await window.TalaCatalog.mount({root,status,tg:{initData:'fixture'},key:'tacos',openAccount:()=>{}});
+ const find=t=>root.all().find(e=>e.textContent===t);
+ const add=find('Solo cotización de prueba');assert.equal(add.disabled,true);await add.onclick();assert.equal(calls.length,1);
+ const quote=find('Cotizar personalización');await quote.onclick();assert.equal(calls.length,1);
+ root.all().find(e=>e.type==='radio').checked=true;await quote.onclick();
+ assert.deepEqual(calls.map(p=>p.action),['view','modifierQuote']);assert.deepEqual(calls[1].selections,[{groupId:'salsa',optionIds:['verde']}]);assert.ok(find('Cotización de prueba'));assert.ok(find('Total: $37.45'));
+});

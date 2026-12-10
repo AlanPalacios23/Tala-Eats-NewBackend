@@ -16,6 +16,8 @@ export function cleanOffer(o){
  return {...ref(o),name:text(o.name),label:text(o.label),storeName:text(o.storeName),branchName:text(o.branchName),priceMinor:o.priceMinor,version:o.version,tracked:o.tracked,stock:o.stock};
 }
 const available=(o,q)=>!o.tracked||o.stock>=q;
+// Modifier-bearing items cannot enter the legacy unmodified cart in this optional LAB mode.
+async function plainAllowed(port,offer){if(!port.modifierPreview)return true;const m=await port.modifierPreview.describe(ref(offer));return m.previewOnly===true&&m.version===offer.version&&m.baseUnitMinor===offer.priceMinor&&Array.isArray(m.groups)&&m.groups.length===0;}
 const equal=(a,b)=>same(a,b)&&a.version===b.version&&a.priceMinor===b.priceMinor&&a.name===b.name&&a.label===b.label&&a.storeName===b.storeName&&a.branchName===b.branchName;
 export function rememberCatalogOffers(session,rows,now=Date.now()){
  const list=rows.slice(0,8).map(cleanOffer).filter(o=>o&&available(o,1));
@@ -109,6 +111,7 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
    if(total>10||(!old&&cart.length>=8))return say('Alcanzaste el límite de productos de este piloto.');
    const current=cleanOffer(await port.read(ref(chosen)));
    if(!current||!equal(current,chosen)||old&&!equal(current,old)||!available(current,total)){delete session.catalogChoices;return say('La disponibilidad o el precio cambió. No agregué nada. Busquemos de nuevo para actualizar tu selección.');}
+   if(!await plainAllowed(port,current)){delete session.catalogReview;return say('Este platillo requiere el nuevo flujo de personalización. Por ahora solo puedes cotizarlo en el catálogo de prueba.');}
    session.catalogCart=old?cart.map(x=>same(x,current)?{...current,quantity:total}:x):[...cart,{...current,quantity:qty}];
    delete session.catalogReview;
    session.role='customer';session.welcomed=true;
@@ -124,6 +127,7 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
    const line=cart[i];if(!line||!Number.isSafeInteger(qty)||qty<1||qty>10)return say('Elige una línea del carrito y una cantidad de 1 a 10.');
    const current=cleanOffer(await port.read(ref(line)));
    if(!current||!equal(current,line)||!available(current,qty)){delete session.catalogReview;return say('No pude validar esa cantidad al precio anterior. Tu carrito no cambió.');}
+   if(!await plainAllowed(port,current)){delete session.catalogReview;return say('La personalización de este producto aún no está habilitada para el carrito.');}
    session.catalogCart=cart.map((x,n)=>n===i?{...current,quantity:qty}:x);delete session.catalogReview;
    return actions('Listo, actualicé '+current.name+' a '+qty+' unidades en tu carrito de prueba.');
   }
@@ -131,6 +135,7 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
   for(const line of cart){
    const current=cleanOffer(await port.read(ref(line)));
    if(!current||!equal(current,line)||!available(current,line.quantity)){delete session.catalogReview;return say('Uno de tus productos cambió de precio o disponibilidad. No puedo confirmar el total; elimina ese producto o vuelve a elegirlo.');}
+   if(!await plainAllowed(port,current)){delete session.catalogReview;return say('El carrito contiene un platillo con personalización pendiente. No se puede confirmar.');}
   }
   const q=quoteOrder({lines:cart.map(l=>({unitMinor:BigInt(l.priceMinor),quantity:l.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
   let verified=false;

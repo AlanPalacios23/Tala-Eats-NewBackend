@@ -1369,3 +1369,19 @@ test('5I.2 restaurant directory preserves cart and revision; menu selects a new 
  const menu=await run({action:'menu',key:'cart',revision:dir.revision,restaurantKey:restaurant.key});assert.equal(menu.restaurant.name,restaurant.name);assert.equal(menu.offers[0].compatible,false);assert.equal(menu.offers[0].name,other.name);assert.equal(menu.cart[0].quantity,2);assert.equal(writes,1);assert.equal(menu.menuNextOffset,8);const secondPage=await run({action:'menu',key:menu.key,revision:menu.revision,restaurantKey:restaurant.key,query:'PÍZZA',offset:8});assert.equal(secondPage.menuOffset,8);assert.equal(secondPage.menuQuery,'pizza');assert.equal(secondPage.menuNextOffset,null);assert.equal(secondPage.cart[0].quantity,2);
  const chat=await respondToPilot('ver restaurantes',s,{port,mini:{url:'https://example.test/telegram/'},visualCatalogEnabled:true});assert.equal(new URL(chat.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('browse'),'restaurants');
 });
+
+
+test('5I.2 modifier preview in catalog is read-only and denies legacy cart insertion',async()=>{
+ const {runCatalogView}=await import('../src/modules/telegram/catalog-view.mjs');
+ const {catalogChoiceKey}=await import('../src/modules/telegram/catalog-cart.mjs');
+ const now=Date.now(),o=catalogFixture(),s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:now,role:'customer'},catalogChoices:{offers:[o],expires:now+300000}};
+ const key=catalogChoiceKey(s.catalogChoices),saved=structuredClone(s),digest='a'.repeat(64),groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'}]}];
+ let writes=0;const state={get:()=>structuredClone(s),commitCatalog:async()=>{writes++}};
+ const port={read:async()=>o,modifierPreview:{describe:async()=>({version:o.version,baseUnitMinor:o.priceMinor,groups,schemaDigest:digest,previewOnly:true}),preview:async input=>{assert.equal(input.ref.variantId,o.variantId);assert.equal(input.expectedVersion,o.version);assert.equal(input.expectedBaseUnitMinor,o.priceMinor);return {quantity:1,labels:['Salsa: Verde'],itemsMinor:'3500',serviceFeeMinor:'245',illustrativeTotalMinor:'3745',previewOnly:true,cartChanged:false,commercialReady:false,stockReserved:false,paymentConfirmed:false}}}};
+ const run=payload=>runCatalogView({state,port,userId:123456789,payload,clock:()=>now});
+ const view=await run({action:'view',key});assert.deepEqual(view.offers[0].modifier.groups,groups);
+ const payload={action:'modifierQuote',key,revision:view.revision,index:1,quantity:1,schemaDigest:digest,selections:[{groupId:'salsa',optionIds:['verde']}]};
+ const q=await run(payload);assert.equal(q.modifierQuote.totalMinor,'3745');assert.equal(q.revision,view.revision);assert.equal(writes,0);assert.deepEqual(s,saved);
+ await assert.rejects(run({...payload,revision:'wrong'}),/CART_CHANGED/);await assert.rejects(run({...payload,priceMinor:'1'}),/INVALID_REQUEST/);await assert.rejects(run({...payload,index:2}),/INVALID_REQUEST/);
+ const denied=await run({action:'add',key,revision:view.revision,index:1,quantity:1});assert.match(denied.message,/personalización/);assert.equal(denied.cart.length,0);assert.equal(writes,0);
+});
