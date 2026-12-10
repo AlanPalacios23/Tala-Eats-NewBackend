@@ -2117,9 +2117,10 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
  const {requireCouponOrderSnapshot}=await import('../src/crece-coupon-order-policy.js');
  const {requireApprovedV4Snapshot}=await import('../src/policy-v3.js');
  const {readM8TestPayment}=await import('../adapters/m8-test-boundary.js');
- const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL!}),config={...f.config,paymentsPool,reviewKey:randomBytes(32)};
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_COUPON_HOLD_ONLY',TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_DISCOUNTED_PENDING_ORDER_ONLY'};
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL!}),botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']),config={...f.config,paymentsPool,reviewKey:randomBytes(32),botToken,allowed,subjectKey:randomBytes(32)};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_COUPON_HOLD_ONLY',TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_DISCOUNTED_PENDING_ORDER_ONLY',TALA_TELEGRAM_AUTH_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_AUTHENTICATED_CUSTOM_CHECKOUT_ONLY',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let state:{commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
  try{
   const row=await setup(config,4,'Taco cupón aplicado '+id().slice(0,8)),buyer=await customer(config),other=await customer(config),pool=config.integrationPool,owner=id(),draftId=id();
   await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,row.storeId,owner]);
@@ -2129,7 +2130,29 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
   await config.ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[row.storeId,row.branchId,row.variantId,JSON.stringify(groups)]);
   const schema=await createTelegramModifierPreviewLab(config.ordersPool,createWhatsAppFoodCatalogLab(config.restaurantsPool)).describe(row);
   const input={cart:{...row.cart,lines:[{...row.cart.lines[0]!,quantity:2}]},choices:[{variantId:row.variantId,schemaDigest:schema.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB10'};
-  const q=await createTelegramCustomizedCheckoutLab(config).preview(buyer.m4Id,input),e=await createTelegramCustomCheckoutEvidenceLab(config).record(buyer.m4Id,id(),input,q.review);
+  const {createTelegramAuthenticatedCustomCheckoutLab}=await import('../adapters/telegram-authenticated-custom-checkout-lab.js');
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed});
+  const consent={version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'};
+  const signed=(userId:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:userId})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789),sessionToken:buyer.sessionToken},foreign={initData:signed(987654321),sessionToken:other.sessionToken};
+  const bridge=createTelegramAuthenticatedCustomCheckoutLab(config,randomBytes(32));
+  await linkTelegramCustomerLab(config,proof);await linkTelegramCustomerLab(config,foreign);
+  await assert.rejects(bridge.preview(proof,input),/CURRENT_CONSENT_REQUIRED/);
+  await state!.commit(123456789,1,{onboarding:consent});await state!.commit(987654321,1,{onboarding:consent});
+  await assert.rejects(bridge.preview({...proof,sessionToken:other.sessionToken},input),/LINK_DENIED/);
+  const q=await bridge.preview(proof,input);
+  assert.equal(q.totalMinor,'7760');assert.equal(q.discountMinor,'800');assert.equal(q.paymentConfirmed,false);assert.deepEqual(q.lines[0]?.labels,['Salsa: Especial']);
+  assert.equal('merchantPayableMinor' in q,false);assert.equal('platformNetMinor' in q,false);
+  await assert.rejects(bridge.confirm(foreign,input,q.review,id()),/CHECKOUT_REVIEW_CHANGED/);
+  const op=id(),e=await bridge.confirm(proof,input,q.review,op);
+  assert.equal((await bridge.confirm(proof,input,q.review,op)).evidenceId,e.evidenceId);
+  assert.equal(e.totalMinor,'7760');assert.equal(e.paymentConfirmed,false);
   const args={m4SessionToken:buyer.sessionToken,evidenceId:e.evidenceId};
   delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL;
   await assert.rejects(prepareCustomizedStripeTestLabPickup(config,args),/COUPON_NOT_SUPPORTED/);
@@ -2159,9 +2182,14 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
    process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL='I_APPROVE_SYNTHETIC_COUPON_HELD_ACCOUNTING_ONLY';
    await assert.rejects(simulateCustomizedPickupPaymentLab({...config,financePool:config.ordersPool},args,key),/COUPON_FINANCE_DB_ONLY/);
    assert.equal((await readM8TestPayment(paymentsPool,{actorId:buyer.m4Id,canReadPayments:true},first.paymentId)).state,'pending');
-   const paid=await simulateCustomizedPickupPaymentLab({...config,financePool},args,key);
+   const paymentBridge=createTelegramAuthenticatedCustomCheckoutLab({...config,financePool},key);
+   await assert.rejects(paymentBridge.simulate(foreign,e.evidenceId),/EVIDENCE_REQUIRED/);
+   await state!.commit(123456789,2,{onboarding:{...consent,role:'merchant'}});
+   await assert.rejects(paymentBridge.simulate(proof,e.evidenceId),/CURRENT_CONSENT_REQUIRED/);
+   await state!.commit(123456789,3,{onboarding:consent});
+   const paid=await paymentBridge.simulate(proof,e.evidenceId);
    assert.equal(paid.status,'received');assert.equal(paid.totalMinor,'7760');assert.equal(paid.remotePaymentVerified,false);
-   const again=await simulateCustomizedPickupPaymentLab({...config,financePool},args,key);assert.equal(again.orderId,paid.orderId);
+   const again=await paymentBridge.simulate(proof,e.evidenceId);assert.equal(again.orderId,paid.orderId);
    const consumption=(await pool.query('SELECT order_id,payment_id,journal_id FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[binding.hold_id])).rows[0];assert.equal(consumption.order_id,first.orderId);assert.equal(consumption.payment_id,first.paymentId);
    const journal=(await financePool.query('SELECT snapshot,lines FROM tala_finance_v2.journals WHERE id=$1',[consumption.journal_id])).rows[0];
    assert.equal(journal.snapshot.originalTotalMinor,'8560');assert.equal(journal.snapshot.discountMinor,'800');assert.equal(journal.snapshot.totalMinor,'7760');assert.equal(journal.snapshot.merchantPayableMinor,'6640');assert.equal(journal.snapshot.platformGrossMinor,'1120');
@@ -2171,5 +2199,5 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
    assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'confirmed');
    assert.deepEqual(await physical(config,row),{m6:2,m1:2});
   }finally{await financePool.end();if(previousOffline===undefined)delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;else process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL=previousOffline;if(previousSettlement===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL=previousSettlement;}
- }finally{await paymentsPool.end();await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+ }finally{await state?.close();await paymentsPool.end();await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
