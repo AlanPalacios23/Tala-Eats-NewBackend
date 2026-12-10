@@ -124,3 +124,6 @@ Directory uses existing M6 offsets in pages of 30 candidates up to 300 (closed b
 
 ### 5I.2 — return to global discovery
 Leaving a restaurant directory or scoped menu now explicitly loads the cart-only projection before a new global search, clearing transient menu filters and quantities without changing stored cart lines. Browser acceptance exercises menu-to-global navigation, a new search and the existing single-restaurant cart restriction with synthetic API fixtures. CI evidence for this increment is required before acceptance; no commercial activation or deployment.
+
+### 5I.2 — canonical search and media isolation hardening
+The shared M6 read adapter now normalizes accents and matches variant labels as well as product, category and store names. M6 still checks live availability and stock for each candidate. Telegram presentation rejects a photo object key outside the exact store/product namespace even if it has a syntactically valid key. New isolated DB assertions cover accent/variant search, sold-out variants and closed branches, plus traversal, symlink, MIME mismatch and oversized photo rejection. These are not a binary upload or image-decoding implementation. Crece draft promotions and M12 modifier definitions remain noncommercial until their authorization, stock, checkout and settlement paths are integrated. No production activation.

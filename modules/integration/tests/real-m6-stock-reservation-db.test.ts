@@ -1861,7 +1861,7 @@ test('5I.2 M6 primary photo presentation rechecks live metadata, digest and reti
  const {createTelegramCatalogPresentationLab,createLocalCatalogPhotoReader}=await import('../adapters/telegram-catalog-presentation-lab.js');
  const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
  const {prepareProductPhoto,verifyProductPhoto,selectPrimaryPhoto,retireProductPhoto}=await import('../../restaurants/src/media.js');
- const {mkdtemp,mkdir,writeFile,rm,realpath}=await import('node:fs/promises');const {tmpdir}=await import('node:os');const {join,dirname}=await import('node:path');const {createHash}=await import('node:crypto');
+ const {mkdtemp,mkdir,writeFile,rm,realpath,symlink}=await import('node:fs/promises');const {tmpdir}=await import('node:os');const {join,dirname}=await import('node:path');const {createHash}=await import('node:crypto');
  const root=await realpath(await mkdtemp(join(tmpdir(),'tala-catalog-'))),f=fixture();
  const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_MEDIA_APPROVAL:'I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
@@ -1878,6 +1878,11 @@ test('5I.2 M6 primary photo presentation rechecks live metadata, digest and reti
   await verifyProductPhoto(pool,{storeId:row.storeId,photoId:p.id,verify:async proof=>Boolean(await reader({object_key:proof.objectKey,content_sha256:proof.sha256,content_type:proof.contentType}))});
   await selectPrimaryPhoto(pool,row.actor,{storeId:row.storeId,productId:product,photoId:p.id});
   assert.equal((await present(offer))?.photo,'data:image/png;base64,'+bytes.toString('base64'));
+  const proof={object_key:p.objectKey,content_sha256:sha256,content_type:'image/png'};
+  assert.equal(await reader({...proof,content_type:'image/jpeg'}),null);
+  assert.equal(await reader({...proof,object_key:'../'+p.objectKey}),null);
+  const outside=join(root,'outside.png');await writeFile(outside,bytes);await rm(path);await symlink(outside,path);assert.equal(await reader(proof),null);assert.equal((await present(offer))?.photo,undefined);await rm(path);await writeFile(path,bytes);
+  const oversized=Buffer.concat([bytes,Buffer.alloc(128*1024)]);await writeFile(path,oversized);assert.equal(await reader({...proof,content_sha256:createHash('sha256').update(oversized).digest('hex')}),null);
   await writeFile(path,Buffer.concat([bytes,Buffer.from('tampered')]));assert.equal((await present(offer))?.photo,undefined);
   await writeFile(path,bytes);delete process.env.TALA_TELEGRAM_MEDIA_APPROVAL;assert.equal((await present(offer))?.photo,undefined);process.env.TALA_TELEGRAM_MEDIA_APPROVAL=flags.TALA_TELEGRAM_MEDIA_APPROVAL;
   await retireProductPhoto(pool,row.actor,{storeId:row.storeId,productId:product,photoId:p.id});assert.equal((await present(offer))?.photo,undefined);
@@ -1907,5 +1912,21 @@ test('5I.2 restaurant directory and menus use current scoped M6 availability',{s
   await pool.query('UPDATE tala_restaurants_v2.branches SET is_active=false WHERE id=$1',[first.branchId]);
   assert.equal(await port.menu(selector(first)),null);
   assert.ok(!(await port.directory()).some(x=>x.key===selector(first)));
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('5I.2 global M6 search handles accents and variant labels without surfacing unavailable stock',{skip:!enabled},async()=>{
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const suffix=id().slice(0,8),row=await setup(f.config,4,'Café '+suffix),pool=f.config.restaurantsPool,port=createWhatsAppFoodCatalogLab(pool);
+  const product=(await pool.query<{product_id:string}>('SELECT product_id FROM tala_restaurants_v2.variants WHERE id=$1',[row.variantId])).rows[0]!.product_id;
+  const variant=await createVariant(pool,row.actor,{storeId:row.storeId,productId:product,operationId:id(),label:'Tamaño '+suffix,priceCents:4500,stockQuantity:2,trackStock:true});
+  const unavailable=await createVariant(pool,row.actor,{storeId:row.storeId,productId:product,operationId:id(),label:'Tamaño agotado '+suffix,priceCents:4500,stockQuantity:0,trackStock:true});
+  const result=await port.search('CAFE '+suffix);assert.ok(result.some(o=>o.variantId===row.variantId));assert.ok(result.some(o=>o.variantId===variant.id));assert.ok(!result.some(o=>o.variantId===unavailable.id));
+  const byVariant=await port.search('tamano '+suffix);assert.equal(byVariant.length,1);assert.equal(byVariant[0]?.variantId,variant.id);
+  await pool.query('UPDATE tala_restaurants_v2.branches SET is_active=false WHERE id=$1',[row.branchId]);assert.equal((await port.search('café '+suffix)).length,0);
  }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
