@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import type {IncomingMessage} from 'node:http';
 import pg from 'pg';
-import {createM4AdminAuthenticator} from '../src/admin-view-lab.js';
-import {registerCredentialedPendingUser,loginLabUser,beginLabTotpEnrollment,confirmLabTotpEnrollment,logoutLabSession} from '../../users/src/auth.js';
+import {createM4AdminAuthenticator,createM4AdminBrowserLogin} from '../src/admin-view-lab.js';
+import {registerCredentialedPendingUser,loginLabUser,beginLabTotpEnrollment,confirmLabTotpEnrollment} from '../../users/src/auth.js';
 import {issueLabEmailChallenge,verifyLabEmailChallenge} from '../../users/src/store.js';
 import {totpCode} from '../../users/src/totp.js';
 const url=process.env.USERS_CI_URL??'';
@@ -25,10 +25,10 @@ test('5I.3 admin uses existing M4 MFA staff session, denies customer and revoked
   await confirmLabTotpEnrollment(pool,{sessionToken:customer.sessionToken,secret,totpSecret,code:totpCode(enrollment.secretBase32,frame)});
   await pool.query("UPDATE tala_users_v2.account_roles SET role='staff' WHERE account_id=$1",[userId]);
   await assert.rejects(loginLabUser(pool,{email,password,secret}));
-  const staff=await loginLabUser(pool,{email,password,secret,totpSecret,totpCode:totpCode(enrollment.secretBase32,frame+1)});
+  const access=createM4AdminBrowserLogin(pool,secret,totpSecret);const sessionToken=await access.browserLogin.login({email,password,totpCode:totpCode(enrollment.secretBase32,frame+1)});const staff={sessionToken};const cookieReq={headers:{cookie:'tala_admin_lab='+sessionToken}} as IncomingMessage;assert.deepEqual(await access.authenticateHost(cookieReq),{canReadAdmin:true});assert.equal(await access.authenticateHost(req(sessionToken)),null);
   assert.deepEqual(await authenticate(req(staff.sessionToken)),{canReadAdmin:true});
   assert.equal(await authenticate(req(customer.sessionToken)),null);
   delete process.env.TALA_ADMIN_M4_APPROVAL;assert.equal(await authenticate(req(staff.sessionToken)),null);process.env.TALA_ADMIN_M4_APPROVAL=flags.TALA_ADMIN_M4_APPROVAL;
-  await logoutLabSession(pool,{sessionToken:staff.sessionToken,secret});assert.equal(await authenticate(req(staff.sessionToken)),null);
+  await access.browserLogin.logout(staff.sessionToken);assert.equal(await authenticate(req(staff.sessionToken)),null);assert.equal(await access.authenticateHost(cookieReq),null);
  }finally{await pool.end();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });

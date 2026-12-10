@@ -68,3 +68,24 @@ test('local admin read-only UI requires explicit admission and independent authe
   delete process.env.TALA_ADMIN_VIEW_APPROVAL;assert.equal((await fetch(base+'/admin-lab/snapshot',{headers})).status,404);
  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+test('admin browser login has local origin, bounded form, HttpOnly cookie and logout without commercial actions',async()=>{
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_ADMIN_VIEW_APPROVAL:'I_APPROVE_LOCAL_READ_ONLY_ADMIN_LAB'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ const token='b'.repeat(43);let logged=false,attempts=0;
+ const server=createIntegrationLabHttpServer({env:flags,dbUrls:urls(),admin:{authenticateHost:async req=>logged&&req.headers.cookie==='tala_admin_lab='+token?{canReadAdmin:true}:null,read:async()=>{throw Error('not tested')},browserLogin:{login:async p=>{attempts++;if(p.totpCode!=='123456')throw Error('denied');logged=true;return token},logout:async()=>{logged=false}}}});
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const base='http://127.0.0.1:'+(server.address() as AddressInfo).port,form=new URLSearchParams({email:'fixture@example.test',password:'synthetic',totpCode:'123456'});
+ const headers={Origin:base,'Content-Type':'application/x-www-form-urlencoded'};
+ try{
+  assert.match(await (await fetch(base+'/admin-lab/')).text(),/Acceso administrativo/);
+  assert.equal((await fetch(base+'/admin-lab/snapshot')).status,401);
+  assert.equal((await fetch(base+'/admin-lab/login',{method:'POST',body:form,headers:{...headers,Origin:'https://example.org'}})).status,403);assert.equal(attempts,0);
+  const login=await fetch(base+'/admin-lab/login',{method:'POST',body:form,headers,redirect:'manual'});assert.equal(login.status,303);assert.match(login.headers.get('set-cookie')??'',/HttpOnly; SameSite=Strict; Max-Age=900/);assert.equal(attempts,1);
+  const cookie='tala_admin_lab='+token;
+  assert.match(await (await fetch(base+'/admin-lab/',{headers:{Cookie:cookie}})).text(),/Cerrar sesión/);
+  assert.equal((await fetch(base+'/admin-lab/snapshot',{method:'POST',headers:{...headers,Cookie:cookie}})).status,405);
+  const logout=await fetch(base+'/admin-lab/logout',{method:'POST',headers:{...headers,Cookie:cookie},redirect:'manual'});assert.equal(logout.status,303);assert.match(logout.headers.get('set-cookie')??'',/Max-Age=0/);
+  assert.equal((await fetch(base+'/admin-lab/snapshot',{headers:{Cookie:cookie}})).status,401);
+ }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
