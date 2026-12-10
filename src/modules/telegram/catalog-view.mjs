@@ -34,12 +34,20 @@ export function catalogProjection(session,key,now=Date.now()){
  const summary=quote?{itemsMinor:String(quote.itemsMinor),serviceFeeMinor:String(quote.serviceFeeMinor),totalMinor:String(quote.totalMinor),verified:Boolean(review&&review.expires>now&&review.totalMinor===String(quote.totalMinor))}:null;
  return {key,revision:revision(session),expires:choices.expires,summary,offers:choices.offers.map((o,i)=>({index:i+1,name:o.name,restaurant:o.storeName,branch:o.branchName,label:o.label,priceMinor:o.priceMinor,maxQuantity:Math.max(0,Math.min(10,o.tracked?o.stock:10)-(cart.find(l=>l.variantId===o.variantId&&l.branchId===o.branchId)?.quantity??0)),compatible:!cart.length||cart[0].storeId===o.storeId&&cart[0].branchId===o.branchId})),cart:cart.map(o=>({name:o.name,restaurant:o.storeName,quantity:o.quantity,priceMinor:o.priceMinor})),review:review&&review.expires>now?{id:review.id,status:review.status,totalMinor:review.totalMinor}:null};
 }
+// Presentation is transient and server-derived; no media in state, choice keys or prices.
+async function presentCatalog(port,session,result){
+ if(typeof port.present!=='function'||!result.offers.length)return result;
+ const choices=cleanCatalogChoices(session.catalogChoices);if(!choices||catalogChoiceKey(choices)!==result.key)return result;
+ const safeText=(x,n)=>typeof x==='string'?x.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,n):'';
+ const offers=await Promise.all(result.offers.map(async(o,i)=>{try{const p=await port.present(choices.offers[i]);if(!p)return o;const category=safeText(p.category,60),description=safeText(p.description,240);const photo=typeof p.photo==='string'&&p.photo.length<=175000&&/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(p.photo)?p.photo:null;return {...o,...(category?{category}:{}),...(description?{description}:{}),...(photo?{photo}:{})}}catch{return o}}));
+ return {...result,offers};
+}
 export async function runCatalogView({state,port,userId,payload,clock=Date.now}){
  const action=payload.action;
  const fields={view:[],search:['revision','query'],add:['revision','index','quantity'],review:['revision'],confirm:['revision','reviewId'],remove:['revision','index'],adjust:['revision','index','quantity']};
  if(!Object.hasOwn(fields,action)||Object.keys(payload).some(k=>!['initData','action','key',...fields[action]].includes(k)))throw Error('INVALID_REQUEST');
  const before=state.get(userId),current=catalogProjection(before,payload.key,clock());
- if(action==='view')return current;
+ if(action==='view')return presentCatalog(port,before,current);
  if(payload.revision!==current.revision)throw Error('CART_CHANGED');
  const after=structuredClone(before);
  if(action==='search'){
@@ -49,7 +57,7 @@ export async function runCatalogView({state,port,userId,payload,clock=Date.now})
   const offers=rememberCatalogOffers(after,rows,clock());
   if(!offers.length){if(before.catalogChoices!==undefined)await state.commitCatalog(userId,before,after);return {...catalogProjection(after,'cart',clock()),message:'No encontré ese platillo. Prueba con otro nombre. Tu carrito sigue guardado.'};}
   await state.commitCatalog(userId,before,after);
-  return {...catalogProjection(after,catalogChoiceKey(after.catalogChoices),clock()),message:'Encontré '+offers.length+' opciones. ¿Cuál se te antoja?'};
+  return presentCatalog(port,after,{...catalogProjection(after,catalogChoiceKey(after.catalogChoices),clock()),message:'Encontré '+offers.length+' opciones. ¿Cuál se te antoja?'});
  }
  let command;
  if(action==='add'){
@@ -69,9 +77,9 @@ export async function runCatalogView({state,port,userId,payload,clock=Date.now})
  const reply=await catalogCartReply(command,after,port,clock());
  if(!reply)throw Error('OPERATION_FAILED');
  // Existing cart logic validates prices, branch, stock and review. Do not trust client prices.
- if(action==='add'&&revision(before)===revision(after))return {...current,message:reply.text};
+ if(action==='add'&&revision(before)===revision(after))return presentCatalog(port,before,{...current,message:reply.text});
  await state.commitCatalog(userId,before,after);
  // On inventory drift the cart module may invalidate choices; return explicit expiry.
- try{return {...catalogProjection(after,payload.key,clock()),message:reply.text};}
+ try{return await presentCatalog(port,after,{...catalogProjection(after,payload.key,clock()),message:reply.text});}
  catch(e){if(e.message==='CATALOG_EXPIRED')return {...catalogProjection(after,'cart',clock()),message:reply.text};throw e;}
 }

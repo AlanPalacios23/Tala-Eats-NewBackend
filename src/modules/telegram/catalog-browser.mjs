@@ -8,7 +8,7 @@ function catalogClient(){
  const art=name=>/taco|birria/i.test(name)?'🌮':/hamburg/i.test(name)?'🍔':/pizza/i.test(name)?'🍕':/ensalada/i.test(name)?'🥗':/burrito/i.test(name)?'🌯':/pollo/i.test(name)?'🍗':/pozole/i.test(name)?'🍲':/torta/i.test(name)?'🥪':'🍽️';
  const messages={CATALOG_EXPIRED:'Este catálogo caducó. Regresa al chat y vuelve a buscar.',CART_CHANGED:'Tu carrito cambió. Actualiza para ver la selección actual.',ROLE_REQUIRED:'Selecciona primero el perfil cliente en el chat.',AUTH_EXPIRED:'Vuelve a abrir el catálogo desde Telegram.',ORIGIN_DENIED:'No se pudo verificar el origen de esta pantalla.',CONFIRMED_REVIEW_REQUIRED:'Revisa de nuevo el carrito antes de confirmar.',INVALID_REQUEST:'No se pudo validar esa selección.'};
  window.TalaCatalog={async mount({root,status,tg,key,quantity=1,openAccount}){
-  let data=null,busy=false,alive=true,notice='',quantities=new Map(),sort='recommended',onlyCompatible=false,query='',needsSync=false;
+  let data=null,busy=false,alive=true,notice='',quantities=new Map(),sort='recommended',onlyCompatible=false,query='',needsSync=false,category='';
   root.replaceChildren();
   const message=el('p','catalog-notice','Buscando opciones disponibles…');message.setAttribute('role','status');message.setAttribute('aria-live','polite');
   const screen=el('div');root.append(message,screen);
@@ -29,7 +29,7 @@ function catalogClient(){
     }
     if(!root.contains(screen))return;
     if(result.expired){screen.replaceChildren();setNotice(messages.CATALOG_EXPIRED);alive=false;return;}
-    const changed=Boolean(data&&data.revision!==result.revision);if(result.key!==key||action==='search'){key=result.key;quantities.clear();onlyCompatible=false;quantity=1;}data=result;needsSync=false;setNotice(recovering?'Carrito actualizado. Revisa tu selección antes de continuar.':result.message||'Elige lo que más se te antoje.');if(action==='add'&&changed){try{tg.HapticFeedback?.selectionChanged?.()}catch{}}
+    const changed=Boolean(data&&data.revision!==result.revision);if(result.key!==key||action==='search'){key=result.key;quantities.clear();onlyCompatible=false;quantity=1;category='';}data=result;needsSync=false;setNotice(recovering?'Carrito actualizado. Revisa tu selección antes de continuar.':result.message||'Elige lo que más se te antoje.');if(action==='add'&&changed){try{tg.HapticFeedback?.selectionChanged?.()}catch{}}
    }catch(e){if(!root.contains(screen))return;needsSync=true;refresh=!recovering&&action!=='view';setNotice('No pudimos confirmar la actualización. Recupera tu carrito antes de continuar.');}
    finally{clearTimeout(timeout);busy=false;screen.setAttribute('aria-busy','false');if(alive&&root.contains(screen)){if(refresh)await request('view',{},true);else render();}}
   };
@@ -50,12 +50,15 @@ function catalogClient(){
    filter('Coincidencias',sort==='recommended',()=>sort='recommended');filter('Menor precio',sort==='price',()=>sort='price');
    if(data.cart.length)filter('Mi restaurante',onlyCompatible,()=>onlyCompatible=!onlyCompatible);
    if(data.offers.length)screen.append(tools);
+   const categories=[...new Set(data.offers.map(o=>o.category).filter(x=>typeof x==='string'&&x.length>0&&x.length<=60))];if(category&&!categories.includes(category))category='';if(categories.length>1){const list=el('div','catalog-tools');list.setAttribute('role','group');list.setAttribute('aria-label','Categorías de resultados');for(const name of ['',...categories]){const chip=el('button','',name||'Todas las categorías');chip.setAttribute('aria-pressed',String(category===name));chip.onclick=()=>{if(!busy){category=name;render()}};list.append(chip)}screen.append(list)}
    const grid=el('div','catalog-grid');
-   const visible=data.offers.filter(o=>!onlyCompatible||!data.cart.length||o.compatible);if(visible.length===1)grid.className='catalog-grid catalog-single';if(sort==='price')visible.sort((a,b)=>Number(a.priceMinor)-Number(b.priceMinor)||a.index-b.index);
-   if(!visible.length)grid.append(el('p','catalog-empty',data.key==='cart'?'Busca un platillo para descubrir más opciones.':'No hay opciones compatibles con tu carrito. Desactiva el filtro para ver todas.'));
+   const visible=data.offers.filter(o=>(!category||o.category===category)&&(!onlyCompatible||!data.cart.length||o.compatible));if(visible.length===1)grid.className='catalog-grid catalog-single';if(sort==='price')visible.sort((a,b)=>Number(a.priceMinor)-Number(b.priceMinor)||a.index-b.index);
+   if(!visible.length)grid.append(el('p','catalog-empty',data.key==='cart'?'Busca un platillo para descubrir más opciones.':'No hay opciones con estos filtros. Prueba otra categoría o desactiva el filtro de restaurante.'));
    for(const o of visible){
     const card=el('article','food-card'),picture=el('div','food-art',art(o.name));picture.setAttribute('aria-label','Ilustración de '+o.name+'; fotografía no disponible');
-    const body=el('div','food-body');body.append(el('p','food-meta','Opción '+o.index+' · Foto no disponible'),el('h2','',o.name),el('p','food-meta',[o.restaurant,o.branch,o.label].filter(Boolean).join(' · ')),el('p','food-price',money(o.priceMinor)));
+    const photo=typeof o.photo==='string'&&o.photo.length<=175000&&/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(o.photo);const caption=el('p','food-meta','Opción '+o.index+(photo?'':' · Foto no disponible'));
+    if(photo){const image=el('img','food-photo');image.alt='Fotografía de '+o.name;image.loading='lazy';image.decoding='async';image.onerror=()=>{picture.replaceChildren();picture.textContent=art(o.name);picture.setAttribute('aria-label','Ilustración de '+o.name+'; fotografía no disponible');caption.textContent='Opción '+o.index+' · Foto no disponible'};picture.textContent='';picture.setAttribute('aria-label','Fotografía de '+o.name);picture.append(image);image.src=o.photo;}
+    const body=el('div','food-body');body.append(caption,el('h2','',o.name),el('p','food-meta',[o.restaurant,o.branch,o.label].filter(Boolean).join(' · ')),el('p','food-price',money(o.priceMinor)));if(o.category)body.append(el('p','food-meta',o.category));if(o.description){const detail=el('details','food-description');detail.append(el('summary','','Descripción'),el('p','food-meta',o.description));body.append(detail)}
     const max=Math.max(0,Math.min(10,o.maxQuantity)),start=max===0?0:Math.max(1,Math.min(max,quantities.get(o.index)??quantity));
     let qty=start;
     const control=el('div','food-qty'),minus=el('button','','−'),count=el('strong','',String(qty)),plus=el('button','','+');

@@ -51,3 +51,5 @@ export const compactWorkspaceCSS=`
 .catalog-single{grid-template-columns:minmax(0,1fr)}.catalog-single .food-card{display:grid;grid-template-columns:minmax(80px,34%) minmax(0,1fr)}.catalog-single .food-art{height:100%;min-height:100px;aspect-ratio:auto;border:0;border-right:1px solid var(--te-border)}.catalog-single .food-body{min-width:0}.catalog-single .food-price{font-size:20px}
 @media(max-width:330px){.catalog-single .food-card{grid-template-columns:1fr}.catalog-single .food-art{height:auto;aspect-ratio:3/1}}
 `;
+
+export const commercialCatalogCSS=`.food-art{position:relative;overflow:hidden}.food-photo{width:100%;height:100%;position:absolute;inset:0;object-fit:cover}.food-description summary{min-height:44px;display:flex;align-items:center;font-size:13px;cursor:pointer;font-weight:650}.food-description p{overflow-wrap:anywhere;padding:0 0 8px}.food-description summary:focus-visible{outline:2px solid var(--te-accent);outline-offset:2px}`;
