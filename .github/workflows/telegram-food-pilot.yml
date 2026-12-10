@@ -86,3 +86,29 @@ jobs:
             exit 1
           fi
           grep -q TELEGRAM_SEED_NOT_EMPTY "$RUNNER_TEMP/seed-replay.log"
+
+  ux-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      TALA_UX_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright@1.65.2
+      - run: npm --prefix modules/integration install --include=dev --ignore-scripts --no-audit --no-fund
+      - run: npx playwright install --with-deps "${TALA_UX_ENGINE}"
+      - run: modules/integration/node_modules/.bin/tsx --no-experimental-strip-types scripts/ux-browser-lab.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ux-lab-${{ matrix.engine }}
+          path: ux-lab-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

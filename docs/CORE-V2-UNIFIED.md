@@ -89,3 +89,7 @@ The customer selects one fulfillment mode at a time; switching only changes UI s
 ### 5I.3 — customer history and admin overview
 
 Customer orders default to active requests; completed/cancelled entries appear in a local history filter with counts. Filtering never sends a request or changes the cart. Navigation selection survives refresh and controls lock while requests run. The local read-only administrator page now groups real aggregate counts into operational summary, order distribution and checkout reconciliation, with section navigation and clear unavailable state. No revenue or balance is inferred from counts. No new privileges, payments or deployment.
+
+### 5I.3 browser acceptance
+
+The Telegram CI workflow now has a pinned Playwright Chromium/WebKit matrix. It exercises the actual served browser assets and private admin UI with synthetic intercepted API responses at 320, 390 and 1024 pixels, captures five views, checks horizontal overflow, runtime errors and unexpected network. Test-only credentials and no real provider calls. Existing DB and auth suites remain authoritative for backend behavior. Screenshots are CI artifacts; actual iOS/Android Telegram WebView and production administration/MFA still require separate acceptance.
