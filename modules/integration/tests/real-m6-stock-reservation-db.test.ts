@@ -1,3 +1,4 @@
+import {runLogisticsRuntimeLab} from '../adapters/logistics-runtime-lab.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -1650,6 +1651,16 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
    assert.equal((await runVerifiedDeliveryWorkerTick(downstream,workerAuth,[first.orderId])).results[0]?.state,'completed');
    await assert.rejects(runVerifiedDeliveryWorkerTick(downstream,workerAuth,[first.orderId,first.orderId]),isError('M11_DELIVERY_WORKER_SCOPE_INVALID'));
   }finally{if(priorWorker===undefined)delete process.env.TALA_DELIVERY_WORKER_APPROVAL;else process.env.TALA_DELIVERY_WORKER_APPROVAL=priorWorker;}
+  const runtimeFlags={CORE_V2_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_DELIVERY_WORKER_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_REPLAY_ONLY',TALA_WORKER_LOOP_APPROVAL:'I_APPROVE_SYNTHETIC_WORKER_LOOP_ONLY',TALA_LOGISTICS_RUNTIME_APPROVAL:'I_APPROVE_ISOLATED_LOGISTICS_RUNTIME_ONLY'};
+  const runtimePrior=Object.fromEntries(Object.keys(runtimeFlags).map(k=>[k,process.env[k]]));
+  Object.assign(process.env,runtimeFlags);
+  try{
+   const controller=new AbortController();let cycles=0;
+   const runtime=await runLogisticsRuntimeLab(downstream,scope,{intervalMs:5000,signal:controller.signal,onCycle:r=>{cycles++;controller.abort();assert.equal(r.delivery[0]?.state,'completed');}});
+   assert.equal(runtime.ticks,1);assert.equal(cycles,1);
+   const restarted=new AbortController();const second=await runLogisticsRuntimeLab(downstream,scope,{intervalMs:5000,signal:restarted.signal,onCycle:r=>{restarted.abort();assert.equal(r.delivery[0]?.state,'completed');}});
+   assert.equal(second.ticks,1);
+  }finally{for(const [k,v] of Object.entries(runtimePrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
   const audit=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);
   assert.equal(audit.matched,1);assert.equal(audit.needsReview,0);
   assert.equal(audit.entries[0]?.custodyState,'stripe_test_bank_unsettled');
