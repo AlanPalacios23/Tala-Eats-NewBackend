@@ -2055,5 +2055,20 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
   const line=(await config.ordersPool.query('SELECT unit_minor::text,quantity FROM tala_core_v2.order_lines WHERE order_id=$1',[first.orderId])).rows[0];assert.equal(line.unit_minor,'4000');assert.equal(line.quantity,2);
   assert.deepEqual(await physical(config,row),{m6:2,m1:2});assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'reserved');
   assert.equal((await config.ordersPool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyer.buyerId])).rows[0]?.n,1);
+  const {simulateCustomizedPickupPaymentLab}=await import('../adapters/telegram-offline-payment-lab.js');
+  const key=randomBytes(32),originalApproval=process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;
+  try{
+   delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;
+   await assert.rejects(simulateCustomizedPickupPaymentLab(config,args,key),/OFFLINE_PAYMENT_DISABLED/);
+   process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY';
+   await assert.rejects(simulateCustomizedPickupPaymentLab(config,{m4SessionToken:other.sessionToken,evidenceId:receipt.evidenceId},key),/CUSTOM_ORDER_EVIDENCE_REQUIRED/);
+   const result=await simulateCustomizedPickupPaymentLab(config,args,key);
+   assert.equal(result.orderId,first.orderId);assert.equal(result.totalMinor,'8560');assert.equal(result.status,'received');assert.equal(result.remotePaymentVerified,false);assert.equal(result.providerSessionCreated,false);
+   const paid=(await config.ordersPool.query('SELECT status,payment_status,total_minor::text FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0];assert.deepEqual(paid,{status:'received',payment_status:'paid',total_minor:'8560'});
+   assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'confirmed');assert.deepEqual(await physical(config,row),{m6:2,m1:2});
+   const again=await simulateCustomizedPickupPaymentLab(config,args,key);assert.equal(again.orderId,first.orderId);assert.deepEqual(await physical(config,row),{m6:2,m1:2});
+   assert.equal((await config.ordersPool.query("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.payment.verified.test'",[first.orderId])).rows[0]?.n,1);
+   assert.equal((await paymentsPool.query('SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1',[first.paymentId])).rows[0]?.n,1);
+  }finally{if(originalApproval===undefined)delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;else process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL=originalApproval;}
  }finally{await paymentsPool.end();await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
