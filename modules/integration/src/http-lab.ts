@@ -5,6 +5,7 @@
 import {createServer} from 'node:http';
 import {checkIntegrationAdmission,type DbKey} from './admission.js';
 import {IntegrationError} from './events.js';
+import {adminEnabled,handleAdminView,type AdminView} from './admin-view-lab.js';
 import {handleCreceLab} from './crece-http-lab.js';
 import type {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab.js';
 
@@ -13,6 +14,7 @@ const MODULES=['orders','logistics','finance','users','notifications',
  'restaurants','locations','payments','security','analytics'] as const;
 export function createIntegrationLabHttpServer(input:{
  env:Record<string,string|undefined>,dbUrls:Record<DbKey,string>,
+ admin?:AdminView;
  crece?:ReturnType<typeof createCreceEnrollmentLab>
 }){
  const allowed=checkIntegrationAdmission(input.env,input.dbUrls);
@@ -39,6 +41,9 @@ export function createIntegrationLabHttpServer(input:{
    response(200,{...allowed,
     modules:MODULES.map((name,i)=>({id:'M'+(i+1),name,
      sourceCopied:true,productionIntegrated:false}))});return;
+  }
+  if(input.admin&&adminEnabled(input.env)&&adminEnabled(process.env)&&req.url?.startsWith('/admin-lab/')){
+   void handleAdminView(req,res,input.admin);return;
   }
   // Explicit host injection only; default shell remains read-only.
   if(input.crece&&input.env.CORE_V2_CRECE_PRIVATE_HTTP_ENABLED==='true'&&

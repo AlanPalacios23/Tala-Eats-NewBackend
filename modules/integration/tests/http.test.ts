@@ -47,3 +47,24 @@ test('M11 shell cannot run in production even with valid DB names',()=>{
   else process.env.NODE_ENV=original;
  }
 });
+
+test('local admin read-only UI requires explicit admission and independent authentication',async()=>{
+ const {createLocalAdminAuthenticator}=await import('../src/admin-view-lab.js');
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_ADMIN_VIEW_APPROVAL:'I_APPROVE_LOCAL_READ_ONLY_ADMIN_LAB'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ const secret='a'.repeat(64);let reads=0;
+ const orders=Object.fromEntries(['awaiting_payment','received','confirmed','preparing','ready','assigned','picked_up','on_the_way','delivered','cancelled'].map(k=>[k,1]));
+ const checkout=Object.fromEntries(['started','reserved','order_created','payment_created','verified','review','expired'].map(k=>[k,2]));
+ const server=createIntegrationLabHttpServer({env:flags,dbUrls:urls(),admin:{authenticateHost:createLocalAdminAuthenticator(secret),read:async()=>{reads++;return {orders:{...orders,private:99},checkout,asOf:new Date().toISOString(),testOnly:true,commercialReady:false};}}});
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const base='http://127.0.0.1:'+(server.address() as AddressInfo).port,headers={Authorization:'Basic '+Buffer.from('admin:'+secret).toString('base64')};
+ try{
+  assert.equal((await fetch(base+'/admin-lab/snapshot')).status,401);assert.equal(reads,0);
+  assert.equal((await fetch(base+'/admin-lab/',{headers})).status,200);
+  assert.equal((await fetch(base+'/admin-lab/app.js',{headers})).status,200);
+  assert.equal((await fetch(base+'/admin-lab/snapshot',{headers:{...headers,'X-Forwarded-For':'1.2.3.4'}})).status,403);
+  assert.equal((await fetch(base+'/admin-lab/snapshot',{method:'POST',headers})).status,405);assert.equal(reads,0);
+  const result=await fetch(base+'/admin-lab/snapshot',{headers});assert.equal(result.status,200);assert.equal(reads,1);assert.equal(result.headers.get('cache-control'),'private, no-store');assert.doesNotMatch(await result.text(),/private|secret/);
+  delete process.env.TALA_ADMIN_VIEW_APPROVAL;assert.equal((await fetch(base+'/admin-lab/snapshot',{headers})).status,404);
+ }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
