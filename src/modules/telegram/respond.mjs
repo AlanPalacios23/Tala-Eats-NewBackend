@@ -27,7 +27,6 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   if(!review||review.id!==confirmButton[1]||review.expires<=Date.now())return {text:'Esta cotización caducó o cambió. Revisa tu carrito otra vez.',reply_markup:{inline_keyboard:[[{text:'Revisar carrito',callback_data:'catalog:review'}]]}};
   text='sí, confirmo';
  }
- if(visualCatalogEnabled&&mini&&typeof port?.directory==='function'&&session.role==='customer'&&!session.journey&&/^(?:restaurantes|ver restaurantes|que restaurantes hay|que restaurantes tienen)$/.test(t))return {text:'¡Claro! Explora los restaurantes disponibles y abre el menú del que más se te antoje.',reply_markup:cartViewButton(mini,'Explorar restaurantes',true)};
  if(text==='catalog:cart'&&visualCatalogEnabled&&session.role==='customer'&&!session.journey&&mini)return {text:'Aquí tienes tu carrito. Puedes cambiar cantidades, buscar más comida o revisar el total.',reply_markup:cartViewButton(mini)};
  if(text==='catalog:cart'||text==='catalog:review'){
   if(session.role!=='customer'||session.journey||!session.catalogCart?.length)return {text:'Ese carrito ya no está activo. Puedes buscar otro platillo desde el chat.'};
@@ -38,6 +37,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  }
  if(demoAction){if(session.role!=='customer'||!session.journey)return {text:'Esta acción pertenece a una demostración anterior. Cuéntame qué necesitas ahora.'};text=demoAction;}
  const t=normalizeCustomerText(text);
+ if(visualCatalogEnabled&&mini&&typeof port?.directory==='function'&&session.role==='customer'&&!session.journey&&/^(?:restaurantes|ver restaurantes|que restaurantes hay|que restaurantes tienen)$/.test(t))return {text:'¡Claro! Explora los restaurantes disponibles y abre el menú del que más se te antoje.',reply_markup:cartViewButton(mini,'Explorar restaurantes',true)};
  if(visualCatalogEnabled&&mini&&session.role==='customer'&&!session.journey&&/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)$/.test(t))return {text:session.catalogCart?.length?'¡Hola de nuevo! 😊 Dejaste productos en tu carrito. ¿Continuamos o prefieres buscar algo más?':'¡Hola! 😊 ¿Qué se te antoja hoy? Puedes pedirme un platillo o explorar el catálogo.',reply_markup:customerHome()};
  if(visualCatalogEnabled&&session.role==='customer'&&!session.journey&&mini&&/^(?:mi carrito|ver mi carrito|ver carrito|abrir mi carrito|abrir carrito|carrito|seguir comprando|continuar comprando|ver catalogo|abrir catalogo|menu|ver menu|que tienen|que hay de comer|quiero ver el menu|quiero ver mi carrito|quiero seguir comprando)$/.test(t))return {text:session.catalogCart?.length?'Tu selección está guardada. Puedes continuar comprando o revisar el total.':'¡Claro! Aquí puedes buscar comida y agregar lo que se te antoje.',reply_markup:cartViewButton(mini,session.catalogCart?.length?'Abrir mi carrito':'Explorar catálogo')};
  if(demoAccountEnabled&&accountIntent(t)){
