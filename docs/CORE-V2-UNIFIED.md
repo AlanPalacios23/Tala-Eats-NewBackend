@@ -77,3 +77,7 @@ Read-only multi-unit price follow-up for a current catalog option, rechecks vers
 ## 5I.3 — workspace UX increment
 
 Shared same-origin responsive theme, 44–48px controls, visible focus, safe-area spacing and clear primary/secondary action hierarchy. Customer section navigation scrolls to existing state without remounting or executing actions; merchant and driver panels have updated role-specific copy, per-panel in-flight guard and stale GPS callback check. No new permissions or admin role exposed. Administrative interface and real Telegram WebView visual acceptance remain pending. Existing checkout, finance, routes and role checks unchanged. No deployment.
+
+### 5I.3 — operator dashboard refinement
+
+Merchant queue now groups the existing authorized response into new, working and ready counts and local-only status filters. Filtering never makes a backend request or changes order state, and selected filters survive a queue refresh. Driver presence, assigned deliveries and offers show derived counts and labeled status indicators. Balance remains a separate, optional action below operational tasks. No new access, mutation or dispatch logic. The VM regression covers filter persistence and duplicate-click safety; physical visual review and administrative dashboard are pending.

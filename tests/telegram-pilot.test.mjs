@@ -1331,10 +1331,10 @@ test('5I.3 merchant workspace ignores duplicate clicks while mutation is in flig
   runInNewContext(script,{window:{Telegram:{WebApp:{initData:'fixture',ready(){},expand(){},close(){}}}},document:{querySelector:x=>nodes[x],createElement:tag=>new Element(tag)},location:{search:'?space=merchant'},fetch:mockFetch,URLSearchParams,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl});
   await new Promise(resolve=>setImmediate(resolve));
   const find=label=>nodes['#content'].all().find(e=>e.textContent===label);
-  const accept=find('Aceptar pedido');assert.ok(accept);assert.equal(accept.className,'primary');
+  const accept=find('Aceptar pedido');assert.ok(accept);const all=find('Todos'),ready=find('Listos'),newFilter=find('Nuevos');assert.ok(all&&ready&&newFilter);ready.onclick();assert.equal(ready.attrs['aria-pressed'],'true');assert.equal(nodes['#content'].all().find(e=>e.className==='order-card').hidden,true);newFilter.onclick();assert.equal(nodes['#content'].all().find(e=>e.className==='order-card').hidden,false);assert.deepEqual(calls,['queue']);assert.equal(accept.className,'primary');
   const pending=accept.onclick();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(accept.disabled,true);await accept.onclick();assert.deepEqual(calls,['queue','advance']);
   resolveMutation();await pending;assert.deepEqual(calls,['queue','advance','queue']);
-  assert.ok(find('Iniciar preparación'));assert.equal(find('Aceptar pedido'),undefined);
+  assert.ok(find('Iniciar preparación'));assert.equal(find('Aceptar pedido'),undefined);assert.equal(nodes['#content'].all().find(e=>e.className==='order-card').hidden,true);find('En curso').onclick();assert.equal(nodes['#content'].all().find(e=>e.className==='order-card').hidden,false);assert.deepEqual(calls,['queue','advance','queue']);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
