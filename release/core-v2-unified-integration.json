@@ -59,12 +59,13 @@
     "hostedCheckoutWindow": "explicit opt-in 40-minute synthetic hold, fixed 35-minute checkout window, immutable request digest and five-minute buffer; no provider session creation or payment",
     "routeDiagram": "interactive street map when explicit local XYZ OSM tile service is configured; relative route diagram fallback, no public coordinate requests; private coarse origin and current consent",
     "logisticsRuntime": "single executable isolated host runtime with configured order/driver cohort, dispatch + completion ticks, advisory lease, signal drain; no deployed process",
-    "hostedSessionExecutor": "host-only opt-in TEST hosted creation, durable idempotent recovery, signed Checkout + signed PI and independent session retrieval, M8 binding and existing M11 pickup reconciliation; verified expired unpaid without PI releases M1/M6 stock"
+    "hostedSessionExecutor": "host-only opt-in TEST hosted creation, durable idempotent recovery, signed Checkout + signed PI and independent session retrieval, M8 binding and existing M11 pickup reconciliation; verified expired unpaid without PI releases M1/M6 stock",
+    "mapProviderAcceptance": "explicit local OSRM + OSM XYZ probe using synthetic coordinates, reports availability only; not run on real data"
   },
   "pending": [
-    "Validate final hosted CI and execute an authorized remote Stripe TEST acceptance; Telegram link/return/webhook ingress not enabled",
-    "Physical GPS and real local OSRM/OSM tiles; PM2 operational acceptance",
-    "Hosted delivery mode, ambiguous PI expiry review, IA UX and Crece certification"
+    "Validate final 5H CI; authorized remote Stripe TEST acceptance, durable webhook ingress and buyer checkout link, hosted delivery",
+    "Run local map acceptance with real OSRM/OSM graph and test physical Telegram GPS; no services deployed",
+    "PM2 and PG18 operational acceptance; IA UX and Crece certification"
   ],
   "restrictions": {
     "commercialReady": false,

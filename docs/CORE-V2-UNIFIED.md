@@ -65,3 +65,7 @@ Migration 030 adds immutable creation claims and attached TEST session IDs. The 
 ### Hosted terminal reconciliation
 
 Paid hosted pickup requires both signed TEST Checkout and PaymentIntent events, matching immutable order/amount/session/metadata/expiry, and independent provider session retrieval. M8 extension 005 permits only the matching hosted-created PI to be attached; it preserves the method lock and routes the original signed PI event through the existing M8 handler. Expired unpaid with no PI requires signed event and independent remote retrieval; restore M1 stock atomically, then M6 idempotently, then mark M11 expired (031). Ambiguous or expired sessions with a PI remain fenced, no automatic compensation. No live payments, customer URL, public webhook ingress or real Stripe acceptance in this round; tests use synthetic provider transport. Hosted delivery remains separate.
+
+### 5F local provider acceptance command
+
+`npm --prefix modules/integration run lab:map-probe` exercises the same loopback OSRM and local XYZ tile adapters using operator-approved synthetic coordinates only (`TALA_MAP_FIXTURE_ORIGIN` and `TALA_MAP_FIXTURE_DESTINATION` in latitude,longitude order; existing route/tile approvals, ports and `TALA_MAP_PROBE_APPROVAL=I_APPROVE_SYNTHETIC_LOCAL_MAP_PROBE_ONLY`). It fails closed if actual route or tiles are unavailable, and emits only aggregate availability. This command was added, not executed against real local providers. Actual device permission and map data acceptance remain operational release gates.
