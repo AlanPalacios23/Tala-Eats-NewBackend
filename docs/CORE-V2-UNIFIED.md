@@ -189,3 +189,6 @@ Added canonical bounded custom basket to existing Telegram session and PG catalo
 
 ### 5I.2 — normal camera formats and final receipt clearing regressions
 Merchant browser converts PNG/JPEG/WebP up to 8 MiB locally into bounded 512-pixel-or-smaller PNG, with no metadata passed to server. Server independently decodes and canonicalizes; only validated fixed-size color/density hints are accepted and stripped, while arbitrary text, compressed profiles, EXIF and unsupported chunks remain blocked. No HEIC guarantee. Added regressions for safe color chunks, malformed hints, metadata rejection and retaining the durable checkout basket on network or pending response, clearing only on a successful synthetic receipt. Fix async stage control to await state update. CI required.
+
+### 5I.2 — multi-product real end-to-end certificate candidate
+New regression exercises existing authenticated Telegram bridge and actual PostgreSQL-backed catalog state, stages a modified taco and plain drink from different search snapshots, closes/reopens state, verifies canonical coupon review, persists explicit confirmation, simulates M8 signed payment and M11/M3 held accounting, checks both M6/M1 inventories and exact order lines, one coupon consumption, one journal and stale-revision rejection after cart clears. CI required; no claim of external payment or production readiness.
