@@ -8,7 +8,8 @@ import {validUuid} from '../src/events.js';
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
 import {verifyM8TestSignature,ingestM8StripeTestWebhook} from './m8-test-boundary.js';
 import {reconcileStripeTestLabPickup,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
-import {inspectM6StockHold} from '../m6-extension/reservations.js';
+import {cancelExpiredHostedLabOrder} from '../m1-extension/stripe-test-orders.js';
+import {inspectM6StockHold,releaseM6BranchStock} from '../m6-extension/reservations.js';
 const object=(v:unknown):Record<string,unknown>=>{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('M13_HOSTED_EVENT_INVALID');return v as Record<string,unknown>;};
 type Signed={raw:Buffer;signature:string};
 async function signedEvent(secret:string,input:Signed){
@@ -58,4 +59,50 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
  // handler owns the durable FundsConfirmed fact and M11 owns M1/M6 reconciliation.
  await ingestM8StripeTestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature);
  return reconcileStripeTestLabPickup(c,{authenticated:true,canReconcileStripeTest:true},id);
+}
+
+/** Expired and independently verified unpaid with NO PI. Other outcomes
+ * (including an expired Session carrying a PI) retain stock for review. */
+export async function reconcileHostedExpiredLab(c:StripeTestLabConfig,client:ReturnType<typeof createHostedTestClient>,host:{authenticated?:boolean;canReconcileHostedTest?:boolean},input:{intentId:string;secret:string;sessionEvent:Signed}){
+ assertHostedExecutor();
+ if(process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('M13_HOSTED_RECONCILE_DISABLED');
+ const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent);
+ if(e.type!=='checkout.session.expired'||e.o.object!=='checkout.session'||e.o.status!=='expired'||e.o.payment_status!=='unpaid'||e.o.payment_intent!==null)throw Error('M13_HOSTED_EXPIRY_UNPROVEN');
+ await Promise.all([local(c.integrationPool,'tala_integration_v2_test'),local(c.ordersPool,'tala_core_v2_test'),local(c.paymentsPool,'tala_payments_v2_test'),local(c.restaurantsPool,'tala_restaurants_v2_test')]);
+ const db=await c.integrationPool.connect();let lock:string|undefined,destroy=false;
+ try{
+  const row=(await db.query<{session_id:string;expires:number;m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;idempotency_key:string;state:string}>(`SELECT s.session_id,extract(epoch from w.expires_at)::int AS expires,i.m1_order_id,i.m8_payment_id,i.m4_customer_id,i.m1_buyer_id,i.idempotency_key,i.state FROM tala_integration_v2.hosted_checkout_sessions s JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=s.intent_id JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=s.intent_id WHERE i.intent_id=$1 AND i.state IN ('payment_created','expired')`,[id])).rows[0];
+  if(!row)throw Error('M13_HOSTED_SESSION_NOT_BOUND');
+  lock=row.m1_buyer_id+'|'+row.idempotency_key;
+  await db.query("SELECT pg_advisory_lock(hashtextextended($1,7651))",[lock]);
+  const state=(await db.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[id])).rows[0]?.state;
+  if(!['payment_created','expired'].includes(state??''))throw Error('M13_HOSTED_EXPIRY_CONFLICT');
+  const order=(await c.ordersPool.query<{total_minor:string;buyer_id:string;status:string;payment_status:string;fulfillment:string;payment_method:string}>("SELECT total_minor::text,buyer_id,status,payment_status,fulfillment,payment_method FROM tala_core_v2.orders WHERE id=$1",[row.m1_order_id])).rows[0];
+  const hold=await inspectM6StockHold(c.restaurantsPool,id);
+  if(!order||order.buyer_id!==row.m1_buyer_id||order.fulfillment!=='pickup'||order.payment_method!=='stripe'||!hold||hold.state==='confirmed'||!((order.status==='awaiting_payment'&&order.payment_status==='pending'&&hold.state==='reserved')||(order.status==='cancelled'&&order.payment_status==='failed')))throw Error('M13_HOSTED_ORDER_INVALID');
+  const expected={orderId:row.m1_order_id,paymentId:row.m8_payment_id,totalMinor:order.total_minor,expires:row.expires};
+  const meta=object(e.o.metadata);
+  if(e.o.id!==row.session_id||e.o.client_reference_id!==expected.orderId||meta.order_id!==expected.orderId||meta.m8_payment_id!==expected.paymentId||e.o.mode!=='payment'||e.o.currency!=='mxn'||e.o.amount_total!==Number(expected.totalMinor)||e.o.expires_at!==expected.expires)throw Error('M13_HOSTED_EVENT_MISMATCH');
+  const remote=await client.retrieve(row.session_id,expected);
+  if(remote.status!=='expired'||remote.paymentStatus!=='unpaid'||remote.intentId!==null)throw Error('M13_HOSTED_EXPIRY_UNPROVEN');
+  const paymentDb=await c.paymentsPool.connect();
+  try{
+   await paymentDb.query('BEGIN');await paymentDb.query("SET LOCAL lock_timeout='3000ms'");await paymentDb.query("SET LOCAL statement_timeout='10000ms'");
+   const p=(await paymentDb.query<{provider:string;state:string;provider_ref:string|null;amount_cents:string;currency:string;order_ref:string;customer_ref:string}>("SELECT provider,state,provider_ref,amount_cents::text,currency,order_ref,customer_ref FROM tala_payments_v2.payments WHERE id=$1 FOR UPDATE",[expected.paymentId])).rows[0];
+   if(!p||p.provider!=='simulated_lab'||p.provider_ref!==null||p.amount_cents!==expected.totalMinor||p.currency!=='MXN'||p.order_ref!==expected.orderId||p.customer_ref!==row.m4_customer_id)throw Error('M13_HOSTED_PAYMENT_MISMATCH');
+   const old=(await paymentDb.query<{event_id:string;event_hash:string;session_id:string;terminal_state:string}>("SELECT event_id,event_hash,session_id,terminal_state FROM tala_payments_v2.hosted_test_terminal_evidence WHERE payment_id=$1",[expected.paymentId])).rows[0];
+   if(old){if(old.event_id!==e.id||old.event_hash!==e.hash||old.session_id!==row.session_id||old.terminal_state!=='expired'||p.state!=='canceled')throw Error('M13_HOSTED_EVIDENCE_CONFLICT');}
+   else{
+    if(p.state!=='pending')throw Error('M13_HOSTED_PAYMENT_MISMATCH');
+    await paymentDb.query("INSERT INTO tala_payments_v2.hosted_test_terminal_evidence(payment_id,session_id,event_id,event_hash,terminal_state) VALUES($1,$2,$3,$4,'expired')",[expected.paymentId,row.session_id,e.id,e.hash]);
+    await paymentDb.query("UPDATE tala_payments_v2.payments SET state='canceled',version=version+1,updated_at=clock_timestamp() WHERE id=$1",[expected.paymentId]);
+   }
+   await paymentDb.query('COMMIT');
+  }catch(err){await paymentDb.query('ROLLBACK').catch(()=>{});throw err;}finally{paymentDb.release();}
+  const cancelled=await cancelExpiredHostedLabOrder(c.ordersPool,{orderId:expected.orderId,paymentId:expected.paymentId,buyerId:row.m1_buyer_id,totalMinor:expected.totalMinor,sessionId:row.session_id});
+  await releaseM6BranchStock(c.restaurantsPool,id);
+  await db.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='expired',updated_at=clock_timestamp() WHERE intent_id=$1",[id]);
+  await db.query("INSERT INTO tala_integration_v2.stripe_test_intent_events(intent_id,event_type) VALUES($1,'stripe.expired') ON CONFLICT DO NOTHING",[id]);
+  return {status:'cancelled' as const,orderId:expected.orderId,replayed:cancelled.replayed,inventoryRestored:true as const,paymentConfirmed:false as const,commercialReady:false as const,testOnly:true as const};
+ }finally{if(lock)try{await db.query("SELECT pg_advisory_unlock(hashtextextended($1,7651))",[lock]);}catch{destroy=true;}db.release(destroy);}
 }

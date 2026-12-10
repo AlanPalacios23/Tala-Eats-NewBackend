@@ -125,6 +125,7 @@ async function ensure(c:PoolClient,cart:LinkedPickupCart,
     found.store_id!==cart.storeId||
     found.branch_id!==cart.branchId)
   throw new IntegrationError('M11_STRIPE_IDEMPOTENCY_CONFLICT');
+ if(found.state==='expired')throw new IntegrationError('M11_HOSTED_CHECKOUT_EXPIRED');
  if(found.state==='review')
   throw new IntegrationError('M11_MANUAL_RECONCILIATION_REQUIRED');
  await event(c,found.intent_id,'started');

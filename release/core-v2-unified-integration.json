@@ -59,13 +59,12 @@
     "hostedCheckoutWindow": "explicit opt-in 40-minute synthetic hold, fixed 35-minute checkout window, immutable request digest and five-minute buffer; no provider session creation or payment",
     "routeDiagram": "interactive street map when explicit local XYZ OSM tile service is configured; relative route diagram fallback, no public coordinate requests; private coarse origin and current consent",
     "logisticsRuntime": "single executable isolated host runtime with configured order/driver cohort, dispatch + completion ticks, advisory lease, signal drain; no deployed process",
-    "hostedSessionExecutor": "host-only opt-in TEST session creation and idempotent retrieval, immutable claim/session, no buyer URL or settlement"
+    "hostedSessionExecutor": "host-only opt-in TEST hosted creation, durable idempotent recovery, signed Checkout + signed PI and independent session retrieval, M8 binding and existing M11 pickup reconciliation; verified expired unpaid without PI releases M1/M6 stock"
   },
   "pending": [
-    "Validate 5H hosted executor CI",
-    "Signed session/PI binding and terminal compensation; remote certification; hosted payment freeze remains active",
-    "Physical GPS and real local OSRM/OSM tiles, PM2 operational acceptance",
-    "IA UX and Crece certification"
+    "Validate final hosted CI and execute an authorized remote Stripe TEST acceptance; Telegram link/return/webhook ingress not enabled",
+    "Physical GPS and real local OSRM/OSM tiles; PM2 operational acceptance",
+    "Hosted delivery mode, ambiguous PI expiry review, IA UX and Crece certification"
   ],
   "restrictions": {
     "commercialReady": false,

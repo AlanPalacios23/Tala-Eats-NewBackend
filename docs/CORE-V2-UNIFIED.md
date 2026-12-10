@@ -61,3 +61,7 @@ Optional `TELEGRAM_DEMO_TILE_PORT` and `TALA_LOCAL_TILE_APPROVAL=I_APPROVE_PRIVA
 ### Hosted executor boundary
 
 Migration 030 adds immutable creation claims and attached TEST session IDs. The host-only executor reconstructs the owned plan and verifies the fixed deadline and digest, serializes creation, and retries with the same Stripe idempotency key. TEST-only key, explicit executor approval and separate remote approval, no redirects, bounded response. It deliberately does not expose the hosted URL to the customer or settle M8 until verified session/PI reconciliation and terminal compensation exist. No remote call was made during development.
+
+### Hosted terminal reconciliation
+
+Paid hosted pickup requires both signed TEST Checkout and PaymentIntent events, matching immutable order/amount/session/metadata/expiry, and independent provider session retrieval. M8 extension 005 permits only the matching hosted-created PI to be attached; it preserves the method lock and routes the original signed PI event through the existing M8 handler. Expired unpaid with no PI requires signed event and independent remote retrieval; restore M1 stock atomically, then M6 idempotently, then mark M11 expired (031). Ambiguous or expired sessions with a PI remain fenced, no automatic compensation. No live payments, customer URL, public webhook ingress or real Stripe acceptance in this round; tests use synthetic provider transport. Hosted delivery remains separate.
