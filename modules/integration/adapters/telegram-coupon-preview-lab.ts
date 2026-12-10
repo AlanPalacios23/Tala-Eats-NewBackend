@@ -8,8 +8,8 @@ const fail=(code:string):never=>{throw Error('TELEGRAM_COUPON_'+code);};
 function guard(){if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY')fail('LAB_ONLY');}
 type Config={integrationPool:Pool;restaurantsPool:Pool;ordersPool:Pool};
 type Rule={id:string;revision:number;latest_revision:number;code:string;percent_bps:number;max_uses:number;expires_on:string;business_date:string;used_count:number};
-export function createTelegramCouponPreviewLab(config:Config){
- async function rule(storeId:string,code:string){
+export function createTelegramCouponRuleReaderLab(config:Pick<Config,'integrationPool'>){
+ return async function rule(storeId:string,code:string){
   guard();
   const db=(await config.integrationPool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
   if(db?.db!=='tala_integration_v2_test'||db.local!==true)return fail('DB_ONLY');
@@ -20,7 +20,10 @@ export function createTelegramCouponPreviewLab(config:Config){
     FROM tala_integration_v2.crece_coupon_lab_rules r WHERE r.store_id=$1::uuid AND r.code=$2 LIMIT 2`,[storeId,code]);
   const row=result.rows[0];if(result.rows.length!==1||!row||row.revision!==row.latest_revision)return fail('UNAVAILABLE');
   return row;
- }
+ };
+}
+export function createTelegramCouponPreviewLab(config:Config){
+ const rule=createTelegramCouponRuleReaderLab(config);
  return async(cart:LinkedPickupCart,rawCode:string)=>{
   guard();if(typeof rawCode!=='string'||!(/^[A-Z0-9_-]{4,16}$/i.test(rawCode.trim())))return fail('CODE_INVALID');
   const code=rawCode.trim().toUpperCase();
