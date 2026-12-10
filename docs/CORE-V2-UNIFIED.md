@@ -73,3 +73,7 @@ Paid hosted pickup requires both signed TEST Checkout and PaymentIntent events, 
 ## 5I initial conversation/UX increment
 
 Read-only multi-unit price follow-up for a current catalog option, rechecks version/price/stock, computes canonical pickup service fee, does not change cart and only offers explicit add if compatible. Ingredient questions disclose unavailable verified ingredients rather than guessing. Empty catalog has category shortcuts; placeholders explicitly identify missing photography. No external image URLs or fictitious product photos. Actual merchant-authorized media remains pending.
+
+## 5I.3 — workspace UX increment
+
+Shared same-origin responsive theme, 44–48px controls, visible focus, safe-area spacing and clear primary/secondary action hierarchy. Customer section navigation scrolls to existing state without remounting or executing actions; merchant and driver panels have updated role-specific copy, per-panel in-flight guard and stale GPS callback check. No new permissions or admin role exposed. Administrative interface and real Telegram WebView visual acceptance remain pending. Existing checkout, finance, routes and role checks unchanged. No deployment.

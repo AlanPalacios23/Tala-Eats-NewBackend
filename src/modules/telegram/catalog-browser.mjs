@@ -36,7 +36,7 @@ function catalogClient(){
   function render(){
    screen.replaceChildren();
    if(!data||needsSync){const retry=el('button','catalog-primary','Actualizar catálogo');retry.onclick=()=>request('view');screen.append(retry);return}
-   const search=el('form','catalog-search'),field=el('input');field.type='search';field.maxLength=64;field.placeholder='Buscar tacos, hamburguesas…';field.value=query;field.setAttribute('aria-label','Buscar comida');field.oninput=()=>query=field.value;const searchButton=el('button','','Buscar');searchButton.type='submit';search.onsubmit=e=>{e.preventDefault();if(query.trim().length>=2)request('search',{query:query.trim(),revision:data.revision})};search.append(field,searchButton);screen.append(search);
+   const search=el('form','catalog-search'),field=el('input');search.setAttribute('role','search');field.type='search';field.maxLength=64;field.placeholder='Buscar tacos, hamburguesas…';field.value=query;field.setAttribute('aria-label','Buscar comida');field.oninput=()=>query=field.value;const searchButton=el('button','','Buscar');searchButton.type='submit';search.onsubmit=e=>{e.preventDefault();if(query.trim().length>=2)request('search',{query:query.trim(),revision:data.revision})};search.append(field,searchButton);screen.append(search);
    if(!data.offers.length&&data.key==='cart'){
     const quick=el('div','catalog-tools');quick.setAttribute('aria-label','Buscar por antojo');
     for(const name of ['Tacos','Hamburguesas','Pizza','Quesadillas','Sushi','Pollo']){

@@ -28,9 +28,9 @@ function customerClient(){
   let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false,places=null,deliveryQuote=null,tracking=null,trackingExpires=0;
   const mutationActions=new Set(['simulate-payment','prepare-order','delivery-simulate']);
   const refreshUntil=Date.now()+240000;
-  const body=el('div');flow.append(body);
+  const shortcuts=el('div','workspace-nav');shortcuts.setAttribute('role','navigation');shortcuts.setAttribute('aria-label','Mi espacio');const body=el('div');flow.append(shortcuts,body);
   function button(label,fn,secondary=false){const b=el('button',secondary?'secondary':'',label);b.onclick=fn;return b}
-  function panel(title){const p=el('section','panel');p.append(el('h2','',title));body.append(p);return p}
+  function panel(title){const p=el('section','panel workspace-section');p.append(el('h2','',title));body.append(p);return p}
   async function request(action,extra={},automatic=false){
    if(busy||authExpired||!root.contains(flow)||(pendingRecovery&&mutationActions.has(action)))return;busy=true;for(const b of body.querySelectorAll('button'))b.disabled=true;
    let refreshOrders=false,definitiveRejection=false;
@@ -64,7 +64,7 @@ function customerClient(){
    if(refreshOrders&&root.contains(flow)&&!authExpired)await request('orders',{},true);
   }
   function render(){
-   body.replaceChildren();
+   body.replaceChildren();shortcuts.replaceChildren();
    if(authExpired){const p=panel('Tu acceso caducó');p.append(el('p','','Para proteger tu cuenta, vuelve a abrir tu espacio desde el chat.'),button('Volver al chat',()=>tg.close()));return;}
    if(pendingRecovery){const p=panel('Verifica tu pedido');p.append(el('p','','La conexión se interrumpió durante la solicitud. El pedido puede haberse guardado. No repetiremos la operación automáticamente.'),button('Consultar mis pedidos',()=>request('orders'),true),el('p','muted','Si no aparece, cierra y vuelve a abrir tu espacio para recuperar el estado del servidor.'));}
    if(paid){const p=panel(paid.offlineSimulation?'¡Pedido recibido!':'Pedido pendiente de pago');if(paid.offlineSimulation)p.classList.add('success');p.append(el('p','money',money(paid.totalMinor)),el('p','muted','Pedido #'+String(paid.orderId).slice(0,8).toUpperCase()),el('p','',paid.offlineSimulation?'El restaurante ya puede gestionar tu pedido de prueba.':'No se ha realizado ningún cobro. El pago remoto todavía no está habilitado.'));if(paid.cartCleared===true)cart=[];if(paid.cartCleared===false)p.append(el('p','muted','El pedido quedó guardado, pero el carrito no se pudo limpiar. Consulta tus pedidos antes de volver a comprar.'));p.append(button('Ver estado del pedido',()=>request('orders')));}
@@ -104,6 +104,12 @@ function customerClient(){
    }
    }
    const p=panel('Mi cuenta');p.append(el('p','',account.displayName||'Cliente de prueba'),el('p','muted',account.identityVerified===true?'Identidad verificada mediante Telegram':'Cuenta de prueba'),button('Consultar mi cuenta',()=>request(purchase?'dashboard':'profile'),true));
+   // Jump within the same rendered state: never start a second purchase,
+   // change roles or remount the account to navigate between sections.
+   const sections=Array.from(body.children??[]);
+   const targets=[['Compra',sections.find(x=>['Revisa y paga','Tu carrito','Entrega a domicilio','¿Se te antoja algo más?'].includes(x.children?.[0]?.textContent))],['Seguimiento',sections.find(x=>x.children?.[0]?.textContent==='Seguimiento del pedido')],['Pedidos',sections.find(x=>x.children?.[0]?.textContent==='Mis pedidos')],['Cuenta',p]];
+   for(const [name,target] of targets){if(!target)continue;const navButton=el('button','nav-chip',name);navButton.onclick=()=>{target.scrollIntoView?.({block:'start',behavior:'auto'});for(const n of shortcuts.children)n.setAttribute('aria-current',String(n===navButton));};shortcuts.append(navButton);}
+
   }
   render();await request(purchase?'dashboard':'profile');
   // Bounded foreground refresh only; stop when this screen disappears, auth expires or the PIN is visible.
