@@ -25,14 +25,14 @@ function customerClient(){
  window.TalaRouteDiagram=routeDiagram;
  window.TalaCustomer={async mount({root,tg,checkout,cart=[],offline,digitalDelivery=false,deliveryPurchase=false,purchase,backToCatalog}){
   const flow=el('div','customer-flow'),notice=el('p','muted','Consultando tu cuenta…');notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');root.append(flow);flow.append(notice);
-  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false,places=null,deliveryQuote=null,tracking=null,trackingExpires=0,fulfillment=checkout?'pickup':deliveryPurchase?'delivery':'pickup';
+  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false,places=null,deliveryQuote=null,tracking=null,trackingExpires=0,orderFilter='active',selectedShortcut='',fulfillment=checkout?'pickup':deliveryPurchase?'delivery':'pickup';
   const mutationActions=new Set(['simulate-payment','prepare-order','delivery-simulate']);
   const refreshUntil=Date.now()+240000;
   const shortcuts=el('div','workspace-nav');shortcuts.setAttribute('role','navigation');shortcuts.setAttribute('aria-label','Mi espacio');const body=el('div');flow.append(shortcuts,body);
   function button(label,fn,secondary=false){const b=el('button',secondary?'secondary':'',label);b.onclick=fn;return b}
   function panel(title){const p=el('section','panel workspace-section');p.append(el('h2','',title));body.append(p);return p}
   async function request(action,extra={},automatic=false){
-   if(busy||authExpired||!root.contains(flow)||(pendingRecovery&&mutationActions.has(action)))return;busy=true;for(const b of body.querySelectorAll('button'))b.disabled=true;
+   if(busy||authExpired||!root.contains(flow)||(pendingRecovery&&mutationActions.has(action)))return;busy=true;flow.setAttribute('aria-busy','true');for(const b of [...body.querySelectorAll('button'),...shortcuts.querySelectorAll('button')])b.disabled=true;
    let refreshOrders=false,definitiveRejection=false;
    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
    try{
@@ -60,7 +60,7 @@ function customerClient(){
     else if(!automatic||authExpired)notice.textContent=e.name==='AbortError'?'La conexión tardó demasiado. Intenta de nuevo.':e.message||'No pudimos completar la solicitud.';
     if(account===null||reviewInvalid||authExpired||pendingRecovery)render();
    }
-   finally{clearTimeout(timeout);busy=false;for(const b of body.querySelectorAll('button'))b.disabled=false;}
+   finally{clearTimeout(timeout);busy=false;flow.setAttribute('aria-busy','false');for(const b of [...body.querySelectorAll('button'),...shortcuts.querySelectorAll('button')])b.disabled=false;}
    if(refreshOrders&&root.contains(flow)&&!authExpired)await request('orders',{},true);
   }
   function render(){
@@ -89,9 +89,12 @@ function customerClient(){
    }else if(fulfillment==='pickup'&&!paid&&cart.length&&!pendingRecovery){const p=panel('Tu carrito');for(const l of cart)p.append(el('p','',l));p.append(el('p','muted','Revisa y confirma el importe antes de continuar.'));if(backToCatalog)p.append(button(reviewInvalid?'Actualizar mi carrito':'Revisar carrito',backToCatalog));else p.append(button('Volver al chat',()=>tg.close()));}
    if(backToCatalog&&!pendingRecovery&&(!cart.length||paid?.cartCleared===true)){const explore=panel('¿Se te antoja algo más?');explore.append(button('Explorar catálogo',backToCatalog));}
    if(tracking){const p=panel('Seguimiento del pedido');p.append(el('p','muted','Pedido #'+tracking.orderId.slice(0,8).toUpperCase()),el('p','order-status',({assigned:'Repartidor asignado',picked_up:'Pedido recogido',on_the_way:'En camino',ready:'Listo para entregar'})[tracking.status]??labels[tracking.status]??'Estado por confirmar'));const fresh=tracking.status==='on_the_way'&&tracking.location&&Date.now()<trackingExpires;if(fresh){const diagram=routeDiagram(tracking.routeDiagram);if(diagram)p.append(diagram);p.append(el('p','','Ubicación aproximada compartida por el repartidor'),el('p','muted',tracking.location.latitude.toFixed(2)+'°, '+tracking.location.longitude.toFixed(2)+'°'),el('p','muted','La ubicación puede haber cambiado.'))}else p.append(el('p','muted','No hay una ubicación reciente compartida.'));p.append(el('p','muted',fresh&&tracking.routeSource==='osrm_local_lab'&&Number.isSafeInteger(tracking.etaMinutes)&&tracking.etaMinutes>0?'Trayecto estimado: '+tracking.etaMinutes+' min · '+(tracking.routeDistanceMeters/1000).toFixed(1)+' km. Sin tráfico en tiempo real.':'Hora de llegada aún no disponible.'),button('Actualizar seguimiento',()=>request('tracking',{orderId:tracking.orderId}),true),button('Cerrar seguimiento',()=>{tracking=null;trackingExpires=0;render()},true));}
-   if(purchase){const history=panel('Mis pedidos');history.append(button('Actualizar pedidos',()=>request('orders'),true));
-   if(!orders.length)history.append(el('p','muted','Cuando hagas un pedido podrás consultar su progreso aquí.'));
-   for(const o of orders){
+   if(purchase){const history=panel('Mis pedidos');const active=o=>['awaiting_payment','received','confirmed','preparing','ready','assigned','picked_up','on_the_way'].includes(o.status);const activeOrders=orders.filter(active),pastOrders=orders.filter(o=>!active(o));
+   const filters=el('div','fulfillment-modes');filters.setAttribute('role','group');filters.setAttribute('aria-label','Filtrar mis pedidos');
+   for(const [value,label,count] of [['active','Activos',activeOrders.length],['past','Historial',pastOrders.length]]){const b=button(label+' ('+count+')',()=>{if(busy||orderFilter===value)return;orderFilter=value;render()},true);b.setAttribute('aria-pressed',String(orderFilter===value));filters.append(b)}
+   history.append(filters,button('Actualizar pedidos',()=>request('orders'),true));const visible=orderFilter==='active'?activeOrders:pastOrders;
+   if(!visible.length)history.append(el('p','muted',!orders.length?'Cuando hagas un pedido podrás consultar su progreso aquí.':orderFilter==='active'?'No tienes pedidos activos. Consulta tu historial.':'Todavía no tienes pedidos finalizados.'));
+   for(const o of visible){
     const card=el('article','order-card');card.append(el('h3','','Pedido #'+o.orderId.slice(0,8).toUpperCase()),el('p','order-status',(o.fulfillment==='delivery'?({ready:'Listo para entregar',assigned:'Repartidor asignado',picked_up:'Pedido recogido',on_the_way:'En camino'})[o.status]:null)??labels[o.status]??'Estado por confirmar'),el('p','muted',({paid:'Pago de prueba conciliado',refunded:'Pago reembolsado',failed:'Pago no completado',cancelled:'Pago cancelado',canceled:'Pago cancelado'})[o.paymentStatus]??'Pago pendiente'));
     for(const l of o.lines??[]){const row=el('div','order-line');row.append(el('span','',l.quantity+' × '+l.name),el('strong','',money(l.lineTotalMinor)));card.append(row)}
     const mode=o.fulfillment==='delivery'?'Entrega a domicilio':o.fulfillment==='pickup'?'Recoger en restaurante':null;if(mode)card.append(el('p','muted',mode));
@@ -112,7 +115,7 @@ function customerClient(){
    // change roles or remount the account to navigate between sections.
    const sections=Array.from(body.children??[]);
    const targets=[['Compra',sections.find(x=>['¿Cómo quieres recibir tu pedido?','Revisa y paga','Tu carrito','Entrega a domicilio','¿Se te antoja algo más?'].includes(x.children?.[0]?.textContent))],['Seguimiento',sections.find(x=>x.children?.[0]?.textContent==='Seguimiento del pedido')],['Pedidos',sections.find(x=>x.children?.[0]?.textContent==='Mis pedidos')],['Cuenta',p]];
-   for(const [name,target] of targets){if(!target)continue;const navButton=el('button','nav-chip',name);navButton.onclick=()=>{target.scrollIntoView?.({block:'start',behavior:'auto'});for(const n of shortcuts.children)n.setAttribute('aria-current',String(n===navButton));};shortcuts.append(navButton);}
+   for(const [name,target] of targets){if(!target)continue;const navButton=el('button','nav-chip',name);navButton.setAttribute('aria-current',String(name===selectedShortcut));navButton.onclick=()=>{if(busy)return;selectedShortcut=name;target.scrollIntoView?.({block:'start',behavior:'auto'});for(const n of shortcuts.children)n.setAttribute('aria-current',String(n===navButton));};shortcuts.append(navButton);}
 
   }
   render();await request(purchase?'dashboard':'profile');

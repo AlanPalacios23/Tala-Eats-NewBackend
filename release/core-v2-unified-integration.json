@@ -62,7 +62,7 @@
     "hostedSessionExecutor": "host-only opt-in TEST hosted creation, durable idempotent recovery, signed Checkout + signed PI and independent session retrieval, M8 binding and existing M11 pickup reconciliation; verified expired unpaid without PI releases M1/M6 stock",
     "mapProviderAcceptance": "explicit local OSRM + OSM XYZ probe using synthetic coordinates, reports availability only; not run on real data",
     "conversation5I": "read-only contextual quantity estimate with fresh canonical offer, explicit add button and ingredient uncertainty; category search shortcuts and honest photo placeholders",
-    "workspaceUX": "5I.3 shared responsive theme, accessible controls, customer jump navigation, operator primary/secondary actions, per-panel mutation guard and stale GPS callback guard; merchant status metrics and persistent local filters; driver activity/offer counters and clear status tags; exclusive pickup/delivery selection; read-only independent local admin dashboard with aggregate DB projection"
+    "workspaceUX": "5I.3 shared responsive theme, accessible controls, customer jump navigation, operator primary/secondary actions, per-panel mutation guard and stale GPS callback guard; merchant status metrics and persistent local filters; driver activity/offer counters and clear status tags; exclusive pickup/delivery selection; read-only independent local admin dashboard with aggregate DB projection; active/history customer order filters and persistent navigation; admin summary groups and explicit unavailable-state handling"
   },
   "pending": [
     "Validate final 5H CI; authorized remote Stripe TEST acceptance, durable webhook ingress and buyer checkout link, hosted delivery",

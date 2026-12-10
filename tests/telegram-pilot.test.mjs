@@ -1244,7 +1244,7 @@ test('customer receipt shows canonical fees and assigned delivery progress witho
  const nav=root.all().find(e=>e.className==='workspace-nav');assert.ok(nav);assert.equal(nav.attrs['aria-label'],'Mi espacio');const ordersNav=nav.children.find(e=>e.textContent==='Pedidos');assert.ok(ordersNav);ordersNav.onclick();assert.equal(ordersNav.attrs['aria-current'],'true');assert.deepEqual(calls,['dashboard']);
  assert.equal(timers.length,1);await timers[0]();
  assert.deepEqual(calls,['dashboard','orders']);
- assert.ok(root.all().some(e=>e.tag==='li'&&e.textContent==='Entregado'&&e.attrs['aria-current']==='step'));
+ assert.ok(find('No tienes pedidos activos. Consulta tu historial.'));const history=find('Historial (1)');assert.ok(history);history.onclick();assert.ok(root.all().some(e=>e.tag==='li'&&e.textContent==='Entregado'&&e.attrs['aria-current']==='step'));assert.deepEqual(calls,['dashboard','orders']);
 });
 
 test('customer Mini App reviews the canonical delivery amount and never submits without explicit confirmation',async()=>{
