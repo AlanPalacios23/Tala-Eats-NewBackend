@@ -14,6 +14,17 @@ fi
 [[ "$password" == ci_password_not_for_production || "$password" == integration_ci_local_only ]] || exit 2
 bin="/usr/lib/postgresql/$major/bin"
 if [[ ! -x "$bin/initdb" ]]; then
+ if [[ "$major" == 18 ]]; then
+  # PostgreSQL official PGDG repository, only on the disposable Ubuntu 24.04 runner.
+  [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || exit 2
+  . /etc/os-release
+  [[ "$ID" == ubuntu && "${VERSION_CODENAME:-}" == noble ]] || exit 2
+  key="$RUNNER_TEMP/tala-pgdg.asc"
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$key"
+  [[ "$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1=="fpr"{print $10;exit}')" == B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8 ]] || exit 2
+  sudo install -m 0644 "$key" /usr/share/keyrings/tala-pgdg.asc
+  printf '%s\n' 'deb [signed-by=/usr/share/keyrings/tala-pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/tala-pgdg.list >/dev/null
+ fi
  sudo apt-get update -qq
  sudo apt-get install -y "postgresql-$major" "postgresql-client-$major"
 fi

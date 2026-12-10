@@ -69,6 +69,15 @@ assert.equal(sql(core,"SELECT current_database()||':'||host(inet_server_addr())|
 assert.equal(sql(core,'SHOW server_version_num',restorePort).slice(0,2),major);
 assert.equal(sql(core,"SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'tala_%'",restorePort),'0');
 assert.equal(sql(core,"SELECT count(*) FROM pg_database WHERE datname LIKE 'tala_%_v2_test'",restorePort),'1');
+// A database archive does not contain cluster-wide roles. Restore the known
+// restricted NOLOGIN role before ACLs, and reject unexpected role attributes.
+const runtimeRole='tala_users_v2_runtime';
+const roleAttributes="SELECT rolname||':'||rolsuper||':'||rolinherit||':'||rolcreaterole||':'||rolcreatedb||':'||rolcanlogin||':'||rolreplication||':'||rolbypassrls FROM pg_roles WHERE rolname='tala_users_v2_runtime'";
+const sourceRole=sql(core,roleAttributes);
+assert.equal(sourceRole,runtimeRole+':false:true:false:false:false:false:false');
+assert.equal(sql(core,roleAttributes,restorePort),'');
+sql(core,'CREATE ROLE tala_users_v2_runtime NOLOGIN',restorePort);
+assert.equal(sql(core,roleAttributes,restorePort),sourceRole);
 process.umask(0o077);
 const temp=mkdtempSync(join(process.env.RUNNER_TEMP,'tala-restore-rehearsal-'));
 let restored=0;
@@ -94,4 +103,9 @@ try{
  assert.deepEqual(fingerprint(restorePort),snapshots);assert.deepEqual(fingerprint(),snapshots);
 }finally{rmSync(temp,{recursive:true,force:true});}
 assert.equal(restored,10);
-console.log(JSON.stringify({status:'UPGRADE_REHEARSAL_PASS',baseline,source:sha,initialMigrations:initialCount,addedMigrations:applied.size-initialCount,totalMigrations:applied.size,databases:created.size,preservedFixtureTables:targets.length,restaurants:10,products:100,reseedDenied:true,restoredDatabases:restored,restoreVerified:true,postgresVersion:sql(core,'SHOW server_version'),commercialReady:false}));
+const users='tala_users_v2_test';
+const roleAcl="SELECT has_schema_privilege('tala_users_v2_runtime','tala_users_v2','USAGE')::text||':'||has_table_privilege('tala_users_v2_runtime','tala_users_v2.account_roles','SELECT')::text||':'||has_table_privilege('tala_users_v2_runtime','tala_users_v2.account_roles','INSERT')::text||':'||has_table_privilege('tala_users_v2_runtime','tala_users_v2.account_roles','UPDATE')::text||':'||has_table_privilege('tala_users_v2_runtime','tala_users_v2.account_roles','DELETE')::text";
+assert.equal(sql(users,roleAcl),'true:true:false:false:false');
+assert.equal(sql(users,roleAcl,restorePort),sql(users,roleAcl));
+console.log('UPGRADE_RESTORE_ROLE_ACL_PASS');
+console.log(JSON.stringify({status:'UPGRADE_REHEARSAL_PASS',baseline,source:sha,initialMigrations:initialCount,addedMigrations:applied.size-initialCount,totalMigrations:applied.size,databases:created.size,preservedFixtureTables:targets.length,restaurants:10,products:100,reseedDenied:true,restoredDatabases:restored,restoreVerified:true,leastPrivilegeAclVerified:true,postgresVersion:sql(core,'SHOW server_version'),commercialReady:false}));
