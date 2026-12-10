@@ -52,13 +52,33 @@ async function presentCatalog(port,session,result){
  }));
  return {...result,offers};
 }
-export async function runCatalogView({state,port,userId,payload,clock=Date.now}){
+export async function runCatalogView({state,port,userId,payload,clock=Date.now,customCheckout}){
  const action=payload.action;
- const fields={view:[],directory:['revision','offset'],menu:['revision','restaurantKey','offset','query'],search:['revision','query'],modifierQuote:['revision','index','quantity','schemaDigest','selections'],couponQuote:['revision','code'],add:['revision','index','quantity'],review:['revision'],confirm:['revision','reviewId'],remove:['revision','index'],adjust:['revision','index','quantity']};
+ const customFields=['revision','index','quantity','schemaDigest','selections','couponCode'];
+ const fields={customQuote:customFields,customConfirm:[...customFields,'review'],customSimulate:[...customFields,'review','evidenceId'],view:[],directory:['revision','offset'],menu:['revision','restaurantKey','offset','query'],search:['revision','query'],modifierQuote:['revision','index','quantity','schemaDigest','selections'],couponQuote:['revision','code'],add:['revision','index','quantity'],review:['revision'],confirm:['revision','reviewId'],remove:['revision','index'],adjust:['revision','index','quantity']};
  if(!Object.hasOwn(fields,action)||Object.keys(payload).some(k=>!['initData','action','key',...fields[action]].includes(k)))throw Error('INVALID_REQUEST');
  const before=state.get(userId),current=catalogProjection(before,payload.key,clock());
  if(action==='view')return presentCatalog(port,before,current);
  if(payload.revision!==current.revision)throw Error('CART_CHANGED');
+ // Separate one-product pickup flow. Never mix with or clear the legacy cart.
+ if(['customQuote','customConfirm','customSimulate'].includes(action)){
+  if(typeof customCheckout!=='function'||current.cart.length||!port.modifierPreview||!Number.isSafeInteger(payload.index)||payload.index<1||payload.index>current.offers.length||!Number.isSafeInteger(payload.quantity)||payload.quantity<1||payload.quantity>10||!Array.isArray(payload.selections)||typeof payload.schemaDigest!=='string'||!/^[a-f0-9]{64}$/.test(payload.schemaDigest)||payload.couponCode!==undefined&&(typeof payload.couponCode!=='string'||!(/^[A-Z0-9_-]{4,16}$/i.test(payload.couponCode.trim()))))throw Error('INVALID_REQUEST');
+  const ref=cleanCatalogChoices(before.catalogChoices).offers[payload.index-1],selected=current.offers[payload.index-1];
+  if(!selected.compatible||payload.quantity>selected.maxQuantity)throw Error('INVALID_REQUEST');
+  const input={cart:{storeId:ref.storeId,branchId:ref.branchId,lines:[{variantId:ref.variantId,quantity:payload.quantity,expectedVariantVersion:ref.version}]},choices:[{variantId:ref.variantId,schemaDigest:payload.schemaDigest,selections:payload.selections}],...(payload.couponCode?{couponCode:payload.couponCode.trim().toUpperCase()}:{})};
+  const request={input};
+  if(action!=='customQuote'){
+   const review=payload.review;
+   if(!review||Object.keys(review).sort().join('|')!=='expires|fingerprint|signature'||!(/^[a-f0-9]{64}$/.test(review.signature??''))||!(/^[a-f0-9]{64}$/.test(review.fingerprint??''))||!Number.isSafeInteger(review.expires)||review.expires<=clock())throw Error('CONFIRMED_REVIEW_REQUIRED');
+   request.review=review;
+   request.operationId=createHash('sha256').update('telegram-custom-review:'+review.signature).digest('hex').slice(0,32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,'$1-$2-$3-$4-$5');
+   if(action==='customSimulate'){if(typeof payload.evidenceId!=='string'||!(/^[a-f0-9-]{36}$/.test(payload.evidenceId)))throw Error('CONFIRMED_REVIEW_REQUIRED');request.evidenceId=payload.evidenceId;}
+  }
+  const q=await customCheckout(action==='customQuote'?'custom-quote':action==='customConfirm'?'custom-confirm':'custom-simulate',request);
+  if(q?.testOnly!==true||q.commercialReady!==false||!(/^[1-9][0-9]{0,8}$/.test(q.totalMinor??'')))throw Error('OPERATION_FAILED');
+  if(action==='customQuote'&&(!q.review||q.paymentConfirmed!==false)||action==='customConfirm'&&(!q.evidenceId||q.paymentConfirmed!==false||q.expired)||action==='customSimulate'&&(q.offlineSimulation!==true||q.remotePaymentVerified!==false||q.providerSessionCreated!==false||q.status!=='received'||!q.orderId))throw Error('OPERATION_FAILED');
+  return {...current,customCheckoutEnabled:true,...(action==='customQuote'?{customQuote:q}:action==='customConfirm'?{customConfirmation:q}:{customReceipt:q}),message:action==='customQuote'?'Revisa tu pedido personalizado.':action==='customConfirm'?'Confirmación guardada. Todavía no hay un pago.':'Pedido de prueba recibido. No se realizó ningún cargo real.'};
+ }
  if(action==='couponQuote'){
   if(typeof port.couponPreview!=='function'||typeof payload.code!=='string'||!(/^[A-Z0-9_-]{4,16}$/i.test(payload.code.trim()))||!current.cart.length)throw Error('INVALID_REQUEST');
   const result=await presentCatalog(port,before,current);

@@ -62,3 +62,19 @@ test('modifier card requests an explicit read-only quote, never adds a customize
  root.all().find(e=>e.type==='radio').checked=true;await quote.onclick();
  assert.deepEqual(calls.map(p=>p.action),['view','modifierQuote']);assert.deepEqual(calls[1].selections,[{groupId:'salsa',optionIds:['verde']}]);assert.ok(find('Cotización de prueba'));assert.ok(find('Total: $37.45'));
 });
+
+
+test('opt-in custom checkout visibly reviews, confirms, and simulates without sending client prices',async()=>{
+ const root=new Element('root'),status=new Element('p'),calls=[],window={};
+ const offer={index:1,name:'Taco especial',restaurant:'DEMO',branch:'Centro',label:'Orden',priceMinor:'3500',maxQuantity:4,compatible:true,modifier:{schemaDigest:'a'.repeat(64),groups:[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'especial',title:'Especial',extraMinor:'500'}]}],previewOnly:true}};
+ const review={fingerprint:'b'.repeat(64),signature:'c'.repeat(64),expires:Date.now()+300000},evidenceId='11111111-1111-4111-8111-111111111111',orderId='22222222-2222-4222-8222-222222222222';
+ const fetch=async(_url,opts)=>{const p=JSON.parse(opts.body);calls.push(p);const base={key:'tacos',revision:'revision',offers:[offer],cart:[],customCheckoutEnabled:true};return {ok:true,json:async()=>({...base,...(p.action==='customQuote'?{customQuote:{review,lines:[{name:'Taco especial',quantity:1,labels:['Salsa: Especial']}],itemsMinor:'4000',serviceFeeMinor:'280',discountMinor:'400',totalMinor:'3880'}}:p.action==='customConfirm'?{customConfirmation:{evidenceId,totalMinor:'3880'}}:p.action==='customSimulate'?{customReceipt:{orderId,totalMinor:'3880'}}:{})})}};
+ runInNewContext(catalogBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl});
+ await window.TalaCatalog.mount({root,status,tg:{initData:'fixture'},key:'tacos',openAccount:()=>{}});
+ const find=t=>root.all().find(e=>e.textContent===t);
+ root.all().find(e=>e.type==='radio').checked=true;root.all().find(e=>e.placeholder==='Cupón (opcional)').value='LAB10';
+ await find('Revisar pedido personalizado').onclick();assert.ok(find('Total: $38.80'));assert.ok(find('Descuento: −$4.00'));
+ await find('Confirmar pedido personalizado').onclick();assert.ok(find('Confirmación guardada'));
+ await find('Simular pago').onclick();assert.ok(find('Pedido de prueba recibido'));assert.ok(find('Referencia: '+orderId));
+ assert.deepEqual(calls.map(p=>p.action),['view','customQuote','customConfirm','customSimulate']);assert.equal(calls[1].couponCode,'LAB10');assert.equal(calls[3].evidenceId,evidenceId);assert.deepEqual(calls[3].review,review);assert.ok(calls.every(p=>!('totalMinor' in p)&&!('priceMinor' in p)));
+});

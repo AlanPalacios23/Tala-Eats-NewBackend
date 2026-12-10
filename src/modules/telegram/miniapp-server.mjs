@@ -52,7 +52,7 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
    const payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));
    const user=verifyInitData(payload.initData,{token,allowed});
    if(catalogPath){
-    try{return send(200,JSON.stringify(await serialize(()=>runCatalogView({state,port:catalogPort,userId:user.id,payload}))));}
+    try{return send(200,JSON.stringify(await serialize(async()=>{const custom=demoAccount.port.customCheckoutEnabled===true;const result=await runCatalogView({state,port:catalogPort,userId:user.id,payload,...(custom?{customCheckout:(action,request)=>demoAccount.port.run(payload.initData,action,undefined,undefined,undefined,request)}:{})});return {...result,...(custom?{customCheckoutEnabled:true}:{})};})));}
     catch(e){const code=['CATALOG_EXPIRED','CART_CHANGED','ROLE_REQUIRED','INVALID_REQUEST','CONFIRMED_REVIEW_REQUIRED'].includes(e.message)?e.message:e.message==='TELEGRAM_CATALOG_SESSION_CHANGED'?'CART_CHANGED':'OPERATION_FAILED';return send(code==='ROLE_REQUIRED'?403:code==='INVALID_REQUEST'?400:409,JSON.stringify({error:code}));}
    }
    if(operatorPath){
