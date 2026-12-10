@@ -1,3 +1,4 @@
+import {hostedWindowEnabled,HOSTED_HOLD_SECONDS} from '../adapters/hosted-window-lab.js';
 /** M11 LAB6 temporary M6-domain extension. Physically operates ONLY against
  * M6 LAB PostgreSQL. Its SQL migration belongs to M11, not the pinned M6
  * subtree. Move this contract inside M6 before any commercial deployment.
@@ -12,7 +13,7 @@ export type ReserveLine={
 };
 export type ReserveInput={
  holdId:string,storeId:string,branchId:string,lines:ReserveLine[],
- ttlSeconds?:number,fulfillment?:'pickup'|'delivery'
+ ttlSeconds?:number,fulfillment?:'pickup'|'delivery',hostedWindow?:true
 };
 type HoldLine={
  variantId:string,quantity:number,variantVersion:number,
@@ -46,15 +47,16 @@ function normalize(input:ReserveInput){
  if(new Set(lines.map(x=>x.variantId)).size!==lines.length)
   throw new IntegrationError('M11_HOLD_LINES_DUPLICATE');
  const ttlSeconds=input.ttlSeconds??300;
- if(!Number.isSafeInteger(ttlSeconds)||ttlSeconds<60||ttlSeconds>900)
+ if(input.hostedWindow!==undefined&&(input.hostedWindow!==true||!hostedWindowEnabled()||ttlSeconds!==HOSTED_HOLD_SECONDS))throw new IntegrationError('M11_HOLD_TTL_INVALID');
+ if(!Number.isSafeInteger(ttlSeconds)||ttlSeconds<60||ttlSeconds>(input.hostedWindow===true?HOSTED_HOLD_SECONDS:900))
   throw new IntegrationError('M11_HOLD_TTL_INVALID');
  const fulfillment=input.fulfillment??'pickup';
  if(fulfillment!=='pickup'&&fulfillment!=='delivery')throw new IntegrationError('M11_FULFILLMENT_INVALID');
  // Preserve existing pickup fingerprints. Delivery cannot replay a pickup hold.
  const fingerprint=createHash('sha256').update(JSON.stringify({
-  storeId,branchId,lines,...(fulfillment==='delivery'?{fulfillment}:{})
+  storeId,branchId,lines,...(fulfillment==='delivery'?{fulfillment}:{}),...(input.hostedWindow===true?{hostedWindow:true}:{})
  })).digest('hex');
- return {holdId,storeId,branchId,lines,ttlSeconds,fingerprint,fulfillment};
+ return {holdId,storeId,branchId,lines,ttlSeconds,fingerprint,fulfillment,hostedWindow:input.hostedWindow===true};
 }
 async function transaction<T>(pool:Pool,work:(c:PoolClient)=>Promise<T>){
  noLive();
@@ -98,6 +100,7 @@ async function readHoldLines(c:PoolClient,id:string):Promise<HoldLine[]>{
 export async function reserveM6BranchStock(pool:Pool,input:ReserveInput){
  const data=normalize(input);
  return transaction(pool,async c=>{
+  if(data.hostedWindow){const db=(await c.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];if(db?.name!=='tala_restaurants_v2_test'||db.local!==true)throw new IntegrationError('M11_M6_LAB_ONLY');}
   // First claim on an absent hold must serialize too. Row locking alone
   // would allow two concurrent inserts of the same hold_id to collide.
   await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,7002))',

@@ -1,3 +1,4 @@
+import {hostedWindowEnabled,HOSTED_HOLD_SECONDS,hostedExpiryFromHold} from './hosted-window-lab.js';
 import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
 import {quoteWithDeliveryPricing,resolveDistanceTariff,type DistanceTariffConfig,type DeliveryPricingEvidence} from './delivery-tariff-lab.js';
 /** M11 LAB8 Stripe TEST checkout coordinator. Separate from CASH LAB7.
@@ -230,11 +231,12 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
     }));
     await reserveM6BranchStock(config.restaurantsPool,{
      holdId:i.intent_id,storeId:cart.storeId,branchId:cart.branchId,
-     lines,ttlSeconds:300,fulfillment:mode.fulfillment});
+     lines,ttlSeconds:hosted&&hostedWindowEnabled()?HOSTED_HOLD_SECONDS:300,fulfillment:mode.fulfillment,...(hosted&&hostedWindowEnabled()?{hostedWindow:true as const}:{})});
     await update(c,i.intent_id,'reserved');
     hold=await inspectM6StockHold(config.restaurantsPool,i.intent_id);
    }
    if(hosted&&(!hold||hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now()))throw new IntegrationError('M11_HOSTED_HOLD_EXPIRED_OR_INVALID');
+   if(hosted&&hostedWindowEnabled())hostedExpiryFromHold(hold!.expiresAt);
    if(!hold||hold.state==='released')
     throw new IntegrationError('M11_STRIPE_HOLD_UNAVAILABLE');
    if(hold.lines.length!==mapped.links.length||

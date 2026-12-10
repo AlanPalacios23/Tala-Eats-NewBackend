@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {hostedWindowEnabled,hostedExpiryFromHold} from './hosted-window-lab.js';
 /** Read-only bridge to existing M1/M4/M8. This is not a payment executor.
  * Do not issue a Checkout Session until M8 has a shared durable method lock,
  * reservation expiry handling and verified Checkout webhook reconciliation. */
@@ -38,5 +40,21 @@ export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,i
  await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
  const lines=(row.price_snapshot.lines as {unitMinor:string,quantity:number}[]).map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity}));
  const snapshot:CheckoutSnapshot={orderId:row.id,paymentId:p.id,policyVersion:verified.policyVersion,totalMinor:verified.totalMinor,quote:{lines,fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}};
- return {snapshot,request:hostedCheckoutLabRequest(snapshot,config.returnOrigin),executable:false as const,commercialReady:false as const};
+ const request=hostedCheckoutLabRequest(snapshot,config.returnOrigin);
+ return {snapshot,request,holdExpiresAt:hold.expiresAt,intentId:intent.intent_id,executable:false as const,commercialReady:false as const};
+}
+/** Durable preflight only: never sends a request or creates a provider session.
+ * Persist a fingerprint and a fixed deadline so later host retries cannot
+ * silently change the request or extend the inventory reservation.
+ */
+export async function persistOwnedHostedWindowLab(config:CheckoutPlanLabConfig,input:{sessionToken:string;orderId:string;paymentId:string}){
+ if(!hostedWindowEnabled())throw Error('M13_HOSTED_WINDOW_DISABLED');
+ const plan=await prepareOwnedCheckoutPlanLab(config,input);
+ const expiry=hostedExpiryFromHold(plan.holdExpiresAt);
+ const params=new URLSearchParams(plan.request.body);params.set('expires_at',String(expiry));
+ const fingerprint=createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,params.toString()])).digest('hex');
+ await config.integrationPool.query("INSERT INTO tala_integration_v2.hosted_checkout_windows(intent_id,payment_id,request_hash,expires_at) VALUES($1::uuid,$2::uuid,$3,to_timestamp($4)) ON CONFLICT(intent_id) DO NOTHING",[plan.intentId,input.paymentId,fingerprint,expiry]);
+ const row=(await config.integrationPool.query<{payment_id:string;request_hash:string;expires:number}>("SELECT payment_id,request_hash,extract(epoch from expires_at)::int AS expires FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1::uuid",[plan.intentId])).rows[0];
+ if(!row||row.payment_id!==input.paymentId||row.request_hash!==fingerprint||row.expires!==expiry)throw Error('M13_HOSTED_WINDOW_CONFLICT');
+ return {orderId:input.orderId,paymentId:input.paymentId,expiresAt:new Date(expiry*1000).toISOString(),requestHash:fingerprint,providerSessionCreated:false as const,executable:false as const,commercialReady:false as const,testOnly:true as const};
 }
