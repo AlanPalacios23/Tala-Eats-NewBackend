@@ -51,7 +51,7 @@ function catalogClient(){
    if(data.cart.length)filter('Mi restaurante',onlyCompatible,()=>onlyCompatible=!onlyCompatible);
    if(data.offers.length)screen.append(tools);
    const grid=el('div','catalog-grid');
-   const visible=data.offers.filter(o=>!onlyCompatible||!data.cart.length||o.compatible);if(sort==='price')visible.sort((a,b)=>Number(a.priceMinor)-Number(b.priceMinor)||a.index-b.index);
+   const visible=data.offers.filter(o=>!onlyCompatible||!data.cart.length||o.compatible);if(visible.length===1)grid.className='catalog-grid catalog-single';if(sort==='price')visible.sort((a,b)=>Number(a.priceMinor)-Number(b.priceMinor)||a.index-b.index);
    if(!visible.length)grid.append(el('p','catalog-empty',data.key==='cart'?'Busca un platillo para descubrir más opciones.':'No hay opciones compatibles con tu carrito. Desactiva el filtro para ver todas.'));
    for(const o of visible){
     const card=el('article','food-card'),picture=el('div','food-art',art(o.name));picture.setAttribute('aria-label','Ilustración de '+o.name+'; fotografía no disponible');

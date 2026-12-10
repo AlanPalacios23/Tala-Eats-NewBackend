@@ -93,3 +93,7 @@ Customer orders default to active requests; completed/cancelled entries appear i
 ### 5I.3 browser acceptance
 
 The Telegram CI workflow now has a pinned Playwright Chromium/WebKit matrix. It exercises the actual served browser assets and private admin UI with synthetic intercepted API responses at 320, 390 and 1024 pixels, captures five views, checks horizontal overflow, runtime errors and unexpected network. Test-only credentials and no real provider calls. Existing DB and auth suites remain authoritative for backend behavior. Screenshots are CI artifacts; actual iOS/Android Telegram WebView and production administration/MFA still require separate acceptance.
+
+### Visual inspection of Chromium artifacts (5I.3)
+
+Reviewed the actual 390px captures from run 48463660821. Reduced single-result catalog whitespace, demoted global close action, added compact expandable customer receipt details and admin state breakdowns, removed raw coarse coordinates from the customer view, and added light-mode fallbacks. Telegram theme properties supplied by the host still override defaults. Browser acceptance now expands/collapses details explicitly. Existing authorization and monetary rules unchanged.

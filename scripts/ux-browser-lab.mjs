@@ -60,7 +60,7 @@ try{
   await page.getByRole('button',{name:'Historial (0)',exact:true}).click();
   await page.getByText('Todavía no tienes pedidos finalizados.').waitFor();
   await page.getByRole('button',{name:'Activos (1)',exact:true}).click();
-  await page.getByRole('button',{name:'Ver seguimiento'}).waitFor();await capture('cliente');
+  await page.getByRole('button',{name:'Ver seguimiento'}).waitFor();const detail=page.getByText('Ver productos, cargos y progreso',{exact:true});await detail.click();await page.getByText('Restaurante aceptó',{exact:true}).waitFor();await detail.click();await capture('cliente');
   await page.goto(miniOrigin+'/telegram/?space=customer&view=catalog&key=fixture');
   await page.getByText('Tacos al pastor',{exact:true}).waitFor();await capture('catalogo');
   await page.goto(miniOrigin+'/telegram/?space=merchant');
@@ -75,7 +75,7 @@ try{
   await page.getByRole('button',{name:'Confirmar entrega'}).waitFor();await capture('repartidor');
   await page.goto(adminOrigin+'/admin-lab/');
   await page.getByText('Pedidos activos',{exact:true}).waitFor();assert.equal(await page.locator('#summary article').count(),4);
-  await page.getByRole('link',{name:'Pagos',exact:true}).click();await capture('admin');
+  await page.getByRole('link',{name:'Pagos',exact:true}).click();await page.getByText('Operaciones de checkout, no ingresos ni saldo disponible.').waitFor();await capture('admin');
   await context.close();
  }
  process.stdout.write('TALA_UX_BROWSER_PASS '+engine+'\n');
