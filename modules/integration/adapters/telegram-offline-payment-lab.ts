@@ -76,7 +76,7 @@ async function finishOffline(config:OfflineConfig,order:{intentId:string;orderId
 
 /** Host-only certification of a persisted customized pickup, using the exact M8
  * synthetic transport and signed webhook shared with ordinary checkout.
- * No external provider traffic; coupon-bearing orders remain rejected. */
+ * No external provider traffic; coupon orders require the independent held-accounting approval. */
 export async function simulateCustomizedPickupPaymentLab(config:OfflineConfig&{reviewKey:Buffer;financePool?:Pool},p:{m4SessionToken:string;evidenceId:string},key:Buffer){
  offlineGuard(key);await offlineDatabases(config);
  if(process.env.TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY')throw Error('M11_CUSTOM_ORDER_DISABLED');
@@ -85,7 +85,11 @@ export async function simulateCustomizedPickupPaymentLab(config:OfflineConfig&{r
  const receipt=await createTelegramCustomCheckoutEvidenceLab(config).read(user.id,p.evidenceId);
  if(!receipt||receipt.expired)throw Error('M11_CUSTOM_ORDER_EVIDENCE_REQUIRED');
  const couponFinance=receipt.snapshot.coupon?config.financePool:undefined;
- if(receipt.snapshot.coupon){couponSettlementGuard();if(!couponFinance)throw Error('M11_CRECE_COUPON_FINANCE_DB_ONLY');}
+ if(receipt.snapshot.coupon){
+  couponSettlementGuard();if(!couponFinance)throw Error('M11_CRECE_COUPON_FINANCE_DB_ONLY');
+  const db=(await couponFinance.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(db?.name!=='tala_finance_v2_test'||db.local!==true)throw Error('M11_CRECE_COUPON_FINANCE_DB_ONLY');
+ }
  const total=receipt.snapshot.finalTotalMinor;
  if(!/^[1-9]\d{0,8}$/.test(total))throw Error('TELEGRAM_PURCHASE_REVIEW_REQUIRED');
  const order=await prepareCustomizedStripeTestLabPickup(config,p);

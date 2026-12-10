@@ -5,7 +5,7 @@
   "base": "4ed902a39a63af399c93989e6fc00eab6096abff",
   "crece": "54a6aa8c736f81ed6ea89b7b6545461a802e60be",
   "integrated": {
-    "M3": "57ac71e4ec9dd5f4c6b049509e14e56093ebab4e",
+    "M3": "c422a48c889012956b28f0dbd4d415fc479e891a",
     "creceInternalContracts": [
       "modules/integration/adapters/crece-branch-overview-lab.ts",
       "modules/integration/adapters/crece-combo-preview-lab.ts",

@@ -2157,6 +2157,8 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
    delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;
    await assert.rejects(simulateCustomizedPickupPaymentLab({...config,financePool},args,key),/COUPON_SETTLEMENT_DISABLED/);
    process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL='I_APPROVE_SYNTHETIC_COUPON_HELD_ACCOUNTING_ONLY';
+   await assert.rejects(simulateCustomizedPickupPaymentLab({...config,financePool:config.ordersPool},args,key),/COUPON_FINANCE_DB_ONLY/);
+   assert.equal((await readM8TestPayment(paymentsPool,{actorId:buyer.m4Id,canReadPayments:true},first.paymentId)).state,'pending');
    const paid=await simulateCustomizedPickupPaymentLab({...config,financePool},args,key);
    assert.equal(paid.status,'received');assert.equal(paid.totalMinor,'7760');assert.equal(paid.remotePaymentVerified,false);
    const again=await simulateCustomizedPickupPaymentLab({...config,financePool},args,key);assert.equal(again.orderId,paid.orderId);

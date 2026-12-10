@@ -129,3 +129,20 @@ test('M3 financial-only PostgreSQL: journal, wallet, replay and audit',
       [orderId])).rows[0].n,1);
   }finally{await pool.end();}
 });
+
+
+test('M3 coupon snapshot SQL independently rejects forged discount and preserves original fee base',{skip:!enabled,timeout:70000},async()=>{
+ const pool=new Pool({connectionString:url,max:4,connectionTimeoutMillis:3000});
+ try{
+  const snapshot={currency:'MXN',fulfillment:'pickup',policyVersion:'pilot-2026-12-v4-crece-platform-coupon-lab',itemsMinor:'8000',merchantCommissionMinor:'1360',merchantPayableMinor:'6640',serviceFeeMinor:'560',deliveryFeeMinor:'0',driverPayableMinor:'0',tipMinor:'0',totalMinor:'7760',platformGrossMinor:'1120',originalTotalMinor:'8560',discountMinor:'800',couponPercentBps:'1000'};
+  const sql=async s=>(await pool.query('SELECT tala_finance_v2.valid_snapshot($1::jsonb) AS ok',[JSON.stringify(s)])).rows[0].ok;
+  assert.equal(await sql(snapshot),true);
+  for(const s of [{...snapshot,discountMinor:'799'},{...snapshot,couponPercentBps:'999'},{...snapshot,totalMinor:'7759'},{...snapshot,platformGrossMinor:'1119'},{...snapshot,merchantPayableMinor:'6639'},{...snapshot,serviceFeeMinor:'559'},{...snapshot,originalTotalMinor:'8559'},{...snapshot,discountMinor:800},{...snapshot,extra:true}])assert.equal(await sql(s),false);
+  assert.equal(await sql(snap),true);
+  const orderId=randomUUID(),restaurantId=randomUUID(),commandKey=key();
+  const first=await recordLabHeldAllocation(pool,{orderId,restaurantId,commandKey,snapshot}),retry=await recordLabHeldAllocation(pool,{orderId,restaurantId,commandKey,snapshot});
+  assert.equal(first.journalId,retry.journalId);assert.equal(retry.replayed,true);
+  assert.equal((await readMerchantFinancialBalance(pool,restaurantId)).pendingMinor,'6640');
+  const a=await auditInternalLedger(pool,{orderIds:[orderId],limit:1});assert.equal(a.consistent,1);assert.equal(a.entries[0].totalMinor,'7760');
+ }finally{await pool.end();}
+});

@@ -25,7 +25,7 @@
       "domain": "finance",
       "source": "feat/core-v2-unified",
       "path": "modules/finance",
-      "tree": "57ac71e4ec9dd5f4c6b049509e14e56093ebab4e",
+      "tree": "c422a48c889012956b28f0dbd4d415fc479e891a",
       "note": "5I.2 explicit TEST coupon held allocation policy, original M3 tree 8018d6a39b216a9c234263f2979cd9d4fda88eac; no withdrawal."
     },
     {
