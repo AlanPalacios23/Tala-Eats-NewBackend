@@ -1481,3 +1481,38 @@ test('5I.2 server custom basket survives new catalog choices and restore, requir
  const receipt=await execute(async(action,r)=>{assert.equal(action,'custom-simulate');assert.equal(r.evidenceId,evidenceId);return {testOnly:true,commercialReady:false,totalMinor:'5350',status:'received',orderId,offlineSimulation:true,remotePaymentVerified:false,providerSessionCreated:false}});
  assert.equal(receipt.customReceipt.orderId,orderId);assert.equal(s.catalogCustomBasket,undefined);assert.equal(receipt.customBasket,undefined);assert.equal(writes,4);
 });
+
+
+test('5I.2 merchant photo workspace converts JPEG locally and sends only bounded PNG to scoped upload',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const server=createMiniAppServer({token:'synthetic-token',allowed,state:{get:()=>({})}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const script=await (await fetch('http://127.0.0.1:'+server.address().port+'/telegram/app.js')).text();
+  class Element{
+   constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.attrs={};this.textContent='';this.isConnected=true;}
+   append(...children){this.children.push(...children);}
+   replaceChildren(...children){for(const c of this.children)c.isConnected=false;this.children=children;}
+   setAttribute(k,v){this.attrs[k]=v;}
+   contains(n){return this===n||this.children.some(c=>c.contains(n));}
+   all(){return [this,...this.children.flatMap(c=>c.all())];}
+   querySelectorAll(sel){return this.all().filter(e=>sel.split(',').some(x=>x.startsWith('.')?e.className===x.slice(1):e.tag===x));}
+   querySelector(sel){return this.querySelectorAll(sel)[0]??null;}
+  }
+  const nodes=Object.fromEntries(['status','nav','content','title','refresh','close'].map(x=>['#'+x,new Element(x)])),calls=[],draws=[];
+  const product={storeId:'11111111-1111-4111-8111-111111111111',productId:'22222222-2222-4222-8222-222222222222',name:'Taco DEMO',store:'DEMO',hasPhoto:false};
+  const png=Uint8Array.from([137,80,78,71,13,10,26,10]),jpeg={type:'image/jpeg',size:500000};let closed=0,decoded=0;
+  const createElement=tag=>{if(tag!=='canvas')return new Element(tag);return {width:0,height:0,getContext:()=>({fillRect(){},drawImage(_i,_x,_y,w,h){draws.push([w,h])}}),toBlob(cb,type){assert.equal(type,'image/png');cb({type,size:png.length,arrayBuffer:async()=>png.buffer})}}};
+  const mockFetch=async(url,opts)=>{const p=JSON.parse(opts.body);if(url==='/telegram/api/view')return {ok:true,json:async()=>({demoOperator:true})};calls.push(p);return {ok:true,json:async()=>p.action==='queue'?{orders:[],photoEnabled:true}:p.action==='photo-products'?{products:[product]}:{photoId:'fixture',status:'ready',primary:true,testOnly:true,commercialReady:false}}};
+  runInNewContext(script,{window:{Telegram:{WebApp:{initData:'fixture',ready(){},expand(){},close(){}}}},document:{querySelector:x=>nodes[x],createElement},location:{search:'?space=merchant'},fetch:mockFetch,URLSearchParams,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl,createImageBitmap:async file=>{assert.equal(file,jpeg);decoded++;return {width:1200,height:800,close(){closed++}}},btoa:s=>Buffer.from(s,'binary').toString('base64')});
+  await new Promise(resolve=>setImmediate(resolve));
+  const find=label=>nodes['#content'].all().find(e=>e.textContent===label);
+  await find('Gestionar fotografías').onclick();
+  const file=nodes['#content'].all().find(e=>e.type==='file');assert.match(file.accept,/image\/jpeg/);
+  file.files=[jpeg];await find('Cargar foto principal').onclick();
+  assert.deepEqual(calls.map(p=>p.action),['queue','photo-products','photo-upload']);assert.equal(decoded,1);assert.equal(closed,1);assert.deepEqual(draws,[[512,341]]);
+  assert.equal(calls[2].pngBase64,Buffer.from(png).toString('base64'));assert.equal(calls[2].storeId,product.storeId);assert.equal(calls[2].productId,product.productId);
+  assert.equal('actorId' in calls[2],false);assert.equal('file' in calls[2],false);
+  assert.ok(find('Fotografía verificada y publicada en el catálogo de prueba.'));
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});
