@@ -157,7 +157,8 @@ export async function runCatalogView({state,port,userId,payload,clock=Date.now,c
   const offset=payload.offset??0;if(!Number.isSafeInteger(offset)||offset<0||offset>=300||offset%30!==0)throw Error('INVALID_REQUEST');
   const page=typeof port.directoryPage==='function'?await port.directoryPage(offset):offset===0?{restaurants:await port.directory(),nextOffset:null}:null;if(!page)throw Error('INVALID_REQUEST');const rows=page.restaurants;if(!Array.isArray(rows))throw Error('OPERATION_FAILED');
   const restaurants=rows.slice(0,30).map(safeBranch).filter(Boolean).filter((x,i,a)=>a.findIndex(y=>y.key===x.key)===i);
-  return {...current,offers:[],restaurants,directoryEnabled:true,directoryOffset:offset,directoryNextOffset:Number.isSafeInteger(page.nextOffset)&&page.nextOffset>offset&&page.nextOffset<300?page.nextOffset:null,message:restaurants.length?'Elige un restaurante para ver su menú.':'No hay restaurantes disponibles para recoger por ahora.'};
+  const sponsored=offset===0&&Array.isArray(page.sponsored)?page.sponsored.slice(0,10).map(safeBranch).filter(Boolean).filter((x,i,a)=>a.findIndex(y=>y.key===x.key)===i):[];
+  return {...current,offers:[],restaurants,...(sponsored.length?{sponsored}:{}),directoryEnabled:true,directoryOffset:offset,directoryNextOffset:Number.isSafeInteger(page.nextOffset)&&page.nextOffset>offset&&page.nextOffset<300?page.nextOffset:null,message:restaurants.length?'Elige un restaurante para ver su menú.':'No hay restaurantes disponibles para recoger por ahora.'};
  }
  if(action==='menu'){
   if(typeof port.menu!=='function'||typeof payload.restaurantKey!=='string'||!(/^[a-f0-9]{24}$/.test(payload.restaurantKey)))throw Error('INVALID_REQUEST');

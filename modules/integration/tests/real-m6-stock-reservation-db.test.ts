@@ -2381,3 +2381,24 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
   }finally{if(priorApproval===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL=priorApproval;}
  }finally{await state?.close();await Promise.all([paymentsPool.end(),financePool.end(),f.close()]);for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('5I.2 synthetic sponsor approval is immutable, revocable, bounded and never changes organic order',{skip:!enabled,timeout:120000},async()=>{
+ const {createSponsoredDirectoryLab}=await import('../adapters/telegram-sponsored-directory-lab.js');
+ const {createTelegramRestaurantDirectoryLab}=await import('../adapters/telegram-restaurant-directory-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_SPONSORED_APPROVAL:'I_APPROVE_SYNTHETIC_SPONSORED_DIRECTORY_ONLY'},old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(f.config,4,'Patrocinio DEMO '+id().slice(0,8)),base=createWhatsAppFoodCatalogLab(f.config.restaurantsPool),s=createSponsoredDirectoryLab(f.config.integrationPool),d=createTelegramRestaurantDirectoryLab(f.config.restaurantsPool,base,()=>s.read());
+  const host={authenticated:true,canApproveSyntheticSponsorship:true},now=Date.now(),input={storeId:row.storeId,branchId:row.branchId,operationId:id(),approved:true,priority:1,startsAt:new Date(now-60000).toISOString(),endsAt:new Date(now+600000).toISOString()};
+  const organic=(await d.directoryPage(0)).restaurants;
+  await assert.rejects(s.record({...host,canApproveSyntheticSponsorship:false},input),/SPONSORED_FORBIDDEN/);
+  assert.equal((await s.record(host,input)).billed,false);assert.equal((await s.record(host,input)).replayed,true);
+  await assert.rejects(s.record(host,{...input,priority:2}),/OPERATION_CONFLICT/);
+  const p=await d.directoryPage(0);assert.deepEqual(p.restaurants,organic);assert.ok(p.sponsored?.some(x=>x.name.includes('Patrocinio DEMO')));
+  const expired={...input,storeId:id(),branchId:id(),operationId:id(),startsAt:new Date(now-120000).toISOString(),endsAt:new Date(now-60000).toISOString()};
+  await s.record(host,expired);assert.ok(!(await s.read()).some(x=>x.storeId===expired.storeId));
+  await s.record(host,{...input,operationId:id(),approved:false});assert.ok(!(await s.read()).some(x=>x.storeId===row.storeId));assert.ok(!(await d.directoryPage(0)).sponsored?.some(x=>x.name.includes('Patrocinio DEMO')));
+  await assert.rejects(f.config.integrationPool.query('UPDATE tala_integration_v2.crece_sponsored_directory_events SET approved=true WHERE operation_id=$1',[input.operationId]));
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});

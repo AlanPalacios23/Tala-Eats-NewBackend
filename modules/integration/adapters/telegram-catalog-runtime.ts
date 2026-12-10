@@ -2,6 +2,7 @@
 import pg from 'pg';
 import {createTelegramCouponPreviewLab} from './telegram-coupon-preview-lab.js';
 import {createTelegramModifierPreviewLab} from './telegram-modifier-preview-lab.js';
+import {createSponsoredDirectoryLab} from './telegram-sponsored-directory-lab.js';
 import {createTelegramRestaurantDirectoryLab} from './telegram-restaurant-directory-lab.js';
 import {createLocalCatalogPhotoReader,createTelegramCatalogPresentationLab} from './telegram-catalog-presentation-lab.js';
 import {createWhatsAppFoodCatalogLab} from './whatsapp-food-catalog-lab.js';
@@ -34,7 +35,12 @@ export async function openTelegramCatalogLab(env:NodeJS.ProcessEnv){
   const mediaRequested=Boolean(env.TELEGRAM_MEDIA_ROOT||env.TALA_TELEGRAM_MEDIA_APPROVAL);
   if(mediaRequested&&(!env.TELEGRAM_MEDIA_ROOT||env.TALA_TELEGRAM_MEDIA_APPROVAL!=='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'))throw Error('TELEGRAM_MEDIA_APPROVAL');
   const reader=mediaRequested?await createLocalCatalogPhotoReader(env.TELEGRAM_MEDIA_ROOT!):undefined;
-  const port={...basePort,...createTelegramRestaurantDirectoryLab(restaurantsPool,basePort),present:createTelegramCatalogPresentationLab(restaurantsPool,basePort,reader)};
+  const sponsoredRequested=Boolean(env.TALA_TELEGRAM_SPONSORED_APPROVAL);
+  if(sponsoredRequested&&env.TALA_TELEGRAM_SPONSORED_APPROVAL!=='I_APPROVE_SYNTHETIC_SPONSORED_DIRECTORY_ONLY')throw Error('TELEGRAM_SPONSORED_APPROVAL');
+  const sponsoredPool=sponsoredRequested?await readonlyPool(env.TELEGRAM_INTEGRATION_QUOTE_DB_URL,'tala_integration_v2_test'):undefined;
+  if(sponsoredPool)pools.push(sponsoredPool);
+  const sponsorship=sponsoredPool?createSponsoredDirectoryLab(sponsoredPool):undefined;
+  const port={...basePort,...createTelegramRestaurantDirectoryLab(restaurantsPool,basePort,sponsorship?()=>sponsorship.read():undefined),present:createTelegramCatalogPresentationLab(restaurantsPool,basePort,reader)};
   const requested=Boolean(env.TELEGRAM_ORDERS_QUOTE_DB_URL||env.TELEGRAM_INTEGRATION_QUOTE_DB_URL||env.TALA_TELEGRAM_QUOTE_APPROVAL);
   const modifierRequested=Boolean(env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL);
   if(modifierRequested&&(!requested||env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY'))throw Error('TELEGRAM_MODIFIER_PREVIEW_APPROVAL');

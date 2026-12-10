@@ -7,7 +7,7 @@ import type {Pool} from 'pg';
 import {discoverReadyBranches} from '../../restaurants/src/discovery.js';
 import type {FoodCatalogPort,FoodOffer,OfferRef} from '../../../src/modules/whatsapp/food-catalog.ts';
 const key=(store:string,branch:string)=>createHash('sha256').update(JSON.stringify([store,branch])).digest('hex').slice(0,24);
-export function createTelegramRestaurantDirectoryLab(pool:Pool,port:FoodCatalogPort){
+export function createTelegramRestaurantDirectoryLab(pool:Pool,port:FoodCatalogPort,sponsors?:()=>Promise<{storeId:string;branchId:string}[]>){
  async function gate(){
   if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false')throw Error('TELEGRAM_DIRECTORY_LAB_ONLY');
   const row=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
@@ -20,9 +20,16 @@ export function createTelegramRestaurantDirectoryLab(pool:Pool,port:FoodCatalogP
  }
  async function findBranch(selector:string){for(let offset=0;offset<300;offset+=30){const page=await branches(offset),found=page.items.find(x=>key(x.storeId,x.branchId)===selector);if(found)return found;if(page.nextOffset===null)break;}return null;}
  const project=(b:Awaited<ReturnType<typeof branches>>['items'][number])=>({key:key(b.storeId,b.branchId),name:b.name,branch:b.branchName,pickup:true as const,delivery:b.deliveryAvailable});
+ async function sponsored(){
+  if(!sponsors)return [];
+  const placements=await sponsors(),out:ReturnType<typeof project>[]=[];
+  const seen=new Set<string>();
+  for(const p of placements.slice(0,10)){if(seen.has(p.storeId))continue;const b=await findBranch(key(p.storeId,p.branchId));if(b&&b.storeId===p.storeId&&b.branchId===p.branchId){seen.add(p.storeId);out.push(project(b));}}
+  return out;
+ }
  return {
   async directory(){return (await branches()).items.map(project);},
-  async directoryPage(offset:number){if(!Number.isSafeInteger(offset)||offset<0||offset>=300||offset%30!==0)throw Error('TELEGRAM_DIRECTORY_PAGE_INVALID');const page=await branches(offset);return {restaurants:page.items.map(project),nextOffset:page.nextOffset!==null&&page.nextOffset<300?page.nextOffset:null};},
+  async directoryPage(offset:number){if(!Number.isSafeInteger(offset)||offset<0||offset>=300||offset%30!==0)throw Error('TELEGRAM_DIRECTORY_PAGE_INVALID');const page=await branches(offset);return {restaurants:page.items.map(project),...(sponsors&&offset===0?{sponsored:await sponsored()}:{}),nextOffset:page.nextOffset!==null&&page.nextOffset<300?page.nextOffset:null};},
   async menu(selector:string,offset=0,query=''){
    if(!/^[a-f0-9]{24}$/.test(selector))throw Error('TELEGRAM_DIRECTORY_SELECTOR_INVALID');
    if(!Number.isSafeInteger(offset)||offset<0||offset>5000||typeof query!=='string'||(query!==''&&!/^[a-z0-9 ]{2,64}$/.test(query)))throw Error('TELEGRAM_MENU_PAGE_INVALID');
