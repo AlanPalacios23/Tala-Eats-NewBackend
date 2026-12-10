@@ -1271,9 +1271,11 @@ test('customer Mini App reviews the canonical delivery amount and never submits 
  runInNewContext(customerBrowserScript,{window,document:{createElement:tag=>new Element(tag),hidden:false},fetch,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl,Date});
  await window.TalaCustomer.mount({root,tg:{initData:'fixture'},cart:['1 × Tacos'],offline:true,purchase:true,deliveryPurchase:true});
  const find=t=>root.all().find(e=>e.tag==='button'&&e.textContent===t);
+ assert.ok(find('Recoger'));assert.equal(find('A domicilio').attrs['aria-pressed'],'true');find('Recoger').onclick();assert.equal(find('Elegir entrega a domicilio'),undefined);assert.ok(find('Volver al chat'));find('A domicilio').onclick();assert.deepEqual(calls.map(p=>p.action),['dashboard']);
  await find('Elegir entrega a domicilio').onclick();
  await find('DEMO Casa').onclick();
  assert.ok(root.all().some(e=>e.textContent==='$76.45'));
+ assert.equal(find('Revisar carrito'),undefined);
  assert.deepEqual(calls.map(p=>p.action),['dashboard','delivery-places','delivery-quote']);
  await find('Confirmar y simular entrega').onclick();
  assert.deepEqual(calls.map(p=>p.action),['dashboard','delivery-places','delivery-quote','delivery-simulate','orders']);
