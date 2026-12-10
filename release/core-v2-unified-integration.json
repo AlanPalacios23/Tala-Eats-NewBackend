@@ -63,19 +63,70 @@
     "mapProviderAcceptance": "explicit local OSRM + OSM XYZ probe using synthetic coordinates, reports availability only; not run on real data",
     "conversation5I": "read-only contextual quantity estimate with fresh canonical offer, explicit add button and ingredient uncertainty; category search shortcuts and honest photo placeholders",
     "workspaceUX": "5I.3 shared responsive theme, accessible controls, customer jump navigation, operator primary/secondary actions, per-panel mutation guard and stale GPS callback guard; merchant status metrics and persistent local filters; driver activity/offer counters and clear status tags; exclusive pickup/delivery selection; read-only independent local admin dashboard with aggregate DB projection; active/history customer order filters and persistent navigation; admin summary groups and explicit unavailable-state handling; compact layouts following real Chromium screenshot review; local administrator runtime requires existing M4 privileged MFA session; native local M4 MFA login/logout screen, HttpOnly scoped lab cookie and same-origin POST",
-    "uxBrowserAcceptance": "Chromium and WebKit CI matrix, synthetic intercepted API fixtures only, 320/390/1024px, captures five screens, checks overflow and page errors; no physical WebView certification"
+    "uxBrowserAcceptance": "Chromium and WebKit CI matrix PASS at certified commit 1931507; six screens at 320/390/1024px, 36 captures, synthetic fixtures; physical WebView not certified"
   },
   "pending": [
     "Validate final 5H CI; authorized remote Stripe TEST acceptance, durable webhook ingress and buyer checkout link, hosted delivery",
     "Run local map acceptance with real OSRM/OSM graph and test physical Telegram GPS; no services deployed",
     "PM2 and PG18 operational acceptance; IA UX and Crece certification",
     "5I: authorized product photos, full UX review and Crece benefit certification",
-    "5I.3: final CI after login integration, physical Telegram WebView acceptance and production admin management/security"
+    "Operational acceptance: physical iOS/Android Telegram WebView; production administrative TLS/session policy and full commercial management remain uncertified (not part of closed LAB UX baseline)"
   ],
   "restrictions": {
     "commercialReady": false,
     "livePayment": false,
     "existingKaliUntouched": true
   },
-  "activeWork": "5I.3 UX/UI only"
+  "activeWork": "5I.3 closed in LAB; awaiting explicit next work selection",
+  "certification": {
+    "5I.3": {
+      "status": "closed_lab",
+      "scope": "UX/UI of customer, merchant, driver Telegram Mini Apps and local read-only administration including M4 password/TOTP login/logout",
+      "certifiedCommit": "1931507db5e83992137c16729a22928181284581",
+      "verifiedAt": "2026-12-10",
+      "suites": {
+        "orders": 48467231158,
+        "preproductionNoGoByDesign": 48467231104,
+        "integration": 48467231099,
+        "telegram": 48467231153
+      },
+      "integration": {
+        "tests": 103,
+        "passed": 103,
+        "failed": 0,
+        "skipped": 0
+      },
+      "browser": {
+        "engines": [
+          "chromium",
+          "webkit"
+        ],
+        "widths": [
+          320,
+          390,
+          1024
+        ],
+        "views": [
+          "cliente",
+          "catalogo",
+          "restaurante",
+          "repartidor",
+          "admin-login",
+          "admin"
+        ],
+        "captures": 36,
+        "artifactIds": [
+          16363239806,
+          16364590853
+        ],
+        "data": "synthetic intercepted fixtures"
+      },
+      "operationalAcceptance": [
+        "Physical iOS and Android Telegram WebView",
+        "Production administrative TLS/session policy and full commercial management"
+      ],
+      "commercialReady": false,
+      "deployPerformed": false
+    }
+  }
 }

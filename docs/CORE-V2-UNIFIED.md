@@ -105,3 +105,7 @@ The executable admin runtime now requires `TALA_ADMIN_M4_APPROVAL=I_APPROVE_M4_P
 ### 5I.3 — final local administrator access UX
 
 Runtime now presents a local login form backed by M4 password + TOTP and staff/owner role enforcement. It requires the existing `TALA_LAB_USERS_TOTP_KEY` (32-byte hex, same key used by M4 enrollment) in addition to the existing pepper. Uses a scoped HttpOnly SameSite=Strict lab cookie with 15-minute browser lifetime, explicit same-origin form POST and M4 session revocation on logout. No Basic-token fallback in runtime; the old injected fixture mode remains test-only. The cookie is intentionally loopback HTTP only, not a production Secure-cookie/TLS session policy. No customer or commerce writes, no registration or role grants. Production administrative management and physical device acceptance remain separate open gates.
+
+## 5I.3 LAB closure — 2026-12-10
+
+Certified functional commit `1931507db5e83992137c16729a22928181284581`: 4/4 workflows passed, M11 103/103 without skips, both browser engines passed and uploaded 36 screenshots. See [5I.3 acceptance record](5I3-LAB-ACCEPTANCE.md). Technical LAB UX baseline closed; physical WebView and production administrative/security scope remain release gates. No deployment or commercial activation. Documentation-only change.
