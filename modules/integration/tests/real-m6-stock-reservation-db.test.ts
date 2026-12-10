@@ -2201,3 +2201,37 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
   }finally{await financePool.end();if(previousOffline===undefined)delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;else process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL=previousOffline;if(previousSettlement===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL=previousSettlement;}
  }finally{await state?.close();await paymentsPool.end();await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('5I.2 authorized M6 PNG upload decodes bytes, resumes idempotently and exposes verified primary only',{skip:!enabled,timeout:120000},async()=>{
+ const {createTelegramCatalogPhotoUploadLab,normalizeCatalogPng}=await import('../adapters/telegram-catalog-photo-upload-lab.js');
+ const {createTelegramCatalogPresentationLab,createLocalCatalogPhotoReader}=await import('../adapters/telegram-catalog-presentation-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {mkdtemp,rm,realpath}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path'),{crc32,deflateSync}=await import('node:zlib');
+ const root=await realpath(await mkdtemp(join(tmpdir(),'tala-photo-upload-'))),f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_MEDIA_APPROVAL:'I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY',TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL:'I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(f.config,4,'Taco carga foto '+id().slice(0,8)),pool=f.config.restaurantsPool;
+  const productId=(await pool.query<{product_id:string}>('SELECT product_id FROM tala_restaurants_v2.variants WHERE id=$1',[row.variantId])).rows[0]!.product_id;
+  const chunk=(type:string,data:Buffer)=>{const b=Buffer.alloc(8);b.writeUInt32BE(data.length);b.write(type,4);const crc=Buffer.alloc(4);crc.writeUInt32BE(crc32(Buffer.concat([b.subarray(4),data])));return Buffer.concat([b,data,crc]);};
+  const h=Buffer.alloc(13);h.writeUInt32BE(2);h.writeUInt32BE(1,4);h[8]=8;h[9]=2;
+  const png=(raw:Buffer,header=h)=>Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]);
+  const bytes=png(Buffer.from([1,255,0,0,0,255,0])),normalized=normalizeCatalogPng(bytes);
+  assert.equal(normalized.width,2);assert.equal(normalized.height,1);assert.equal(normalizeCatalogPng(normalized.bytes).sha256,normalized.sha256);
+  const upload=await createTelegramCatalogPhotoUploadLab(pool,root),input={storeId:row.storeId,productId,contentType:'image/png',bytes,makePrimary:true};
+  await assert.rejects(upload({actorId:id()},input),/M6_FORBIDDEN/);
+  await assert.rejects(upload(row.actor,{...input,contentType:'image/jpeg'}),/FORMAT_UNSUPPORTED/);
+  await assert.rejects(upload(row.actor,{...input,bytes:Buffer.concat([bytes,Buffer.from('junk')])}),/IMAGE_INVALID/);
+  await assert.rejects(upload(row.actor,{...input,bytes:png(Buffer.from([5,255,0,0,0,255,0]))}),/IMAGE_INVALID/);
+  const big=Buffer.from(h);big.writeUInt32BE(50000);await assert.rejects(upload(row.actor,{...input,bytes:png(Buffer.from([0]),big)}),/FORMAT_UNSUPPORTED/);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_restaurants_v2.product_photos WHERE product_id=$1',[productId])).rows[0]?.n,0);
+  const results=await Promise.all([upload(row.actor,input),upload(row.actor,input)]);
+  assert.equal(results[0]!.photoId,results[1]!.photoId);assert.equal(results.filter(x=>!x.replayed).length,1);assert.ok(results.every(x=>x.status==='ready'&&x.primary&&x.commercialReady===false));
+  const catalog=createWhatsAppFoodCatalogLab(pool),offer=await catalog.read(row);assert.ok(offer);
+  const present=createTelegramCatalogPresentationLab(pool,catalog,await createLocalCatalogPhotoReader(root));
+  assert.equal((await present(offer))?.photo,'data:image/png;base64,'+normalized.bytes.toString('base64'));
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_restaurants_v2.product_photos WHERE product_id=$1',[productId])).rows[0]?.n,1);
+  delete process.env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL;await assert.rejects(upload(row.actor,input),/UPLOAD_DISABLED/);
+ }finally{await f.close();await rm(root,{recursive:true,force:true});for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
