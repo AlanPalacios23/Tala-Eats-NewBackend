@@ -3,6 +3,7 @@
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import type {Pool} from 'pg';
 import {timingSafeEqual,createHash} from 'node:crypto';
+import {requireLabAccountRole} from '../../users/src/auth.js';
 const ORDER_STATES=['awaiting_payment','received','confirmed','preparing','ready','assigned','picked_up','on_the_way','delivered','cancelled'] as const;
 const CHECKOUT_STATES=['started','reserved','order_created','payment_created','verified','review','expired'] as const;
 type Counts=Record<string,number>;
@@ -40,6 +41,26 @@ export function createLocalAdminAuthenticator(secret:string){
   if(!/^Basic [A-Za-z0-9+/=]{1,256}$/.test(header))return null;
   const raw=Buffer.from(header.slice(6),'base64');
   return timingSafeEqual(createHash('sha256').update(raw).digest(),expected)?{canReadAdmin:true}:null;
+ };
+}
+/** Runtime authentication uses M4's existing MFA-verified, revocable staff
+ * or owner session. The legacy injected secret authenticator is for fixtures.
+ * Local Basic transport carries an opaque session token, never a password/TOTP.
+ */
+export function createM4AdminAuthenticator(pool:Pool,secret:Buffer){
+ if(secret.length!==32)throw Error('M11_ADMIN_M4_CONFIG_INVALID');
+ return async(req:IncomingMessage)=>{
+  if(!adminEnabled(process.env)||process.env.TALA_ADMIN_M4_APPROVAL!=='I_APPROVE_M4_PRIVILEGED_SESSION_ONLY')return null;
+  const header=req.headers.authorization??'';
+  if(!/^Basic [A-Za-z0-9+/=]{1,128}$/.test(header))return null;
+  const value=Buffer.from(header.slice(6),'base64').toString('utf8');
+  const match=/^admin:([A-Za-z0-9_-]{43})$/.exec(value);if(!match)return null;
+  try{
+   const db=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+   if(db?.db!=='tala_users_v2_test'||db.local!==true)return null;
+   await requireLabAccountRole(pool,{sessionToken:match[1]!,secret,allowedRoles:['staff','owner']});
+   return {canReadAdmin:true};
+  }catch{return null;}
  };
 }
 const HTML='<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TALA EATS · Administración LAB</title><link rel="stylesheet" href="/admin-lab/style.css"><script src="/admin-lab/app.js" defer></script></head><body><main><header><strong>TALA EATS</strong><span>Administración · LAB</span></header><h1>Resumen operativo</h1><p class="subtitle">Monitoreo interno de pedidos y pagos de prueba.</p><nav aria-label="Secciones"><a href="#overview">Resumen</a><a href="#orders-title">Pedidos</a><a href="#payments-title">Pagos</a></nav><p id="status" role="status" aria-live="polite">Consultando datos…</p><button id="refresh">Actualizar resumen</button><section aria-labelledby="overview"><h2 id="overview">Actividad general</h2><div id="summary" class="metrics"></div></section><details class="admin-details"><summary id="orders-title">Pedidos con tarjeta</summary><p class="subtitle">Distribución por estado · Acumulado del laboratorio</p><div id="orders" class="metrics"></div></details><details class="admin-details"><summary id="payments-title">Conciliación Stripe TEST</summary><p class="subtitle">Operaciones de checkout, no ingresos ni saldo disponible.</p><div id="checkout" class="metrics"></div></details><footer>Solo lectura · Entorno aislado. Los contadores corresponden a datos de prueba; las consultas entre módulos no constituyen una instantánea contable atómica. Sin operaciones comerciales.</footer></main></body></html>';

@@ -97,3 +97,7 @@ The Telegram CI workflow now has a pinned Playwright Chromium/WebKit matrix. It 
 ### Visual inspection of Chromium artifacts (5I.3)
 
 Reviewed the actual 390px captures from run 48463660821. Reduced single-result catalog whitespace, demoted global close action, added compact expandable customer receipt details and admin state breakdowns, removed raw coarse coordinates from the customer view, and added light-mode fallbacks. Telegram theme properties supplied by the host still override defaults. Browser acceptance now expands/collapses details explicitly. Existing authorization and monetary rules unchanged.
+
+### Local administrator session security (5I.3)
+
+The executable admin runtime now requires `TALA_ADMIN_M4_APPROVAL=I_APPROVE_M4_PRIVILEGED_SESSION_ONLY` and the existing M4 `TALA_LAB_USERS_PEPPER` (32-byte hex). Obtain a staff/owner session through the existing trusted M4 MFA login; in the local browser Basic challenge use username `admin` and the opaque M4 session token as password. The M4 role and revocation are rechecked on each resource request. No password or TOTP is submitted to the admin view, and no independent account/role enrollment or new authentication store is introduced. The previous shared-secret authenticator is retained for synthetic HTTP/browser fixtures only. Never publish this local HTTP interface or credentials. This is not a production login UI, public admin service, or full management certification.
