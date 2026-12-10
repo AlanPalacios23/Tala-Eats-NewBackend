@@ -189,8 +189,13 @@ jobs:
 
   private-pilot-upgrade-rehearsal:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['16', '18']
     env:
+      TALA_CI_PG_MAJOR: ${{ matrix.postgres }}
       NODE_ENV: test
       CORE_V2_INTEGRATION_RUNTIME: isolated-lab
       CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED: 'false'
@@ -205,8 +210,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Start disposable native PostgreSQL 16
-        run: bash scripts/ci-native-postgres.sh 15451 integration_ci integration_ci_local_only
+      - name: Start independent disposable source and restore PostgreSQL clusters
+        run: |
+          bash scripts/ci-native-postgres.sh 15451 integration_ci integration_ci_local_only "$TALA_CI_PG_MAJOR"
+          bash scripts/ci-native-postgres.sh 15452 integration_ci integration_ci_local_only "$TALA_CI_PG_MAJOR"
       - name: Install existing modules for synthetic catalog
         run: |
           npm install --ignore-scripts --no-audit --no-fund
