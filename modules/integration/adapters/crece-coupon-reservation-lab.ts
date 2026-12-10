@@ -82,12 +82,19 @@ export function createCreceCouponReservationLab(pool:Pool){
     return Object.freeze({ruleId:id,replayed:false,...flags});
    });
   },
-  reserve:async(input:{storeId:string;ruleId:string;checkoutRef:string;operationId:string})=>{
+  reserve:async(input:{storeId:string;ruleId:string;checkoutRef:string;operationId:string;expectedRule?:{revision:number;code:string;percentBps:number;expiresOn:string;reviewExpires:number}})=>{
    const storeId=validUuid(input.storeId),ruleId=validUuid(input.ruleId);
    const checkout=validUuid(input.checkoutRef),op=validUuid(input.operationId);
    return tx(pool,async c=>{
     await lock(c,'crece.coupon.hold.op|'+op);
+    if(input.expectedRule)await c.query('LOCK TABLE tala_integration_v2.crece_feature_draft_versions IN SHARE MODE');
     const rule=await ruleFor(c,storeId,ruleId);
+    if(input.expectedRule){
+     const e=input.expectedRule;
+     const latest=(await c.query<{revision:number}>('SELECT revision FROM tala_integration_v2.crece_feature_draft_versions WHERE draft_id=$1 ORDER BY revision DESC LIMIT 1',[rule.draft_id])).rows[0];
+     if(!latest||latest.revision!==rule.revision||e.revision!==rule.revision||e.code!==rule.code||e.percentBps!==rule.percent_bps||e.expiresOn!==rule.expires_on)fail('M11_CRECE_COUPON_RULE_CHANGED');
+     if(!Number.isSafeInteger(e.reviewExpires)||e.reviewExpires<=Date.now()||e.reviewExpires>Date.now()+300000)fail('M11_CRECE_COUPON_REVIEW_EXPIRED');
+    }
     const old=await c.query<Hold>(holdSelect+'WHERE h.operation_id=$1::uuid',[op]);
     if(old.rows[0]){
      if(old.rows[0].rule_id!==ruleId||old.rows[0].checkout_ref!==checkout)
@@ -110,8 +117,8 @@ export function createCreceCouponReservationLab(pool:Pool){
      '(rule_id,checkout_ref,operation_id,created_at,expires_at) '+
      "SELECT $1::uuid,$2::uuid,$3::uuid,at,least(at+interval '15 minutes',"+
      "(($4::date+1)::timestamp AT TIME ZONE 'America/Mexico_City')) FROM stamp "+
-     "WHERE at<(($4::date+1)::timestamp AT TIME ZONE 'America/Mexico_City') "+
-     'RETURNING *,false AS expired,false AS released',[ruleId,checkout,op,rule.expires_on]);
+     "WHERE at<(($4::date+1)::timestamp AT TIME ZONE 'America/Mexico_City') AND ($5::timestamptz IS NULL OR at<$5::timestamptz) "+
+     'RETURNING *,false AS expired,false AS released',[ruleId,checkout,op,rule.expires_on,input.expectedRule?new Date(input.expectedRule.reviewExpires):null]);
     return receipt(inserted.rows[0]??fail('M11_CRECE_COUPON_EXPIRED'),false);
    });
   },

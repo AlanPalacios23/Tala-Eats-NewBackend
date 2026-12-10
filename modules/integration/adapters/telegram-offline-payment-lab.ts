@@ -86,8 +86,8 @@ export async function simulateCustomizedPickupPaymentLab(config:OfflineConfig&{r
  const order=await prepareCustomizedStripeTestLabPickup(config,p);
  const actor={actorId:user.id,canCreatePayments:true,canReadPayments:true};
  const payment=await readM8TestPayment(config.paymentsPool,actor,order.paymentId);
- if(payment.orderRef!==order.orderId||payment.customerRef!==user.id||payment.currency!=='MXN'||String(payment.amountCents)!==total||payment.provider!=='stripe_test')throw Error('TELEGRAM_OFFLINE_PAYMENT_REFERENCE_INVALID');
+ if(payment.orderRef!==order.orderId||payment.customerRef!==user.id||payment.currency!=='MXN'||String(payment.amountCents)!==total||!((payment.provider==='simulated_lab'&&payment.state==='pending')||(payment.provider==='stripe_test'&&['pending','succeeded'].includes(payment.state))))throw Error('TELEGRAM_OFFLINE_PAYMENT_REFERENCE_INVALID');
  const provider=await issueM8TestIntent(config.paymentsPool,await offlineClient(config),actor,order.paymentId);
- if(provider.provider!=='stripe_test'||provider.livemode!==false)throw Error('TELEGRAM_OFFLINE_PAYMENT_REFERENCE_INVALID');
+ if(provider.provider!=='stripe_test'||provider.livemode!==false||provider.paymentId!==order.paymentId||provider.intentId!==offlinePi(order.paymentId))throw Error('TELEGRAM_OFFLINE_PAYMENT_REFERENCE_INVALID');
  return {...await finishOffline(config,{...order,intentIdStripe:provider.intentId},total,key),customizationEvidenceId:receipt.evidenceId};
 }

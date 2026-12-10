@@ -2072,3 +2072,36 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
   }finally{if(originalApproval===undefined)delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;else process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL=originalApproval;}
  }finally{await paymentsPool.end();await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('5I.2 authenticated persisted coupon review reserves one limited use and denies stale rule or foreign actor',{skip:!enabled,timeout:120000},async()=>{
+ const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
+ const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
+ const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {createCreceCouponReservationLab}=await import('../adapters/crece-coupon-reservation-lab.js');
+ const {reserveCustomizedCouponLab}=await import('../adapters/telegram-custom-coupon-reservation-lab.js');
+ const f=fixture(),config={...f.config,reviewKey:randomBytes(32)},flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_COUPON_HOLD_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(config,4,'Taco cupón durable '+id().slice(0,8)),a=await customer(config),b=await customer(config),pool=config.integrationPool,owner=id(),draftId=id(),proposal={code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'};
+  await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,row.storeId,owner]);
+  await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify(proposal)]);
+  const rule=await createCreceCouponReservationLab(pool).registerRule({storeId:row.storeId,draftId,revision:1});
+  const schema=await createTelegramModifierPreviewLab(config.ordersPool,createWhatsAppFoodCatalogLab(config.restaurantsPool)).describe(row);
+  const input={cart:row.cart,choices:[{variantId:row.variantId,schemaDigest:schema.schemaDigest,selections:[]}],couponCode:'LAB10'};
+  const svc=createTelegramCustomizedCheckoutLab(config),evidence=createTelegramCustomCheckoutEvidenceLab(config);
+  const qa=await svc.preview(a.m4Id,input),qb=await svc.preview(b.m4Id,input);
+  const ea=await evidence.record(a.m4Id,id(),input,qa.review),eb=await evidence.record(b.m4Id,id(),input,qb.review);
+  await assert.rejects(reserveCustomizedCouponLab(config,{m4SessionToken:b.sessionToken,evidenceId:ea.evidenceId}),/COUPON_EVIDENCE_REQUIRED/);
+  const args={m4SessionToken:a.sessionToken,evidenceId:ea.evidenceId};
+  const hold=await reserveCustomizedCouponLab(config,args),retry=await reserveCustomizedCouponLab(config,args);
+  assert.equal(hold.holdId,retry.holdId);assert.equal(retry.replayed,true);assert.equal(hold.usageReserved,true);assert.equal(hold.redeemed,false);assert.equal(hold.discountMinor,'350');assert.equal(hold.reviewedTotalMinor,'3395');assert.equal(hold.orderCreated,false);
+  await assert.rejects(reserveCustomizedCouponLab(config,{m4SessionToken:b.sessionToken,evidenceId:eb.evidenceId}),/COUPON_LIMIT_REACHED/);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_holds WHERE rule_id=$1',[rule.ruleId])).rows[0]?.n,1);
+  await createCreceCouponReservationLab(pool).release({storeId:row.storeId,ruleId:rule.ruleId,holdId:hold.holdId,operationId:id()});
+  await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,2,$4)',[draftId,id(),owner,JSON.stringify({...proposal,percentBps:2000})]);
+  await assert.rejects(reserveCustomizedCouponLab(config,{m4SessionToken:b.sessionToken,evidenceId:eb.evidenceId}),/COUPON_RULE_CHANGED/);
+  assert.deepEqual(await physical(config,row),{m6:4,m1:4});
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
