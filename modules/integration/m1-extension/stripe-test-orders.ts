@@ -6,14 +6,17 @@ import {createHash} from 'node:crypto';
 import type {Pool} from 'pg';
 import {normalizeDeliveryPricing,quoteWithDeliveryPricing,type DeliveryPricingEvidence} from '../adapters/delivery-tariff-lab.js';
 import {validateCart} from '../../../src/modules/orders/checkout.ts';
+import {readModifierGroups,schemaDigest,priceModifiers,type ModifierSelection} from '../../../src/modules/whatsapp/modifiers.ts';
 import {IntegrationError,validUuid} from '../src/events.js';
 
 export type FrozenOfferLine={
  productId:string,name:string,unitMinor:string,quantity:number
 };
+export type CustomOrderLine={productId:string;variantId:string;baseUnitMinor:string;unitMinor:string;schemaDigest:string;selections:ModifierSelection[];labels:string[]};
+export type CustomOrderEvidence={evidenceId:string;storeId:string;branchId:string;lines:CustomOrderLine[]};
 export type StripeLabOrderInput={
  restaurantId:string,lines:FrozenOfferLine[],idempotencyKey:string,
- fulfillment?:'pickup'|'delivery',deliveryAddress?:string,deliveryPricing?:DeliveryPricingEvidence
+ fulfillment?:'pickup'|'delivery',deliveryAddress?:string,deliveryPricing?:DeliveryPricingEvidence,customization?:CustomOrderEvidence
 };
 const guard=()=>{
  if(process.env.NODE_ENV==='production')
@@ -41,12 +44,18 @@ function canonical(input:StripeLabOrderInput){
  validateCart({restaurantId,fulfillment,...(deliveryAddress===undefined?{}:{deliveryAddress}),
   lines:lines.map(x=>({productId:x.productId,quantity:x.quantity}))});
  const deliveryPricing=normalizeDeliveryPricing(input.deliveryPricing,fulfillment);
- return {restaurantId,lines,idempotencyKey:input.idempotencyKey,fulfillment,deliveryAddress,deliveryPricing};
+ const custom=input.customization;
+ if(custom){
+  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY'||fulfillment!=='pickup'||!Array.isArray(custom.lines)||custom.lines.length!==lines.length)throw Error('M11_CUSTOM_ORDER_DISABLED');
+  validUuid(custom.evidenceId);validUuid(custom.storeId);validUuid(custom.branchId);
+  for(const l of lines){const matches=custom.lines.filter(x=>x.productId===l.productId),x=matches[0];if(matches.length!==1||!x||!Array.isArray(x.selections)||!Array.isArray(x.labels)||x.baseUnitMinor!==l.unitMinor||!(/^[1-9][0-9]{0,8}$/.test(x.unitMinor))||!(/^[a-f0-9]{64}$/.test(x.schemaDigest)))throw Error('M11_CUSTOM_ORDER_INVALID');validUuid(x.variantId);}
+ }
+ return {restaurantId,lines,idempotencyKey:input.idempotencyKey,fulfillment,deliveryAddress,deliveryPricing,customization:custom};
 }
 const hashInput=(input:ReturnType<typeof canonical>)=>createHash('sha256')
  .update(JSON.stringify({restaurantId:input.restaurantId,
   fulfillment:input.fulfillment,paymentMethod:'stripe',lines:[...input.lines]
-  .sort((a,b)=>a.productId.localeCompare(b.productId)),...(input.fulfillment==='delivery'?{deliveryAddress:input.deliveryAddress}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{})})).digest('hex');
+  .sort((a,b)=>a.productId.localeCompare(b.productId)),...(input.fulfillment==='delivery'?{deliveryAddress:input.deliveryAddress}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{}),...(input.customization?{customization:input.customization}:{})})).digest('hex');
 async function gated(c:{query:Pool['query']}){
  guard();
  const db=await c.query<{name:string}>('SELECT current_database() AS name');
@@ -107,7 +116,20 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
       p.price_minor!==line.unitMinor||p.stock<line.quantity)
     throw new IntegrationError('M11_M1_OFFER_CHANGED');
   }
-  const quote=quoteWithDeliveryPricing(input.lines.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),input.fulfillment,input.deliveryPricing);
+  // Serialize modifier definitions against merchant updates, including absent rows.
+  // Only this explicitly approved LAB path touches the retained schema.
+  if(input.customization)await c.query('LOCK TABLE tala_whatsapp_v2.food_modifier_schemas IN SHARE MODE');
+  const priced=[];
+  for(const l of input.lines){
+   const custom=input.customization?.lines.find(x=>x.productId===l.productId);
+   if(!custom){priced.push({...l});continue;}
+   const groups=await readModifierGroups(c,{storeId:input.customization!.storeId,branchId:input.customization!.branchId,variantId:custom.variantId});
+   if(schemaDigest(groups)!==custom.schemaDigest)throw Error('M11_CUSTOM_ORDER_SCHEMA_CHANGED');
+   const p=priceModifiers(groups,{schemaDigest:custom.schemaDigest,selections:custom.selections});
+   if(!p.valid||String(BigInt(l.unitMinor)+p.extraMinor)!==custom.unitMinor||JSON.stringify(p.labels)!==JSON.stringify(custom.labels))throw Error('M11_CUSTOM_ORDER_PRICE_CHANGED');
+   priced.push({...l,unitMinor:custom.unitMinor,baseUnitMinor:l.unitMinor,extraUnitMinor:String(p.extraMinor),modifierSchemaDigest:custom.schemaDigest,modifierSelections:custom.selections,modifierLabels:p.labels});
+  }
+  const quote=quoteWithDeliveryPricing(priced.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),input.fulfillment,input.deliveryPricing);
   if(quote.totalMinor>100_000_000n)
    throw new IntegrationError('M11_STRIPE_AMOUNT_TOO_LARGE');
   const money=(n:bigint)=>n.toString();
@@ -121,7 +143,7 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
    driverPayableMinor:money(quote.driverPayableMinor),
    tipMinor:money(quote.tipMinor),totalMinor:money(quote.totalMinor),
    platformGrossMinor:money(quote.platformGrossMinor),
-   lines:input.lines.map(x=>({...x})),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{})
+   lines:priced,...(input.customization?{customizationEvidenceId:input.customization.evidenceId}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{})
   };
   for(const line of input.lines){
    const result=await c.query(
@@ -142,7 +164,7 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
     quote.policyVersion,JSON.stringify(snapshot),input.idempotencyKey,
     requestHash,input.fulfillment,input.fulfillment==='delivery'?input.deliveryAddress:null]);
   const orderId=inserted.rows[0]!.id;
-  for(const [i,line] of input.lines.entries()){
+  for(const [i,line] of priced.entries()){
    await c.query(
     'INSERT INTO tala_core_v2.order_lines '+
     '(order_id,line_number,product_id,product_name_snapshot,'+

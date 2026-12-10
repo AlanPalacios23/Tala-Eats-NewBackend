@@ -2027,3 +2027,33 @@ test('5I.2 combined customized pickup checkout review binds options, Crece coupo
   assert.equal((await orders.query('SELECT count(*)::int AS n FROM tala_core_v2.orders')).rows[0]?.n,before);
  }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('5I.2 persisted custom review creates one existing M1 pending pickup order with frozen modifiers and M6 hold, no provider call',{skip:!enabled||!(process.env.PAYMENTS_CI_URL??'').includes('/tala_payments_v2_test'),timeout:120000},async()=>{
+ const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
+ const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
+ const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {prepareCustomizedStripeTestLabPickup}=await import('../adapters/stripe-test-checkout-lab.js');
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL!}),config={...f.config,paymentsPool,reviewKey:randomBytes(32)};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(config,4,'Taco orden personalizada '+id().slice(0,8)),buyer=await customer(config),other=await customer(config);
+  const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'especial',title:'Especial',extraMinor:'500'}]}];
+  await config.ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[row.storeId,row.branchId,row.variantId,JSON.stringify(groups)]);
+  const m=await createTelegramModifierPreviewLab(config.ordersPool,createWhatsAppFoodCatalogLab(config.restaurantsPool)).describe(row);
+  const input={cart:{...row.cart,lines:[{...row.cart.lines[0]!,quantity:2}]},choices:[{variantId:row.variantId,schemaDigest:m.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}]};
+  const quote=await createTelegramCustomizedCheckoutLab(config).preview(buyer.m4Id,input);
+  const receipt=await createTelegramCustomCheckoutEvidenceLab(config).record(buyer.m4Id,id(),input,quote.review);
+  await assert.rejects(prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:other.sessionToken,evidenceId:receipt.evidenceId}),/CUSTOM_ORDER_EVIDENCE_REQUIRED/);
+  const args={m4SessionToken:buyer.sessionToken,evidenceId:receipt.evidenceId};
+  const first=await prepareCustomizedStripeTestLabPickup(config,args),retry=await prepareCustomizedStripeTestLabPickup(config,args);
+  assert.equal(first.orderId,retry.orderId);assert.equal(first.paymentId,retry.paymentId);assert.equal(first.intentId,retry.intentId);assert.equal(first.orderStatus,'awaiting_payment');assert.equal(first.providerSessionCreated,false);assert.equal(first.paymentConfirmed,false);
+  const stored=(await config.ordersPool.query<{total_minor:string;price_snapshot:{customizationEvidenceId:string;lines:Array<{modifierLabels:string[];unitMinor:string;baseUnitMinor:string}>}}>('SELECT total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0]!;
+  assert.equal(stored.total_minor,'8560');assert.equal(stored.price_snapshot.customizationEvidenceId,receipt.evidenceId);assert.equal(stored.price_snapshot.lines[0]?.baseUnitMinor,'3500');assert.equal(stored.price_snapshot.lines[0]?.unitMinor,'4000');assert.deepEqual(stored.price_snapshot.lines[0]?.modifierLabels,['Salsa: Especial']);
+  const line=(await config.ordersPool.query('SELECT unit_minor::text,quantity FROM tala_core_v2.order_lines WHERE order_id=$1',[first.orderId])).rows[0];assert.equal(line.unit_minor,'4000');assert.equal(line.quantity,2);
+  assert.deepEqual(await physical(config,row),{m6:2,m1:2});assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'reserved');
+  assert.equal((await config.ordersPool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyer.buyerId])).rows[0]?.n,1);
+ }finally{await paymentsPool.end();await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
