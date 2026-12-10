@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {cleanCatalogChoices,cleanCatalogCart,cleanCheckoutReview,catalogChoiceKey,catalogCartReply,rememberCatalogOffers} from './catalog-cart.mjs';
+import {cleanCatalogChoices,cleanCatalogCart,cleanCheckoutReview,catalogChoiceKey,catalogCartReply,rememberCatalogOffers,linkedPickupCart} from './catalog-cart.mjs';
 import {quoteOrder} from '../orders/pricing.ts';
 import {cleanOnboarding} from './onboarding.mjs';
 
@@ -36,7 +36,7 @@ export function catalogProjection(session,key,now=Date.now()){
 }
 // Presentation is transient and server-derived; no media in state, choice keys or prices.
 async function presentCatalog(port,session,result){
- result={...result,...(typeof port.directory==='function'&&typeof port.menu==='function'?{directoryEnabled:true}:{})};
+ result={...result,...(typeof port.couponPreview==='function'?{couponPreviewEnabled:true}:{}),...(typeof port.directory==='function'&&typeof port.menu==='function'?{directoryEnabled:true}:{})};
  if(!result.offers.length||(typeof port.present!=='function'&&!port.modifierPreview))return result;
  const choices=cleanCatalogChoices(session.catalogChoices);if(!choices||catalogChoiceKey(choices)!==result.key)return result;
  const safeText=(x,n)=>typeof x==='string'?x.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,n):'';
@@ -54,11 +54,22 @@ async function presentCatalog(port,session,result){
 }
 export async function runCatalogView({state,port,userId,payload,clock=Date.now}){
  const action=payload.action;
- const fields={view:[],directory:['revision','offset'],menu:['revision','restaurantKey','offset','query'],search:['revision','query'],modifierQuote:['revision','index','quantity','schemaDigest','selections'],add:['revision','index','quantity'],review:['revision'],confirm:['revision','reviewId'],remove:['revision','index'],adjust:['revision','index','quantity']};
+ const fields={view:[],directory:['revision','offset'],menu:['revision','restaurantKey','offset','query'],search:['revision','query'],modifierQuote:['revision','index','quantity','schemaDigest','selections'],couponQuote:['revision','code'],add:['revision','index','quantity'],review:['revision'],confirm:['revision','reviewId'],remove:['revision','index'],adjust:['revision','index','quantity']};
  if(!Object.hasOwn(fields,action)||Object.keys(payload).some(k=>!['initData','action','key',...fields[action]].includes(k)))throw Error('INVALID_REQUEST');
  const before=state.get(userId),current=catalogProjection(before,payload.key,clock());
  if(action==='view')return presentCatalog(port,before,current);
  if(payload.revision!==current.revision)throw Error('CART_CHANGED');
+ if(action==='couponQuote'){
+  if(typeof port.couponPreview!=='function'||typeof payload.code!=='string'||!(/^[A-Z0-9_-]{4,16}$/i.test(payload.code.trim()))||!current.cart.length)throw Error('INVALID_REQUEST');
+  const result=await presentCatalog(port,before,current);
+  try{
+   const cart=cleanCatalogCart(before.catalogCart);
+   if(port.modifierPreview)for(const line of cart){const m=await port.modifierPreview.describe(line);if(m.version!==line.version||m.baseUnitMinor!==line.priceMinor||m.groups.length)throw Error('OPERATION_FAILED');}
+   const q=await port.couponPreview(linkedPickupCart(cart),payload.code);
+   if(q.previewOnly!==true||q.cartChanged!==false||q.commercialReady!==false||q.usageReserved!==false||q.redeemed!==false||q.published!==false||q.paymentConfirmed!==false||q.originalTotalMinor!==current.summary?.totalMinor||q.itemsMinor!==current.summary?.itemsMinor||q.serviceFeeMinor!==current.summary?.serviceFeeMinor)throw Error('OPERATION_FAILED');
+   return {...result,couponQuote:{code:q.code,discountMinor:q.discountMinor,originalTotalMinor:q.originalTotalMinor,totalMinor:q.illustrativeTotalMinor},message:'Simulación de cupón. El descuento no se aplicó al carrito ni al pago.'};
+  }catch{return {...result,message:'No pude verificar ese cupón de prueba. Tu carrito y total original siguen iguales.'};}
+ }
  if(action==='modifierQuote'){
   if(!port.modifierPreview||!Number.isSafeInteger(payload.index)||payload.index<1||payload.index>current.offers.length||!Number.isSafeInteger(payload.quantity)||payload.quantity<1||payload.quantity>10||!Array.isArray(payload.selections)||typeof payload.schemaDigest!=='string')throw Error('INVALID_REQUEST');
   const selected=current.offers[payload.index-1],ref=cleanCatalogChoices(before.catalogChoices).offers[payload.index-1];

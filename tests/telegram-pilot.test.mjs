@@ -1385,3 +1385,16 @@ test('5I.2 modifier preview in catalog is read-only and denies legacy cart inser
  await assert.rejects(run({...payload,revision:'wrong'}),/CART_CHANGED/);await assert.rejects(run({...payload,priceMinor:'1'}),/INVALID_REQUEST/);await assert.rejects(run({...payload,index:2}),/INVALID_REQUEST/);
  const denied=await run({action:'add',key,revision:view.revision,index:1,quantity:1});assert.match(denied.message,/personalización/);assert.equal(denied.cart.length,0);assert.equal(writes,0);
 });
+
+
+test('5I.2 coupon quote is scoped to authenticated session cart and cannot change checkout total',async()=>{
+ const {runCatalogView}=await import('../src/modules/telegram/catalog-view.mjs');
+ const now=Date.now(),o=catalogFixture({priceMinor:'3500'}),s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:now,role:'customer'},catalogCart:[{...o,quantity:1}]},saved=structuredClone(s);
+ let calls=0;const state={get:()=>structuredClone(s),commitCatalog:async()=>{throw Error('unexpected write')}};
+ const port={couponPreview:async(cart,code)=>{calls++;assert.equal(cart.storeId,o.storeId);assert.equal(cart.lines[0].variantId,o.variantId);assert.equal(code,'LAB10');return {code,discountMinor:'350',originalTotalMinor:'3745',itemsMinor:'3500',serviceFeeMinor:'245',illustrativeTotalMinor:'3395',previewOnly:true,cartChanged:false,commercialReady:false,usageReserved:false,redeemed:false,published:false,paymentConfirmed:false}}};
+ const run=payload=>runCatalogView({state,port,userId:123456789,payload,clock:()=>now});
+ const view=await run({action:'view',key:'cart'});assert.equal(view.couponPreviewEnabled,true);
+ const payload={action:'couponQuote',key:'cart',revision:view.revision,code:'LAB10'};
+ const q=await run(payload);assert.equal(q.couponQuote.totalMinor,'3395');assert.equal(q.summary.totalMinor,'3745');assert.equal(q.revision,view.revision);assert.deepEqual(s,saved);
+ await assert.rejects(run({...payload,storeId:'forged'}),/INVALID_REQUEST/);await assert.rejects(run({...payload,revision:'stale'}),/CART_CHANGED/);assert.equal(calls,1);
+});

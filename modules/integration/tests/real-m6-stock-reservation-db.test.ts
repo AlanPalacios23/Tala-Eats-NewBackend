@@ -1957,3 +1957,26 @@ test('5I.2 host-only modifier preview uses persisted schema, canonical prices an
   delete process.env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL;await assert.rejects(svc.describe(row),/MODIFIER_LAB_ONLY/);
  }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('5I.2 coupon preview uses pinned Crece rule and actual mapped M6/M1 quote without reserving or redeeming',{skip:!enabled},async()=>{
+ const {createTelegramCouponPreviewLab}=await import('../adapters/telegram-coupon-preview-lab.js');
+ const {createCreceCouponReservationLab}=await import('../adapters/crece-coupon-reservation-lab.js');
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(f.config,4,'Taco cupón '+id().slice(0,8)),pool=f.config.integrationPool,draftId=id(),owner=id(),proposal={code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'};
+  await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,row.storeId,owner]);
+  await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify(proposal)]);
+  const lab=createCreceCouponReservationLab(pool),rule=await lab.registerRule({storeId:row.storeId,draftId,revision:1}),preview=createTelegramCouponPreviewLab(f.config);
+  const q=await preview(row.cart,'lab10');assert.equal(q.discountMinor,'350');assert.equal(q.originalTotalMinor,'3745');assert.equal(q.illustrativeTotalMinor,'3395');assert.equal(q.illustrativeMerchantPayableMinor,'2905');assert.equal(q.serviceFeeMinor,'245');assert.equal(q.usageReserved,false);assert.equal(q.redeemed,false);assert.equal(q.cartChanged,false);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_holds WHERE rule_id=$1',[rule.ruleId])).rows[0]?.n,0);
+  await assert.rejects(preview(row.cart,'BADCODE'),/COUPON_UNAVAILABLE/);
+  const hold=await lab.reserve({storeId:row.storeId,ruleId:rule.ruleId,checkoutRef:id(),operationId:id()});
+  await assert.rejects(preview(row.cart,'LAB10'),/COUPON_LIMIT_REACHED/);
+  await lab.release({storeId:row.storeId,ruleId:rule.ruleId,holdId:hold.holdId,operationId:id()});
+  assert.equal((await preview(row.cart,'LAB10')).discountMinor,'350');
+  await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,2,$4)',[draftId,id(),owner,JSON.stringify({...proposal,percentBps:2000})]);
+  await assert.rejects(preview(row.cart,'LAB10'),/COUPON_UNAVAILABLE/);
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
