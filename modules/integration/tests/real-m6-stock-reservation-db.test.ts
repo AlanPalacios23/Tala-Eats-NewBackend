@@ -2343,8 +2343,8 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
   assert.equal(receipt.customReceipt.status,'received');assert.equal(receipt.customReceipt.totalMinor,'9215');assert.equal(receipt.customReceipt.remotePaymentVerified,false);assert.equal(receipt.customBasket,undefined);
   assert.deepEqual(await physical(config,first),{m6:2,m1:2});assert.deepEqual(await physical(config,second),{m6:3,m1:3});
   const orderId=receipt.customReceipt.orderId;
-  const lines=(await config.ordersPool.query<{product_id:string;quantity:number;unit_price_minor:string}>('SELECT product_id,quantity,unit_price_minor::text FROM tala_core_v2.order_lines WHERE order_id=$1 ORDER BY product_id',[orderId])).rows;
-  assert.equal(lines.length,2);assert.equal(lines.find(x=>x.product_id===first.m1ProductId)?.unit_price_minor,'4000');assert.equal(lines.find(x=>x.product_id===second.m1ProductId)?.unit_price_minor,'1500');
+  const lines=(await config.ordersPool.query<{product_id:string;quantity:number;unit_minor:string}>('SELECT product_id,quantity,unit_minor::text FROM tala_core_v2.order_lines WHERE order_id=$1 ORDER BY product_id',[orderId])).rows;
+  assert.equal(lines.length,2);assert.equal(lines.find(x=>x.product_id===first.m1ProductId)?.unit_minor,'4000');assert.equal(lines.find(x=>x.product_id===second.m1ProductId)?.unit_minor,'1500');
   const journal=(await financePool.query('SELECT snapshot FROM tala_finance_v2.journals WHERE order_id=$1',[orderId])).rows[0];
   assert.equal(journal.snapshot.totalMinor,'9215');assert.equal(journal.snapshot.merchantPayableMinor,'7885');assert.equal(journal.snapshot.platformGrossMinor,'1330');
   assert.equal((await config.integrationPool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]?.n,1);
