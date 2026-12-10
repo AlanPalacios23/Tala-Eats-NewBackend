@@ -36,6 +36,7 @@ export function catalogProjection(session,key,now=Date.now()){
 }
 // Presentation is transient and server-derived; no media in state, choice keys or prices.
 async function presentCatalog(port,session,result){
+ result={...result,...(typeof port.directory==='function'&&typeof port.menu==='function'?{directoryEnabled:true}:{})};
  if(typeof port.present!=='function'||!result.offers.length)return result;
  const choices=cleanCatalogChoices(session.catalogChoices);if(!choices||catalogChoiceKey(choices)!==result.key)return result;
  const safeText=(x,n)=>typeof x==='string'?x.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,n):'';
@@ -44,12 +45,28 @@ async function presentCatalog(port,session,result){
 }
 export async function runCatalogView({state,port,userId,payload,clock=Date.now}){
  const action=payload.action;
- const fields={view:[],search:['revision','query'],add:['revision','index','quantity'],review:['revision'],confirm:['revision','reviewId'],remove:['revision','index'],adjust:['revision','index','quantity']};
+ const fields={view:[],directory:['revision'],menu:['revision','restaurantKey'],search:['revision','query'],add:['revision','index','quantity'],review:['revision'],confirm:['revision','reviewId'],remove:['revision','index'],adjust:['revision','index','quantity']};
  if(!Object.hasOwn(fields,action)||Object.keys(payload).some(k=>!['initData','action','key',...fields[action]].includes(k)))throw Error('INVALID_REQUEST');
  const before=state.get(userId),current=catalogProjection(before,payload.key,clock());
  if(action==='view')return presentCatalog(port,before,current);
  if(payload.revision!==current.revision)throw Error('CART_CHANGED');
  const after=structuredClone(before);
+ const safeBranch=x=>x&&typeof x.key==='string'&&/^[a-f0-9]{24}$/.test(x.key)&&typeof x.name==='string'&&x.name.trim()&&typeof x.branch==='string'&&x.branch.trim()&&x.pickup===true?{key:x.key,name:x.name.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,100),branch:x.branch.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,100),pickup:true,delivery:x.delivery===true}:null;
+ if(action==='directory'){
+  if(typeof port.directory!=='function')throw Error('INVALID_REQUEST');
+  const rows=await port.directory();if(!Array.isArray(rows))throw Error('OPERATION_FAILED');
+  const restaurants=rows.slice(0,30).map(safeBranch).filter(Boolean).filter((x,i,a)=>a.findIndex(y=>y.key===x.key)===i);
+  return {...current,offers:[],restaurants,directoryEnabled:true,message:restaurants.length?'Elige un restaurante para ver su menú.':'No hay restaurantes disponibles para recoger por ahora.'};
+ }
+ if(action==='menu'){
+  if(typeof port.menu!=='function'||typeof payload.restaurantKey!=='string'||!(/^[a-f0-9]{24}$/.test(payload.restaurantKey)))throw Error('INVALID_REQUEST');
+  const result=await port.menu(payload.restaurantKey),restaurant=safeBranch(result?.restaurant);
+  if(!restaurant||restaurant.key!==payload.restaurantKey||!Array.isArray(result.offers))return {...current,offers:[],restaurants:[],directoryEnabled:true,message:'Este restaurante ya no está disponible. Actualiza la lista.'};
+  const offers=rememberCatalogOffers(after,result.offers,clock());
+  if(!offers.length){if(before.catalogChoices!==undefined)await state.commitCatalog(userId,before,after);return {...catalogProjection(after,'cart',clock()),restaurant,directoryEnabled:true,message:'No hay productos disponibles en este menú por ahora.'};}
+  await state.commitCatalog(userId,before,after);
+  return presentCatalog(port,after,{...catalogProjection(after,catalogChoiceKey(after.catalogChoices),clock()),restaurant,directoryEnabled:true,message:'Explora el menú de '+restaurant.name+'.'});
+ }
  if(action==='search'){
   const query=typeof payload.query==='string'?payload.query.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/\s+/g,' '):'';
   if(!/^[a-z0-9 ]{2,64}$/.test(query)||/\d{4,}/.test(query))throw Error('INVALID_REQUEST');

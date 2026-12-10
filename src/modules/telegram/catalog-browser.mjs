@@ -8,7 +8,7 @@ function catalogClient(){
  const art=name=>/taco|birria/i.test(name)?'🌮':/hamburg/i.test(name)?'🍔':/pizza/i.test(name)?'🍕':/ensalada/i.test(name)?'🥗':/burrito/i.test(name)?'🌯':/pollo/i.test(name)?'🍗':/pozole/i.test(name)?'🍲':/torta/i.test(name)?'🥪':'🍽️';
  const messages={CATALOG_EXPIRED:'Este catálogo caducó. Regresa al chat y vuelve a buscar.',CART_CHANGED:'Tu carrito cambió. Actualiza para ver la selección actual.',ROLE_REQUIRED:'Selecciona primero el perfil cliente en el chat.',AUTH_EXPIRED:'Vuelve a abrir el catálogo desde Telegram.',ORIGIN_DENIED:'No se pudo verificar el origen de esta pantalla.',CONFIRMED_REVIEW_REQUIRED:'Revisa de nuevo el carrito antes de confirmar.',INVALID_REQUEST:'No se pudo validar esa selección.'};
  window.TalaCatalog={async mount({root,status,tg,key,quantity=1,openAccount}){
-  let data=null,busy=false,alive=true,notice='',quantities=new Map(),sort='recommended',onlyCompatible=false,query='',needsSync=false,category='';
+  let data=null,busy=false,alive=true,notice='',quantities=new Map(),sort='recommended',onlyCompatible=false,query='',needsSync=false,category='',restaurant=null;
   root.replaceChildren();
   const message=el('p','catalog-notice','Buscando opciones disponibles…');message.setAttribute('role','status');message.setAttribute('aria-live','polite');
   const screen=el('div');root.append(message,screen);
@@ -29,13 +29,18 @@ function catalogClient(){
     }
     if(!root.contains(screen))return;
     if(result.expired){screen.replaceChildren();setNotice(messages.CATALOG_EXPIRED);alive=false;return;}
-    const changed=Boolean(data&&data.revision!==result.revision);if(result.key!==key||action==='search'){key=result.key;quantities.clear();onlyCompatible=false;quantity=1;category='';}data=result;needsSync=false;setNotice(recovering?'Carrito actualizado. Revisa tu selección antes de continuar.':result.message||'Elige lo que más se te antoje.');if(action==='add'&&changed){try{tg.HapticFeedback?.selectionChanged?.()}catch{}}
+    const changed=Boolean(data&&data.revision!==result.revision);if(result.key!==key||action==='search'||action==='menu'||action==='directory'){key=result.key;quantities.clear();onlyCompatible=false;quantity=1;category='';}if(action==='menu')restaurant=result.restaurant??null;else if(action==='search'||action==='directory'||result.key==='cart')restaurant=null;data=result;needsSync=false;setNotice(recovering?'Carrito actualizado. Revisa tu selección antes de continuar.':result.message||'Elige lo que más se te antoje.');if(action==='add'&&changed){try{tg.HapticFeedback?.selectionChanged?.()}catch{}}
    }catch(e){if(!root.contains(screen))return;needsSync=true;refresh=!recovering&&action!=='view';setNotice('No pudimos confirmar la actualización. Recupera tu carrito antes de continuar.');}
    finally{clearTimeout(timeout);busy=false;screen.setAttribute('aria-busy','false');if(alive&&root.contains(screen)){if(refresh)await request('view',{},true);else render();}}
   };
   function render(){
    screen.replaceChildren();
    if(!data||needsSync){const retry=el('button','catalog-primary','Actualizar catálogo');retry.onclick=()=>request('view');screen.append(retry);return}
+   if(data.directoryEnabled){const nav=el('div','catalog-tools');const browse=el('button','','Ver restaurantes');browse.onclick=()=>request('directory',{revision:data.revision});nav.append(browse);if(Array.isArray(data.restaurants)||restaurant){const back=el('button','','Buscar platillos');back.onclick=()=>{restaurant=null;return request('view')};nav.append(back)}screen.append(nav)}
+   if(Array.isArray(data.restaurants)){
+    const list=el('section','restaurant-directory');list.append(el('h2','','Restaurantes disponibles'));for(const r of data.restaurants){const card=el('article','restaurant-card');card.append(el('h3','',r.name),el('p','food-meta',r.branch+' · '+(r.delivery?'Recogida y domicilio':'Para recoger')));const open=el('button','food-add','Ver menú');open.setAttribute('aria-label','Ver menú de '+r.name+' · '+r.branch);open.onclick=()=>request('menu',{revision:data.revision,restaurantKey:r.key});card.append(open);list.append(card)}if(!data.restaurants.length)list.append(el('p','catalog-empty','No hay restaurantes disponibles por ahora.'));screen.append(list);const cartButton=el('button','catalog-primary','Volver a mi carrito');cartButton.onclick=()=>{key='cart';restaurant=null;return request('view')};screen.append(cartButton);return;
+   }
+   if(restaurant){const header=el('section','restaurant-card');header.append(el('h2','',restaurant.name),el('p','food-meta',restaurant.branch+' · Menú disponible para recoger'));screen.append(header)}
    const search=el('form','catalog-search'),field=el('input');search.setAttribute('role','search');field.type='search';field.maxLength=64;field.placeholder='Buscar tacos, hamburguesas…';field.value=query;field.setAttribute('aria-label','Buscar comida');field.oninput=()=>query=field.value;const searchButton=el('button','','Buscar');searchButton.type='submit';search.onsubmit=e=>{e.preventDefault();if(query.trim().length>=2)request('search',{query:query.trim(),revision:data.revision})};search.append(field,searchButton);screen.append(search);
    if(!data.offers.length&&data.key==='cart'){
     const quick=el('div','catalog-tools');quick.setAttribute('aria-label','Buscar por antojo');

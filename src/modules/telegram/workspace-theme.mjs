@@ -53,3 +53,5 @@ export const compactWorkspaceCSS=`
 `;
 
 export const commercialCatalogCSS=`.food-art{position:relative;overflow:hidden}.food-photo{width:100%;height:100%;position:absolute;inset:0;object-fit:cover}.food-description summary{min-height:44px;display:flex;align-items:center;font-size:13px;cursor:pointer;font-weight:650}.food-description p{overflow-wrap:anywhere;padding:0 0 8px}.food-description summary:focus-visible{outline:2px solid var(--te-accent);outline-offset:2px}`;
+
+export const restaurantDirectoryCSS=`.restaurant-directory{display:grid;gap:12px}.restaurant-directory h2{font-size:20px;margin:4px 0}.restaurant-card{background:var(--te-surface);border:1px solid var(--te-border);border-radius:18px;padding:16px;display:grid;gap:8px}.restaurant-card h3,.restaurant-card h2{font-size:18px;margin:0;overflow-wrap:anywhere}.restaurant-card button{min-height:48px}.restaurant-card .food-meta{line-height:1.45}`;
