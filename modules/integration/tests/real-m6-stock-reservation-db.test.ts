@@ -1837,3 +1837,22 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
  }
 });
 
+
+test('5I.3 admin snapshot reads actual isolated order and checkout counts without customer data',{skip:!enabled},async()=>{
+ const {readAdminSnapshotLab}=await import('../src/admin-view-lab.js');
+ const f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_ADMIN_VIEW_APPROVAL:'I_APPROVE_LOCAL_READ_ONLY_ADMIN_LAB'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const snapshot=await readAdminSnapshotLab(f.config);
+  const expectedOrders=await f.config.ordersPool.query<{state:string;count:number}>("SELECT status AS state,count(*)::int AS count FROM tala_core_v2.orders WHERE payment_method='stripe' GROUP BY status");
+  const expectedCheckout=await f.config.integrationPool.query<{state:string;count:number}>("SELECT state,count(*)::int AS count FROM tala_integration_v2.stripe_test_checkout_intents GROUP BY state");
+  for(const row of expectedOrders.rows)assert.equal(snapshot.orders[row.state],row.count,row.state);
+  for(const row of expectedCheckout.rows)assert.equal(snapshot.checkout[row.state],row.count,row.state);
+  assert.equal(snapshot.testOnly,true);assert.equal(snapshot.commercialReady,false);
+  assert.doesNotMatch(JSON.stringify(snapshot),/buyer_id|customer_id|address|session_id|payment_id|token/i);
+  await assert.rejects(readAdminSnapshotLab({...f.config,ordersPool:f.config.restaurantsPool}),/ADMIN_DB_ONLY/);
+  delete process.env.TALA_ADMIN_VIEW_APPROVAL;
+  await assert.rejects(readAdminSnapshotLab(f.config),/ADMIN_DISABLED/);
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
