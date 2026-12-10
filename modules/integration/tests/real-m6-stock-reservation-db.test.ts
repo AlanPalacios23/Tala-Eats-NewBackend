@@ -1,6 +1,6 @@
 import {createHostedTestClient} from '../adapters/hosted-test-client-lab.js';
 import {createTelegramHostedSessionLab} from '../adapters/telegram-hosted-session-lab.js';
-import {reconcileHostedPaidLab} from '../adapters/hosted-paid-reconcile-lab.js';
+import {reconcileHostedPaidLab,reconcileHostedExpiredLab} from '../adapters/hosted-paid-reconcile-lab.js';
 import {readTelegramDriverRouteLab} from '../adapters/telegram-operator-lab.js';
 import {runLogisticsRuntimeLab} from '../adapters/logistics-runtime-lab.js';
 import test from 'node:test';
@@ -1311,6 +1311,29 @@ test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchas
   assert.equal((await inspectM6StockHold(config.restaurantsPool,window.intent_id))?.state,'confirmed');
   assert.deepEqual(await physical(f.config,next),{m6:3,m1:3});
   const facts=await paymentsPool.query<{count:string}>("SELECT count(*)::text FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type='FundsConfirmed.v1'",[p.m8_payment_id]);assert.equal(facts.rows[0]?.count,'1');
+  const expProduct=await setup(f.config,4,'Tacos vencimiento DEMO '+id().slice(0,8));
+  const expReview={...review,id:id(),expires:Date.now()+240000};
+  const expOrder=await prepareTelegramPickupPurchaseLab(config,{...proof,cart:expProduct.cart,review:expReview,reviewId:expReview.id});
+  const exp=(await config.integrationPool.query<{intent_id:string;m8_payment_id:string;expires:number}>(`SELECT i.intent_id,i.m8_payment_id,extract(epoch from w.expires_at)::int AS expires FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id WHERE i.m1_order_id=$1`,[expOrder.orderId])).rows[0]!;
+  const expId='cs_test_Tala'+randomBytes(12).toString('hex');
+  const expBase={...base,id:expId,client_reference_id:expOrder.orderId,metadata:{order_id:expOrder.orderId,m8_payment_id:exp.m8_payment_id},expires_at:exp.expires};
+  let remoteExpired=false,ambiguous=false;
+  const expTransport:typeof fetch=async(_url,options)=>Response.json({...expBase,status:options?.method==='POST'?'open':remoteExpired?'expired':'open',payment_status:'unpaid',payment_intent:ambiguous?piId:null,url:'https://checkout.stripe.com/c/pay/'+expId});
+  const expClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:expTransport});
+  await createTelegramHostedSessionLab(config,expClient,host,{...proof,orderId:expOrder.orderId,paymentId:exp.m8_payment_id});
+  const expEvent=sign('checkout.session.expired',{...expBase,status:'expired',payment_status:'unpaid',payment_intent:null});
+  const expInput={intentId:exp.intent_id,secret,sessionEvent:expEvent};
+  await assert.rejects(reconcileHostedExpiredLab(config,expClient,reconcileHost,expInput),/EXPIRY_UNPROVEN/);
+  remoteExpired=true;ambiguous=true;
+  await assert.rejects(reconcileHostedExpiredLab(config,expClient,reconcileHost,expInput),/EXPIRY_UNPROVEN/);
+  assert.deepEqual(await physical(f.config,expProduct),{m6:3,m1:3});
+  ambiguous=false;
+  const cancelled=await reconcileHostedExpiredLab(config,expClient,reconcileHost,expInput);assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.inventoryRestored,true);assert.equal(cancelled.replayed,false);
+  assert.equal((await reconcileHostedExpiredLab(config,expClient,reconcileHost,expInput)).replayed,true);
+  assert.deepEqual(await physical(f.config,expProduct),{m6:4,m1:4});
+  assert.equal((await inspectM6StockHold(config.restaurantsPool,exp.intent_id))?.state,'released');
+  await assert.rejects(prepareTelegramPickupPurchaseLab(config,{...proof,cart:expProduct.cart,review:expReview,reviewId:expReview.id}),/HOSTED_CHECKOUT_EXPIRED/);
+
   await state.commit(123456789,3,{}, {withdrawal:true});
   await assert.rejects(prepareTelegramPickupPurchaseLab(config,input),/CURRENT_CONSENT_REQUIRED/);
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
