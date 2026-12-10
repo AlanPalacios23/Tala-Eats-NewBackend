@@ -69,3 +69,7 @@ Paid hosted pickup requires both signed TEST Checkout and PaymentIntent events, 
 ### 5F local provider acceptance command
 
 `npm --prefix modules/integration run lab:map-probe` exercises the same loopback OSRM and local XYZ tile adapters using operator-approved synthetic coordinates only (`TALA_MAP_FIXTURE_ORIGIN` and `TALA_MAP_FIXTURE_DESTINATION` in latitude,longitude order; existing route/tile approvals, ports and `TALA_MAP_PROBE_APPROVAL=I_APPROVE_SYNTHETIC_LOCAL_MAP_PROBE_ONLY`). It fails closed if actual route or tiles are unavailable, and emits only aggregate availability. This command was added, not executed against real local providers. Actual device permission and map data acceptance remain operational release gates.
+
+## 5I initial conversation/UX increment
+
+Read-only multi-unit price follow-up for a current catalog option, rechecks version/price/stock, computes canonical pickup service fee, does not change cart and only offers explicit add if compatible. Ingredient questions disclose unavailable verified ingredients rather than guessing. Empty catalog has category shortcuts; placeholders explicitly identify missing photography. No external image URLs or fictitious product photos. Actual merchant-authorized media remains pending.

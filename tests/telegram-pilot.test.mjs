@@ -1280,3 +1280,20 @@ test('customer Mini App reviews the canonical delivery amount and never submits 
  assert.equal(find('Confirmar y simular entrega'),undefined);
  assert.ok(root.all().some(e=>e.textContent==='¡Pedido recibido!'));
 });
+
+test('5I contextual quantity questions quote fresh offers without cart mutations or invented ingredients',async()=>{
+ const a=catalogFixture({name:'Tacos de asada',priceMinor:'6100',stock:5}),b=catalogFixture({name:'Tacos al pastor',priceMinor:'5100',variantId:'44444444-4444-4444-8444-444444444444'});
+ const s={role:'customer'},mini={url:'https://example.org/telegram/'};
+ let drift=false;
+ const port={search:async()=>[a,b],read:async ref=>{const o=[a,b].find(x=>x.variantId===ref.variantId);return drift&&o?{...o,priceMinor:'9999'}:o;}};
+ const say=t=>respondToPilot(t,s,{port,mini,visualCatalogEnabled:true});
+ await say('Quiero tacos');
+ const answer=await say('¿Cuánto salen dos de la primera?');
+ assert.match(answer.text,/2 órdenes de Tacos de asada.*130\.54/);
+ assert.match(answer.text,/No agregué nada/);assert.match(answer.reply_markup.inline_keyboard[0][0].callback_data,/:2$/);
+ assert.equal(s.catalogCart,undefined);assert.equal(s.catalogReview,undefined);
+ const detail=await say('¿Qué incluye la primera?');assert.match(detail.text,/ingredientes verificada/);
+ assert.equal(s.catalogCart,undefined);
+ drift=true;assert.match((await say('¿Cuánto salen dos de la primera?')).text,/Cambió el precio/);
+ assert.equal(s.catalogCart,undefined);
+});

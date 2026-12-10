@@ -37,6 +37,13 @@ function catalogClient(){
    screen.replaceChildren();
    if(!data||needsSync){const retry=el('button','catalog-primary','Actualizar catálogo');retry.onclick=()=>request('view');screen.append(retry);return}
    const search=el('form','catalog-search'),field=el('input');field.type='search';field.maxLength=64;field.placeholder='Buscar tacos, hamburguesas…';field.value=query;field.setAttribute('aria-label','Buscar comida');field.oninput=()=>query=field.value;const searchButton=el('button','','Buscar');searchButton.type='submit';search.onsubmit=e=>{e.preventDefault();if(query.trim().length>=2)request('search',{query:query.trim(),revision:data.revision})};search.append(field,searchButton);screen.append(search);
+   if(!data.offers.length&&data.key==='cart'){
+    const quick=el('div','catalog-tools');quick.setAttribute('aria-label','Buscar por antojo');
+    for(const name of ['Tacos','Hamburguesas','Pizza','Quesadillas','Sushi','Pollo']){
+     const chip=el('button','',name);chip.onclick=()=>{query=name;return request('search',{query:name.toLowerCase(),revision:data.revision})};quick.append(chip);
+    }
+    screen.append(el('p','food-meta','¿Qué se te antoja hoy?'),quick);
+   }
    const top=el('div','catalog-top');top.append(el('strong','',data.key==='cart'?'Explora el menú':data.offers.length+(data.offers.length===1?' opción':' opciones')),el('span','food-meta','Para recoger · MXN'));screen.append(top);
    const tools=el('div','catalog-tools');tools.setAttribute('aria-label','Ordenar y filtrar productos');
    const filter=(label,active,fn)=>{const b=el('button','',label);b.setAttribute('aria-pressed',String(active));b.onclick=()=>{fn();render()};tools.append(b)};
@@ -47,8 +54,8 @@ function catalogClient(){
    const visible=data.offers.filter(o=>!onlyCompatible||!data.cart.length||o.compatible);if(sort==='price')visible.sort((a,b)=>Number(a.priceMinor)-Number(b.priceMinor)||a.index-b.index);
    if(!visible.length)grid.append(el('p','catalog-empty',data.key==='cart'?'Busca un platillo para descubrir más opciones.':'No hay opciones compatibles con tu carrito. Desactiva el filtro para ver todas.'));
    for(const o of visible){
-    const card=el('article','food-card'),picture=el('div','food-art',art(o.name));picture.setAttribute('aria-label','Ilustración de '+o.name);
-    const body=el('div','food-body');body.append(el('p','food-meta','Opción '+o.index),el('h2','',o.name),el('p','food-meta',[o.restaurant,o.branch,o.label].filter(Boolean).join(' · ')),el('p','food-price',money(o.priceMinor)));
+    const card=el('article','food-card'),picture=el('div','food-art',art(o.name));picture.setAttribute('aria-label','Ilustración de '+o.name+'; fotografía no disponible');
+    const body=el('div','food-body');body.append(el('p','food-meta','Opción '+o.index+' · Foto no disponible'),el('h2','',o.name),el('p','food-meta',[o.restaurant,o.branch,o.label].filter(Boolean).join(' · ')),el('p','food-price',money(o.priceMinor)));
     const max=Math.max(0,Math.min(10,o.maxQuantity)),start=max===0?0:Math.max(1,Math.min(max,quantities.get(o.index)??quantity));
     let qty=start;
     const control=el('div','food-qty'),minus=el('button','','−'),count=el('strong','',String(qty)),plus=el('button','','+');
