@@ -25,13 +25,14 @@ function catalogClient(){
      if(response.status===401||['AUTH_EXPIRED','ROLE_REQUIRED'].includes(result.error)){alive=false;screen.replaceChildren();setNotice(messages[result.error]||messages.AUTH_EXPIRED);const close=el('button','catalog-primary','Volver al chat');close.onclick=()=>tg.close();screen.append(close);return;}
      if(result.error==='CATALOG_EXPIRED'){key='cart';data=null;needsSync=true;refresh=!recovering;setNotice('La búsqueda anterior caducó. Tu carrito sigue guardado.');return;}
      if(result.error==='CART_CHANGED'){needsSync=true;refresh=!recovering;setNotice(messages.CART_CHANGED);return;}
+     if(action.startsWith('custom')){setNotice(result.error==='BUSY'?'La operación anterior acaba de terminar. Vuelve a intentar.':'No pude completar esta operación. Puedes reintentar la misma confirmación sin duplicar el pedido.');return;}
      throw Error(messages[result.error]||'No se pudo actualizar. Intenta de nuevo.');
     }
     if(!root.contains(screen))return;
     if(result.expired){screen.replaceChildren();setNotice(messages.CATALOG_EXPIRED);alive=false;return;}
     if(action==='customQuote'){customSelection=extra;customReview=result.customQuote?.review??null;customEvidence=null;}else if(action==='customConfirm'){customEvidence=result.customConfirmation?.evidenceId??null;}else if(action==='customSimulate'){customSelection=null;customReview=null;customEvidence=null;}else{customSelection=null;customReview=null;customEvidence=null;}
     const changed=Boolean(data&&data.revision!==result.revision);if(result.key!==key||action==='search'||action==='menu'||action==='directory'){key=result.key;quantities.clear();onlyCompatible=false;quantity=1;category='';}if(action==='menu'){restaurant=result.restaurant??null;menuPage=restaurant?{offset:result.menuOffset??0,next:result.menuNextOffset??null,query:result.menuQuery??''}:null;}else if(action==='search'||action==='directory'||result.key==='cart'||recovering){restaurant=null;menuPage=null;menuHistory=[];}data=result;needsSync=false;setNotice(recovering?'Carrito actualizado. Revisa tu selección antes de continuar.':result.message||'Elige lo que más se te antoje.');if(action==='add'&&changed){try{tg.HapticFeedback?.selectionChanged?.()}catch{}}
-   }catch(e){if(!root.contains(screen))return;needsSync=true;refresh=!recovering&&action!=='view';setNotice('No pudimos confirmar la actualización. Recupera tu carrito antes de continuar.');}
+   }catch(e){if(!root.contains(screen))return;if(action.startsWith('custom')){setNotice('No recibimos la respuesta. Reintenta la misma operación; no se duplicará el pedido.');return;}needsSync=true;refresh=!recovering&&action!=='view';setNotice('No pudimos confirmar la actualización. Recupera tu carrito antes de continuar.');}
    finally{clearTimeout(timeout);busy=false;screen.setAttribute('aria-busy','false');if(alive&&root.contains(screen)){if(refresh)await request('view',{},true);else render();}}
   };
   function render(){

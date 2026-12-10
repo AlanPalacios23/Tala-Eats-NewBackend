@@ -1412,3 +1412,28 @@ test('5I.2 checkout boundary refuses newly configured modifiers even for a previ
  assert.deepEqual(lines,saved);
  await requirePlainCheckoutCart(undefined,lines);
 });
+
+
+test('5I.2 custom catalog checkout derives offer identity and idempotency server side; legacy cart stays isolated',async()=>{
+ const {runCatalogView}=await import('../src/modules/telegram/catalog-view.mjs');
+ const {catalogChoiceKey}=await import('../src/modules/telegram/catalog-cart.mjs');
+ const now=Date.now(),o=catalogFixture(),s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:now,role:'customer'},catalogChoices:{offers:[o],expires:now+300000}},saved=structuredClone(s);
+ const key=catalogChoiceKey(s.catalogChoices),state={get:()=>structuredClone(s),commitCatalog:async()=>{throw Error('unexpected write')}},calls=[];
+ const review={fingerprint:'a'.repeat(64),signature:'b'.repeat(64),expires:now+200000},evidenceId='11111111-1111-4111-8111-111111111111',orderId='22222222-2222-4222-8222-222222222222';
+ const port={modifierPreview:{describe:async()=>({version:o.version,baseUnitMinor:o.priceMinor,previewOnly:true,groups:[]})}};
+ const bridge=async(action,request)=>{calls.push({action,request});assert.equal(request.input.cart.storeId,o.storeId);assert.equal(request.input.cart.branchId,o.branchId);assert.deepEqual(request.input.cart.lines,[{variantId:o.variantId,quantity:2,expectedVariantVersion:o.version}]);assert.equal(request.input.couponCode,'LAB10');const base={totalMinor:'7760',testOnly:true,commercialReady:false};return action==='custom-quote'?{...base,review,paymentConfirmed:false}:action==='custom-confirm'?{...base,evidenceId,expired:false,paymentConfirmed:false}:{...base,orderId,status:'received',offlineSimulation:true,remotePaymentVerified:false,providerSessionCreated:false}};
+ const run=(payload,customCheckout=bridge)=>runCatalogView({state,port,userId:123456789,payload,clock:()=>now,customCheckout});
+ const view=await run({action:'view',key});
+ const q={action:'customQuote',key,revision:view.revision,index:1,quantity:2,schemaDigest:'c'.repeat(64),selections:[],couponCode:'lab10'};
+ await assert.rejects(run({...q,priceMinor:'1'}),/INVALID_REQUEST/);await assert.rejects(run({...q,revision:'stale'}),/CART_CHANGED/);
+ await assert.rejects(run({...q,index:2}),/INVALID_REQUEST/);assert.equal(calls.length,0);
+ assert.equal((await run(q)).customQuote.totalMinor,'7760');
+ const confirm={...q,action:'customConfirm',review};
+ assert.equal((await run(confirm)).customConfirmation.evidenceId,evidenceId);
+ assert.equal((await run(confirm)).customConfirmation.evidenceId,evidenceId);
+ assert.equal(calls[1].request.operationId,calls[2].request.operationId);
+ await assert.rejects(run({...confirm,review:{...review,expires:now-1}}),/CONFIRMED_REVIEW_REQUIRED/);
+ assert.equal((await run({...confirm,action:'customSimulate',evidenceId})).customReceipt.orderId,orderId);
+ assert.equal(calls[3].request.operationId,calls[1].request.operationId);assert.deepEqual(s,saved);
+ s.catalogCart=[{...o,quantity:1}];const withCart=await run({action:'view',key});await assert.rejects(run({...q,revision:withCart.revision}),/INVALID_REQUEST/);
+});
