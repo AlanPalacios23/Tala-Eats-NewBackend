@@ -1884,3 +1884,24 @@ test('5I.2 M6 primary photo presentation rechecks live metadata, digest and reti
   assert.equal(await present({...offer,priceMinor:'9999'}),null);
  }finally{await f.close();await rm(root,{recursive:true,force:true});for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+test('5I.2 restaurant directory and menus use current scoped M6 availability',{skip:!enabled},async()=>{
+ const {createTelegramRestaurantDirectoryLab}=await import('../adapters/telegram-restaurant-directory-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {createHash}=await import('node:crypto');
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const first=await setup(f.config,4,'AAA Directorio '+id().slice(0,8)),second=await setup(f.config,4,'AAA Menú '+id().slice(0,8));
+  const pool=f.config.restaurantsPool,base=createWhatsAppFoodCatalogLab(pool),port=createTelegramRestaurantDirectoryLab(pool,base);
+  const selector=(x:{storeId:string;branchId:string})=>createHash('sha256').update(JSON.stringify([x.storeId,x.branchId])).digest('hex').slice(0,24);
+  // Fresh names sort ahead of the other synthetic fixture restaurants.
+  await pool.query("UPDATE tala_restaurants_v2.stores SET display_name='AAA Directorio '||id::text WHERE id=ANY($1::uuid[])",[[first.storeId,second.storeId]]);
+  const directory=await port.directory();assert.ok(directory.some(x=>x.key===selector(first)));assert.ok(directory.some(x=>x.key===selector(second)));
+  const menu=await port.menu(selector(first));assert.ok(menu);assert.equal(menu.offers.length,1);assert.equal(menu.offers[0]?.variantId,first.variantId);assert.equal(menu.offers[0]?.branchId,first.branchId);assert.ok(menu.offers.every(o=>o.storeId===first.storeId));
+  assert.equal(await port.menu('f'.repeat(24)),null);
+  await pool.query('UPDATE tala_restaurants_v2.branches SET is_active=false WHERE id=$1',[first.branchId]);
+  assert.equal(await port.menu(selector(first)),null);
+  assert.ok(!(await port.directory()).some(x=>x.key===selector(first)));
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});

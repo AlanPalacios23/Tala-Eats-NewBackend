@@ -27,7 +27,9 @@ const fixtureApi=(path,p)=>{
  if(path==='/telegram/api/view')return p.space==='customer'?{demoAccount:true,demoPurchase:true,offlinePayment:true,digitalDelivery:true,deliveryPurchase:true,visualCatalog:true,cart,checkout:{id:'fixture-review',totalMinor:'10700'}}:{demoOperator:true};
  if(path==='/telegram/api/demo-account'){if(p.action==='dashboard')return {registered:true,identityVerified:true,displayName:'Cliente de prueba',orders:[receipt]};if(p.action==='orders')return {orders:[receipt]};if(p.action==='delivery-places')return {places:[{id:'fixture-destination',label:'Destino ficticio'}]};}
  if(path==='/telegram/api/demo-operator'){if(p.role==='merchant'&&p.action==='queue')return {orders:[merchantOrder],balanceEnabled:true};if(p.role==='driver'&&p.action==='presence')return {online:true,activeDeliveries:1,capacity:3,presenceVersion:'1',digitalDeliveryEnabled:true,balanceEnabled:true};if(p.role==='driver'&&p.action==='deliveries')return {orders:[{orderId,version:'1',status:'on_the_way'}],digitalDeliveryEnabled:true,trackingShareEnabled:true};}
- if(path==='/telegram/api/catalog'&&p.action==='view')return {key:'fixture',revision:'fixture',offers:[offer],cart:[],summary:null};
+ if(path==='/telegram/api/catalog'&&p.action==='view')return {key:p.key,revision:'fixture',offers:[offer],cart:[],summary:null,directoryEnabled:true};
+ if(path==='/telegram/api/catalog'&&p.action==='directory')return {key:p.key,revision:'fixture',offers:[],cart:[],summary:null,directoryEnabled:true,restaurants:[{key:'a'.repeat(24),name:'Restaurante de prueba',branch:'Centro',pickup:true,delivery:false}]};
+ if(path==='/telegram/api/catalog'&&p.action==='menu'&&p.restaurantKey==='a'.repeat(24))return {key:'fixture',revision:'fixture-menu',offers:[offer],cart:[],summary:null,directoryEnabled:true,restaurant:{key:p.restaurantKey,name:'Restaurante de prueba',branch:'Centro',pickup:true,delivery:false}};
  throw Error('Unexpected UI request: '+path+'/'+p.action);
 };
 const browserType=process.env.TALA_UX_ENGINE==='webkit'?webkit:chromium;
@@ -62,7 +64,7 @@ try{
   await page.getByRole('button',{name:'Activos (1)',exact:true}).click();
   await page.getByRole('button',{name:'Ver seguimiento'}).waitFor();const detail=page.getByText('Ver productos, cargos y progreso',{exact:true});await detail.click();await page.getByText('Restaurante aceptó',{exact:true}).waitFor();await detail.click();await capture('cliente');
   await page.goto(miniOrigin+'/telegram/?space=customer&view=catalog&key=fixture');
-  await page.getByText('Tacos al pastor',{exact:true}).waitFor();await page.getByRole('img',{name:'Fotografía de Tacos al pastor'}).waitFor();await page.getByText('Descripción',{exact:true}).click();await page.getByText('Descripción sintética',{exact:true}).waitFor();await capture('catalogo');
+  await page.getByText('Tacos al pastor',{exact:true}).waitFor();await page.getByRole('img',{name:'Fotografía de Tacos al pastor'}).waitFor();await page.getByText('Descripción',{exact:true}).click();await page.getByText('Descripción sintética',{exact:true}).waitFor();await capture('catalogo');await page.getByRole('button',{name:'Ver restaurantes',exact:true}).click();await page.getByRole('heading',{name:'Restaurantes disponibles'}).waitFor();await capture('restaurantes');await page.getByRole('button',{name:'Ver menú de Restaurante de prueba · Centro'}).click();await page.getByRole('heading',{name:'Restaurante de prueba',exact:true}).waitFor();await page.getByRole('heading',{name:'Tacos al pastor',exact:true}).waitFor();await capture('menu-restaurante');
   await page.goto(miniOrigin+'/telegram/?space=merchant');
   await page.getByRole('button',{name:'Aceptar pedido'}).waitFor();
   await page.getByRole('button',{name:'Listos',exact:true}).click();

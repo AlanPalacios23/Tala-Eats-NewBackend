@@ -27,7 +27,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   if(!review||review.id!==confirmButton[1]||review.expires<=Date.now())return {text:'Esta cotización caducó o cambió. Revisa tu carrito otra vez.',reply_markup:{inline_keyboard:[[{text:'Revisar carrito',callback_data:'catalog:review'}]]}};
   text='sí, confirmo';
  }
- if(visualCatalogEnabled&&mini&&typeof port?.directory==='function'&&session.role==='customer'&&!session.journey&&/^(?:restaurantes|ver restaurantes|que restaurantes hay|que restaurantes tienen)$/.test(t))return {text:'¡Claro! Explora los restaurantes disponibles y abre el menú del que más se te antoje.',reply_markup:cartViewButton(mini,'Explorar restaurantes')};
+ if(visualCatalogEnabled&&mini&&typeof port?.directory==='function'&&session.role==='customer'&&!session.journey&&/^(?:restaurantes|ver restaurantes|que restaurantes hay|que restaurantes tienen)$/.test(t))return {text:'¡Claro! Explora los restaurantes disponibles y abre el menú del que más se te antoje.',reply_markup:cartViewButton(mini,'Explorar restaurantes',true)};
  if(text==='catalog:cart'&&visualCatalogEnabled&&session.role==='customer'&&!session.journey&&mini)return {text:'Aquí tienes tu carrito. Puedes cambiar cantidades, buscar más comida o revisar el total.',reply_markup:cartViewButton(mini)};
  if(text==='catalog:cart'||text==='catalog:review'){
   if(session.role!=='customer'||session.journey||!session.catalogCart?.length)return {text:'Ese carrito ya no está activo. Puedes buscar otro platillo desde el chat.'};

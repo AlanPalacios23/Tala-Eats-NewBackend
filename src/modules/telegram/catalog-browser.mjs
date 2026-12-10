@@ -7,7 +7,7 @@ function catalogClient(){
  const money=v=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(Number(v)/100);
  const art=name=>/taco|birria/i.test(name)?'🌮':/hamburg/i.test(name)?'🍔':/pizza/i.test(name)?'🍕':/ensalada/i.test(name)?'🥗':/burrito/i.test(name)?'🌯':/pollo/i.test(name)?'🍗':/pozole/i.test(name)?'🍲':/torta/i.test(name)?'🥪':'🍽️';
  const messages={CATALOG_EXPIRED:'Este catálogo caducó. Regresa al chat y vuelve a buscar.',CART_CHANGED:'Tu carrito cambió. Actualiza para ver la selección actual.',ROLE_REQUIRED:'Selecciona primero el perfil cliente en el chat.',AUTH_EXPIRED:'Vuelve a abrir el catálogo desde Telegram.',ORIGIN_DENIED:'No se pudo verificar el origen de esta pantalla.',CONFIRMED_REVIEW_REQUIRED:'Revisa de nuevo el carrito antes de confirmar.',INVALID_REQUEST:'No se pudo validar esa selección.'};
- window.TalaCatalog={async mount({root,status,tg,key,quantity=1,openAccount}){
+ window.TalaCatalog={async mount({root,status,tg,key,quantity=1,openAccount,browseRestaurants=false}){
   let data=null,busy=false,alive=true,notice='',quantities=new Map(),sort='recommended',onlyCompatible=false,query='',needsSync=false,category='',restaurant=null;
   root.replaceChildren();
   const message=el('p','catalog-notice','Buscando opciones disponibles…');message.setAttribute('role','status');message.setAttribute('aria-live','polite');
@@ -86,6 +86,7 @@ function catalogClient(){
   }
   status.textContent='Catálogo privado · Sin cargos reales';
   await request('view');
+  if(browseRestaurants&&data?.directoryEnabled&&alive)await request('directory',{revision:data.revision});
  }};
 }
 export const catalogBrowserScript='('+catalogClient.toString()+')();';

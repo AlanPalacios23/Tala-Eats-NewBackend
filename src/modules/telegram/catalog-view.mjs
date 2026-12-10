@@ -3,9 +3,9 @@ import {cleanCatalogChoices,cleanCatalogCart,cleanCheckoutReview,catalogChoiceKe
 import {quoteOrder} from '../orders/pricing.ts';
 import {cleanOnboarding} from './onboarding.mjs';
 
-export function cartViewButton(mini,label='Abrir mi carrito'){
+export function cartViewButton(mini,label='Abrir mi carrito',browse=false){
  if(!mini)return null;
- const url=new URL(mini.url);url.searchParams.set('space','customer');url.searchParams.set('view','catalog');url.searchParams.set('key','cart');
+ const url=new URL(mini.url);url.searchParams.set('space','customer');url.searchParams.set('view','catalog');url.searchParams.set('key','cart');if(browse)url.searchParams.set('browse','restaurants');
  return {inline_keyboard:[[{text:label,web_app:{url:url.href}}]]};
 }
 const keyPattern=/^[a-f0-9]{12}$/;
@@ -72,7 +72,7 @@ export async function runCatalogView({state,port,userId,payload,clock=Date.now})
   if(!/^[a-z0-9 ]{2,64}$/.test(query)||/\d{4,}/.test(query))throw Error('INVALID_REQUEST');
   const rows=await port.search(query);if(!Array.isArray(rows))throw Error('OPERATION_FAILED');
   const offers=rememberCatalogOffers(after,rows,clock());
-  if(!offers.length){if(before.catalogChoices!==undefined)await state.commitCatalog(userId,before,after);return {...catalogProjection(after,'cart',clock()),message:'No encontré ese platillo. Prueba con otro nombre. Tu carrito sigue guardado.'};}
+  if(!offers.length){if(before.catalogChoices!==undefined)await state.commitCatalog(userId,before,after);return presentCatalog(port,after,{...catalogProjection(after,'cart',clock()),message:'No encontré ese platillo. Prueba con otro nombre. Tu carrito sigue guardado.'});}
   await state.commitCatalog(userId,before,after);
   return presentCatalog(port,after,{...catalogProjection(after,catalogChoiceKey(after.catalogChoices),clock()),message:'Encontré '+offers.length+' opciones. ¿Cuál se te antoja?'});
  }
@@ -98,5 +98,5 @@ export async function runCatalogView({state,port,userId,payload,clock=Date.now})
  await state.commitCatalog(userId,before,after);
  // On inventory drift the cart module may invalidate choices; return explicit expiry.
  try{return await presentCatalog(port,after,{...catalogProjection(after,payload.key,clock()),message:reply.text});}
- catch(e){if(e.message==='CATALOG_EXPIRED')return {...catalogProjection(after,'cart',clock()),message:reply.text};throw e;}
+ catch(e){if(e.message==='CATALOG_EXPIRED')return presentCatalog(port,after,{...catalogProjection(after,'cart',clock()),message:reply.text});throw e;}
 }

@@ -1353,3 +1353,19 @@ test('5I.2 commercial presentation is transient, sanitizes photo and leaves cart
  const external=await run(async()=>({category:'Tacos',photo:'https://example.test/photo.png'}));assert.equal(external.offers[0].photo,undefined);
  assert.deepEqual(await run(async()=>{throw Error('media unavailable')}),original);
 });
+
+test('5I.2 restaurant directory preserves cart and revision; menu selects a new scoped offer snapshot',async()=>{
+ const {runCatalogView}=await import('../src/modules/telegram/catalog-view.mjs');
+ const now=Date.now(),o=catalogFixture(),other=catalogFixture({storeId:'33333333-3333-4333-8333-333333333333',branchId:'44444444-4444-4444-8444-444444444444',variantId:'55555555-5555-4555-8555-555555555555',name:'Pizza de prueba'});
+ const restaurant={key:'a'.repeat(24),name:'Pizzería DEMO',branch:'Centro',pickup:true,delivery:false};
+ const s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:now,role:'customer'},catalogCart:[{...o,quantity:2}]};let writes=0;
+ const state={get:()=>structuredClone(s),commitCatalog:async(_id,before,after)=>{assert.deepEqual(before,s);writes++;Object.assign(s,after);if(!after.catalogChoices)delete s.catalogChoices}};
+ const port={directory:async()=>[restaurant,{...restaurant,name:'duplicate'}, {...restaurant,key:'invalid'}],menu:async k=>k===restaurant.key?{restaurant,offers:[other]}:null};
+ const run=payload=>runCatalogView({state,port,userId:123456789,payload,clock:()=>now});
+ const initial=await run({action:'view',key:'cart'});assert.equal(initial.directoryEnabled,true);
+ const dir=await run({action:'directory',key:'cart',revision:initial.revision});assert.equal(dir.restaurants.length,1);assert.equal(dir.revision,initial.revision);assert.equal(writes,0);
+ const denied=await run({action:'menu',key:'cart',revision:dir.revision,restaurantKey:'b'.repeat(24)});assert.deepEqual(denied.restaurants,[]);assert.equal(writes,0);
+ await assert.rejects(run({action:'menu',key:'cart',revision:'stale',restaurantKey:restaurant.key}),/CART_CHANGED/);
+ const menu=await run({action:'menu',key:'cart',revision:dir.revision,restaurantKey:restaurant.key});assert.equal(menu.restaurant.name,restaurant.name);assert.equal(menu.offers[0].compatible,false);assert.equal(menu.offers[0].name,other.name);assert.equal(menu.cart[0].quantity,2);assert.equal(writes,1);
+ const chat=await respondToPilot('ver restaurantes',s,{port,mini:{url:'https://example.test/telegram/'},visualCatalogEnabled:true});assert.equal(new URL(chat.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('browse'),'restaurants');
+});
