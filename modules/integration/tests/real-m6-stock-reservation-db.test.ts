@@ -1984,10 +1984,11 @@ test('5I.2 coupon preview uses pinned Crece rule and actual mapped M6/M1 quote w
 
 test('5I.2 combined customized pickup checkout review binds options, Crece coupon and canonical allocations',{skip:!enabled},async()=>{
  const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
+ const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
  const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
  const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
  const {createCreceCouponReservationLab}=await import('../adapters/crece-coupon-reservation-lab.js');
- const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY'};
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY'};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  try{
   const row=await setup(f.config,4,'Taco combinado '+id().slice(0,8)),pool=f.config.integrationPool,orders=f.config.ordersPool,owner=id(),draftId=id(),actor=id();
@@ -1996,12 +1997,22 @@ test('5I.2 combined customized pickup checkout review binds options, Crece coupo
   const schema=await createTelegramModifierPreviewLab(orders,createWhatsAppFoodCatalogLab(f.config.restaurantsPool)).describe(row);
   await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,row.storeId,owner]);
   await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify({code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'})]);
-  const lab=createCreceCouponReservationLab(pool),rule=await lab.registerRule({storeId:row.storeId,draftId,revision:1}),svc=createTelegramCustomizedCheckoutLab({...f.config,reviewKey:randomBytes(32)});
+  const lab=createCreceCouponReservationLab(pool),rule=await lab.registerRule({storeId:row.storeId,draftId,revision:1}),config={...f.config,reviewKey:randomBytes(32)},svc=createTelegramCustomizedCheckoutLab(config);
   const input={cart:{...row.cart,lines:[{...row.cart.lines[0]!,quantity:2}]},choices:[{variantId:row.variantId,schemaDigest:schema.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB10'};
   const before=(await orders.query('SELECT count(*)::int AS n FROM tala_core_v2.orders')).rows[0]?.n;
   const q=await svc.preview(actor,input);
   assert.equal(q.baseItemsMinor,'7000');assert.equal(q.modifierExtrasMinor,'1000');assert.equal(q.totals.itemsMinor,'8000');assert.equal(q.totals.serviceFeeMinor,'560');assert.equal(q.totals.merchantCommissionMinor,'1360');assert.equal(q.coupon?.discountMinor,'800');assert.equal(q.finalTotalMinor,'7760');assert.equal(q.merchantPayableMinor,'6640');assert.equal(q.platformNetMinor,'1120');
   const confirmed=await svc.confirm(actor,input,q.review);assert.equal(confirmed.reviewConfirmed,true);assert.equal(confirmed.orderCreated,false);assert.equal(confirmed.paymentAuthorized,false);assert.equal(confirmed.usageReserved,false);assert.equal(confirmed.stockReserved,false);
+  const evidence=createTelegramCustomCheckoutEvidenceLab(config),operation=id();
+  const records=await Promise.all([evidence.record(actor,operation,input,q.review),evidence.record(actor,operation,input,q.review)]);
+  assert.equal(records[0]!.evidenceId,records[1]!.evidenceId);assert.equal(records.filter(x=>!x.replayed).length,1);assert.equal(records[0]!.snapshot.finalTotalMinor,'7760');assert.equal(records[0]!.executable,false);
+  const restarted=createTelegramCustomCheckoutEvidenceLab(config);
+  assert.equal((await restarted.read(actor,records[0]!.evidenceId))?.snapshot.finalTotalMinor,'7760');assert.equal(await restarted.read(id(),records[0]!.evidenceId),null);
+  await assert.rejects(restarted.record(actor,id(),input,q.review),/EVIDENCE_CONFLICT/);
+  await assert.rejects(restarted.record(actor,operation,{...input,couponCode:'OTHER'},q.review),/EVIDENCE_CONFLICT/);
+  await assert.rejects(pool.query('UPDATE tala_integration_v2.telegram_custom_checkout_reviews SET snapshot=snapshot WHERE id=$1',[records[0]!.evidenceId]));
+  await assert.rejects(pool.query('DELETE FROM tala_integration_v2.telegram_custom_checkout_reviews WHERE id=$1',[records[0]!.evidenceId]));
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_integration_v2.telegram_custom_checkout_reviews WHERE actor_id=$1',[actor])).rows[0]?.n,1);
   await assert.rejects(svc.confirm(id(),input,q.review),/CHECKOUT_REVIEW_CHANGED/);
   await assert.rejects(svc.confirm(actor,input,{...q.review,signature:'0'.repeat(64)}),/CHECKOUT_REVIEW_INVALID/);
   await assert.rejects(svc.confirm(actor,input,{...q.review,expires:Date.now()-1}),/CHECKOUT_REVIEW_INVALID/);
