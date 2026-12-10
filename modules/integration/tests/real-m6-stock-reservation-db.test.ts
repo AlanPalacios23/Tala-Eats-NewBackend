@@ -1199,7 +1199,7 @@ import {listTelegramBuyerReceiptsLab} from '../adapters/telegram-tracking-lab.js
 import {prepareTelegramPickupPurchaseLab,assertTelegramPurchasePreflight} from '../adapters/telegram-purchase-lab.js';
 test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchase, rejects total drift and keeps payment pending',{skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY'};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_HOSTED_WINDOW_APPROVAL:''};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
  let state:StatePort|undefined;
@@ -1246,6 +1246,24 @@ test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchas
   await assert.rejects(readTelegramBuyerReceiptLab(config,{initData:signed(987654321),sessionToken:other.sessionToken,orderId:result.orderId}));
   const methods=await paymentsPool.query<{method:string}>(`SELECT m.method FROM tala_payments_v2.stripe_test_methods m JOIN tala_payments_v2.payments p ON p.id=m.payment_id WHERE p.order_ref=$1::uuid`,[result.orderId]);
   assert.deepEqual(methods.rows,[{method:'hosted_checkout'}]);
+  process.env.TALA_HOSTED_WINDOW_APPROVAL='I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY';
+  // Existing short holds cannot be silently extended.
+  await assert.rejects(prepareTelegramPickupPurchaseLab(config,input),/WINDOW_INSUFFICIENT/);
+  const next=await setup(f.config,4,'Tacos ventana DEMO '+id().slice(0,8));
+  const nextReview={...review,id:id(),expires:Date.now()+240000};
+  const nextInput={...proof,cart:next.cart,review:nextReview,reviewId:nextReview.id};
+  const prepared=await prepareTelegramPickupPurchaseLab(config,nextInput);
+  assert.equal(prepared.providerSessionCreated,false);
+  assert.equal(prepared.executable,false);
+  assert.ok(prepared.checkoutExpiresAt);
+  const replay=await prepareTelegramPickupPurchaseLab(config,nextInput);
+  assert.equal(replay.orderId,prepared.orderId);assert.equal(replay.checkoutExpiresAt,prepared.checkoutExpiresAt);
+  const window=(await config.integrationPool.query<{expires_at:Date;intent_id:string;request_hash:string}>(`SELECT w.expires_at,w.intent_id,w.request_hash FROM tala_integration_v2.hosted_checkout_windows w JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=w.intent_id WHERE i.m1_order_id=$1`,[prepared.orderId])).rows[0]!;
+  const hold=await inspectM6StockHold(config.restaurantsPool,window.intent_id);
+  assert.ok(hold);assert.equal(Math.floor(Date.parse(hold.expiresAt)/1000)-Math.floor(window.expires_at.getTime()/1000),300);
+  assert.match(window.request_hash,/^[a-f0-9]{64}$/);
+  await assert.rejects(config.integrationPool.query('UPDATE tala_integration_v2.hosted_checkout_windows SET expires_at=clock_timestamp() WHERE intent_id=$1',[window.intent_id]));
+  assert.deepEqual(await physical(f.config,next),{m6:3,m1:3});
   await state.commit(123456789,3,{}, {withdrawal:true});
   await assert.rejects(prepareTelegramPickupPurchaseLab(config,input),/CURRENT_CONSENT_REQUIRED/);
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}

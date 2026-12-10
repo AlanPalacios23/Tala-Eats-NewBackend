@@ -55,14 +55,14 @@
     "dispatchWorker": "host-only bounded FIFO synthetic cohort dispatch via verified M6/M8 evidence and canonical M2; no auto acceptance",
     "workerLoop": "awaited nonoverlapping loop with abort and sanitized failure callback, no PM2 deployment",
     "localRouteAdapter": "OSRM protocol over explicit loopback port, bounded distance/duration/GeoJSON, no external coordinate traffic, no route provider deployed",
-    "trackingRoute": "optional private OSRM duration/distance for owning buyer, immutable M7 place version reference, approximate shared origin, no geometry or traffic claim, fail closed"
+    "trackingRoute": "optional private OSRM duration/distance for owning buyer, immutable M7 place version reference, approximate shared origin, no geometry or traffic claim, fail closed",
+    "hostedCheckoutWindow": "explicit opt-in 40-minute synthetic hold, fixed 35-minute checkout window, immutable request digest and five-minute buffer; no provider session creation or payment"
   },
   "pending": [
-    "Validate tracking route CI and real local OSRM graph",
-    "Interactive street map and physical Telegram GPS",
-    "Wire approved worker cohorts and process lifecycle",
-    "Remote hosted Stripe TEST and commercial certification",
-    "IA UX and Crece certification"
+    "Validate phase 5H hosted window CI",
+    "Hosted session execution, authenticated remote session/PI binding, signed event settlement and expired checkout stock compensation",
+    "Real local OSRM graph, street map and device GPS",
+    "Worker process lifecycle, IA UX and Crece certification"
   ],
   "restrictions": {
     "commercialReady": false,
