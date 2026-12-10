@@ -119,7 +119,7 @@ export async function openTelegramDemoAccountLab(env:NodeJS.ProcessEnv,{token,al
   const financeRequested=Boolean(env.TELEGRAM_DEMO_FINANCE_DB_URL||env.TALA_TELEGRAM_FINANCE_APPROVAL);
   if(financeRequested&&(!operatorRequested||env.TALA_TELEGRAM_FINANCE_APPROVAL!=='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY'))throw Error('TELEGRAM_FINANCE_DISABLED');
   const financePool=financeRequested?await connect(env.TELEGRAM_DEMO_FINANCE_DB_URL,'tala_finance_v2_test'):undefined;
-  const operator=operatorRequested&&purchase?await createTelegramDemoOperatorPort({...config,...purchase,...(financePool?{financePool}:{})},derive('operator')):null;
+  const operator=operatorRequested&&purchase?await createTelegramDemoOperatorPort({...config,...purchase,...(financePool?{financePool}:{}),...(trackingRoute?{trackingRoute}:{})},derive('operator')):null;
   return {port:createTelegramDemoAccountPort(config,derive('credential'),purchase,offline,delivery,trackingRoute),operator,close};
  }catch(e){await close();throw e;}
 }

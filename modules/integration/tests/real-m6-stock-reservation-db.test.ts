@@ -1,3 +1,4 @@
+import {readTelegramDriverRouteLab} from '../adapters/telegram-operator-lab.js';
 import {runLogisticsRuntimeLab} from '../adapters/logistics-runtime-lab.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -1579,6 +1580,9 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const estimate=await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof);
   assert.equal(estimate.etaMinutes,3);assert.equal(estimate.routeDistanceMeters,700);assert.equal(estimate.routeSource,'osrm_local_lab');assert.equal(routeCalls,1);assert.equal(estimate.routeDiagram?.kind,'relative_route');assert.ok(estimate.routeDiagram?.points.every(p=>p.every(n=>n>=0&&n<=100)));
   assert.doesNotMatch(JSON.stringify(estimate),/geometry|place_id|driverId|Calle Prueba/i);
+  const driverRoute=await readTelegramDriverRouteLab(routingConfig,{...driverProof,orderId:first.orderId});
+  assert.equal(driverRoute.destination,input.deliveryAddress);assert.equal(driverRoute.etaMinutes,3);assert.equal(driverRoute.routeDiagram?.kind,'relative_route');
+  await assert.rejects(readTelegramDriverRouteLab(routingConfig,{...driverProof,orderId:id()}));
   routeFails=true;assert.equal((await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof)).etaMinutes,null);routeFails=false;
   await assert.rejects(readTelegramSharedDeliveryTrackingLab(tgConfig,{...trackingProof,initData:driverProof.initData}),/LINK_DENIED/);
   await assert.rejects(readTelegramSharedDeliveryTrackingLab(tgConfig,{...trackingProof,orderId:id()}));
@@ -1606,6 +1610,7 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const completed=await Promise.all([finishVerifiedStripeTestDelivery(config.ordersPool,command,issued.pin),finishTelegramDigitalDeliveryLab(tgConfig,{...driverProof,orderId:first.orderId,expectedVersion:transit.version,commandKey:command.commandKey,pin:issued.pin})]);
   assert.equal(completed.filter(x=>!x.replayed).length,1);assert.equal(completed[0]?.status,'delivered');
   assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,{...buyerProof,orderId:first.orderId})).location,null);
+  await assert.rejects(readTelegramDriverRouteLab(tgConfig,{...driverProof,orderId:first.orderId}));
   await assert.rejects(finishVerifiedStripeTestDelivery(config.ordersPool,command,wrong),(e:unknown)=>e instanceof OrderServiceError&&e.code==='IDEMPOTENCY_CONFLICT');
   const proof=await config.ordersPool.query<{status:string;payment_status:string;consumed:boolean;cash_ack:boolean;events:number}>(
     "SELECT o.status,o.payment_status,h.pin_consumed_at IS NOT NULL AS consumed,(h.buyer_cash_ack_at IS NOT NULL OR h.custodian_cash_ack_at IS NOT NULL OR h.custody_settled_at IS NOT NULL) AS cash_ack,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=o.id AND event_type='order.delivered') AS events FROM tala_core_v2.orders o JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id WHERE o.id=$1",[first.orderId]);
@@ -1656,9 +1661,9 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   Object.assign(process.env,runtimeFlags);
   try{
    const controller=new AbortController();let cycles=0;
-   const runtime=await runLogisticsRuntimeLab(downstream,scope,{intervalMs:5000,signal:controller.signal,onCycle:r=>{cycles++;controller.abort();assert.equal(r.delivery[0]?.state,'completed');}});
+   const runtime=await runLogisticsRuntimeLab(downstream,scope,{intervalMs:5000,signal:controller.signal,onFailure:()=>controller.abort(),onCycle:r=>{cycles++;controller.abort();assert.equal(r.delivery[0]?.state,'completed');}});
    assert.equal(runtime.ticks,1);assert.equal(cycles,1);
-   const restarted=new AbortController();const second=await runLogisticsRuntimeLab(downstream,scope,{intervalMs:5000,signal:restarted.signal,onCycle:r=>{restarted.abort();assert.equal(r.delivery[0]?.state,'completed');}});
+   const restarted=new AbortController();const second=await runLogisticsRuntimeLab(downstream,scope,{intervalMs:5000,signal:restarted.signal,onFailure:()=>restarted.abort(),onCycle:r=>{restarted.abort();assert.equal(r.delivery[0]?.state,'completed');}});
    assert.equal(second.ticks,1);
   }finally{for(const [k,v] of Object.entries(runtimePrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
   const audit=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);

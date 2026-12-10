@@ -1,3 +1,7 @@
+import {listPlaces} from '../../locations/src/places.js';
+import {projectRouteDiagram,type RouteDiagram} from './route-diagram-lab.js';
+import type {StreetRouteMap} from './private-street-map-lab.js';
+import type {TrackingRouteOptions} from './telegram-tracking-lab.js';
 // @ts-expect-error M3 owns its native ESM implementation without TS declarations.
 import {readMerchantFinancialBalance,readDriverHeldBalance} from '../../finance/src/store.mjs';
 /** Internal operator bridge. Signed Telegram identity + active M1 session;
@@ -257,4 +261,41 @@ export async function stopTelegramDeliveryLocationLab(c:MerchantConfig,p:Proof&{
  const id=await driverSubject(c,p),orderId=validUuid(p.orderId);
  await c.integrationPool.query('DELETE FROM tala_integration_v2.telegram_order_location_shares WHERE order_id=$1::uuid AND driver_id=$2::uuid',[orderId,id]);
  return {shared:false as const,testOnly:true as const,commercialReady:false as const};
+}
+
+/** Driver-only destination projection. Never expose destinations on offers or
+ * after delivery, never disclose another driver's location, no raw route points. */
+export async function readTelegramDriverRouteLab(c:MerchantConfig&{trackingRoute?:TrackingRouteOptions},p:Proof&{orderId:string}){
+ const actor=await association(c,p,'read');
+ if(actor.role!=='driver'||!telegramDigitalDeliveryEnabled())throw Error('TELEGRAM_DRIVER_ACTION_DENIED');
+ const orderId=validUuid(p.orderId);
+ const read=async()=>{
+  await association(c,p,'read');
+  await readOrderTimeline(c.ordersPool,actor.id,'driver',orderId);
+  await verifyStripeDelivery(c,orderId,['assigned','picked_up','on_the_way']);
+  const row=(await c.ordersPool.query<{status:string;delivery_address:string}>(`SELECT o.status,o.delivery_address FROM tala_core_v2.orders o JOIN tala_core_v2.order_driver_assignments a ON a.order_id=o.id WHERE o.id=$1 AND a.driver_id=$2 AND o.status IN ('assigned','picked_up','on_the_way') AND o.payment_method='stripe' AND o.payment_status='paid'`,[orderId,actor.id])).rows[0];
+  if(!row)throw Error('TELEGRAM_DRIVER_ACTION_DENIED');
+  return row;
+ };
+ const row=await read(),base={orderId,status:row.status,destination:row.delivery_address,etaMinutes:null as number|null,routeDistanceMeters:null as number|null,routeDiagram:null as RouteDiagram|StreetRouteMap|null,testOnly:true as const,commercialReady:false as const};
+ const opts=c.trackingRoute;
+ if(!opts||row.status!=='on_the_way'||!telegramTrackingShareEnabled()||process.env.TALA_OSRM_ROUTE_APPROVAL!=='I_APPROVE_LOCAL_LAB_ROUTE_PREVIEW_ONLY')return base;
+ const share=async()=>(await c.integrationPool.query<{sequence:string}>("SELECT sequence::text FROM tala_integration_v2.telegram_order_location_shares WHERE order_id=$1 AND driver_id=$2 AND bot_id=$3::bigint AND subject_hash=$4 AND expires_at>clock_timestamp()",[orderId,actor.id,actor.botId,actor.hash])).rows[0];
+ const fix=async(sequence:string)=>(await c.ordersPool.query<{lat:number;lon:number}>("SELECT round(latitude_micro/10000.0)::int AS lat,round(longitude_micro/10000.0)::int AS lon FROM tala_core_v2.driver_latest_locations WHERE driver_id=$1 AND sequence=$2::bigint AND observed_at>clock_timestamp()-interval '90 seconds'",[actor.id,sequence])).rows[0];
+ const active=await share();if(!active)return base;const location=await fix(active.sequence);if(!location)return base;
+ try{
+  await check(opts.locationsPool,'tala_locations_v2_test');
+  const ref=(await c.integrationPool.query<{place_id:string;place_version:number;m4_customer_id:string}>("SELECT r.place_id,r.place_version,i.m4_customer_id FROM tala_integration_v2.covered_delivery_place_refs r JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=r.intent_id WHERE i.m1_order_id=$1 AND i.state='verified'",[orderId])).rows[0];
+  if(!ref)return base;
+  const place=(await listPlaces(opts.locationsPool,opts.cipher,{actorId:ref.m4_customer_id})).find(x=>x.id===ref.place_id&&x.version===ref.place_version);
+  if(!place)return base;
+  const route=await opts.route({origin:{latitude:location.lat/100,longitude:location.lon/100},destination:place.data.point});
+  const diagram=opts.streetMap?await opts.streetMap(route.geometry)??projectRouteDiagram(route.geometry):projectRouteDiagram(route.geometry);
+  const current=await share();if(current?.sequence!==active.sequence||!await fix(active.sequence))return base;
+  const rechecked=await read();if(rechecked.status!=='on_the_way')return {...base,status:rechecked.status};
+  return {...base,etaMinutes:Math.max(1,Math.ceil(route.durationSeconds/60)),routeDistanceMeters:route.distanceMeters,routeDiagram:diagram};
+ }catch{
+  // An ended assignment must not leave a destination visible after the call.
+  await read();return base;
+ }
 }
