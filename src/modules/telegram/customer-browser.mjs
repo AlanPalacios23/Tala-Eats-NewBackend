@@ -16,12 +16,16 @@ function customerClient(){
   function button(label,fn,secondary=false){const b=el('button',secondary?'secondary':'',label);b.onclick=fn;return b}
   let diagramZoom=1;
   function routeDiagram(d){
-   if(!d||d.kind!=='relative_route'||!Array.isArray(d.points)||d.points.length<2||d.points.length>65||d.points.some(p=>!Array.isArray(p)||p.length!==2||p.some(n=>!Number.isInteger(n)||n<0||n>100)))return null;
-   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('class','route-diagram');svg.setAttribute('role','img');svg.setAttribute('aria-label','Esquema del trayecto restante, sin mapa de calles');
+   if(!d||!['relative_route','street_route'].includes(d.kind)||!Array.isArray(d.points)||d.points.length<2||d.points.length>65||d.points.some(p=>!Array.isArray(p)||p.length!==2||p.some(n=>!Number.isInteger(n)||n<0||n>100)))return null;
+   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('class','route-diagram');svg.setAttribute('role','img');svg.setAttribute('aria-label',d.kind==='street_route'?'Mapa del trayecto restante':'Esquema del trayecto restante, sin mapa de calles');
    const fit=()=>{const size=100/diagramZoom,center=d.points[Math.floor(d.points.length/2)];svg.setAttribute('viewBox',diagramZoom===1?'0 0 100 100':(center[0]-size/2)+' '+(center[1]-size/2)+' '+size+' '+size)};fit();
+   if(d.kind==='street_route'){
+    if(!Array.isArray(d.tiles)||d.tiles.length<1||d.tiles.length>4||d.tiles.some(t=>!t||![t.x,t.y,t.size].every(n=>Number.isFinite(n)&&n>=0&&n<=100)||t.size<=0||t.x+t.size>100||t.y+t.size>100||typeof t.data!=='string'||t.data.length>131100||!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(t.data)))return null;
+    for(const t of d.tiles){const tile=document.createElementNS(ns,'image');tile.setAttribute('href',t.data);tile.setAttribute('x',t.x);tile.setAttribute('y',t.y);tile.setAttribute('width',t.size);tile.setAttribute('height',t.size);svg.append(tile)}
+   }
    const line=document.createElementNS(ns,'polyline');line.setAttribute('points',d.points.map(p=>p.join(',')).join(' '));line.setAttribute('fill','none');line.setAttribute('stroke','#2080de');line.setAttribute('stroke-width','3');line.setAttribute('stroke-linecap','round');line.setAttribute('stroke-linejoin','round');svg.append(line);
    for(const [point,color] of [[d.points[0],'#2080de'],[d.points[d.points.length-1],'#19965e']]){const mark=document.createElementNS(ns,'circle');mark.setAttribute('cx',point[0]);mark.setAttribute('cy',point[1]);mark.setAttribute('r','4');mark.setAttribute('fill',color);mark.setAttribute('stroke','white');mark.setAttribute('stroke-width','1');svg.append(mark)}
-   const block=el('div');const controls=el('div','route-controls');controls.append(button('Acercar',()=>{diagramZoom=Math.min(2,diagramZoom+.25);fit()},true),button('Alejar',()=>{diagramZoom=Math.max(1,diagramZoom-.25);fit()},true),button('Ajustar',()=>{diagramZoom=1;fit()},true));block.append(svg,el('p','muted','Azul: repartidor aproximado · Verde: destino. Esquema de ruta, sin calles.'),controls);return block;
+   const block=el('div');const controls=el('div','route-controls');controls.append(button('Acercar',()=>{diagramZoom=Math.min(2,diagramZoom+.25);fit()},true),button('Alejar',()=>{diagramZoom=Math.max(1,diagramZoom-.25);fit()},true),button('Ajustar',()=>{diagramZoom=1;fit()},true));block.append(svg,el('p','muted',d.kind==='street_route'?'Azul: repartidor aproximado · Verde: destino. © OpenStreetMap contributors':'Azul: repartidor aproximado · Verde: destino. Esquema de ruta, sin calles.'),controls);return block;
   }
   function panel(title){const p=el('section','panel');p.append(el('h2','',title));body.append(p);return p}
   async function request(action,extra={},automatic=false){

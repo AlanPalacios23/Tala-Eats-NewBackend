@@ -1,3 +1,4 @@
+import type {createPrivateStreetMapLab,StreetRouteMap} from './private-street-map-lab.js';
 import {projectRouteDiagram,type RouteDiagram} from './route-diagram-lab.js';
 import {listPlaces} from '../../locations/src/places.js';
 import type {PrivateLocationCipher} from '../../locations/src/crypto.js';
@@ -66,14 +67,14 @@ export async function issueTelegramDigitalDeliveryPinLab(config:Config&{restaura
 /** Only the owning buyer may see a coarse, recent fix explicitly shared for
  * this order. Never expose the driver's general location or precise coordinates.
  */
-export type TrackingRouteOptions={locationsPool:Pool;cipher:PrivateLocationCipher;route:ReturnType<typeof createLocalOsrmRouteLab>};
+export type TrackingRouteOptions={locationsPool:Pool;cipher:PrivateLocationCipher;route:ReturnType<typeof createLocalOsrmRouteLab>;streetMap?:ReturnType<typeof createPrivateStreetMapLab>};
 export async function readTelegramSharedDeliveryTrackingLab(config:Config&{restaurantsPool:Pool;paymentsPool:Pool;trackingRoute?:TrackingRouteOptions},input:{initData:string;sessionToken:string;orderId:string}){
  const link=await readTelegramCustomerLinkLab(config,input);
  if(!link.linked||link.revoked)throw Error('TELEGRAM_TRACKING_LINK_REQUIRED');
  const c=await config.integrationPool.connect();let buyer:string;
  try{buyer=await resolveLinkedBuyer(config,input.sessionToken,c);}finally{c.release();}
  const orderId=validUuid(input.orderId),timeline=await readOrderTimeline(config.ordersPool,buyer,'customer',orderId);
- const base={orderId,status:timeline.status,version:timeline.version,history:timeline.history,testOnly:true as const,commercialReady:false as const,etaMinutes:null as number|null,routeDistanceMeters:null as number|null,routeSource:null as 'osrm_local_lab'|null,routeDiagram:null as RouteDiagram|null};
+ const base={orderId,status:timeline.status,version:timeline.version,history:timeline.history,testOnly:true as const,commercialReady:false as const,etaMinutes:null as number|null,routeDistanceMeters:null as number|null,routeSource:null as 'osrm_local_lab'|null,routeDiagram:null as RouteDiagram|StreetRouteMap|null};
  if(!telegramTrackingShareEnabled()||timeline.status!=='on_the_way')return {...base,location:null};
  await verifyStripeDelivery(config,orderId,['on_the_way']);
  const share=(await config.integrationPool.query<{driver_id:string;sequence:string}>(`SELECT s.driver_id,s.sequence::text FROM tala_integration_v2.telegram_order_location_shares s
@@ -100,6 +101,7 @@ export async function readTelegramSharedDeliveryTrackingLab(config:Config&{resta
   const place=(await listPlaces(opts.locationsPool,opts.cipher,{actorId:ref.m4_customer_id})).find(p=>p.id===ref.place_id&&p.version===ref.place_version);
   if(!place)return {...base,location};
   const route=await opts.route({origin:{latitude:location.latitude,longitude:location.longitude},destination:place.data.point});
+  const diagram=opts.streetMap?await opts.streetMap(route.geometry)??projectRouteDiagram(route.geometry):projectRouteDiagram(route.geometry);
   // Recheck consent, expiry, assignment and payment state after network delay.
   const active=await config.integrationPool.query("SELECT 1 FROM tala_integration_v2.telegram_order_location_shares s WHERE s.order_id=$1 AND s.bot_id=$2::bigint AND s.driver_id=$3 AND s.sequence=$4::bigint AND s.expires_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.telegram_operator_revocations r WHERE r.bot_id=s.bot_id AND r.subject_hash=s.subject_hash)",[orderId,config.botToken.split(':')[0]!,share.driver_id,share.sequence]);
   const current=await readOrderTimeline(config.ordersPool,buyer,'customer',orderId);
@@ -108,7 +110,7 @@ export async function readTelegramSharedDeliveryTrackingLab(config:Config&{resta
   const fresh=(await config.ordersPool.query<{age:number}>(`SELECT greatest(0,extract(epoch from clock_timestamp()-l.observed_at))::int AS age FROM tala_core_v2.driver_latest_locations l JOIN tala_core_v2.order_driver_assignments a ON a.driver_id=l.driver_id JOIN tala_core_v2.driver_profiles p ON p.account_id=l.driver_id JOIN tala_core_v2.accounts u ON u.id=l.driver_id WHERE a.order_id=$1 AND l.driver_id=$2 AND l.sequence=$3::bigint AND l.observed_at>clock_timestamp()-interval '90 seconds' AND p.approved AND p.is_online AND u.is_active AND u.role='driver'`,[orderId,share.driver_id,share.sequence])).rows[0];
   const linked=await readTelegramCustomerLinkLab(config,input);
   if(!fresh||!linked.linked||linked.revoked)return {...base,location:null};
-  return {...base,location:{...location,ageSeconds:fresh.age},routeDiagram:projectRouteDiagram(route.geometry),etaMinutes:Math.max(1,Math.ceil(route.durationSeconds/60)),routeDistanceMeters:route.distanceMeters,routeSource:route.source};
+  return {...base,location:{...location,ageSeconds:fresh.age},routeDiagram:diagram,etaMinutes:Math.max(1,Math.ceil(route.durationSeconds/60)),routeDistanceMeters:route.distanceMeters,routeSource:route.source};
  }catch{return {...base,location:null};}
 
 }

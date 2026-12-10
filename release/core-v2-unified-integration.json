@@ -57,12 +57,12 @@
     "localRouteAdapter": "OSRM protocol over explicit loopback port, bounded distance/duration/GeoJSON, no external coordinate traffic, no route provider deployed",
     "trackingRoute": "optional private OSRM duration/distance for owning buyer, immutable M7 place version reference, approximate shared origin, no geometry or traffic claim, fail closed",
     "hostedCheckoutWindow": "explicit opt-in 40-minute synthetic hold, fixed 35-minute checkout window, immutable request digest and five-minute buffer; no provider session creation or payment",
-    "routeDiagram": "relative interactive route projection with zoom controls; private coarse origin, no street basemap; stale/revoked tracking hidden",
+    "routeDiagram": "interactive street map when explicit local XYZ OSM tile service is configured; relative route diagram fallback, no public coordinate requests; private coarse origin and current consent",
     "logisticsRuntime": "single executable isolated host runtime with configured order/driver cohort, dispatch + completion ticks, advisory lease, signal drain; no deployed process"
   },
   "pending": [
     "Validate new 5F/5G CI",
-    "Physical Telegram GPS and real OSRM map data/street basemap",
+    "Physical Telegram GPS and certified local OSRM/OSM tile data; no provider running yet",
     "Run approved logistics process with PM2 and PG18 on disposable host; operational certification",
     "Hosted Stripe TEST execution, IA UX and Crece certification"
   ],

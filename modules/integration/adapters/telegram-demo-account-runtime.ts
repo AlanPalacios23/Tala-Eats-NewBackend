@@ -1,3 +1,4 @@
+import {createPrivateStreetMapLab} from './private-street-map-lab.js';
 import {createLocalOsrmRouteLab} from './local-osrm-route-lab.js';
 import type {TrackingRouteOptions} from './telegram-tracking-lab.js';
 import {telegramDigitalDeliveryEnabled} from './telegram-operator-lab.js';
@@ -110,7 +111,9 @@ export async function openTelegramDemoAccountLab(env:NodeJS.ProcessEnv,{token,al
   const delivery=deliveryRequested?{locationsPool:await connect(env.TELEGRAM_DEMO_LOCATIONS_DB_URL,'tala_locations_v2_test'),cipher:new PrivateLocationCipher(Buffer.from(env.TELEGRAM_DEMO_LOCATION_KEY!,'hex')),reviewKey:derive('delivery-review')}:undefined;
   const routeRequested=Boolean(env.TELEGRAM_DEMO_OSRM_PORT);
   if(routeRequested&&(!delivery||env.TALA_OSRM_ROUTE_APPROVAL!=='I_APPROVE_LOCAL_LAB_ROUTE_PREVIEW_ONLY'))throw Error('TELEGRAM_ROUTE_DISABLED');
-  const trackingRoute=routeRequested&&delivery?{locationsPool:delivery.locationsPool,cipher:delivery.cipher,route:createLocalOsrmRouteLab({port:Number(env.TELEGRAM_DEMO_OSRM_PORT)})}:undefined;
+  const tilesRequested=Boolean(env.TELEGRAM_DEMO_TILE_PORT);
+  if(tilesRequested&&(!routeRequested||env.TALA_LOCAL_TILE_APPROVAL!=='I_APPROVE_PRIVATE_OSM_TILE_PREVIEW_ONLY'))throw Error('TELEGRAM_TILE_DISABLED');
+  const trackingRoute=routeRequested&&delivery?{locationsPool:delivery.locationsPool,cipher:delivery.cipher,route:createLocalOsrmRouteLab({port:Number(env.TELEGRAM_DEMO_OSRM_PORT)}),...(tilesRequested?{streetMap:createPrivateStreetMapLab(Number(env.TELEGRAM_DEMO_TILE_PORT))}:{})}:undefined;
   const operatorRequested=Boolean(env.TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL);
   if(operatorRequested&&(!purchase||!offline))throw Error('TELEGRAM_DEMO_OPERATOR_PREREQUISITES');
   const financeRequested=Boolean(env.TELEGRAM_DEMO_FINANCE_DB_URL||env.TALA_TELEGRAM_FINANCE_APPROVAL);
