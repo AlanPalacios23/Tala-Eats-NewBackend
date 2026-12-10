@@ -177,3 +177,6 @@ New host-only TEST adapter reuses M6 staff permission, prepare, verification and
 
 ### 5I.2 — restaurant photo UI and dual-domain authorization
 Opt-in existing private merchant Mini App now lists only products scoped by active M1 restaurant membership, pinned M11 store mapping and the same pre-existing M6 staff actor. No automatic staff grants. Upload PNG via existing operator route, bounded body only for upload, canonical base64, existing M6 verifier and primary selection. Reject driver, foreign stores and missing staff permissions. Browser offers upload and result; no external URLs or public binary endpoint. Existing fixtures require explicit same-ID M6 staff assignment by trusted host. New CI required.
+
+### 5I.2 — multi-line custom basket within current catalog snapshot
+The previous 5e8f8bd achieved 4/4 workflows PASS for single-product visual checkout. The private visual flow now also accepts 1–8 distinct server-scoped offers of one store/branch (plain and customized), canonicalizes order, rejects mixed scopes/duplicates/client prices and signs one canonical review. Browser stages selections in the current page, allows removal and one optional coupon. This is intentionally transient per catalog snapshot, not yet a durable cross-page cart. New CI required.

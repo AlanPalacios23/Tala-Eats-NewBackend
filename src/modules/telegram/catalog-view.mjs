@@ -47,6 +47,7 @@ async function presentCatalog(port,session,result){
    const m=await port.modifierPreview.describe(ref);
    if(m.version!==ref.version||m.baseUnitMinor!==ref.priceMinor||m.previewOnly!==true||!Array.isArray(m.groups))return {...enriched,modifierUnavailable:true};
    if(m.groups.length)enriched={...enriched,modifier:{schemaDigest:m.schemaDigest,groups:m.groups,previewOnly:true}};
+   else if(typeof m.schemaDigest==='string'&&/^[a-f0-9]{64}$/.test(m.schemaDigest))enriched={...enriched,plainSchemaDigest:m.schemaDigest};
   }catch{return {...enriched,modifierUnavailable:true}}
   return enriched;
  }));
@@ -54,18 +55,29 @@ async function presentCatalog(port,session,result){
 }
 export async function runCatalogView({state,port,userId,payload,clock=Date.now,customCheckout}){
  const action=payload.action;
- const customFields=['revision','index','quantity','schemaDigest','selections','couponCode'];
+ const customFields=['revision','index','quantity','schemaDigest','selections','couponCode','lines'];
  const fields={customQuote:customFields,customConfirm:[...customFields,'review'],customSimulate:[...customFields,'review','evidenceId'],view:[],directory:['revision','offset'],menu:['revision','restaurantKey','offset','query'],search:['revision','query'],modifierQuote:['revision','index','quantity','schemaDigest','selections'],couponQuote:['revision','code'],add:['revision','index','quantity'],review:['revision'],confirm:['revision','reviewId'],remove:['revision','index'],adjust:['revision','index','quantity']};
  if(!Object.hasOwn(fields,action)||Object.keys(payload).some(k=>!['initData','action','key',...fields[action]].includes(k)))throw Error('INVALID_REQUEST');
  const before=state.get(userId),current=catalogProjection(before,payload.key,clock());
  if(action==='view')return presentCatalog(port,before,current);
  if(payload.revision!==current.revision)throw Error('CART_CHANGED');
- // Separate one-product pickup flow. Never mix with or clear the legacy cart.
+ // Separate same-branch pickup basket. Never mix with or clear the legacy cart.
  if(['customQuote','customConfirm','customSimulate'].includes(action)){
-  if(typeof customCheckout!=='function'||current.cart.length||!port.modifierPreview||!Number.isSafeInteger(payload.index)||payload.index<1||payload.index>current.offers.length||!Number.isSafeInteger(payload.quantity)||payload.quantity<1||payload.quantity>10||!Array.isArray(payload.selections)||typeof payload.schemaDigest!=='string'||!/^[a-f0-9]{64}$/.test(payload.schemaDigest)||payload.couponCode!==undefined&&(typeof payload.couponCode!=='string'||!(/^[A-Z0-9_-]{4,16}$/i.test(payload.couponCode.trim()))))throw Error('INVALID_REQUEST');
-  const ref=cleanCatalogChoices(before.catalogChoices).offers[payload.index-1],selected=current.offers[payload.index-1];
-  if(!selected.compatible||payload.quantity>selected.maxQuantity)throw Error('INVALID_REQUEST');
-  const input={cart:{storeId:ref.storeId,branchId:ref.branchId,lines:[{variantId:ref.variantId,quantity:payload.quantity,expectedVariantVersion:ref.version}]},choices:[{variantId:ref.variantId,schemaDigest:payload.schemaDigest,selections:payload.selections}],...(payload.couponCode?{couponCode:payload.couponCode.trim().toUpperCase()}:{})};
+  if(typeof customCheckout!=='function'||current.cart.length||!port.modifierPreview||payload.couponCode!==undefined&&(typeof payload.couponCode!=='string'||!(/^[A-Z0-9_-]{4,16}$/i.test(payload.couponCode.trim()))))throw Error('INVALID_REQUEST');
+  const single=['index','quantity','schemaDigest','selections'];
+  if(payload.lines!==undefined&&single.some(k=>Object.hasOwn(payload,k)))throw Error('INVALID_REQUEST');
+  const lines=payload.lines??[Object.fromEntries(single.map(k=>[k,payload[k]]))];
+  if(!Array.isArray(lines)||lines.length<1||lines.length>8)throw Error('INVALID_REQUEST');
+  const offers=cleanCatalogChoices(before.catalogChoices)?.offers??[],seen=new Set(),mapped=[];
+  for(const l of lines){
+   if(!l||typeof l!=='object'||Array.isArray(l)||Object.keys(l).sort().join('|')!=='index|quantity|schemaDigest|selections'||!Number.isSafeInteger(l.index)||l.index<1||l.index>offers.length||seen.has(l.index)||!Number.isSafeInteger(l.quantity)||l.quantity<1||l.quantity>10||!Array.isArray(l.selections)||typeof l.schemaDigest!=='string'||!(/^[a-f0-9]{64}$/.test(l.schemaDigest)))throw Error('INVALID_REQUEST');
+   const ref=offers[l.index-1],selected=current.offers[l.index-1];
+   if(!selected.compatible||l.quantity>selected.maxQuantity||mapped.length&&(ref.storeId!==mapped[0].ref.storeId||ref.branchId!==mapped[0].ref.branchId))throw Error('INVALID_REQUEST');
+   seen.add(l.index);mapped.push({ref,l});
+  }
+  mapped.sort((a,b)=>a.ref.variantId.localeCompare(b.ref.variantId));
+  const ref=mapped[0].ref;
+  const input={cart:{storeId:ref.storeId,branchId:ref.branchId,lines:mapped.map(({ref,l})=>({variantId:ref.variantId,quantity:l.quantity,expectedVariantVersion:ref.version}))},choices:mapped.map(({ref,l})=>({variantId:ref.variantId,schemaDigest:l.schemaDigest,selections:l.selections})),...(payload.couponCode?{couponCode:payload.couponCode.trim().toUpperCase()}:{})};
   const request={input};
   if(action!=='customQuote'){
    const review=payload.review;

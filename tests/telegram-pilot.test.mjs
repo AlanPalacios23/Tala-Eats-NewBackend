@@ -1437,3 +1437,21 @@ test('5I.2 custom catalog checkout derives offer identity and idempotency server
  assert.equal(calls[3].request.operationId,calls[1].request.operationId);assert.deepEqual(s,saved);
  s.catalogCart=[{...o,quantity:1}];const withCart=await run({action:'view',key});await assert.rejects(run({...q,revision:withCart.revision}),/INVALID_REQUEST/);
 });
+
+
+test('5I.2 multi-product custom review binds all selections to one branch and rejects duplicate or mixed scopes',async()=>{
+ const {runCatalogView}=await import('../src/modules/telegram/catalog-view.mjs');
+ const {catalogChoiceKey}=await import('../src/modules/telegram/catalog-cart.mjs');
+ const now=Date.now(),a=catalogFixture(),b=catalogFixture({variantId:'55555555-5555-4555-8555-555555555555'}),foreign=catalogFixture({storeId:'77777777-7777-4777-8777-777777777777',branchId:'88888888-8888-4888-8888-888888888888',variantId:'99999999-9999-4999-8999-999999999999'});
+ const s={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:now,role:'customer'},catalogChoices:{offers:[a,b,foreign],expires:now+300000}},key=catalogChoiceKey(s.catalogChoices),state={get:()=>structuredClone(s),commitCatalog:async()=>{throw Error('unexpected write')}},calls=[];
+ const port={modifierPreview:{describe:async()=>{throw Error('not needed')}}},review={fingerprint:'a'.repeat(64),signature:'b'.repeat(64),expires:now+200000};
+ const run=payload=>runCatalogView({state,port,userId:123456789,payload,clock:()=>now,customCheckout:async(action,r)=>{calls.push(r);return {review,totalMinor:'8000',testOnly:true,commercialReady:false,paymentConfirmed:false}}});
+ const v=await run({action:'view',key}),line=index=>({index,quantity:1,schemaDigest:'c'.repeat(64),selections:[]}),base={action:'customQuote',key,revision:v.revision};
+ await assert.rejects(run({...base,lines:[line(1),line(1)]}),/INVALID_REQUEST/);
+ await assert.rejects(run({...base,lines:[line(1),line(3)]}),/INVALID_REQUEST/);
+ await assert.rejects(run({...base,lines:[line(1)],index:1}),/INVALID_REQUEST/);
+ await assert.rejects(run({...base,lines:[{...line(1),priceMinor:'1'}]}),/INVALID_REQUEST/);
+ assert.equal(calls.length,0);
+ assert.equal((await run({...base,lines:[line(2),line(1)]})).customQuote.totalMinor,'8000');
+ assert.deepEqual(calls[0].input.cart.lines.map(l=>l.variantId).sort(),[a.variantId,b.variantId].sort());assert.equal(calls[0].input.choices.length,2);
+});
