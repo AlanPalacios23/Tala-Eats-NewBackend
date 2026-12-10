@@ -48,3 +48,13 @@ test('Kali deployment planner pins all ten TEST database migration groups withou
  const denied=spawnSync(process.execPath,['scripts/telegram-kali-deployment-plan.mjs','--inspect',sha],{encoding:'utf8',env:{...process.env,NODE_ENV:'production'}});
  assert.equal(denied.status,2);assert.match(denied.stderr,/DEPLOY_PLAN_DENIED/);
 });
+
+
+test('Kali backup refuses unapproved and non-LAB invocations before reading configuration',async()=>{
+ const {spawnSync}=await import('node:child_process');
+ const command='scripts/telegram-kali-backup-lab.mjs';
+ for(const [args,env] of [[[],{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false'}],[['I_APPROVE_QUIESCED_PRIVATE_TELEGRAM_LAB_BACKUP_ONLY'],{NODE_ENV:'production'}]]){
+  const denied=spawnSync(process.execPath,[command,...args],{encoding:'utf8',env:{...process.env,...env}});
+  assert.equal(denied.status,1);assert.match(denied.stderr,/TELEGRAM_LAB_BACKUP_DENIED_OR_FAILED/);
+ }
+});
