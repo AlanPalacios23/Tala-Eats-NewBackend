@@ -1930,3 +1930,30 @@ test('5I.2 global M6 search handles accents and variant labels without surfacing
   await pool.query('UPDATE tala_restaurants_v2.branches SET is_active=false WHERE id=$1',[row.branchId]);assert.equal((await port.search('café '+suffix)).length,0);
  }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('5I.2 host-only modifier preview uses persisted schema, canonical prices and stock without writing an order',{skip:!enabled},async()=>{
+ const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(f.config,4,'Taco Personalizable '+id().slice(0,8)),pool=f.config.ordersPool,port=createWhatsAppFoodCatalogLab(f.config.restaurantsPool);
+  const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'},{id:'especial',title:'Especial',extraMinor:'500'}]}];
+  await pool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[row.storeId,row.branchId,row.variantId,JSON.stringify(groups)]);
+  const svc=createTelegramModifierPreviewLab(pool,port),schema=await svc.describe(row);
+  assert.deepEqual(schema.groups,groups);assert.equal(schema.previewOnly,true);
+  const input={ref:row,expectedVersion:schema.version,expectedBaseUnitMinor:schema.baseUnitMinor,schemaDigest:schema.schemaDigest,quantity:2,selections:[{groupId:'salsa',optionIds:['especial']}]};
+  const before=(await pool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders')).rows[0]?.n;
+  const result=await svc.preview(input);
+  assert.equal(result.extraUnitMinor,'500');assert.equal(result.itemsMinor,'8000');assert.equal(result.serviceFeeMinor,'560');assert.equal(result.illustrativeTotalMinor,'8560');assert.equal(result.commercialReady,false);assert.equal(result.cartChanged,false);assert.equal(result.stockReserved,false);assert.equal(result.paymentConfirmed,false);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders')).rows[0]?.n,before);
+  await assert.rejects(svc.preview({...input,selections:[]}),/MODIFIER_REQUIRED/);
+  await assert.rejects(svc.preview({...input,quantity:5}),/MODIFIER_STOCK/);
+  await assert.rejects(svc.preview({...input,expectedBaseUnitMinor:'1'}),/MODIFIER_STALE/);
+  await assert.rejects(svc.preview({...input,selections:[{groupId:'salsa',optionIds:['unknown']}]}),/MODIFIER_INVALID/);
+  await pool.query('UPDATE tala_whatsapp_v2.food_modifier_schemas SET groups=$4::jsonb WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[row.storeId,row.branchId,row.variantId,JSON.stringify([{...groups[0],options:[{id:'especial',title:'Especial',extraMinor:'1000'}]}])]);
+  await assert.rejects(svc.preview(input),/MODIFIER_STALE/);
+  delete process.env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL;await assert.rejects(svc.describe(row),/MODIFIER_LAB_ONLY/);
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
