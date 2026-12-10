@@ -23,7 +23,7 @@ function chunk(type:string,data:Buffer){
 const paeth=(a:number,b:number,c:number)=>{const p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);return pa<=pb&&pa<=pc?a:pb<=pc?b:c;};
 export function normalizeCatalogPng(bytes:Buffer){
  if(!Buffer.isBuffer(bytes)||bytes.length<57||bytes.length>MAX||!bytes.subarray(0,8).equals(signature))return fail('IMAGE_INVALID');
- let at=8,header:Buffer|undefined,ended=false;const parts:Buffer[]=[];
+ let at=8,header:Buffer|undefined,ended=false;const parts:Buffer[]=[],colorChunks=new Set<string>();
  while(at<bytes.length){
   if(at+12>bytes.length)return fail('IMAGE_INVALID');
   const n=bytes.readUInt32BE(at),end=at+n+12;if(n>MAX||end>bytes.length)return fail('IMAGE_INVALID');
@@ -32,7 +32,12 @@ export function normalizeCatalogPng(bytes:Buffer){
   if(type==='IHDR'){if(header||at!==8||n!==13)return fail('IMAGE_INVALID');header=Buffer.from(data);}
   else if(type==='IDAT'){if(!header||ended||n===0||parts.length>=64)return fail('IMAGE_INVALID');parts.push(data);}
   else if(type==='IEND'){if(!header||!parts.length||n!==0||end!==bytes.length)return fail('IMAGE_INVALID');ended=true;}
-  else return fail('IMAGE_FORMAT_UNSUPPORTED'); // No ancillary metadata, animation, palette or hidden payload.
+  else if(['sRGB','gAMA','cHRM','pHYs'].includes(type)){
+   const size=type==='sRGB'?1:type==='gAMA'?4:type==='cHRM'?32:9;
+   if(!header||parts.length||colorChunks.has(type)||n!==size||type==='sRGB'&&data[0]!>3||type==='pHYs'&&data[8]!>1||type==='gAMA'&&data.readUInt32BE(0)===0)return fail('IMAGE_INVALID');
+   colorChunks.add(type); // Safe fixed-size color/density hints are stripped.
+  }
+  else return fail('IMAGE_FORMAT_UNSUPPORTED'); // No text, EXIF, compressed profiles, animation, palette or hidden payload.
   at=end;
  }
  if(!header||!ended)return fail('IMAGE_INVALID');

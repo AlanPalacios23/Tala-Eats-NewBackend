@@ -2219,6 +2219,11 @@ test('5I.2 authorized M6 PNG upload decodes bytes, resumes idempotently and expo
   const png=(raw:Buffer,header=h)=>Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]);
   const bytes=png(Buffer.from([1,255,0,0,0,255,0])),normalized=normalizeCatalogPng(bytes);
   assert.equal(normalized.width,2);assert.equal(normalized.height,1);assert.equal(normalizeCatalogPng(normalized.bytes).sha256,normalized.sha256);
+  const colored=Buffer.concat([bytes.subarray(0,33),chunk('sRGB',Buffer.from([0])),bytes.subarray(33)]);
+  assert.equal(normalizeCatalogPng(colored).sha256,normalized.sha256);
+  const textChunk=Buffer.concat([bytes.subarray(0,33),chunk('tEXt',Buffer.from('secret metadata')),bytes.subarray(33)]);
+  assert.throws(()=>normalizeCatalogPng(textChunk),/FORMAT_UNSUPPORTED/);
+  assert.throws(()=>normalizeCatalogPng(Buffer.concat([bytes.subarray(0,33),chunk('sRGB',Buffer.from([4])),bytes.subarray(33)])),/IMAGE_INVALID/);
   const upload=await createTelegramCatalogPhotoUploadLab(pool,root),input={storeId:row.storeId,productId,contentType:'image/png',bytes,makePrimary:true};
   await assert.rejects(upload({actorId:id()},input),/M6_FORBIDDEN/);
   await assert.rejects(upload(row.actor,{...input,contentType:'image/jpeg'}),/FORMAT_UNSUPPORTED/);

@@ -1474,5 +1474,10 @@ test('5I.2 server custom basket survives new catalog choices and restore, requir
  const restored=await run({action:'view',key:'cart'});assert.equal(restored.customBasket.length,2);assert.equal(restored.offers.length,0);
  const q=await run({action:'customQuote',key:'cart',revision:restored.revision,basket:true});assert.equal(q.customQuote.totalMinor,'5350');assert.equal(writes,3);
  await assert.rejects(run({action:'customQuote',key:'cart',revision:restored.revision,basket:true,index:1}),/INVALID_REQUEST/);
- const removed=await run({action:'customRemove',key:'cart',revision:restored.revision,index:1});assert.equal(removed.customBasket.length,1);
+ const evidenceId='11111111-1111-4111-8111-111111111111',orderId='22222222-2222-4222-8222-222222222222',request={action:'customSimulate',key:'cart',revision:restored.revision,basket:true,review:q.customQuote.review,evidenceId};
+ const execute=customCheckout=>runCatalogView({state,port,userId:123456789,payload:request,clock:()=>now,customCheckout});
+ await assert.rejects(execute(async()=>{throw Error('network')}),/network/);assert.equal(s.catalogCustomBasket.length,2);
+ await assert.rejects(execute(async()=>({testOnly:true,commercialReady:false,totalMinor:'5350',status:'pending'})),/OPERATION_FAILED/);assert.equal(s.catalogCustomBasket.length,2);
+ const receipt=await execute(async(action,r)=>{assert.equal(action,'custom-simulate');assert.equal(r.evidenceId,evidenceId);return {testOnly:true,commercialReady:false,totalMinor:'5350',status:'received',orderId,offlineSimulation:true,remotePaymentVerified:false,providerSessionCreated:false}});
+ assert.equal(receipt.customReceipt.orderId,orderId);assert.equal(s.catalogCustomBasket,undefined);assert.equal(receipt.customBasket,undefined);assert.equal(writes,4);
 });
