@@ -13,22 +13,25 @@ export function createTelegramRestaurantDirectoryLab(pool:Pool,port:FoodCatalogP
   const row=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
   if(row?.db!=='tala_restaurants_v2_test'||row.local!==true)throw Error('TELEGRAM_DIRECTORY_DB_ONLY');
  }
- async function branches(){
+ async function branches(offset=0){
   await gate();
-  const page=await discoverReadyBranches(pool,{city:'tala',kind:'restaurant',limit:30});
-  return page.items.filter(x=>x.pickupAvailable);
+  const page=await discoverReadyBranches(pool,{city:'tala',kind:'restaurant',limit:30,offset});
+  return {items:page.items.filter(x=>x.pickupAvailable),nextOffset:page.nextOffset};
  }
- const project=(b:Awaited<ReturnType<typeof branches>>[number])=>({key:key(b.storeId,b.branchId),name:b.name,branch:b.branchName,pickup:true as const,delivery:b.deliveryAvailable});
+ async function findBranch(selector:string){for(let offset=0;offset<300;offset+=30){const page=await branches(offset),found=page.items.find(x=>key(x.storeId,x.branchId)===selector);if(found)return found;if(page.nextOffset===null)break;}return null;}
+ const project=(b:Awaited<ReturnType<typeof branches>>['items'][number])=>({key:key(b.storeId,b.branchId),name:b.name,branch:b.branchName,pickup:true as const,delivery:b.deliveryAvailable});
  return {
-  async directory(){return (await branches()).map(project);},
-  async menu(selector:string){
+  async directory(){return (await branches()).items.map(project);},
+  async directoryPage(offset:number){if(!Number.isSafeInteger(offset)||offset<0||offset>=300||offset%30!==0)throw Error('TELEGRAM_DIRECTORY_PAGE_INVALID');const page=await branches(offset);return {restaurants:page.items.map(project),nextOffset:page.nextOffset!==null&&page.nextOffset<300?page.nextOffset:null};},
+  async menu(selector:string,offset=0,query=''){
    if(!/^[a-f0-9]{24}$/.test(selector))throw Error('TELEGRAM_DIRECTORY_SELECTOR_INVALID');
-   const branch=(await branches()).find(x=>key(x.storeId,x.branchId)===selector);if(!branch)return null;
-   const rows=await pool.query<OfferRef>(`SELECT v.store_id AS "storeId", $2::uuid AS "branchId", v.id AS "variantId" FROM tala_restaurants_v2.variants v JOIN tala_restaurants_v2.products p ON p.id=v.product_id AND p.store_id=v.store_id WHERE v.store_id=$1::uuid AND v.is_active AND p.is_active AND p.archived_at IS NULL ORDER BY p.category,p.name,p.id,v.label,v.id LIMIT 40`,[branch.storeId,branch.branchId]);
+   if(!Number.isSafeInteger(offset)||offset<0||offset>5000||typeof query!=='string'||(query!==''&&!/^[a-z0-9 ]{2,64}$/.test(query)))throw Error('TELEGRAM_MENU_PAGE_INVALID');
+   const branch=await findBranch(selector);if(!branch)return null;
+   const rows=await pool.query<OfferRef>(`SELECT v.store_id AS "storeId", $2::uuid AS "branchId", v.id AS "variantId" FROM tala_restaurants_v2.variants v JOIN tala_restaurants_v2.products p ON p.id=v.product_id AND p.store_id=v.store_id WHERE v.store_id=$1::uuid AND v.is_active AND p.is_active AND p.archived_at IS NULL AND ($4='' OR position($4 in translate(lower(p.name||' '||p.category||' '||v.label),'áéíóúüñ','aeiouun'))>0) ORDER BY p.category,p.name,p.id,v.label,v.id LIMIT 41 OFFSET $3`,[branch.storeId,branch.branchId,offset,query]);
    const offers:FoodOffer[]=[];
-   for(const ref of rows.rows){const offer=await port.read(ref);if(offer&&offer.storeId===branch.storeId&&offer.branchId===branch.branchId&&(!offer.tracked||offer.stock>0))offers.push(offer);if(offers.length===8)break;}
-   const fresh=(await branches()).find(x=>x.storeId===branch.storeId&&x.branchId===branch.branchId);if(!fresh)return null;
-   return {restaurant:project(fresh),offers};
+   let scanned=0;for(const ref of rows.rows.slice(0,40)){scanned++;const offer=await port.read(ref);if(offer&&offer.storeId===branch.storeId&&offer.branchId===branch.branchId&&(!offer.tracked||offer.stock>0))offers.push(offer);if(offers.length===8)break;}
+   const fresh=await findBranch(selector);if(!fresh)return null;
+   return {restaurant:project(fresh),offers,nextOffset:scanned<rows.rows.length&&offset+scanned<=5000?offset+scanned:null};
   }
  };
 }
