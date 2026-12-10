@@ -5,18 +5,19 @@ import type {TrackingRouteOptions} from './telegram-tracking-lab.js';
 import {createHmac} from 'node:crypto';
 import {newSessionToken,tokenHash} from '../../../src/modules/orders/lab-auth.ts';
 import {requireTelegramRoleConsentLab} from './telegram-account-onboarding-lab.js';
-import {linkTelegramOperatorLab,listTelegramOperatorOrdersLab,advanceTelegramMerchantLab,readTelegramDriverPresenceLab,changeTelegramDriverPresenceLab,finishTelegramDigitalPickupLab,telegramDigitalDeliveryEnabled,telegramDriverHeartbeatLab,listTelegramDigitalOffersLab,respondTelegramDigitalOfferLab,advanceTelegramDigitalDeliveryLab,finishTelegramDigitalDeliveryLab,recordTelegramDigitalLocationLab,readTelegramOperatorBalanceLab,telegramTrackingShareEnabled,shareTelegramDeliveryLocationLab,stopTelegramDeliveryLocationLab,readTelegramDriverRouteLab} from './telegram-operator-lab.js';
+import {linkTelegramOperatorLab,listTelegramOperatorOrdersLab,advanceTelegramMerchantLab,readTelegramDriverPresenceLab,changeTelegramDriverPresenceLab,finishTelegramDigitalPickupLab,telegramDigitalDeliveryEnabled,telegramDriverHeartbeatLab,listTelegramDigitalOffersLab,respondTelegramDigitalOfferLab,advanceTelegramDigitalDeliveryLab,finishTelegramDigitalDeliveryLab,recordTelegramDigitalLocationLab,readTelegramOperatorBalanceLab,telegramTrackingShareEnabled,shareTelegramDeliveryLocationLab,stopTelegramDeliveryLocationLab,readTelegramDriverRouteLab,telegramMerchantPhotoLab} from './telegram-operator-lab.js';
 type Config=Parameters<typeof requireTelegramRoleConsentLab>[0]&Parameters<typeof listTelegramOperatorOrdersLab>[0];
 type Role='merchant'|'driver';
-type Action={role:Role;action:'queue'|'advance'|'presence'|'toggle'|'finish'|'deliveries'|'offers'|'accept-offer'|'decline-offer'|'heartbeat'|'delivery-advance'|'delivery-finish'|'location'|'balance'|'share-location'|'stop-location'|'delivery-route';orderId?:string;expectedVersion?:string;target?:'confirmed'|'preparing'|'ready';online?:boolean;pin?:string;offerId?:string;deliveryTarget?:'picked_up'|'on_the_way';latitude?:number;longitude?:number;accuracyMeters?:number;sequence?:string;observedAt?:string;consent?:boolean};
-export async function createTelegramDemoOperatorPort(config:Config&{financePool?:import('pg').Pool;trackingRoute?:TrackingRouteOptions},key:Buffer){
+type Action={role:Role;action:'queue'|'advance'|'presence'|'toggle'|'finish'|'deliveries'|'offers'|'accept-offer'|'decline-offer'|'heartbeat'|'delivery-advance'|'delivery-finish'|'location'|'balance'|'share-location'|'stop-location'|'delivery-route'|'photo-products'|'photo-upload';storeId?:string;productId?:string;pngBase64?:string;orderId?:string;expectedVersion?:string;target?:'confirmed'|'preparing'|'ready';online?:boolean;pin?:string;offerId?:string;deliveryTarget?:'picked_up'|'on_the_way';latitude?:number;longitude?:number;accuracyMeters?:number;sequence?:string;observedAt?:string;consent?:boolean};
+export async function createTelegramDemoOperatorPort(config:Config&{financePool?:import('pg').Pool;trackingRoute?:TrackingRouteOptions;photoRoot?:string;restaurantsPool?:import('pg').Pool},key:Buffer){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL!=='I_APPROVE_SINGLE_TESTER_OPERATOR_FIXTURES_ONLY'||process.env.TALA_TELEGRAM_OPERATOR_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB'||config.allowed.size!==1||key.length!==32)throw Error('TELEGRAM_DEMO_OPERATOR_DISABLED');
  const d=await config.ordersPool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local");
  if(d.rows[0]?.name!=='tala_core_v2_test'||d.rows[0].local!==true)throw Error('TELEGRAM_OPERATOR_LAB_DB_ONLY');
  const fixtures=await config.ordersPool.query<{id:string;role:Role}>("SELECT id,role FROM tala_core_v2.accounts WHERE email IN ('telegram-demo-merchant@example.test','telegram-demo-driver@example.test') AND is_active=true AND ((role='merchant' AND email='telegram-demo-merchant@example.test') OR (role='driver' AND email='telegram-demo-driver@example.test'))");
  if(fixtures.rows.length!==2)throw Error('TELEGRAM_DEMO_OPERATOR_FIXTURES_MISSING');
  const busy=new Set<Role>();
- return {async run(initData:string,input:Action){
+ const photoEnabled=()=>Boolean(config.photoRoot&&config.restaurantsPool&&process.env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL==='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY');
+ return {get photoEnabled(){return photoEnabled();},async run(initData:string,input:Action){
   const role=input.role;
   if(!['merchant','driver'].includes(role)||busy.has(role))throw Error('TELEGRAM_DEMO_OPERATOR_DENIED');
   await requireTelegramRoleConsentLab(config,initData,role);
@@ -34,7 +35,11 @@ export async function createTelegramDemoOperatorPort(config:Config&{financePool?
    await requireTelegramRoleConsentLab(config,initData,role);
    const commandKey='demo-'+createHmac('sha256',key).update(JSON.stringify([role,input.action,input.orderId??'',input.expectedVersion??'',input.target??'',input.deliveryTarget??'',input.online??null])).digest('hex');
    if(input.action==='balance'&&c.financePool)return await readTelegramOperatorBalanceLab({...c,financePool:c.financePool},proof);
-   if(role==='merchant'&&input.action==='queue')return {...await listTelegramOperatorOrdersLab(c,proof,{details:true}),balanceEnabled:Boolean(c.financePool&&process.env.TALA_TELEGRAM_FINANCE_APPROVAL==='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY')};
+   if(role==='merchant'&&photoEnabled()&&c.photoRoot&&c.restaurantsPool){
+    if(input.action==='photo-products')return telegramMerchantPhotoLab({...c,photoRoot:c.photoRoot,restaurantsPool:c.restaurantsPool},proof,{action:'photo-products'});
+    if(input.action==='photo-upload'&&input.storeId&&input.productId&&input.pngBase64)return telegramMerchantPhotoLab({...c,photoRoot:c.photoRoot,restaurantsPool:c.restaurantsPool},proof,{action:'photo-upload',storeId:input.storeId,productId:input.productId,pngBase64:input.pngBase64});
+   }
+   if(role==='merchant'&&input.action==='queue')return {...await listTelegramOperatorOrdersLab(c,proof,{details:true}),photoEnabled:photoEnabled(),balanceEnabled:Boolean(c.financePool&&process.env.TALA_TELEGRAM_FINANCE_APPROVAL==='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY')};
    if(role==='merchant'&&input.action==='advance'&&input.orderId&&input.expectedVersion&&input.target)return await advanceTelegramMerchantLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,target:input.target,commandKey});
    if(role==='merchant'&&input.action==='finish'&&input.orderId&&input.expectedVersion&&input.pin)return await finishTelegramDigitalPickupLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,commandKey,pin:input.pin});
    if(role==='driver'&&input.action==='presence')return {...await readTelegramDriverPresenceLab(c,proof),digitalDeliveryEnabled:telegramDigitalDeliveryEnabled(),balanceEnabled:Boolean(c.financePool&&process.env.TALA_TELEGRAM_FINANCE_APPROVAL==='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY')};

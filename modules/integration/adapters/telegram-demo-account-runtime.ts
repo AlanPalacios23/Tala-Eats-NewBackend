@@ -137,7 +137,9 @@ export async function openTelegramDemoAccountLab(env:NodeJS.ProcessEnv,{token,al
   const financeRequested=Boolean(env.TELEGRAM_DEMO_FINANCE_DB_URL||env.TALA_TELEGRAM_FINANCE_APPROVAL);
   if(financeRequested&&(!operatorRequested||env.TALA_TELEGRAM_FINANCE_APPROVAL!=='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY'))throw Error('TELEGRAM_FINANCE_DISABLED');
   const financePool=financeRequested?await connect(env.TELEGRAM_DEMO_FINANCE_DB_URL,'tala_finance_v2_test'):undefined;
-  const operator=operatorRequested&&purchase?await createTelegramDemoOperatorPort({...config,...purchase,...(financePool?{financePool}:{}),...(trackingRoute?{trackingRoute}:{})},derive('operator')):null;
+  const photoRequested=Boolean(env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL);
+  if(photoRequested&&(!operatorRequested||!purchase||!env.TELEGRAM_MEDIA_ROOT||env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL!=='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY'||env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL!=='I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY'||env.TALA_TELEGRAM_MEDIA_APPROVAL!=='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'))throw Error('TELEGRAM_MERCHANT_PHOTO_DISABLED');
+  const operator=operatorRequested&&purchase?await createTelegramDemoOperatorPort({...config,...purchase,...(financePool?{financePool}:{}),...(trackingRoute?{trackingRoute}:{}),...(photoRequested?{photoRoot:env.TELEGRAM_MEDIA_ROOT!}:{})},derive('operator')):null;
   const customRequested=Boolean(env.TALA_TELEGRAM_CUSTOM_UI_APPROVAL);
   if(customRequested&&(!financePool||!purchase||!offline||env.TALA_TELEGRAM_CUSTOM_UI_APPROVAL!=='I_APPROVE_SYNTHETIC_SINGLE_PRODUCT_CHECKOUT_ONLY'||env.TALA_TELEGRAM_AUTH_CUSTOM_CHECKOUT_APPROVAL!=='I_APPROVE_SYNTHETIC_AUTHENTICATED_CUSTOM_CHECKOUT_ONLY'))throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
   const custom=customRequested&&financePool?{financePool,reviewKey:derive('custom-review')}:undefined;

@@ -20,6 +20,7 @@ import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
 import {validUuid} from '../src/events.js';
+import {createTelegramCatalogPhotoUploadLab} from './telegram-catalog-photo-upload-lab.js';
 type Config={integrationPool:Pool;ordersPool:Pool;botToken:string;allowed:Set<string>;subjectKey:Buffer};
 type Proof={initData:string;sessionToken:string};
 type Role='merchant'|'driver';
@@ -298,4 +299,31 @@ export async function readTelegramDriverRouteLab(c:MerchantConfig&{trackingRoute
   // An ended assignment must not leave a destination visible after the call.
   await read();return base;
  }
+}
+
+
+/** Require the SAME pre-existing identity in M1 membership and M6 staff.
+ * A store mapping does not itself grant a staff permission. No dynamic grants. */
+export async function telegramMerchantPhotoLab(c:Config&{restaurantsPool:Pool;photoRoot:string},p:Proof,input:{action:'photo-products'}|{action:'photo-upload';storeId:string;productId:string;pngBase64:string}){
+ if(process.env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL!=='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY')throw Error('TELEGRAM_MERCHANT_PHOTO_DISABLED');
+ const s=await association(c,p,'read');if(s.role!=='merchant')throw Error('TELEGRAM_OPERATOR_ROLE_DENIED');
+ await check(c.restaurantsPool,'tala_restaurants_v2_test');
+ const memberships=await c.ordersPool.query<{restaurant_id:string}>('SELECT restaurant_id FROM tala_core_v2.restaurant_memberships WHERE member_id=$1 AND is_active ORDER BY restaurant_id LIMIT 21',[s.id]);
+ if(memberships.rows.length>20)throw Error('TELEGRAM_MERCHANT_PHOTO_SCOPE');
+ const stores=await c.integrationPool.query<{store_id:string}>('SELECT DISTINCT m6_store_id AS store_id FROM tala_integration_v2.branch_catalog_links WHERE m1_restaurant_id=ANY($1::uuid[]) ORDER BY m6_store_id LIMIT 21',[memberships.rows.map(x=>x.restaurant_id)]);
+ if(stores.rows.length>20)throw Error('TELEGRAM_MERCHANT_PHOTO_SCOPE');
+ const allowed=stores.rows.map(x=>x.store_id);
+ if(input.action==='photo-products'){
+  const q=await c.restaurantsPool.query<{store_id:string;product_id:string;store_name:string;name:string;has_photo:boolean}>(`SELECT p.store_id,p.id AS product_id,s.display_name AS store_name,p.name,
+  EXISTS(SELECT 1 FROM tala_restaurants_v2.product_photos ph WHERE ph.store_id=p.store_id AND ph.product_id=p.id AND ph.status='ready' AND ph.is_primary) AS has_photo
+  FROM tala_restaurants_v2.products p JOIN tala_restaurants_v2.stores s ON s.id=p.store_id JOIN tala_restaurants_v2.store_staff m ON m.store_id=p.store_id AND m.actor_id=$1 AND m.role IN ('owner','manager','editor')
+  WHERE p.store_id=ANY($2::uuid[]) AND p.archived_at IS NULL ORDER BY s.display_name,p.name,p.id LIMIT 101`,[s.id,allowed]);
+  if(q.rows.length>100)throw Error('TELEGRAM_MERCHANT_PHOTO_SCOPE');
+  return {products:q.rows.map(x=>({storeId:x.store_id,productId:x.product_id,store:x.store_name,name:x.name,hasPhoto:x.has_photo})),testOnly:true as const,commercialReady:false as const};
+ }
+ const storeId=validUuid(input.storeId),productId=validUuid(input.productId);
+ if(!allowed.includes(storeId)||typeof input.pngBase64!=='string'||input.pngBase64.length>174764||!(/^[A-Za-z0-9+/]+={0,2}$/.test(input.pngBase64)))throw Error('TELEGRAM_MERCHANT_PHOTO_DENIED');
+ const bytes=Buffer.from(input.pngBase64,'base64');if(bytes.toString('base64')!==input.pngBase64)throw Error('TELEGRAM_MERCHANT_PHOTO_DENIED');
+ const upload=await createTelegramCatalogPhotoUploadLab(c.restaurantsPool,c.photoRoot);
+ return upload({actorId:s.id},{storeId,productId,contentType:'image/png',bytes,makePrimary:true});
 }
