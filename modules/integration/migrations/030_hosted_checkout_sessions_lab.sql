@@ -8,7 +8,13 @@ CREATE TABLE tala_integration_v2.hosted_checkout_claims(
 );
 CREATE TABLE tala_integration_v2.hosted_checkout_sessions(
  intent_id uuid PRIMARY KEY REFERENCES tala_integration_v2.hosted_checkout_claims(intent_id),
- session_id text NOT NULL UNIQUE CHECK(session_id ~ '^cs_test_[A-Za-z0-9_]{8,256}$'),
+ session_id text NOT NULL UNIQUE CHECK(session_id ~ '^cs_test_[A-Za-z0-9_]+),
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TRIGGER trg_hosted_claim_immutable BEFORE UPDATE OR DELETE ON tala_integration_v2.hosted_checkout_claims FOR EACH ROW EXECUTE FUNCTION tala_integration_v2.no_event_change();
+CREATE TRIGGER trg_hosted_session_immutable BEFORE UPDATE OR DELETE ON tala_integration_v2.hosted_checkout_sessions FOR EACH ROW EXECUTE FUNCTION tala_integration_v2.no_event_change();
+COMMIT;
+ AND length(session_id) BETWEEN 16 AND 264),
  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE TRIGGER trg_hosted_claim_immutable BEFORE UPDATE OR DELETE ON tala_integration_v2.hosted_checkout_claims FOR EACH ROW EXECUTE FUNCTION tala_integration_v2.no_event_change();
