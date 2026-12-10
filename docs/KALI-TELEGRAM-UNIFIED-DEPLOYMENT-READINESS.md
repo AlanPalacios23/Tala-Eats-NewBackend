@@ -87,3 +87,35 @@ Con SHA certificado y lista de migraciones revisada, congelar escrituras del pil
 
 ## Decisión
 Preparación de despliegue iniciada; inventario real pendiente y actualización todavía no autorizada. No cambiar LIVE ni aprobar release comercial. No declarar CLOSED LAB de 5I.2 hasta certificar el recorrido visual ampliado.
+
+
+## Herramientas preparadas posteriormente — actualización en sitio
+- `scripts/telegram-kali-deployment-plan.mjs` (53ce379): genera manifiesto por SHA de las diez DB TEST y blob Git de cada migración, en orden por módulo y extensiones. En modo inspect conecta solo a PG18 local 15465, consulta DB existentes, valores exactos de aprobaciones, medio privado y cobertura de membresía M1/M6, sin mostrar secretos ni IDs. Historial sigue UNVERIFIED hasta revisar evidencias; no hay ejecución automática.
+- `scripts/telegram-kali-backup-lab.mjs` (72cae0f): herramienta de backup lógico, solo para mantenimiento autorizado con conexiones del piloto drenadas; copia privada de pilot.env y archivos pg_dump custom de DB TEST existentes, comprueba índice de los archivos y SHA256, no restaura ni migra. No demuestra consistencia entre DB si no se congela escritura ni reemplaza prueba de restore. Preserva backup parcial si falla, sin tocar datos.
+- Regresiones en tests/core-v2-unified.test.mjs: manifiesto de diez DB y blobs exactos, rechazo de inspect en producción, rechazo de backup sin aprobación o fuera de LAB. CI nuevo requerido.
+
+### Comando siguiente (solo lectura, seguro para piloto en ejecución)
+Desde raíz del checkout existente; no hacer checkout de otra rama, no npm install, no detener PM2:
+
+```bash
+set -o pipefail
+git fetch origin feat/core-v2-unified
+REF=$(git rev-parse origin/feat/core-v2-unified)
+git show "$REF:scripts/telegram-kali-deployment-plan.mjs" |
+  node --input-type=module - --manifest "$REF"
+git show "$REF:scripts/telegram-kali-deployment-plan.mjs" |
+  NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab \
+  CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false \
+  node --env-file="$HOME/.config/tala-telegram/pilot.env" \
+  --input-type=module - --inspect "$REF"
+```
+
+El segundo comando devuelve 1 intencionalmente aun con objetos presentes, pues faltan pruebas de historial y restore. Compartir solo JSON sanitizado; no ejecutar ningún SQL de la lista hasta revisar la evidencia real. El manifiesto describe archivos de la fuente, no las migraciones ya aplicadas.
+
+### Backup posterior (NO ejecutar mientras esté activo el bot)
+Después de autorización de mantenimiento, congelar escrituras, drenar procesos de LAB y verificar el SHA previo. El script comprueba conexiones visibles antes y después de cada archivo; la ventana de mantenimiento sigue siendo necesaria. Ejecutar desde el checkout que contiene el script, usando el config privado, con el literal de aprobación explícita documentado en el script. Almacenar respaldo en la carpeta privada del LAB; nunca subir a GitHub ni compartir pilot.env. Restaurar y ensayar únicamente en un entorno desechable con destino aislado antes de aplicar migraciones reales.
+
+### Bloqueos restantes
+- Última escritura al ensayo visual fue denegada por la herramienta de conexión; no se modificó el ensayo ni se desactivaron las pruebas. Requiere corrección autorizada en el repositorio y nuevo CI.
+- Sin acceso directo a Kali no se conoce el historial real de 15465, permisos ni configuración instalada. No se puede decidir qué DDL aplicar, conceder permisos M6, generar claves nuevas ni reiniciar PM2 a ciegas.
+- No se han creado bases, realizado backups, aplicado migraciones, iniciado worker/admin ni desplegado procesos. Estado: PREPARED_FOR_READONLY_PREFLIGHT, no READY_FOR_DEPLOY ni GO LIVE.
