@@ -10,7 +10,7 @@ const {Pool}=require('pg');
 const checks=[
  ['TELEGRAM_ORDERS_QUOTE_DB_URL','tala_core_v2_test',['tala_core_v2.orders','tala_core_v2.order_lines','tala_core_v2.restaurant_memberships','tala_whatsapp_v2.food_modifier_schemas']],
  ['TELEGRAM_CATALOG_DB_URL','tala_restaurants_v2_test',['tala_restaurants_v2.stores','tala_restaurants_v2.store_staff','tala_restaurants_v2.product_photos','tala_restaurants_v2.branch_stock']],
- ['TELEGRAM_DEMO_USERS_DB_URL','tala_users_v2_test',['tala_users_v2.users']],
+ ['TELEGRAM_DEMO_USERS_DB_URL','tala_users_v2_test',['tala_users_v2.accounts']],
  ['TELEGRAM_STATE_DB_URL','tala_integration_v2_test',['tala_integration_v2.variant_catalog_links','tala_integration_v2.branch_catalog_links','tala_integration_v2.telegram_order_location_shares','tala_integration_v2.hosted_checkout_windows','tala_integration_v2.hosted_checkout_sessions','tala_integration_v2.telegram_custom_checkout_reviews','tala_integration_v2.crece_coupon_lab_applications','tala_integration_v2.crece_coupon_lab_consumptions','tala_integration_v2.crece_sponsored_directory_events']],
  ['TELEGRAM_INTEGRATION_QUOTE_DB_URL','tala_integration_v2_test',['tala_integration_v2.crece_coupon_lab_rules']],
  ['TELEGRAM_DEMO_PAYMENTS_DB_URL','tala_payments_v2_test',['tala_payments_v2.payments','tala_payments_v2.stripe_test_methods','tala_payments_v2.hosted_test_terminal_evidence']],
