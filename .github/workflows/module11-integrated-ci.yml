@@ -78,6 +78,7 @@ jobs:
           done
           echo "APPLY_M8_TEST_METHOD_LOCK"
           psql -v ON_ERROR_STOP=1 'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_payments_v2_test' -f modules/integration/m8-extension/004_stripe_test_method_lock.sql
+          psql -v ON_ERROR_STOP=1 'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_payments_v2_test' -f modules/integration/m8-extension/005_hosted_terminal_evidence.sql
           echo "APPLY_M11_M6_LAB6_ADDITIVE_HOLDS_IN_M6_TEST_DATABASE"
           psql -v ON_ERROR_STOP=1 \
             'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_restaurants_v2_test' \

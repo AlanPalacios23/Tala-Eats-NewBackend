@@ -1,6 +1,6 @@
 /** Host-only Stripe Checkout TEST transport. Never accept URLs or amounts
  * from a browser. No card numbers, live keys, transfers or payment claims. */
-import {verifyCheckoutLabResponse,type CheckoutSnapshot} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
+import {hostedCheckoutLabRequest,verifyCheckoutLabResponse,type CheckoutSnapshot} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
 import {hostedWindowEnabled} from './hosted-window-lab.js';
 const sessionPattern=/^cs_test_[A-Za-z0-9_]{8,256}$/;
 const piPattern=/^pi_[A-Za-z0-9]{4,128}$/;
@@ -14,6 +14,7 @@ export function createHostedTestClient(options:{apiKey:string;transport?:typeof 
  if(!options.transport&&process.env.TALA_HOSTED_REMOTE_APPROVAL!=='I_APPROVE_REMOTE_STRIPE_TEST_SESSION_ONLY')throw Error('M13_HOSTED_REMOTE_DISABLED');
  async function request(method:'GET'|'POST',path:string,body?:string,key?:string){
   assertHostedExecutor();
+  if(!options.transport&&process.env.TALA_HOSTED_REMOTE_APPROVAL!=='I_APPROVE_REMOTE_STRIPE_TEST_SESSION_ONLY')throw Error('M13_HOSTED_REMOTE_DISABLED');
   const response=await transport('https://api.stripe.com/v1/checkout/sessions'+path,{method,headers:{Authorization:'Bearer '+options.apiKey,'Stripe-Version':'2026-10-28.endive',...(method==='POST'?{'Content-Type':'application/x-www-form-urlencoded'}:{}),...(key?{'Idempotency-Key':key}:{})},...(body===undefined?{}:{body}),redirect:'error',signal:AbortSignal.timeout(8000)}).catch(()=>{throw Error('M13_HOSTED_NETWORK_UNCERTAIN')});
   if(!response.ok||!response.body)throw Error('M13_HOSTED_NETWORK_UNCERTAIN');
   const reader=response.body.getReader(),chunks:Uint8Array[]=[];let count=0;
@@ -23,6 +24,9 @@ export function createHostedTestClient(options:{apiKey:string;transport?:typeof 
  return {
   async create(snapshot:CheckoutSnapshot,requestBody:string,expires:number){
    const body=new URLSearchParams(requestBody);
+   const success=body.get('success_url');if(!success)throw Error('M13_HOSTED_REQUEST_INVALID');
+   const expected=new URLSearchParams(hostedCheckoutLabRequest(snapshot,new URL(success).origin).body);expected.set('expires_at',String(expires));
+   if(expected.toString()!==body.toString())throw Error('M13_HOSTED_REQUEST_INVALID');
    if(body.get('expires_at')!==String(expires)||expires-Math.floor(Date.now()/1000)<1800||body.get('metadata[m8_payment_id]')!==snapshot.paymentId||body.get('client_reference_id')!==snapshot.orderId||body.get('line_items[0][price_data][unit_amount]')!==snapshot.totalMinor)throw Error('M13_HOSTED_REQUEST_INVALID');
    const raw=await request('POST','',body.toString(),'te-checkout-'+snapshot.paymentId);
    const result=verifyCheckoutLabResponse(raw,snapshot);
