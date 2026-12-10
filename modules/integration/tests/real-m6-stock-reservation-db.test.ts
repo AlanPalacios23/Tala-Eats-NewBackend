@@ -2291,7 +2291,7 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{get:(id:number)=>unknown;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
  try{
-  const suffix=id().slice(0,8),first=await setup(config,4,'Taco multiple '+suffix),buyer=await customer(config),pool=config.restaurantsPool,owner=first.actor.actorId,draftId=id();
+  const suffix=id().slice(0,8).replace(/[0-9]/g,n=>String.fromCharCode(103+Number(n))),first=await setup(config,4,'Taco multiple '+suffix),buyer=await customer(config),pool=config.restaurantsPool,owner=first.actor.actorId,draftId=id();
   const product=await createProduct(pool,first.actor,{storeId:first.storeId,operationId:id(),name:'Agua '+suffix,category:'Bebidas'});
   const variant=await createVariant(pool,first.actor,{storeId:first.storeId,productId:product.id,operationId:id(),label:'Vaso',priceCents:1500,stockQuantity:0,trackStock:true});
   await enableBranchInventory(pool,first.actor,{storeId:first.storeId,variantId:variant.id,expectedVersion:1});
