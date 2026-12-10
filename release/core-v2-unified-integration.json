@@ -5,7 +5,7 @@
   "base": "4ed902a39a63af399c93989e6fc00eab6096abff",
   "crece": "54a6aa8c736f81ed6ea89b7b6545461a802e60be",
   "integrated": {
-    "M3": "8018d6a39b216a9c234263f2979cd9d4fda88eac",
+    "M3": "57ac71e4ec9dd5f4c6b049509e14e56093ebab4e",
     "creceInternalContracts": [
       "modules/integration/adapters/crece-branch-overview-lab.ts",
       "modules/integration/adapters/crece-combo-preview-lab.ts",
@@ -66,7 +66,7 @@
     "uxBrowserAcceptance": "Chromium and WebKit CI matrix PASS at certified commit 1931507; six screens at 320/390/1024px, 36 captures, synthetic fixtures; physical WebView not certified",
     "catalogPresentation5I2": "transient M6 category and description projection; optional local verified primary photo bytes bound to ready M6 metadata, hash and MIME, no external URLs or session media persistence; category filters",
     "catalogDirectory5I2": "bounded M6 restaurant directory and branch-specific menu using opaque selectors, current offer checks, existing revision and cart; no cross-restaurant price or stock override; bounded directory pages of 30 candidates (up to 300), menu continuation with scoped normalized query and server-validated offsets",
-    "customCheckout5I2": "Immutable TEST-only signed review evidence migration 032; opt-in host-only M1 personalized pickup pending order via existing M6/M1/M8 coordinator, no coupon consumption or provider execution; new CI required. Prior d32e1a5: 4/4 PASS, 110/110 M11, zero skipped. New host-only offline M8 webhook certification of customized pickup reuses original synthetic transport and reconciliation; new CI pending."
+    "customCheckout5I2": "Immutable TEST-only signed review evidence migration 032; opt-in host-only M1 personalized pickup pending order via existing M6/M1/M8 coordinator, no coupon consumption or provider execution; new CI required. Prior d32e1a5: 4/4 PASS, 110/110 M11, zero skipped. New host-only offline M8 webhook certification of customized pickup reuses original synthetic transport and reconciliation; new CI pending.; explicit M3 coupon held accounting and M11 immutable consumption; CI required."
   },
   "pending": [
     "Validate final 5H CI; authorized remote Stripe TEST acceptance, durable webhook ingress and buyer checkout link, hosted delivery",

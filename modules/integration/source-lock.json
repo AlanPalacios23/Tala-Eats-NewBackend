@@ -23,10 +23,10 @@
     {
       "id": "M3",
       "domain": "finance",
-      "source": "feat/core-v2-crece-fundadores-lab-20261108",
+      "source": "feat/core-v2-unified",
       "path": "modules/finance",
-      "tree": "8018d6a39b216a9c234263f2979cd9d4fda88eac",
-      "note": "RC26H.3 intentional append-only TEST payout cohort evidence, prior M3 tree 8bd3d1ff5b6c10b685c20979477698926c28659e; no bank settlement or fund release; PR #24."
+      "tree": "57ac71e4ec9dd5f4c6b049509e14e56093ebab4e",
+      "note": "5I.2 explicit TEST coupon held allocation policy, original M3 tree 8018d6a39b216a9c234263f2979cd9d4fda88eac; no withdrawal."
     },
     {
       "id": "M4",

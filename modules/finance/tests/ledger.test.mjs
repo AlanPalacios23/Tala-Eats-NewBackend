@@ -142,3 +142,13 @@ test('reversal rejects forged base journal contents and snapshot hash',()=>{
   reject(()=>proposeFullHeldReversal({...input,commandKey:'bad'}),
     'FINANCE_COMMAND_INVALID');
 });
+
+
+test('coupon accounting retains original fee base and hashes the actual discount',async()=>{
+ const {validateFinancialSnapshot,proposeHeldAllocation,financeSnapshotHash}=await import('../src/ledger.mjs');
+ const snapshot={currency:'MXN',fulfillment:'pickup',policyVersion:'pilot-2026-12-v4-crece-platform-coupon-lab',itemsMinor:'8000',merchantCommissionMinor:'1360',merchantPayableMinor:'6640',serviceFeeMinor:'560',deliveryFeeMinor:'0',driverPayableMinor:'0',tipMinor:'0',totalMinor:'7760',platformGrossMinor:'1120',originalTotalMinor:'8560',discountMinor:'800',couponPercentBps:'1000'};
+ const orderId='12345678-1234-1234-1234-123456789012',restaurantId='12345678-1234-1234-1234-123456789013';
+ const q=proposeHeldAllocation({orderId,restaurantId,snapshot,commandKey:'coupon-held-test-0001'});
+ assert.equal(q.snapshot.discountMinor,'800');assert.equal(q.lines[0].amountMinor,'7760');assert.equal(q.lines[1].amountMinor,'6640');assert.equal(q.lines[2].amountMinor,'1120');assert.equal(q.snapshotHash,financeSnapshotHash(orderId,restaurantId,snapshot));
+ assert.throws(()=>validateFinancialSnapshot({...snapshot,discountMinor:'799'}));assert.throws(()=>validateFinancialSnapshot({...snapshot,merchantPayableMinor:'6639'}));assert.throws(()=>validateFinancialSnapshot({...snapshot,couponPercentBps:'999'}));
+});

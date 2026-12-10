@@ -2149,5 +2149,25 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
   await assert.rejects(crece.reserve({storeId:row.storeId,ruleId:rule.ruleId,checkoutRef:id(),operationId:id()}),/COUPON_LIMIT_REACHED/);
   assert.deepEqual(await physical(config,row),{m6:2,m1:2});
   assert.equal((await config.ordersPool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyer.buyerId])).rows[0]?.n,1);
+  const financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL??''}),previousOffline=process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL,previousSettlement=process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;
+  try{
+   const {simulateCustomizedPickupPaymentLab}=await import('../adapters/telegram-offline-payment-lab.js');
+   const key=randomBytes(32);
+   process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY';
+   delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;
+   await assert.rejects(simulateCustomizedPickupPaymentLab({...config,financePool},args,key),/COUPON_SETTLEMENT_DISABLED/);
+   process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL='I_APPROVE_SYNTHETIC_COUPON_HELD_ACCOUNTING_ONLY';
+   const paid=await simulateCustomizedPickupPaymentLab({...config,financePool},args,key);
+   assert.equal(paid.status,'received');assert.equal(paid.totalMinor,'7760');assert.equal(paid.remotePaymentVerified,false);
+   const again=await simulateCustomizedPickupPaymentLab({...config,financePool},args,key);assert.equal(again.orderId,paid.orderId);
+   const consumption=(await pool.query('SELECT order_id,payment_id,journal_id FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[binding.hold_id])).rows[0];assert.equal(consumption.order_id,first.orderId);assert.equal(consumption.payment_id,first.paymentId);
+   const journal=(await financePool.query('SELECT snapshot,lines FROM tala_finance_v2.journals WHERE id=$1',[consumption.journal_id])).rows[0];
+   assert.equal(journal.snapshot.originalTotalMinor,'8560');assert.equal(journal.snapshot.discountMinor,'800');assert.equal(journal.snapshot.totalMinor,'7760');assert.equal(journal.snapshot.merchantPayableMinor,'6640');assert.equal(journal.snapshot.platformGrossMinor,'1120');
+   assert.equal(journal.lines.reduce((sum:number,l:{side:string;amountMinor:string})=>sum+(l.side==='debit'?1:-1)*Number(l.amountMinor),0),0);
+   assert.equal((await financePool.query('SELECT count(*)::int AS n FROM tala_finance_v2.journals WHERE order_id=$1',[first.orderId])).rows[0]?.n,1);
+   assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[first.orderId])).rows[0]?.n,1);
+   assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'confirmed');
+   assert.deepEqual(await physical(config,row),{m6:2,m1:2});
+  }finally{await financePool.end();if(previousOffline===undefined)delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;else process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL=previousOffline;if(previousSettlement===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL=previousSettlement;}
  }finally{await paymentsPool.end();await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });

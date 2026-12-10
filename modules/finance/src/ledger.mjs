@@ -15,6 +15,8 @@ export const MONEY_FIELDS=Object.freeze([
   'deliveryFeeMinor','driverPayableMinor','tipMinor','totalMinor','platformGrossMinor'
 ]);
 const EXPECTED_KEYS=['currency','policyVersion','fulfillment',...MONEY_FIELDS].sort();
+const COUPON_POLICY='pilot-2026-12-v4-crece-platform-coupon-lab';
+const COUPON_KEYS=[...EXPECTED_KEYS,'originalTotalMinor','discountMinor','couponPercentBps'].sort();
 const MAX_MINOR=1_000_000_000_000n;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COMMAND=/^[A-Za-z0-9_.:-]{16,128}$/;
@@ -36,6 +38,14 @@ const minor=value=>{
 
 /** M3 validates a versioned financial snapshot; it does NOT choose prices. */
 export function validateFinancialSnapshot(input){
+  if(input?.policyVersion===COUPON_POLICY){
+    if(Object.keys(input).sort().join('|')!==COUPON_KEYS.join('|')||input.fulfillment!=='pickup')throw new FinanceError('FINANCE_COUPON_SNAPSHOT_INVALID');
+    const {originalTotalMinor,discountMinor,couponPercentBps,...net}=input;
+    const original=minor(originalTotalMinor),discount=minor(discountMinor),bps=minor(couponPercentBps),items=minor(net.itemsMinor),total=minor(net.totalMinor),platform=minor(net.platformGrossMinor);
+    if(bps<100n||bps>5000n||discount<=0n||discount!==(items*bps+5000n)/10000n||original!==total+discount||minor(net.merchantCommissionMinor)!==(items*1700n+5000n)/10000n||minor(net.serviceFeeMinor)!==((items*700n+5000n)/10000n>2500n?2500n:(items*700n+5000n)/10000n))throw new FinanceError('FINANCE_COUPON_SNAPSHOT_INVALID');
+    const base=validateFinancialSnapshot({...net,policyVersion:'pilot-2026-12-v4-17pct-7pct-cap2500',totalMinor:String(original),platformGrossMinor:String(platform+discount)});
+    return Object.freeze({...base,policyVersion:COUPON_POLICY,totalMinor:String(total),platformGrossMinor:String(platform),originalTotalMinor:String(original),discountMinor:String(discount),couponPercentBps:String(bps)});
+  }
   if(!input||typeof input!=='object'||Array.isArray(input)||
     Object.keys(input).sort().join('|')!==EXPECTED_KEYS.join('|')||
     input.currency!=='MXN'||!['pickup','delivery'].includes(input.fulfillment)||
@@ -65,7 +75,7 @@ export function financeSnapshotHash(orderId,restaurantId,snapshot){
   const id=requireId(orderId),merchant=requireId(restaurantId);
   const s=validateFinancialSnapshot(snapshot);
   return sha256(JSON.stringify([FINANCE_POLICY_SCHEMA,id,merchant,
-    s.policyVersion,s.fulfillment,...MONEY_FIELDS.map(k=>s[k])]));
+    s.policyVersion,s.fulfillment,...MONEY_FIELDS.map(k=>s[k]),...(s.policyVersion===COUPON_POLICY?[s.originalTotalMinor,s.discountMinor,s.couponPercentBps]:[])]));
 }
 
 /**

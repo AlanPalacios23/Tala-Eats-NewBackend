@@ -4,11 +4,13 @@ import {confirmTelegramCanonicalDeliveryLab} from './telegram-delivery-estimate-
  */
 import {createHmac} from 'node:crypto';
 import {readTelegramExistingAccountLab} from './telegram-account-onboarding-lab.js';
-import {startStripeTestLabPickup,reconcileStripeTestLabPickup,startCoveredStripeTestLabDelivery,reconcileStripeTestLabDelivery,prepareCustomizedStripeTestLabPickup} from './stripe-test-checkout-lab.js';
+import {startStripeTestLabPickup,reconcileStripeTestLabPickup,startCoveredStripeTestLabDelivery,reconcileStripeTestLabDelivery,prepareCustomizedStripeTestLabPickup,reconcileCouponStripeTestLabPickup} from './stripe-test-checkout-lab.js';
 import {createM8StripeTestClient,ingestM8StripeTestWebhook,issueM8TestIntent,readM8TestPayment} from './m8-test-boundary.js';
 import {readAuthenticatedProfile} from '../../users/src/auth.js';
 import {createTelegramCustomCheckoutEvidenceLab} from './telegram-custom-checkout-evidence-lab.js';
 import type {LinkedPickupCart} from './catalog-checkout-lab.js';
+import type {Pool} from 'pg';
+import {couponSettlementGuard} from './crece-coupon-consumption-lab.js';
 type Config=Parameters<typeof startStripeTestLabPickup>[0]&Parameters<typeof readTelegramExistingAccountLab>[0];
 type Input={initData:string;sessionToken:string;cart:LinkedPickupCart;review:{id:string;status:string;expires:number;totalMinor:string}};
 type DeliveryConfig=Parameters<typeof confirmTelegramCanonicalDeliveryLab>[0];
@@ -58,7 +60,7 @@ async function offlineClient(config:OfflineConfig){
   return new Response(JSON.stringify({id:offlinePi(id),object:'payment_intent',livemode:false,amount:Number(row.amount_cents),currency:'mxn',metadata:{m8_payment_id:id},status:row.state==='succeeded'?'succeeded':'requires_payment_method',client_secret:null}),{status:200});
  }});
 }
-async function finishOffline(config:OfflineConfig,order:{intentId:string;orderId:string;paymentId:string;intentIdStripe:string},totalMinor:string,key:Buffer,delivery=false){
+async function finishOffline(config:OfflineConfig,order:{intentId:string;orderId:string;paymentId:string;intentIdStripe:string},totalMinor:string,key:Buffer,delivery=false,couponFinance?:Pool){
  if(order.intentIdStripe!==offlinePi(order.paymentId))throw Error('TELEGRAM_OFFLINE_PAYMENT_REFERENCE_INVALID');
  const secret='whsec_'+createHmac('sha256',key).update('offline-webhook').digest('hex');
  const event={id:'evt_TalaOffline'+order.paymentId.replace(/-/g,''),type:'payment_intent.succeeded',livemode:false,data:{object:{id:order.intentIdStripe,object:'payment_intent',livemode:false,amount:Number(totalMinor),amount_received:Number(totalMinor),currency:'mxn',status:'succeeded',metadata:{m8_payment_id:order.paymentId}}}};
@@ -66,21 +68,24 @@ async function finishOffline(config:OfflineConfig,order:{intentId:string;orderId
  const signature='t='+ts+',v1='+createHmac('sha256',secret).update(ts).update('.').update(raw).digest('hex');
  await ingestM8StripeTestWebhook(config.paymentsPool,secret,raw,signature);
  const reconcile=delivery?reconcileStripeTestLabDelivery:reconcileStripeTestLabPickup;
- const result=await reconcile(config,{authenticated:true,canReconcileStripeTest:true},order.intentId);
+ const authority={authenticated:true,canReconcileStripeTest:true};
+ const result=couponFinance?await reconcileCouponStripeTestLabPickup({...config,financePool:couponFinance},authority,order.intentId):await reconcile(config,authority,order.intentId);
  if(result.status!=='received')throw Error('TELEGRAM_OFFLINE_PAYMENT_NOT_RECONCILED');
- return {orderId:order.orderId,totalMinor:totalMinor,currency:'MXN',status:result.status,offlineSimulation:true,testOnly:true,commercialReady:false,providerSessionCreated:false,remotePaymentVerified:false};
+ return {orderId:order.orderId,totalMinor:totalMinor,currency:'MXN',status:result.status,offlineSimulation:true,testOnly:true,commercialReady:false,providerSessionCreated:false,remotePaymentVerified:false,...('couponAccounting' in result&&result.couponAccounting?{couponAccounting:result.couponAccounting}:{})};
 }
 
 /** Host-only certification of a persisted customized pickup, using the exact M8
  * synthetic transport and signed webhook shared with ordinary checkout.
  * No external provider traffic; coupon-bearing orders remain rejected. */
-export async function simulateCustomizedPickupPaymentLab(config:OfflineConfig&{reviewKey:Buffer},p:{m4SessionToken:string;evidenceId:string},key:Buffer){
+export async function simulateCustomizedPickupPaymentLab(config:OfflineConfig&{reviewKey:Buffer;financePool?:Pool},p:{m4SessionToken:string;evidenceId:string},key:Buffer){
  offlineGuard(key);await offlineDatabases(config);
  if(process.env.TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY')throw Error('M11_CUSTOM_ORDER_DISABLED');
  const user=await readAuthenticatedProfile(config.usersPool,{sessionToken:p.m4SessionToken,secret:config.usersPasswordPepper});
  if(!user)throw Error('M11_CUSTOM_ORDER_IDENTITY_REQUIRED');
  const receipt=await createTelegramCustomCheckoutEvidenceLab(config).read(user.id,p.evidenceId);
- if(!receipt||receipt.expired||receipt.snapshot.coupon!==null)throw Error('M11_CUSTOM_ORDER_EVIDENCE_REQUIRED');
+ if(!receipt||receipt.expired)throw Error('M11_CUSTOM_ORDER_EVIDENCE_REQUIRED');
+ const couponFinance=receipt.snapshot.coupon?config.financePool:undefined;
+ if(receipt.snapshot.coupon){couponSettlementGuard();if(!couponFinance)throw Error('M11_CRECE_COUPON_FINANCE_DB_ONLY');}
  const total=receipt.snapshot.finalTotalMinor;
  if(!/^[1-9]\d{0,8}$/.test(total))throw Error('TELEGRAM_PURCHASE_REVIEW_REQUIRED');
  const order=await prepareCustomizedStripeTestLabPickup(config,p);
@@ -89,5 +94,5 @@ export async function simulateCustomizedPickupPaymentLab(config:OfflineConfig&{r
  if(payment.orderRef!==order.orderId||payment.customerRef!==user.id||payment.currency!=='MXN'||String(payment.amountCents)!==total||!((payment.provider==='simulated_lab'&&payment.state==='pending')||(payment.provider==='stripe_test'&&['pending','succeeded'].includes(payment.state))))throw Error('TELEGRAM_OFFLINE_PAYMENT_REFERENCE_INVALID');
  const provider=await issueM8TestIntent(config.paymentsPool,await offlineClient(config),actor,order.paymentId);
  if(provider.provider!=='stripe_test'||provider.livemode!==false||provider.paymentId!==order.paymentId||provider.intentId!==offlinePi(order.paymentId))throw Error('TELEGRAM_OFFLINE_PAYMENT_REFERENCE_INVALID');
- return {...await finishOffline(config,{...order,intentIdStripe:provider.intentId},total,key),customizationEvidenceId:receipt.evidenceId};
+ return {...await finishOffline(config,{...order,intentIdStripe:provider.intentId},total,key,false,couponFinance),customizationEvidenceId:receipt.evidenceId};
 }

@@ -10,7 +10,8 @@ import {quoteWithDeliveryPricing,resolveDistanceTariff,type DistanceTariffConfig
 import {createHash} from 'node:crypto';
 import {createTelegramCustomCheckoutEvidenceLab} from './telegram-custom-checkout-evidence-lab.js';
 import {reserveCustomizedCouponLab,bindCustomizedCouponApplicationLab} from './telegram-custom-coupon-reservation-lab.js';
-import type {CouponApplication} from '../src/crece-coupon-order-policy.js';
+import {COUPON_ORDER_POLICY,type CouponApplication} from '../src/crece-coupon-order-policy.js';
+import {checkCouponApplicationLab,recordCouponConsumptionLab,couponSettlementGuard} from './crece-coupon-consumption-lab.js';
 import type {CustomOrderEvidence} from '../m1-extension/stripe-test-orders.js';
 import type {Pool,PoolClient} from 'pg';
 import {readAuthenticatedProfile} from '../../users/src/auth.js';
@@ -321,7 +322,10 @@ export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,tr
 export async function reconcileStripeTestLabDelivery(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string){
  return reconcileStripeTestLabCheckout(config,trusted,intentId,'delivery');
 }
-async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string,fulfillment:'pickup'|'delivery'){
+export async function reconcileCouponStripeTestLabPickup(config:StripeTestLabConfig&{financePool:Pool},trusted:ReconcileAuthority,intentId:string){
+ couponSettlementGuard();return reconcileStripeTestLabCheckout(config,trusted,intentId,'pickup',config.financePool);
+}
+async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string,fulfillment:'pickup'|'delivery',couponFinance?:Pool){
  assertLab();
  if(trusted?.authenticated!==true||trusted.canReconcileStripeTest!==true)
   throw new IntegrationError('M11_STRIPE_RECONCILIATION_FORBIDDEN');
@@ -354,7 +358,9 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
       p.currency!=='MXN'||String(p.amountCents)!==row.total_minor)
     throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
    // M1's 17/7 immutable snapshot must agree with the verified M8 amount.
-   requireApprovedV4Snapshot(row.price_snapshot,fulfillment,row.total_minor);
+   const coupon=row.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
+   if(coupon){if(!couponFinance||fulfillment!=='pickup')throw Error('M11_CRECE_COUPON_SETTLEMENT_DISABLED');couponSettlementGuard();await checkCouponApplicationLab(c,i,row);}
+   else{if(couponFinance)throw Error('M11_CRECE_COUPON_ORDER_REQUIRED');requireApprovedV4Snapshot(row.price_snapshot,fulfillment,row.total_minor);}
    await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
    if(await hasStripeTestRefundFence(config.ordersPool,row.id)||p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
    const proof=p.stripeTestFacts.some(x=>
@@ -369,6 +375,7 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
     throw new IntegrationError('M11_STRIPE_INTENT_CONFLICT');
    const hold=await inspectM6StockHold(config.restaurantsPool,id);
    if(!hold||hold.state==='released'||(hold.state==='confirmed'&&hold.orderId!==row.id))throw new IntegrationError('M11_STRIPE_HOLD_UNAVAILABLE');
+   const accounting=coupon&&couponFinance?await recordCouponConsumptionLab(c,couponFinance,i,row,p):undefined;
    const saved=await commitVerifiedLabStripePayment(config.ordersPool,{
     orderId:row.id,paymentId:p.id,amountCents:p.amountCents,
     source:'stripe_test_verified_in_m8_lab'
@@ -377,7 +384,7 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
    await update(c,id,'verified',row.id,p.id);
    return Object.freeze({status:'received' as const,
     orderId:row.id,paymentId:p.id,verified:true as const,
-    replayed:saved.replayed,
+    replayed:saved.replayed,...(accounting?{couponAccounting:accounting}:{}),
     inventoryHeld:true as const,livePayment:false as const,
     commercialReady:false as const,policyApproved:false as const});
   }finally{
