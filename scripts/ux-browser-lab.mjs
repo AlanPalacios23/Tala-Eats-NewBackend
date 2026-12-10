@@ -75,9 +75,9 @@ try{
   await page.getByRole('button',{name:'Confirmar entrega'}).waitFor();await capture('repartidor');
   await page.goto(adminOrigin+'/admin-lab/');
   await page.getByRole('heading',{name:'Acceso administrativo'}).waitFor();await capture('admin-login');
-  await page.getByLabel('Correo electrónico').fill('fixture@example.test');await page.getByLabel('Contraseña').fill('synthetic-only');await page.getByLabel('Código de autenticación').fill('123456');await page.getByRole('button',{name:'Iniciar sesión'}).click();
+  await page.getByLabel('Correo electrónico').fill('fixture@example.test');await page.getByLabel('Contraseña').fill('synthetic-only');await page.getByLabel('Código de autenticación').fill('123456');const loginResponse=page.waitForResponse(r=>r.url()===adminOrigin+'/admin-lab/login'&&r.request().method()==='POST');await page.getByRole('button',{name:'Iniciar sesión'}).click();const login=await loginResponse;assert.equal(login.status(),303,'admin native form must receive a redirect after verified login');
   await page.getByText('Pedidos activos',{exact:true}).waitFor();assert.equal(await page.locator('#summary article').count(),4);
-  await page.getByRole('link',{name:'Pagos',exact:true}).click();await page.getByText('Operaciones de checkout, no ingresos ni saldo disponible.').waitFor();await capture('admin');await page.getByRole('button',{name:'Cerrar sesión'}).click();await page.getByRole('heading',{name:'Acceso administrativo'}).waitFor();
+  await page.getByRole('link',{name:'Pagos',exact:true}).click();await page.getByText('Operaciones de checkout, no ingresos ni saldo disponible.').waitFor();await capture('admin');const logoutResponse=page.waitForResponse(r=>r.url()===adminOrigin+'/admin-lab/logout'&&r.request().method()==='POST');await page.getByRole('button',{name:'Cerrar sesión'}).click();assert.equal((await logoutResponse).status(),303,'admin native logout must receive a redirect');await page.getByRole('heading',{name:'Acceso administrativo'}).waitFor();
   await context.close();
  }
  process.stdout.write('TALA_UX_BROWSER_PASS '+engine+'\n');

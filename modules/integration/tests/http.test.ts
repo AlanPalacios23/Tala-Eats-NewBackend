@@ -78,9 +78,10 @@ test('admin browser login has local origin, bounded form, HttpOnly cookie and lo
  const base='http://127.0.0.1:'+(server.address() as AddressInfo).port,form=new URLSearchParams({email:'fixture@example.test',password:'synthetic',totpCode:'123456'});
  const headers={Origin:base,'Content-Type':'application/x-www-form-urlencoded'};
  try{
-  assert.match(await (await fetch(base+'/admin-lab/')).text(),/Acceso administrativo/);
+  const loginPage=await fetch(base+'/admin-lab/');assert.equal(loginPage.headers.get('referrer-policy'),'same-origin');assert.match(await loginPage.text(),/Acceso administrativo/);
   assert.equal((await fetch(base+'/admin-lab/snapshot')).status,401);
   assert.equal((await fetch(base+'/admin-lab/login',{method:'POST',body:form,headers:{...headers,Origin:'https://example.org'}})).status,403);assert.equal(attempts,0);
+  assert.equal((await fetch(base+'/admin-lab/login',{method:'POST',body:form,headers:{...headers,Origin:'null'}})).status,403);assert.equal(attempts,0);
   const login=await fetch(base+'/admin-lab/login',{method:'POST',body:form,headers,redirect:'manual'});assert.equal(login.status,303);assert.match(login.headers.get('set-cookie')??'',/HttpOnly; SameSite=Strict; Max-Age=900/);assert.equal(attempts,1);
   const cookie='tala_admin_lab='+token;
   assert.match(await (await fetch(base+'/admin-lab/',{headers:{Cookie:cookie}})).text(),/Cerrar sesión/);
