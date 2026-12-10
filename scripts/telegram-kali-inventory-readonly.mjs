@@ -5,7 +5,9 @@
  * Run with Node 24 from the existing private pilot checkout.
  */
 import {createRequire} from 'node:module';
-const require=createRequire(new URL('../modules/integration/package.json',import.meta.url));
+import {resolve} from 'node:path';
+// Resolve from the existing repository root; permits git show | node with no checkout.
+const require=createRequire(resolve('modules/integration/package.json'));
 const {Pool}=require('pg');
 const checks=[
  ['TELEGRAM_ORDERS_QUOTE_DB_URL','tala_core_v2_test',['tala_core_v2.orders','tala_core_v2.order_lines','tala_core_v2.restaurant_memberships','tala_whatsapp_v2.food_modifier_schemas']],
