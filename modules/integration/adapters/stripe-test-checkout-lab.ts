@@ -18,11 +18,11 @@ import {readAuthenticatedProfile} from '../../users/src/auth.js';
 import {requestM8TestRefund,sendM8TestRefund,createM8TestPayment,readM8TestPayment,issueM8TestIntent,
  type M8TestClient} from './m8-test-boundary.js';
 import {createLabM1StripeAwaitingPayment,
- commitVerifiedLabStripePayment,type FrozenOfferLine}
+ commitVerifiedLabStripePayment,cancelUnissuedCustomLabOrder,type FrozenOfferLine}
  from '../m1-extension/stripe-test-orders.js';
 import {m1OutboxEventUuid} from './pickup-lifecycle-lab.js';
 import {cancelFullyRefundedStripeTestOrder,reserveStripeTestRefundFence,hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
-import {reserveM6BranchStock,inspectM6StockHold,releaseCancelledStripeTestHold,
+import {reserveM6BranchStock,inspectM6StockHold,releaseCancelledStripeTestHold,releaseM6BranchStock,
  confirmM6BranchStock,type ReserveLine}
  from '../m6-extension/reservations.js';
 import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Checkout,normalizeLinkedDeliveryAddress,
@@ -496,4 +496,54 @@ export async function requestFullStripeTestCancellation(config:StripeTestLabConf
   if(lock!==null)await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]).catch(()=>{});
   c.release();
  }
+}
+
+/** Host-only compensation when an internal custom pending payment has NEVER
+ * claimed a provider method. A terminal neutral payment prevents future PI
+ * creation. Ambiguous or attached provider operations are never released here. */
+export async function cancelUnissuedCustomCheckoutLab(config:StripeTestLabConfig,host:{authenticated:boolean;canCancelUnissuedCustom:boolean},intentId:string){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL!=='I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY'||host?.authenticated!==true||host.canCancelUnissuedCustom!==true)throw Error('M11_CUSTOM_UNPAID_CANCEL_DISABLED');
+ const id=validUuid(intentId);
+ for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.paymentsPool,'tala_payments_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']] as const){
+  const d=(await pool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.name!==name||d.local!==true)throw Error('M11_CUSTOM_UNPAID_DB_ONLY');
+ }
+ const c=await config.integrationPool.connect();let lock:string|undefined;
+ try{
+  const first=await byId(c,id);if(!first)throw Error('M11_CUSTOM_UNPAID_NOT_FOUND');
+  lock=first.m1_buyer_id+'|'+first.idempotency_key;await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
+  const i=await byId(c,id);
+  if(!i||!['payment_created','expired'].includes(i.state)||!i.idempotency_key.startsWith('custom-review-')||!i.m1_order_id||!i.m8_payment_id)throw Error('M11_CUSTOM_UNPAID_NOT_FOUND');
+  const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:string;total_minor:string;price_snapshot:Record<string,unknown>}>('SELECT id,restaurant_id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
+  if(!o||o.buyer_id!==i.m1_buyer_id||o.payment_method!=='stripe'||o.fulfillment!=='pickup'||o.price_snapshot.customizationEvidenceId!==i.idempotency_key.slice('custom-review-'.length)||!((o.status==='awaiting_payment'&&o.payment_status==='pending')||(o.status==='cancelled'&&o.payment_status==='failed')))throw Error('M11_CUSTOM_UNPAID_ORDER_INVALID');
+  const coupon=o.price_snapshot.policyVersion===COUPON_ORDER_POLICY?await checkCouponApplicationLab(c,i,o):null;
+  if(!coupon)requireApprovedV4Snapshot(o.price_snapshot,'pickup',o.total_minor);
+  else if((await c.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[coupon.application.holdId])).rowCount)throw Error('M11_CUSTOM_UNPAID_ALREADY_CONSUMED');
+  await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
+  const hold=await inspectM6StockHold(config.restaurantsPool,id);
+  if(!hold||hold.state==='confirmed'||(hold.state==='released'&&o.status!=='cancelled'))throw Error('M11_CUSTOM_UNPAID_HOLD_INVALID');
+  const m=await config.paymentsPool.connect();
+  try{
+   await m.query('BEGIN');await m.query("SET LOCAL lock_timeout='3000ms'");
+   const p=(await m.query<{provider:string;provider_ref:string|null;state:string;order_ref:string;customer_ref:string;currency:string;amount_cents:string}>('SELECT provider,provider_ref,state,order_ref,customer_ref,currency,amount_cents::text FROM tala_payments_v2.payments WHERE id=$1 FOR UPDATE',[i.m8_payment_id])).rows[0];
+   if(!p||p.provider!=='simulated_lab'||p.provider_ref!==null||!['pending','canceled'].includes(p.state)||p.order_ref!==o.id||p.customer_ref!==i.m4_customer_id||p.currency!=='MXN'||p.amount_cents!==o.total_minor)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
+   if((await m.query('SELECT 1 FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.refunds WHERE payment_id=$1',[i.m8_payment_id])).rowCount)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
+   if(p.state==='pending')await m.query("UPDATE tala_payments_v2.payments SET state='canceled',version=version+1,updated_at=clock_timestamp() WHERE id=$1",[i.m8_payment_id]);
+   await m.query('COMMIT');
+  }catch(e){await m.query('ROLLBACK').catch(()=>{});throw e;}finally{m.release();}
+  const result=await cancelUnissuedCustomLabOrder(config.ordersPool,{orderId:o.id,paymentId:i.m8_payment_id,buyerId:i.m1_buyer_id,totalMinor:o.total_minor,intentId:id});
+  await releaseM6BranchStock(config.restaurantsPool,id);
+  await c.query('BEGIN');
+  try{
+   if(coupon){const a=coupon.application;
+    await c.query('SELECT id FROM tala_integration_v2.crece_coupon_lab_rules WHERE id=$1 FOR UPDATE',[a.ruleId]);
+    await c.query('INSERT INTO tala_integration_v2.crece_coupon_lab_releases(hold_id,operation_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[a.holdId,id]);
+    if((await c.query<{operation_id:string}>('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[a.holdId])).rows[0]?.operation_id!==id)throw Error('M11_CRECE_COUPON_RELEASE_CONFLICT');
+   }
+   await c.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='expired',updated_at=clock_timestamp() WHERE intent_id=$1",[id]);
+   await c.query("INSERT INTO tala_integration_v2.stripe_test_intent_events(intent_id,event_type) VALUES($1,'stripe.expired') ON CONFLICT DO NOTHING",[id]);
+   await c.query('COMMIT');
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
+  return {orderId:o.id,status:'cancelled' as const,replayed:result.replayed,inventoryRestored:true as const,couponCapacityRestored:Boolean(coupon),paymentConfirmed:false as const,commercialReady:false as const,testOnly:true as const};
+ }finally{if(lock)await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]).catch(()=>{});c.release();}
 }

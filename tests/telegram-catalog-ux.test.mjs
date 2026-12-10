@@ -96,3 +96,15 @@ test('multi-product visual selection sends a single canonical review without pri
  await find('Revisar selección completa').onclick();
  assert.deepEqual(calls.map(p=>p.action),['view','customStage','customStage','customQuote']);assert.deepEqual(calls[1].selections,[{groupId:'salsa',optionIds:['verde']}]);assert.deepEqual(calls[2].selections,[]);assert.equal(calls[3].basket,true);assert.equal('lines' in calls[3],false);assert.ok(find('Total: $53.50'));
 });
+
+test('sponsored directory clearly labels advertising separately from organic restaurants',async()=>{
+ const root=new Element('root'),status=new Element('p'),calls=[],window={};
+ const sponsor={key:'a'.repeat(24),name:'Patrocinado DEMO',branch:'Centro',pickup:true,delivery:false},organic={key:'b'.repeat(24),name:'Orgánico DEMO',branch:'Centro',pickup:true,delivery:false};
+ const fetch=async(_url,opts)=>{const p=JSON.parse(opts.body);calls.push(p);return {ok:true,json:async()=>({key:'cart',revision:'revision',offers:[],cart:[],directoryEnabled:true,...(p.action==='directory'?{restaurants:[organic],sponsored:[sponsor]}:{})})}};
+ runInNewContext(catalogBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl});
+ await window.TalaCatalog.mount({root,status,tg:{initData:'fixture'},key:'cart',openAccount:()=>{}});
+ const find=t=>root.all().find(e=>e.textContent===t);
+ await find('Ver restaurantes').onclick();
+ assert.ok(find('Restaurantes patrocinados'));assert.ok(find('Publicidad · Selección de prueba'));assert.ok(find('Patrocinado · Centro'));assert.ok(find('Restaurantes disponibles'));assert.ok(find('Orgánico DEMO'));
+ const open=root.all().find(e=>e.attributes['aria-label']==='Ver menú patrocinado de Patrocinado DEMO');await open.onclick();assert.equal(calls.at(-1).restaurantKey,sponsor.key);
+});

@@ -2379,6 +2379,28 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
    const capacity=(await config.integrationPool.query<{hold_id:string}>('SELECT hold_id FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]!;
    assert.equal((await config.integrationPool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[capacity.hold_id])).rows[0]?.operation_id,pending.refundId);
   }finally{if(priorApproval===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL=priorApproval;}
+  const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
+  const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
+  const {prepareCustomizedStripeTestLabPickup,cancelUnissuedCustomCheckoutLab}=await import('../adapters/stripe-test-checkout-lab.js');
+  const another=await customer(config),schema=await modifierPreview.describe(first);
+  const customInput={cart:first.cart,choices:[{variantId:first.variantId,schemaDigest:schema.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB10'};
+  const quote=await createTelegramCustomizedCheckoutLab(config).preview(another.m4Id,customInput);
+  const evidence=await createTelegramCustomCheckoutEvidenceLab(config).record(another.m4Id,id(),customInput,quote.review);
+  const pendingOrder=await prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:another.sessionToken,evidenceId:evidence.evidenceId});
+  assert.equal(pendingOrder.orderStatus,'awaiting_payment');assert.deepEqual(await physical(config,first),{m6:3,m1:3});
+  const oldCancel=process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL;
+  try{
+   delete process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL;
+   const host={authenticated:true,canCancelUnissuedCustom:true};
+   await assert.rejects(cancelUnissuedCustomCheckoutLab(config,host,pendingOrder.intentId),/CANCEL_DISABLED/);
+   process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL='I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY';
+   const cancelled=await cancelUnissuedCustomCheckoutLab(config,host,pendingOrder.intentId),repeat=await cancelUnissuedCustomCheckoutLab(config,host,pendingOrder.intentId);
+   assert.equal(cancelled.couponCapacityRestored,true);assert.equal(repeat.replayed,true);assert.deepEqual(await physical(config,first),{m6:4,m1:4});
+   assert.equal((await config.paymentsPool.query('SELECT state FROM tala_payments_v2.payments WHERE id=$1',[pendingOrder.paymentId])).rows[0]?.state,'canceled');
+   assert.equal((await financePool.query('SELECT count(*)::int AS n FROM tala_finance_v2.journals WHERE order_id=$1',[pendingOrder.orderId])).rows[0]?.n,0);
+   await assert.rejects(prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:another.sessionToken,evidenceId:evidence.evidenceId}));
+   await assert.rejects(cancelUnissuedCustomCheckoutLab(config,host,linked.intent_id),/UNPAID_NOT_FOUND/);
+  }finally{if(oldCancel===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL=oldCancel;}
  }finally{await state?.close();await Promise.all([paymentsPool.end(),financePool.end(),f.close()]);for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
 

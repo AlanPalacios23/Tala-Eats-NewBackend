@@ -275,9 +275,19 @@ export async function commitVerifiedLabStripePayment(pool:Pool,proof:{
  */
 export async function cancelExpiredHostedLabOrder(pool:Pool,proof:{orderId:string;paymentId:string;buyerId:string;totalMinor:string;sessionId:string}){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY')throw Error('M13_HOSTED_RECONCILE_DISABLED');
- const orderId=validUuid(proof.orderId),paymentId=validUuid(proof.paymentId),buyerId=validUuid(proof.buyerId);
  if(!/^cs_test_[A-Za-z0-9_]{8,256}$/.test(proof.sessionId)||!/^[1-9]\d{0,8}$/.test(proof.totalMinor))throw Error('M13_HOSTED_EXPIRY_INVALID');
- const eventKey=createHash('sha256').update('m11-hosted-expired|'+orderId+'|'+paymentId).digest('hex');
+ return cancelUnpaidLabOrder(pool,{...proof,reference:proof.sessionId,reason:'hosted_expired_unpaid'});
+}
+export async function cancelUnissuedCustomLabOrder(pool:Pool,proof:{orderId:string;paymentId:string;buyerId:string;totalMinor:string;intentId:string}){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL!=='I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY')throw Error('M11_CUSTOM_UNPAID_CANCEL_DISABLED');
+ validUuid(proof.intentId);
+ return cancelUnpaidLabOrder(pool,{...proof,reference:proof.intentId,reason:'custom_unissued_unpaid'});
+}
+async function cancelUnpaidLabOrder(pool:Pool,proof:{orderId:string;paymentId:string;buyerId:string;totalMinor:string;reference:string;reason:'hosted_expired_unpaid'|'custom_unissued_unpaid'}){
+ const orderId=validUuid(proof.orderId),paymentId=validUuid(proof.paymentId),buyerId=validUuid(proof.buyerId);
+ if(!/^[1-9][0-9]{0,8}$/.test(proof.totalMinor))throw Error('M13_HOSTED_EXPIRY_INVALID');
+ const hosted=proof.reason==='hosted_expired_unpaid';
+ const eventKey=createHash('sha256').update((hosted?'m11-hosted-expired|':'m11-custom-unissued|')+orderId+'|'+paymentId).digest('hex');
  const c=await pool.connect();
  try{
   await c.query('BEGIN');await c.query("SET LOCAL lock_timeout='3000ms'");await c.query("SET LOCAL statement_timeout='12000ms'");
@@ -286,7 +296,7 @@ export async function cancelExpiredHostedLabOrder(pool:Pool,proof:{orderId:strin
   if(!row||row.buyer_id!==buyerId||row.payment_method!=='stripe'||row.fulfillment!=='pickup'||row.total_minor!==proof.totalMinor)throw Error('M13_HOSTED_ORDER_INVALID');
   const prior=(await c.query<{data:Record<string,unknown>}>('SELECT data FROM tala_core_v2.order_events WHERE order_id=$1 AND event_key=$2',[orderId,eventKey])).rows[0];
   if(prior){
-   if(row.status!=='cancelled'||row.payment_status!=='failed'||prior.data.sessionId!==proof.sessionId||prior.data.paymentId!==paymentId)throw Error('M13_HOSTED_EXPIRY_CONFLICT');
+   if(row.status!=='cancelled'||row.payment_status!=='failed'||(hosted?prior.data.sessionId:prior.data.intentId)!==proof.reference||prior.data.reason!==proof.reason||prior.data.paymentId!==paymentId)throw Error('M13_HOSTED_EXPIRY_CONFLICT');
    await c.query('COMMIT');return {replayed:true as const};
   }
   if(row.status!=='awaiting_payment'||row.payment_status!=='pending')throw Error('M13_HOSTED_EXPIRY_CONFLICT');
@@ -294,7 +304,7 @@ export async function cancelExpiredHostedLabOrder(pool:Pool,proof:{orderId:strin
   if(!lines.length)throw Error('M13_HOSTED_ORDER_INVALID');
   for(const l of lines){const q=await c.query('UPDATE tala_core_v2.catalog_products SET stock=stock+$2,updated_at=now() WHERE id=$1',[l.product_id,l.quantity]);if(q.rowCount!==1)throw Error('M13_HOSTED_ORDER_INVALID');}
   await c.query("UPDATE tala_core_v2.orders SET status='cancelled',payment_status='failed',version=version+1,updated_at=now() WHERE id=$1",[orderId]);
-  const data={paymentId,sessionId:proof.sessionId,provider:'stripe_test',reason:'hosted_expired_unpaid',restocked:true,testOnly:true};
+  const data={paymentId,...(hosted?{sessionId:proof.reference}:{intentId:proof.reference}),provider:hosted?'stripe_test':'simulated_lab',reason:proof.reason,restocked:true,testOnly:true};
   await c.query("INSERT INTO tala_core_v2.order_events(order_id,event_key,previous_status,new_status,actor_role,data) VALUES($1,$2,'awaiting_payment','cancelled','system',$3::jsonb)",[orderId,eventKey,JSON.stringify(data)]);
   await c.query("INSERT INTO tala_core_v2.outbox(aggregate_id,event_key,event_type,payload) VALUES($1,$2,'order.cancelled',$3::jsonb)",[orderId,eventKey,JSON.stringify({orderId,to:'cancelled',...data})]);
   await c.query('COMMIT');return {replayed:false as const};
