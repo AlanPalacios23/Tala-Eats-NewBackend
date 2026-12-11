@@ -1260,11 +1260,12 @@ test('customer Mini App reviews the canonical delivery amount and never submits 
   querySelectorAll(selector){return this.all().filter(e=>e.tag===selector);}
   querySelector(){return null;}
  }
- const root=new Element('root'),window={},calls=[];
+ const root=new Element('root'),window={},calls=[];let rejected=true;
  const placeId='11111111-1111-4111-8111-111111111111',orderId='22222222-2222-4222-8222-222222222222';
  const review={fingerprint:'a'.repeat(64),expires:Date.now()+300000,signature:'b'.repeat(64)};
  const fetch=async(_url,opts)=>{
   const p=JSON.parse(opts.body);calls.push(p);
+  if(p.action==='delivery-quote'&&rejected){rejected=false;return {ok:false,status:429,json:async()=>({error:'BUSY'})};}
   const data={dashboard:{registered:true,orders:[]},'delivery-places':{places:[{id:placeId,label:'DEMO Casa'}]},'delivery-quote':{placeId,review,totals:{itemsMinor:'3500',serviceFeeMinor:'245',deliveryFeeMinor:'3900',totalMinor:'7645'}},'delivery-simulate':{orderId,totalMinor:'7645',status:'received',offlineSimulation:true,cartCleared:true},orders:{orders:[]}}[p.action];
   return {ok:true,json:async()=>data};
  };
@@ -1274,12 +1275,17 @@ test('customer Mini App reviews the canonical delivery amount and never submits 
  assert.ok(find('Recoger'));assert.equal(find('A domicilio').attrs['aria-pressed'],'true');find('Recoger').onclick();assert.equal(find('Elegir entrega a domicilio'),undefined);assert.ok(find('Volver al chat'));find('A domicilio').onclick();assert.deepEqual(calls.map(p=>p.action),['dashboard']);
  await find('Elegir entrega a domicilio').onclick();
  await find('DEMO Casa').onclick();
+ assert.equal(find('DEMO Casa').attrs['aria-pressed'],'true');
+ assert.ok(root.all().some(e=>e.attrs.role==='alert'&&e.textContent.includes('Espera unos segundos')));
+ assert.equal(find('Confirmar y simular entrega'),undefined);
+ await find('DEMO Casa').onclick();
+ assert.ok(root.all().some(e=>e.textContent==='Destino: DEMO Casa'));
  assert.ok(root.all().some(e=>e.textContent==='$76.45'));
  assert.equal(find('Revisar carrito'),undefined);
- assert.deepEqual(calls.map(p=>p.action),['dashboard','delivery-places','delivery-quote']);
+ assert.deepEqual(calls.map(p=>p.action),['dashboard','delivery-places','delivery-quote','delivery-quote']);
  await find('Confirmar y simular entrega').onclick();
- assert.deepEqual(calls.map(p=>p.action),['dashboard','delivery-places','delivery-quote','delivery-simulate','orders']);
- assert.deepEqual(calls[3],{initData:'fixture',action:'delivery-simulate',placeId,review});
+ assert.deepEqual(calls.map(p=>p.action),['dashboard','delivery-places','delivery-quote','delivery-quote','delivery-simulate','orders']);
+ assert.deepEqual(calls[4],{initData:'fixture',action:'delivery-simulate',placeId,review});
  assert.equal(find('Confirmar y simular entrega'),undefined);
  assert.ok(root.all().some(e=>e.textContent==='¡Pedido recibido!'));
 });
