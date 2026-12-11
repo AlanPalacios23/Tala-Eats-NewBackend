@@ -1,25 +1,34 @@
+import {hostedWindowEnabled,HOSTED_HOLD_SECONDS,hostedExpiryFromHold} from './hosted-window-lab.js';
+import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
+import {quoteWithDeliveryPricing,resolveDistanceTariff,type DistanceTariffConfig,type DeliveryPricingEvidence} from './delivery-tariff-lab.js';
 /** M11 LAB8 Stripe TEST checkout coordinator. Separate from CASH LAB7.
  * Only test DBs, no REAL money, no payout and no public HTTP endpoint.
  * M1's createStripeOrder port is temporarily in m1-extension; must move
  * into domain-owned M1 before production. M6 hold is provisional until
  * signed Stripe TEST evidence is persisted in M8 and applied to M1.
  */
-import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
-import {quoteOrder} from '../../../src/modules/orders/pricing.ts';
 import {createHash} from 'node:crypto';
+import {createTelegramCustomCheckoutEvidenceLab} from './telegram-custom-checkout-evidence-lab.js';
+import {reserveCustomizedCouponLab,bindCustomizedCouponApplicationLab} from './telegram-custom-coupon-reservation-lab.js';
+import {COUPON_ORDER_POLICY,type CouponApplication} from '../src/crece-coupon-order-policy.js';
+import {checkCouponApplicationLab,recordCouponConsumptionLab,couponSettlementGuard,checkCouponRefundLab,compensateCouponRefundLab} from './crece-coupon-consumption-lab.js';
+import type {CustomOrderEvidence} from '../m1-extension/stripe-test-orders.js';
 import type {Pool,PoolClient} from 'pg';
 import {readAuthenticatedProfile} from '../../users/src/auth.js';
-import {createM8TestPayment,readM8TestPayment,issueM8TestIntent,
+import {requestM8TestRefund,sendM8TestRefund,createM8TestPayment,readM8TestPayment,issueM8TestIntent,
  type M8TestClient} from './m8-test-boundary.js';
 import {createLabM1StripeAwaitingPayment,
- commitVerifiedLabStripePayment,type FrozenOfferLine}
+ commitVerifiedLabStripePayment,cancelUnissuedCustomLabOrder,type FrozenOfferLine}
  from '../m1-extension/stripe-test-orders.js';
-import {reserveM6BranchStock,inspectM6StockHold,
+import {m1OutboxEventUuid} from './pickup-lifecycle-lab.js';
+import {cancelFullyRefundedStripeTestOrder,reserveStripeTestRefundFence,hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
+import {reserveM6BranchStock,inspectM6StockHold,releaseCancelledStripeTestHold,releaseM6BranchStock,
  confirmM6BranchStock,type ReserveLine}
  from '../m6-extension/reservations.js';
-import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Pickup,
- type CatalogLabConfig,type LinkedPickupCart} from './catalog-checkout-lab.js';
+import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Checkout,normalizeLinkedDeliveryAddress,
+ type CatalogLabConfig,type LinkedPickupCart,type LinkedFulfillment} from './catalog-checkout-lab.js';
 import {IntegrationError,validUuid} from '../src/events.js';
+import {resolveCoveredDeliveryAddress,type CoveredLocationConfig} from './inventory-checkout-lab.js';
 import {requireApprovedV4Snapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 
@@ -34,11 +43,11 @@ const assertLab=()=>{
 };
 const validKey=(s:unknown):s is string=>
  typeof s==='string'&&/^[a-zA-Z0-9_.:-]{16,128}$/.test(s);
-const cartDigest=(c:LinkedPickupCart)=>createHash('sha256')
+const cartDigest=(c:LinkedPickupCart,mode:LinkedFulfillment,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence)=>createHash('sha256')
  .update(JSON.stringify({
   storeId:c.storeId,branchId:c.branchId,
   lines:[...c.lines].sort((a,b)=>a.variantId.localeCompare(b.variantId)),
-  paymentMethod:'stripe_test',fulfillment:'pickup'
+  paymentMethod:'stripe_test',fulfillment:mode.fulfillment,...(mode.fulfillment==='delivery'?{deliveryAddress:mode.deliveryAddress}:{}) ,...(pricing?{deliveryPricing:pricing}:{}),...(custom?{customization:custom}:{})
  })).digest('hex');
 async function db(pool:Pool,dbname:string){
  assertLab();
@@ -62,13 +71,13 @@ async function holdLock<T>(config:StripeTestLabConfig,token:string,key:string,
   }).catch(()=>null);
   if(!user)throw new IntegrationError('M11_IDENTITY_NOT_AUTHENTICATED');
   const m4Id=validUuid(user.id);
-  lockName='stripe-v1|'+buyerId+'|'+key;
-  await c.query('SELECT pg_advisory_lock(hashtextextended($1,8810))',
+  lockName=buyerId+'|'+key;
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',
    [lockName]);
   return await work(c,buyerId,m4Id);
  }finally{
   if(lockName!==null)try{
-   await c.query('SELECT pg_advisory_unlock(hashtextextended($1,8810))',
+   await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',
     [lockName]);
   }catch{}
   c.release();
@@ -105,8 +114,10 @@ async function update(c:PoolClient,intentId:string,state:string,
  await event(c,intentId,state);
 }
 async function ensure(c:PoolClient,cart:LinkedPickupCart,
- buyerId:string,m4Id:string,key:string){
- const digest=cartDigest(cart);
+ buyerId:string,m4Id:string,key:string,mode:LinkedFulfillment,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence){
+ const cash=await c.query('SELECT 1 FROM tala_integration_v2.inventory_checkout_intents WHERE buyer_m1_id=$1 AND idempotency_key=$2',[buyerId,key]);
+ if(cash.rowCount)throw new IntegrationError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT');
+ const digest=cartDigest(cart,mode,pricing,custom);
  await c.query(
   'INSERT INTO tala_integration_v2.stripe_test_checkout_intents '+
   '(m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id) '+
@@ -119,6 +130,7 @@ async function ensure(c:PoolClient,cart:LinkedPickupCart,
     found.store_id!==cart.storeId||
     found.branch_id!==cart.branchId)
   throw new IntegrationError('M11_STRIPE_IDEMPOTENCY_CONFLICT');
+ if(found.state==='expired')throw new IntegrationError('M11_HOSTED_CHECKOUT_EXPIRED');
  if(found.state==='review')
   throw new IntegrationError('M11_MANUAL_RECONCILIATION_REQUIRED');
  await event(c,found.intent_id,'started');
@@ -160,21 +172,58 @@ async function m1ByKey(pool:Pool,buyerId:string,key:string){
  */
 type PickupInput={m4SessionToken:string;cart:LinkedPickupCart;idempotencyKey:string;expectedTotalMinor?:string;reviewExpires?:number};
 export async function startStripeTestLabPickup(config:StripeTestLabConfig,client:M8TestClient,input:PickupInput){
- return prepareStripeTestPickup(config,input,async(paymentId,m4Id,orderId,totalMinor)=>issueM8TestIntent(config.paymentsPool,client,{actorId:m4Id,canCreatePayments:true},paymentId)).then(result=>{
+ return prepareStripeTestCheckout(config,input,{fulfillment:'pickup'},async(paymentId,m4Id,orderId,totalMinor)=>issueM8TestIntent(config.paymentsPool,client,{actorId:m4Id,canCreatePayments:true},paymentId)).then(result=>{
   const provider=result.providerResult;
   if(provider.livemode!==false||provider.provider!=='stripe_test')throw new IntegrationError('M11_LIVE_PAYMENT_FORBIDDEN');
   return Object.freeze({...result.summary,intentIdStripe:provider.intentId,clientSecret:provider.clientSecret,provider:'stripe_test' as const});
  });
 }
+export async function startStripeTestLabDelivery(config:StripeTestLabConfig,client:M8TestClient,input:PickupInput&{deliveryAddress:string}){
+ return prepareStripeTestCheckout(config,input,{fulfillment:'delivery',deliveryAddress:normalizeLinkedDeliveryAddress(input.deliveryAddress)},(paymentId,m4Id)=>issueM8TestIntent(config.paymentsPool,client,{actorId:m4Id,canCreatePayments:true},paymentId)).then(result=>{
+  const provider=result.providerResult;
+  if(provider.livemode!==false||provider.provider!=='stripe_test')throw new IntegrationError('M11_LIVE_PAYMENT_FORBIDDEN');
+  return Object.freeze({...result.summary,intentIdStripe:provider.intentId,clientSecret:provider.clientSecret,provider:'stripe_test' as const});
+ });
+}
+export async function startCoveredStripeTestLabDelivery(config:StripeTestLabConfig&CoveredLocationConfig&DistanceTariffConfig,client:M8TestClient,input:PickupInput&{placeId:string;expectedPlaceVersion:number;expectedDistance?:{tariffVersion:string;distanceMeters:number}}){
+ const place=await resolveCoveredDeliveryAddress(config,{...input,sessionToken:input.m4SessionToken});
+ const pricing=await resolveDistanceTariff(config,{storeId:place.cart.storeId,branchId:place.cart.branchId,destination:place.destination});
+ if(input.expectedDistance&&(pricing?.tariffVersion!==input.expectedDistance.tariffVersion||pricing?.distanceMeters!==input.expectedDistance.distanceMeters))throw new IntegrationError('M11_DISTANCE_REVIEW_CHANGED');
+ const result=await prepareStripeTestCheckout(config,{...input,cart:place.cart},{fulfillment:'delivery',deliveryAddress:normalizeLinkedDeliveryAddress(place.deliveryAddress)},(paymentId,m4Id)=>issueM8TestIntent(config.paymentsPool,client,{actorId:m4Id,canCreatePayments:true},paymentId),false,pricing,{placeId:validUuid(input.placeId),version:input.expectedPlaceVersion});
+ const provider=result.providerResult;
+ if(provider.livemode!==false||provider.provider!=='stripe_test')throw new IntegrationError('M11_LIVE_PAYMENT_FORBIDDEN');
+ return Object.freeze({...result.summary,intentIdStripe:provider.intentId,clientSecret:provider.clientSecret,provider:'stripe_test' as const});
+}
 /** Prepare the same M6/M1/M8 records, but reserve hosted method instead of
  * making a PI. No request to Stripe; expired holds require manual review. */
 export async function reserveHostedStripeTestLabPickup(config:StripeTestLabConfig,input:PickupInput){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL!=='I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY')throw Error('M8_HOSTED_METHOD_DISABLED');
- const result=await prepareStripeTestPickup(config,input,(paymentId,m4Id,orderId,totalMinor)=>reserveHostedCheckoutMethodLab(config.paymentsPool,{paymentId,customerId:m4Id,orderId,totalMinor}),true);
+ const result=await prepareStripeTestCheckout(config,input,{fulfillment:'pickup'},(paymentId,m4Id,orderId,totalMinor)=>reserveHostedCheckoutMethodLab(config.paymentsPool,{paymentId,customerId:m4Id,orderId,totalMinor}),true);
  return Object.freeze({...result.summary,method:result.providerResult.method,executable:false as const,methodReserved:true as const});
 }
-async function prepareStripeTestPickup<T>(config:StripeTestLabConfig,input:PickupInput,
- finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false){
+/** Internal TEST pending order for a confirmed, persisted custom review.
+ * Coupon-bearing reviews are denied until the settlement policy supports them.
+ * No external Stripe API, payment confirmation, or public Telegram route. */
+export async function prepareCustomizedStripeTestLabPickup(config:StripeTestLabConfig&{reviewKey:Buffer},input:{m4SessionToken:string;evidenceId:string}){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY')throw Error('M11_CUSTOM_ORDER_DISABLED');
+ const user=await readAuthenticatedProfile(config.usersPool,{sessionToken:input.m4SessionToken,secret:config.usersPasswordPepper});
+ if(!user)throw Error('M11_CUSTOM_ORDER_IDENTITY_REQUIRED');
+ const receipt=await createTelegramCustomCheckoutEvidenceLab(config).read(user.id,input.evidenceId);
+ if(!receipt||receipt.expired||Date.parse(receipt.expiresAt)<=Date.now()||receipt.executable!==false)throw Error('M11_CUSTOM_ORDER_EVIDENCE_REQUIRED');
+ const s=receipt.snapshot;
+ let coupon:CouponApplication|undefined;
+ if(s.coupon){
+  if(process.env.TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_DISCOUNTED_PENDING_ORDER_ONLY'||s.additionalPlatformFundingMinor!=='0')throw Error('M11_CUSTOM_ORDER_COUPON_NOT_SUPPORTED');
+  const h=await reserveCustomizedCouponLab(config,input);
+  coupon={holdId:h.holdId,ruleId:s.coupon.ruleId,revision:s.coupon.revision,code:s.coupon.code,percentBps:s.coupon.percentBps,discountMinor:s.coupon.discountMinor,originalTotalMinor:s.totals.totalMinor,customerTotalMinor:s.finalTotalMinor,platformNetMinor:s.platformNetMinor};
+ }else if(s.finalTotalMinor!==s.totals.totalMinor)throw Error('M11_CUSTOM_ORDER_COUPON_NOT_SUPPORTED');
+ const cart={storeId:s.storeId,branchId:s.branchId,lines:s.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.version}))};
+ const custom:CustomOrderEvidence={evidenceId:receipt.evidenceId,storeId:s.storeId,branchId:s.branchId,lines:s.lines.map(l=>({productId:l.productId,variantId:l.variantId,baseUnitMinor:l.baseUnitMinor,unitMinor:l.unitMinor,schemaDigest:l.schemaDigest,selections:l.selections,labels:l.labels})),...(coupon?{coupon}:{})};
+ const result=await prepareStripeTestCheckout(config,{m4SessionToken:input.m4SessionToken,cart,idempotencyKey:'custom-review-'+receipt.evidenceId,expectedTotalMinor:s.finalTotalMinor,reviewExpires:Date.parse(receipt.expiresAt)},{fulfillment:'pickup'},async()=>({providerSessionCreated:false as const}),false,undefined,undefined,custom);
+ return {...result.summary,providerSessionCreated:false as const,paymentConfirmed:false as const,customizationEvidenceId:receipt.evidenceId};
+}
+async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:PickupInput,mode:LinkedFulfillment,
+ finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false,pricing?:DeliveryPricingEvidence,placeRef?:{placeId:string;version:number},custom?:CustomOrderEvidence){
  assertLab();
  if(!validKey(input.idempotencyKey))
   throw new IntegrationError('M11_STRIPE_KEY_INVALID');
@@ -188,13 +237,28 @@ async function prepareStripeTestPickup<T>(config:StripeTestLabConfig,input:Picku
  ]);
  return holdLock(config,input.m4SessionToken,input.idempotencyKey,
   async(c,buyerId,m4Id)=>{
-   const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey);
+   const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode,pricing,custom);
+   if(custom?.coupon)await bindCustomizedCouponApplicationLab(c,{actorId:m4Id,evidenceId:custom.evidenceId,intentId:i.intent_id,storeId:cart.storeId,application:custom.coupon});
+   if(placeRef){
+    await c.query("INSERT INTO tala_integration_v2.covered_delivery_place_refs(intent_id,place_id,place_version) VALUES($1::uuid,$2::uuid,$3) ON CONFLICT(intent_id) DO NOTHING",[i.intent_id,placeRef.placeId,placeRef.version]);
+    const ref=(await c.query<{place_id:string;place_version:number}>("SELECT place_id,place_version FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1::uuid",[i.intent_id])).rows[0];
+    if(!ref||ref.place_id!==placeRef.placeId||ref.place_version!==placeRef.version)throw new IntegrationError('M11_PLACE_VERSION_CONFLICT');
+   }else if((await c.query("SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1::uuid",[i.intent_id])).rowCount)throw new IntegrationError('M11_PLACE_VERSION_CONFLICT');
    if(i.state==='verified'&&hosted)throw new IntegrationError('M11_STRIPE_ALREADY_VERIFIED');
    const mapped=await mapping(c,cart);
+   const pricedUnit=(productId:string,baseMinor:string)=>{
+    if(!custom)return baseMinor;
+    const l=custom.lines.find(x=>x.productId===productId);
+    if(!l||l.baseUnitMinor!==baseMinor)throw Error('M11_CUSTOM_ORDER_BASE_CHANGED');
+    return l.unitMinor;
+   };
    let hold=await inspectM6StockHold(config.restaurantsPool,i.intent_id);
    if(!hold){
-    const before=await previewLinkedM6M1Pickup(config,cart);
-    if(input.expectedTotalMinor!==undefined&&before.quote.totalMinor!==input.expectedTotalMinor)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
+    const before=await previewLinkedM6M1Checkout(config,cart,mode);
+    const original=pricing||custom?String(quoteWithDeliveryPricing(before.lines.map(x=>({unitMinor:BigInt(pricedUnit(x.productId,x.unitMinor)),quantity:x.quantity})),mode.fulfillment,pricing).totalMinor):before.quote.totalMinor;
+    if(custom?.coupon&&original!==custom.coupon.originalTotalMinor)throw Error('M11_CUSTOM_ORDER_COUPON_TOTAL_CHANGED');
+    const reviewed=custom?.coupon?.customerTotalMinor??original;
+    if(input.expectedTotalMinor!==undefined&&reviewed!==input.expectedTotalMinor)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
     if(input.reviewExpires!==undefined&&input.reviewExpires<=Date.now())throw new IntegrationError('M11_STRIPE_REVIEW_EXPIRED');
     const lines:ReserveLine[]=before.lines.map(x=>({
      variantId:x.variantId,quantity:x.quantity,
@@ -203,11 +267,12 @@ async function prepareStripeTestPickup<T>(config:StripeTestLabConfig,input:Picku
     }));
     await reserveM6BranchStock(config.restaurantsPool,{
      holdId:i.intent_id,storeId:cart.storeId,branchId:cart.branchId,
-     lines,ttlSeconds:300});
+     lines,ttlSeconds:hosted&&hostedWindowEnabled()?HOSTED_HOLD_SECONDS:300,fulfillment:mode.fulfillment,...(hosted&&hostedWindowEnabled()?{hostedWindow:true as const}:{})});
     await update(c,i.intent_id,'reserved');
     hold=await inspectM6StockHold(config.restaurantsPool,i.intent_id);
    }
    if(hosted&&(!hold||hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now()))throw new IntegrationError('M11_HOSTED_HOLD_EXPIRED_OR_INVALID');
+   if(hosted&&hostedWindowEnabled())hostedExpiryFromHold(hold!.expiresAt);
    if(!hold||hold.state==='released')
     throw new IntegrationError('M11_STRIPE_HOLD_UNAVAILABLE');
    if(hold.lines.length!==mapped.links.length||
@@ -221,14 +286,19 @@ async function prepareStripeTestPickup<T>(config:StripeTestLabConfig,input:Picku
     return {productId:x.productId,quantity:x.quantity,
      name:line.name,unitMinor:line.priceMinor};
    });
-   const frozenQuote=quoteOrder({lines:frozen.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
-   if(input.expectedTotalMinor!==undefined&&String(frozenQuote.totalMinor)!==input.expectedTotalMinor)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
+   const frozenQuote=quoteWithDeliveryPricing(frozen.map(x=>({unitMinor:BigInt(pricedUnit(x.productId,x.unitMinor)),quantity:x.quantity})),mode.fulfillment,pricing);
+   if(custom?.coupon&&String(frozenQuote.totalMinor)!==custom.coupon.originalTotalMinor)throw Error('M11_CUSTOM_ORDER_COUPON_TOTAL_CHANGED');
+   const payable=custom?.coupon?.customerTotalMinor??String(frozenQuote.totalMinor);
+   if(input.expectedTotalMinor!==undefined&&payable!==input.expectedTotalMinor)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
    const order=await createLabM1StripeAwaitingPayment(
     config.ordersPool,buyerId,{restaurantId:mapped.restaurantId,
-     lines:frozen,idempotencyKey:input.idempotencyKey});
+     lines:frozen,idempotencyKey:input.idempotencyKey,...mode,...(pricing?{deliveryPricing:pricing}:{}),...(custom?{customization:custom}:{})});
+   if(order.totalMinor!==payable)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
+   if(order.status==='cancelled')throw new IntegrationError('M11_STRIPE_ORDER_CANCELLED');
+   if(await hasStripeTestRefundFence(config.ordersPool,order.orderId))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
    if(i.m1_order_id!==null&&i.m1_order_id!==order.orderId)
     throw new IntegrationError('M11_STRIPE_M1_ORDER_CONFLICT');
-   if(!i.m8_payment_id)await update(c,i.intent_id,'order_created',order.orderId);
+   if(!i.m8_payment_id&&i.state!=='verified')await update(c,i.intent_id,'order_created',order.orderId);
    const money=Number(order.totalMinor);
    const payment=await createM8TestPayment(config.paymentsPool,{
     actorId:m4Id,canCreatePayments:true},{
@@ -236,7 +306,7 @@ async function prepareStripeTestPickup<T>(config:StripeTestLabConfig,input:Picku
     customerRef:m4Id,amountCents:money,currency:'MXN'});
    if(i.m8_payment_id!==null&&i.m8_payment_id!==payment.id)
     throw new IntegrationError('M11_STRIPE_M8_PAYMENT_CONFLICT');
-   if(!i.m8_payment_id)await update(c,i.intent_id,'payment_created',order.orderId,payment.id);
+   if(!i.m8_payment_id&&i.state!=='verified')await update(c,i.intent_id,'payment_created',order.orderId,payment.id);
    const providerResult=await finish(payment.id,m4Id,order.orderId,String(order.totalMinor));
    const summary=Object.freeze({intentId:i.intent_id,orderId:order.orderId,paymentId:payment.id,paymentStatus:payment.state,orderStatus:order.status,testOnly:true as const,m6HoldConfirmed:hold.state==='confirmed',commercialReady:false as const,policyApproved:false as const});
    return {summary,providerResult};
@@ -245,9 +315,17 @@ async function prepareStripeTestPickup<T>(config:StripeTestLabConfig,input:Picku
 /** Reads only VERIFIED Stripe TEST facts inside M8. Never accept a
  * browser-reported 'paid', a simulated_lab provider fact or a secret.
  */
-export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,
- trusted:{authenticated?:boolean,canReconcileStripeTest?:boolean},
- intentId:string){
+type ReconcileAuthority={authenticated?:boolean;canReconcileStripeTest?:boolean};
+export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string){
+ return reconcileStripeTestLabCheckout(config,trusted,intentId,'pickup');
+}
+export async function reconcileStripeTestLabDelivery(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string){
+ return reconcileStripeTestLabCheckout(config,trusted,intentId,'delivery');
+}
+export async function reconcileCouponStripeTestLabPickup(config:StripeTestLabConfig&{financePool:Pool},trusted:ReconcileAuthority,intentId:string){
+ couponSettlementGuard();return reconcileStripeTestLabCheckout(config,trusted,intentId,'pickup',config.financePool);
+}
+async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string,fulfillment:'pickup'|'delivery',couponFinance?:Pool){
  assertLab();
  if(trusted?.authenticated!==true||trusted.canReconcileStripeTest!==true)
   throw new IntegrationError('M11_STRIPE_RECONCILIATION_FORBIDDEN');
@@ -261,27 +339,30 @@ export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,
   if(!i||!i.m1_order_id||!i.m8_payment_id)
    throw new IntegrationError('M11_STRIPE_PAYMENT_NOT_LINKED');
   const lock=i.m1_buyer_id+'|'+i.idempotency_key;
-  await c.query('SELECT pg_advisory_lock(hashtextextended($1,8810))',
-   ['stripe-v1|'+lock]);
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',
+   [lock]);
   try{
    const p=await readM8TestPayment(config.paymentsPool,{
     actorId:i.m4_customer_id,
     canReadPayments:true,canReadAllPayments:true},i.m8_payment_id);
    const order=await config.ordersPool.query<{id:string,
     buyer_id:string,restaurant_id:string,total_minor:string,
-    payment_method:string,status:string,price_snapshot:Record<string,unknown>}>(
+    payment_method:string,status:string,fulfillment:string,price_snapshot:Record<string,unknown>}>(
     'SELECT id,buyer_id,restaurant_id,total_minor::text,'+
-    'payment_method,status,price_snapshot FROM tala_core_v2.orders '+
+    'payment_method,status,fulfillment,price_snapshot FROM tala_core_v2.orders '+
     'WHERE id=$1::uuid',[i.m1_order_id]);
    const row=order.rows[0];
    if(!row||row.buyer_id!==i.m1_buyer_id||
-      row.payment_method!=='stripe'||p.provider!=='stripe_test'||
+      row.fulfillment!==fulfillment||row.payment_method!=='stripe'||p.provider!=='stripe_test'||
       p.orderRef!==row.id||p.customerRef!==i.m4_customer_id||
       p.currency!=='MXN'||String(p.amountCents)!==row.total_minor)
     throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
    // M1's 17/7 immutable snapshot must agree with the verified M8 amount.
-   requireApprovedV4Snapshot(row.price_snapshot,'pickup',row.total_minor);
+   const coupon=row.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
+   if(coupon){if(!couponFinance||fulfillment!=='pickup')throw Error('M11_CRECE_COUPON_SETTLEMENT_DISABLED');couponSettlementGuard();await checkCouponApplicationLab(c,i,row);}
+   else{if(couponFinance)throw Error('M11_CRECE_COUPON_ORDER_REQUIRED');requireApprovedV4Snapshot(row.price_snapshot,fulfillment,row.total_minor);}
    await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
+   if(await hasStripeTestRefundFence(config.ordersPool,row.id)||p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
    const proof=p.stripeTestFacts.some(x=>
     x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&
     x.refundId===null&&x.amountCents===p.amountCents);
@@ -292,6 +373,9 @@ export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,
    if(current?.m1_order_id!==row.id||
       current?.m8_payment_id!==p.id)
     throw new IntegrationError('M11_STRIPE_INTENT_CONFLICT');
+   const hold=await inspectM6StockHold(config.restaurantsPool,id);
+   if(!hold||hold.state==='released'||(hold.state==='confirmed'&&hold.orderId!==row.id))throw new IntegrationError('M11_STRIPE_HOLD_UNAVAILABLE');
+   const accounting=coupon&&couponFinance?await recordCouponConsumptionLab(c,couponFinance,i,row,p):undefined;
    const saved=await commitVerifiedLabStripePayment(config.ordersPool,{
     orderId:row.id,paymentId:p.id,amountCents:p.amountCents,
     source:'stripe_test_verified_in_m8_lab'
@@ -300,12 +384,166 @@ export async function reconcileStripeTestLabPickup(config:StripeTestLabConfig,
    await update(c,id,'verified',row.id,p.id);
    return Object.freeze({status:'received' as const,
     orderId:row.id,paymentId:p.id,verified:true as const,
-    replayed:saved.replayed,
+    replayed:saved.replayed,...(accounting?{couponAccounting:accounting}:{}),
     inventoryHeld:true as const,livePayment:false as const,
     commercialReady:false as const,policyApproved:false as const});
   }finally{
-   await c.query('SELECT pg_advisory_unlock(hashtextextended($1,8810))',
-    ['stripe-v1|'+lock]);
+   await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',
+    [lock]);
   }
  }finally{c.release();}
+}
+
+/** Reconcile an already-confirmed, SINGLE full TEST refund before preparation.
+ * No refund initiation here: M8 owns provider operations and leases.
+ * Partial/multiple refunds and advanced orders require separate review.
+ * Use the checkout coordinator lock and original M1/M6 records on replay.
+ */
+export async function reconcileFullStripeTestCancellation(config:StripeTestLabConfig&{couponFinance?:Pool},host:{
+ authenticated?:boolean;canReconcileStripeTest?:boolean
+},intentId:string){
+ assertLab();
+ if(process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true'||
+    host?.authenticated!==true||host.canReconcileStripeTest!==true)
+  throw new IntegrationError('M11_STRIPE_RECONCILIATION_FORBIDDEN');
+ const id=validUuid(intentId);
+ await Promise.all([db(config.integrationPool,'tala_integration_v2_test'),db(config.ordersPool,'tala_core_v2_test'),
+  db(config.paymentsPool,'tala_payments_v2_test'),db(config.restaurantsPool,'tala_restaurants_v2_test')]);
+ const c=await config.integrationPool.connect();
+ let lock:string|null=null;
+ try{
+  const i=await byId(c,id);
+  if(!i||i.state!=='verified'||!i.m1_order_id||!i.m8_payment_id)throw new IntegrationError('M11_STRIPE_PAYMENT_NOT_LINKED');
+  lock=i.m1_buyer_id+'|'+i.idempotency_key;
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
+  const p=await readM8TestPayment(config.paymentsPool,{actorId:i.m4_customer_id,canReadPayments:true,canReadAllPayments:true},i.m8_payment_id);
+  const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:'pickup'|'delivery';total_minor:string;price_snapshot:Record<string,unknown>;version:string}>(
+   'SELECT id,restaurant_id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot,version::text FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
+  if(!o||o.buyer_id!==i.m1_buyer_id||o.payment_method!=='stripe'||p.provider!=='stripe_test'||p.state!=='succeeded'||
+     p.orderRef!==o.id||p.customerRef!==i.m4_customer_id||p.currency!=='MXN'||String(p.amountCents)!==o.total_minor)
+   throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
+  const active=p.refunds.filter(x=>x.state==='requested'||x.state==='succeeded');
+  const refund=active[0];
+  if(active.length!==1||!refund||refund.state!=='succeeded'||refund.amountCents!==p.amountCents||
+     !p.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.currency==='MXN'&&x.refundId===null&&x.amountCents===p.amountCents)||
+     p.stripeTestFacts.filter(x=>x.type==='ProviderRefundConfirmed.v1'&&x.source==='stripe_test'&&x.currency==='MXN'&&x.refundId===refund.id&&x.amountCents===p.amountCents).length!==1)
+   throw new IntegrationError('M11_STRIPE_FULL_REFUND_PROOF_REQUIRED');
+  if(!((o.status==='received'&&o.payment_status==='paid')||(o.status==='cancelled'&&o.payment_status==='refunded')))
+   throw new IntegrationError('M11_STRIPE_REFUND_MANUAL_REVIEW');
+  const coupon=o.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
+  if(coupon){if(!config.couponFinance||o.fulfillment!=='pickup')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');await checkCouponRefundLab(c,config.couponFinance,i,o,p,o.status==='cancelled');}
+  else requireApprovedV4Snapshot(o.price_snapshot,o.fulfillment,o.total_minor);
+  await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
+  const confirmation=await config.restaurantsPool.query<{order_id:string}>("SELECT order_id FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=$1 AND event_type='inventory.confirmed'",[id]);
+  if(confirmation.rows.length!==1||confirmation.rows[0]?.order_id!==o.id)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');
+  const version=BigInt(o.version)-(o.status==='cancelled'?1n:0n);
+  const result=await cancelFullyRefundedStripeTestOrder(config.ordersPool,{orderId:o.id,actorId:o.buyer_id,commandKey:'refund-'+refund.id,expectedVersion:version},
+   {paymentId:p.id,refundId:refund.id,amountCents:p.amountCents});
+  const stock=await releaseCancelledStripeTestHold(config.restaurantsPool,config.ordersPool,id,o.id);
+  const couponCompensation=coupon&&config.couponFinance?await compensateCouponRefundLab(c,config.couponFinance,i,o,p,refund.id):undefined;
+  return {orderId:o.id,refundId:refund.id,...(couponCompensation?{couponCompensation}:{}),status:result.status,version:String(result.version),replayed:result.replayed,
+   paymentStatus:'refunded' as const,m6Restored:true as const,m6Replayed:stock.replayed,
+   commercialReady:false as const,livePayment:false as const};
+ }finally{
+  if(lock!==null)await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]).catch(()=>{});
+  c.release();
+ }
+}
+
+/** Trusted host only. Fence M1 BEFORE invoking M8; no network while holding
+ * an M1 transaction. Fixed refund operation ID makes retries recoverable.
+ * Existing direct M8 admin operations remain outside this coordinated port.
+ */
+export async function requestFullStripeTestCancellation(config:StripeTestLabConfig&{couponFinance?:Pool},client:M8TestClient,host:{
+ authenticated?:boolean;canRequestFullStripeTestCancellation?:boolean
+},intentId:string){
+ assertLab();
+ if(process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true'||
+    host?.authenticated!==true||host.canRequestFullStripeTestCancellation!==true)
+  throw new IntegrationError('M11_STRIPE_REFUND_REQUEST_FORBIDDEN');
+ const id=validUuid(intentId);
+ await Promise.all([db(config.integrationPool,'tala_integration_v2_test'),db(config.ordersPool,'tala_core_v2_test'),
+  db(config.paymentsPool,'tala_payments_v2_test'),db(config.restaurantsPool,'tala_restaurants_v2_test')]);
+ const c=await config.integrationPool.connect();let lock:string|null=null;
+ try{
+  const i=await byId(c,id);
+  if(!i||i.state!=='verified'||!i.m1_order_id||!i.m8_payment_id)throw new IntegrationError('M11_STRIPE_PAYMENT_NOT_LINKED');
+  lock=i.m1_buyer_id+'|'+i.idempotency_key;
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
+  const actor={actorId:i.m4_customer_id,canReadPayments:true,canRefundPayments:true};
+  const p=await readM8TestPayment(config.paymentsPool,actor,i.m8_payment_id);
+  const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;total_minor:string;fulfillment:'pickup'|'delivery';price_snapshot:Record<string,unknown>}>(
+   'SELECT id,restaurant_id,buyer_id,total_minor::text,fulfillment,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
+  if(!o||o.buyer_id!==i.m1_buyer_id||p.provider!=='stripe_test'||p.state!=='succeeded'||p.currency!=='MXN'||
+     p.customerRef!==i.m4_customer_id||p.orderRef!==i.m1_order_id||String(p.amountCents)!==o.total_minor||
+     !p.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.refundId===null&&x.amountCents===p.amountCents))
+   throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
+  if(o.price_snapshot.policyVersion===COUPON_ORDER_POLICY){if(!config.couponFinance||o.fulfillment!=='pickup')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');await checkCouponRefundLab(c,config.couponFinance,i,o,p);}
+  else requireApprovedV4Snapshot(o.price_snapshot,o.fulfillment,o.total_minor);
+  await assertStoredM1OrderLines(config.ordersPool,i.m1_order_id,o.price_snapshot);
+  const hold=await inspectM6StockHold(config.restaurantsPool,id);
+  if(hold?.state!=='confirmed'||hold.orderId!==i.m1_order_id)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');
+  const existingFence=await hasStripeTestRefundFence(config.ordersPool,i.m1_order_id);
+  if(!existingFence&&p.refunds.length)throw new IntegrationError('M11_STRIPE_REFUND_MANUAL_REVIEW');
+  const operationId=m1OutboxEventUuid(createHash('sha256').update('full-stripe-test-cancel|'+id).digest('hex'));
+  const fence=await reserveStripeTestRefundFence(config.ordersPool,{orderId:i.m1_order_id,buyerId:i.m1_buyer_id,paymentId:p.id,operationId,amountCents:p.amountCents});
+  const refund=await requestM8TestRefund(config.paymentsPool,actor,{operationId,paymentId:p.id,amountCents:p.amountCents});
+  if(refund.state==='failed')throw new IntegrationError('M11_STRIPE_REFUND_MANUAL_REVIEW');
+  const sent=await sendM8TestRefund(config.paymentsPool,client,actor,refund.id,p.id);
+  return {orderId:i.m1_order_id,refundId:refund.id,stripeRefundId:sent.stripeRefundId,orderVersion:fence.version,
+   replayed:refund.replayed,fenced:true as const,awaitingReconciliation:true as const,commercialReady:false as const,livePayment:false as const};
+ }finally{
+  if(lock!==null)await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]).catch(()=>{});
+  c.release();
+ }
+}
+
+/** Host-only compensation when an internal custom pending payment has NEVER
+ * claimed a provider method. A terminal neutral payment prevents future PI
+ * creation. Ambiguous or attached provider operations are never released here. */
+export async function cancelUnissuedCustomCheckoutLab(config:StripeTestLabConfig,host:{authenticated:boolean;canCancelUnissuedCustom:boolean},intentId:string){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL!=='I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY'||host?.authenticated!==true||host.canCancelUnissuedCustom!==true)throw Error('M11_CUSTOM_UNPAID_CANCEL_DISABLED');
+ const id=validUuid(intentId);
+ for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.paymentsPool,'tala_payments_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']] as const){
+  const d=(await pool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.name!==name||d.local!==true)throw Error('M11_CUSTOM_UNPAID_DB_ONLY');
+ }
+ const c=await config.integrationPool.connect();let lock:string|undefined;
+ try{
+  const first=await byId(c,id);if(!first)throw Error('M11_CUSTOM_UNPAID_NOT_FOUND');
+  lock=first.m1_buyer_id+'|'+first.idempotency_key;await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
+  const i=await byId(c,id);
+  if(!i||!['payment_created','expired'].includes(i.state)||!i.idempotency_key.startsWith('custom-review-')||!i.m1_order_id||!i.m8_payment_id)throw Error('M11_CUSTOM_UNPAID_NOT_FOUND');
+  const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:string;total_minor:string;price_snapshot:Record<string,unknown>}>('SELECT id,restaurant_id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
+  if(!o||o.buyer_id!==i.m1_buyer_id||o.payment_method!=='stripe'||o.fulfillment!=='pickup'||o.price_snapshot.customizationEvidenceId!==i.idempotency_key.slice('custom-review-'.length)||!((o.status==='awaiting_payment'&&o.payment_status==='pending')||(o.status==='cancelled'&&o.payment_status==='failed')))throw Error('M11_CUSTOM_UNPAID_ORDER_INVALID');
+  const coupon=o.price_snapshot.policyVersion===COUPON_ORDER_POLICY?await checkCouponApplicationLab(c,i,o):null;
+  if(!coupon)requireApprovedV4Snapshot(o.price_snapshot,'pickup',o.total_minor);
+  else if((await c.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[coupon.application.holdId])).rowCount)throw Error('M11_CUSTOM_UNPAID_ALREADY_CONSUMED');
+  await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
+  const hold=await inspectM6StockHold(config.restaurantsPool,id);
+  if(!hold||hold.state==='confirmed'||(hold.state==='released'&&o.status!=='cancelled'))throw Error('M11_CUSTOM_UNPAID_HOLD_INVALID');
+  const m=await config.paymentsPool.connect();
+  try{
+   await m.query('BEGIN');await m.query("SET LOCAL lock_timeout='3000ms'");
+   const p=(await m.query<{provider:string;provider_ref:string|null;state:string;order_ref:string;customer_ref:string;currency:string;amount_cents:string}>('SELECT provider,provider_ref,state,order_ref,customer_ref,currency,amount_cents::text FROM tala_payments_v2.payments WHERE id=$1 FOR UPDATE',[i.m8_payment_id])).rows[0];
+   if(!p||p.provider!=='simulated_lab'||p.provider_ref!==null||!['pending','canceled'].includes(p.state)||p.order_ref!==o.id||p.customer_ref!==i.m4_customer_id||p.currency!=='MXN'||p.amount_cents!==o.total_minor)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
+   if((await m.query('SELECT 1 FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.refunds WHERE payment_id=$1',[i.m8_payment_id])).rowCount)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
+   if(p.state==='pending')await m.query("UPDATE tala_payments_v2.payments SET state='canceled',version=version+1,updated_at=clock_timestamp() WHERE id=$1",[i.m8_payment_id]);
+   await m.query('COMMIT');
+  }catch(e){await m.query('ROLLBACK').catch(()=>{});throw e;}finally{m.release();}
+  const result=await cancelUnissuedCustomLabOrder(config.ordersPool,{orderId:o.id,paymentId:i.m8_payment_id,buyerId:i.m1_buyer_id,totalMinor:o.total_minor,intentId:id});
+  await releaseM6BranchStock(config.restaurantsPool,id);
+  await c.query('BEGIN');
+  try{
+   if(coupon){const a=coupon.application;
+    await c.query('SELECT id FROM tala_integration_v2.crece_coupon_lab_rules WHERE id=$1 FOR UPDATE',[a.ruleId]);
+    await c.query('INSERT INTO tala_integration_v2.crece_coupon_lab_releases(hold_id,operation_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[a.holdId,id]);
+    if((await c.query<{operation_id:string}>('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[a.holdId])).rows[0]?.operation_id!==id)throw Error('M11_CRECE_COUPON_RELEASE_CONFLICT');
+   }
+   await c.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='expired',updated_at=clock_timestamp() WHERE intent_id=$1",[id]);
+   await c.query("INSERT INTO tala_integration_v2.stripe_test_intent_events(intent_id,event_type) VALUES($1,'stripe.expired') ON CONFLICT DO NOTHING",[id]);
+   await c.query('COMMIT');
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
+  return {orderId:o.id,status:'cancelled' as const,replayed:result.replayed,inventoryRestored:true as const,couponCapacityRestored:Boolean(coupon),paymentConfirmed:false as const,commercialReady:false as const,testOnly:true as const};
+ }finally{if(lock)await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]).catch(()=>{});c.release();}
 }

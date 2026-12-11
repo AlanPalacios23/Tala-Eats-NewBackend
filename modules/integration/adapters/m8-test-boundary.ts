@@ -6,8 +6,14 @@
  */
 import type {Pool} from 'pg';
 type Actor={actorId:string,canCreatePayments?:boolean,
- canReadPayments?:boolean,canReadAllPayments?:boolean};
+ canReadPayments?:boolean,canReadAllPayments?:boolean,canRefundPayments?:boolean,canMonitorPayments?:boolean};
+export type M8ChargeBalance={paymentId:string;intentId:string;chargeId:string;balanceTransactionId:string;currency:'MXN';grossCents:number;feeCents:number;netCents:number;availableOn:number;status:'pending'|'available';livemode:false;bankReconciled:false};
+export type M8AutomaticPayout={payoutId:string;currency:'MXN';amountCents:number;payoutBalanceTransactionId:string;arrivalDate:number;
+ transactions:ReadonlyArray<{balanceTransactionId:string;chargeId:string;grossCents:number;feeCents:number;netCents:number}>;
+ livemode:false;providerPaid:true;bankReconciled:false};
 export type M8TestClient={
+ retrieveAutomaticPayout?:(payoutId:string)=>Promise<M8AutomaticPayout>,
+ retrieveChargeBalance?:(input:{intentId:string;paymentId:string;amountCents:number})=>Promise<M8ChargeBalance>,
  createIntent:(input:{paymentId:string,amountCents:number,
   idempotencyKey:string})=>Promise<unknown>,
  retrieveIntent:(input:{intentId:string,paymentId:string,
@@ -21,6 +27,7 @@ export type M8IntentSummary={paymentId:string,intentId:string,
 export type M8ReadPayment={
  id:string,orderRef:string,customerRef:string,amountCents:number,
  currency:string,state:string,provider:string,
+ refunds:ReadonlyArray<{id:string;amountCents:number;state:string;version:number}>;
  stripeTestFacts:Array<{
   type:string,amountCents:number,currency:string,source:string,
   eventId:string,refundId:string|null
@@ -69,4 +76,25 @@ export async function ingestM8StripeTestWebhook(pool:Pool,secret:string,
   secret:string,raw:Buffer,signature:string)=>Promise<M8WebhookOutcome>}>(
   'stripe-test-webhook');
  return source.ingestStripeTestWebhook(pool,secret,raw,signature);
+}
+
+export async function requestM8TestRefund(pool:Pool,actor:Actor,input:{operationId:string;paymentId:string;amountCents:number}):Promise<M8PaymentSummary>{
+ const source=await m8<{requestRefund:(pool:Pool,actor:Actor,request:{operationId:string;paymentId:string;amountCents:number})=>Promise<M8PaymentSummary>}>('payments');
+ return source.requestRefund(pool,actor,input);
+}
+export async function sendM8TestRefund(pool:Pool,client:M8TestClient,actor:Actor,refundId:string,paymentId:string):Promise<{refundId:string;stripeRefundId:string;status:string;livemode:false;provider:'stripe_test'}>{
+ type Result={refundId:string;stripeRefundId:string;status:string;livemode:false;provider:'stripe_test'};
+ const source=await m8<{sendStripeTestRefund:(pool:Pool,client:M8TestClient,actor:Actor,refundId:string,paymentId:string)=>Promise<Result>}>('stripe-test-operations');
+ return source.sendStripeTestRefund(pool,client,actor,refundId,paymentId);
+}
+
+export async function inspectM8TestChargeBalance(pool:Pool,client:M8TestClient,actor:Actor,id:string):Promise<M8ChargeBalance>{
+ if(typeof client.retrieveChargeBalance!=='function')throw Error('M8_CHARGE_BALANCE_CAPABILITY_REQUIRED');
+ const source=await m8<{inspectStripeTestChargeBalance:(pool:Pool,client:M8TestClient,actor:Actor,id:string)=>Promise<M8ChargeBalance>}>('stripe-test-operations');
+ return source.inspectStripeTestChargeBalance(pool,client,actor,id);
+}
+
+export async function verifyM8TestSignature(secret:string,raw:Buffer,signature:string){
+ const source=await m8<{verifyStripeTestSignature:(secret:string,raw:Buffer,header:string)=>void}>('stripe-test-webhook');
+ source.verifyStripeTestSignature(secret,raw,signature);
 }

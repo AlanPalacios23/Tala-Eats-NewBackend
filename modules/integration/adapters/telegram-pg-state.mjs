@@ -68,7 +68,7 @@ export async function openTelegramPostgresState(env,{botId,token,allowed,clock=D
    const {k,v}=record(id),now=clock();
    if(!v||now-v.at>TTL||cleanOnboarding(v.session.onboarding)?.role!=='customer'||v.session.journey||JSON.stringify(v.session)!==JSON.stringify(before))throw Error('TELEGRAM_CATALOG_SESSION_CHANGED');
    const next=prune(records),session={...v.session};
-   for(const field of ['catalogCart','catalogChoices','catalogReview']){
+   for(const field of ['catalogCart','catalogChoices','catalogReview','catalogCustomBasket']){
     if(after[field]===undefined)delete session[field];else session[field]=after[field];
    }
    next[k]={at:now,session:cleanSession(session),seen:v.seen.filter(x=>now-x.at<=DAY)};

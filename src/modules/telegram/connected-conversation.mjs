@@ -25,6 +25,29 @@ export async function connectedConversation(raw,session,{port,mini,demoAccountEn
   const markup=miniAppButton(mini,'driver');if(markup)return {text:'Te abro tu espacio de repartidor para revisar o cambiar tu disponibilidad. Las asignaciones a domicilio aún no están habilitadas.',reply_markup:markup};
  }
  if(role!=='customer')return null;
+ // Read-only follow-up: quantity quotes use the currently visible, freshly read
+ // offer, never add an item or confirm a purchase based on a price question.
+ const quantityQuote=t.match(/^(?:cuanto (?:cuesta[n]?|vale[n]?|sale[n]?)|en cuanto (?:queda[n]?|sale[n]?)|cuanto pagaria por) (?:(?:por|si pido) )?(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|[1-9]|10)(?: ordenes?)? (?:de la |del |de el )?(primera|primero|segunda|segundo|tercera|tercero|cuarta|cuarto|quinta|quinto|sexta|sexto|septima|septimo|octava|octavo)(?: opcion)?$/);
+ if(quantityQuote){
+  const count=qtyWords[quantityQuote[1]]??Number(quantityQuote[1]),index=indexWords[quantityQuote[2]],o=offers[index-1];
+  if(!o)return {text:'Esa búsqueda ya no está vigente. Dime qué platillo quieres y revisamos el precio de nuevo.'};
+  const fresh=await port.read({storeId:o.storeId,branchId:o.branchId,variantId:o.variantId}).catch(()=>null);
+  if(!fresh||fresh.version!==o.version||fresh.priceMinor!==o.priceMinor)return {text:'Cambió el precio o la disponibilidad. Prefiero actualizar la búsqueda antes de darte un total.'};
+  if(fresh.tracked&&fresh.stock<count)return {text:'Por ahora no hay suficientes órdenes de '+o.name+' para esa cantidad. ¿Te muestro otras opciones?'};
+  const q=quoteOrder({lines:[{unitMinor:BigInt(o.priceMinor),quantity:count}],fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  const compatible=!cart.length||cart[0].storeId===o.storeId&&cart[0].branchId===o.branchId;
+  const existing=cart.find(l=>l.variantId===o.variantId&&l.branchId===o.branchId)?.quantity??0;
+  const canAdd=compatible&&existing+count<=10&&(!fresh.tracked||existing+count<=fresh.stock)&&(existing>0||cart.length<8);
+  return {text:count+' '+(count===1?'orden':'órdenes')+' de '+o.name+' quedarían en '+money(q.totalMinor)+' para recoger, con servicio incluido. No incluye envío ni el resto de tu carrito. No agregué nada.'+(canAdd?' ¿Las agregamos?':''),...(canAdd?{reply_markup:button('Agregar '+count+(count===1?' orden':' órdenes'),'catalog:pick:'+index+':'+catalogChoiceKey(choices)+':'+count)}:{})};
+ }
+ if(/^(?:que incluye|que trae|de que son|que ingredientes tiene) (?:la |el )?(primera|primero|segunda|segundo|tercera|tercero|cuarta|cuarto|quinta|quinto|sexta|sexto|septima|septimo|octava|octavo)(?: opcion)?$/.test(t)){
+  const which=t.match(/(?:primera|primero|segunda|segundo|tercera|tercero|cuarta|cuarto|quinta|quinto|sexta|sexto|septima|septimo|octava|octavo)/);
+  const o=offers[indexWords[which[0]]-1];
+  if(!o)return {text:'Ya no tengo vigente esa opción. ¿Buscamos el platillo otra vez?'};
+  const fresh=await port.read({storeId:o.storeId,branchId:o.branchId,variantId:o.variantId}).catch(()=>null);
+  if(!fresh||fresh.version!==o.version||fresh.priceMinor!==o.priceMinor)return {text:'Esa opción cambió. Busquemos de nuevo antes de revisar sus detalles.'};
+  return {text:'Es '+o.name+' de '+o.storeName+(o.label?' ('+o.label+')':'')+'. El restaurante aún no proporciona una lista de ingredientes verificada en este catálogo; prefiero no inventártela.'};
+ }
  if(/^(?:cuanto cuesta|cuanto vale|cuanto sale|que precio tiene) (?:la |el )?(primera|primero|segunda|segundo|tercera|tercero|cuarta|cuarto|quinta|quinto|sexta|sexto|septima|septimo|octava|octavo)(?: opcion)?$/.test(t)){
   const m=t.match(/(?:primera|primero|segunda|segundo|tercera|tercero|cuarta|cuarto|quinta|quinto|sexta|sexto|septima|septimo|octava|octavo)/);
   const o=offers[indexWords[m[0]]-1];if(!o)return {text:'Esa opción ya no está disponible en la búsqueda anterior. ¿Qué platillo quieres que vuelva a buscar?'};

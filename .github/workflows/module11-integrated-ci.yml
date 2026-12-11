@@ -1,7 +1,7 @@
 name: M11 Integracion — assembled ten-module staging LAB
 on:
   push:
-    branches: ['feat/core-v2-integracion-monolito-m11']
+    branches: ['feat/core-v2-integracion-monolito-m11', 'feat/core-v2-unified']
   pull_request:
     paths:
       - 'src/**'
@@ -78,6 +78,7 @@ jobs:
           done
           echo "APPLY_M8_TEST_METHOD_LOCK"
           psql -v ON_ERROR_STOP=1 'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_payments_v2_test' -f modules/integration/m8-extension/004_stripe_test_method_lock.sql
+          psql -v ON_ERROR_STOP=1 'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_payments_v2_test' -f modules/integration/m8-extension/005_hosted_terminal_evidence.sql
           echo "APPLY_M11_M6_LAB6_ADDITIVE_HOLDS_IN_M6_TEST_DATABASE"
           psql -v ON_ERROR_STOP=1 \
             'postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_restaurants_v2_test' \
@@ -185,3 +186,39 @@ jobs:
           test "$CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED" = 'false'
           test "$CORE_V2_INTEGRATION_PAYOUTS_ENABLED" = 'false'
           echo 'M11_COMMERCIAL_NO_GO_ENFORCED'
+
+  private-pilot-upgrade-rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['16', '18']
+    env:
+      TALA_CI_PG_MAJOR: ${{ matrix.postgres }}
+      NODE_ENV: test
+      CORE_V2_INTEGRATION_RUNTIME: isolated-lab
+      CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED: 'false'
+      CORE_V2_INTEGRATION_WRITES_ENABLED: 'false'
+      CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED: 'false'
+      CORE_V2_INTEGRATION_PAYOUTS_ENABLED: 'false'
+      CORE_V2_WRITES_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Start independent disposable source and restore PostgreSQL clusters
+        run: |
+          bash scripts/ci-native-postgres.sh 15451 integration_ci integration_ci_local_only "$TALA_CI_PG_MAJOR"
+          bash scripts/ci-native-postgres.sh 15452 integration_ci integration_ci_local_only "$TALA_CI_PG_MAJOR"
+      - name: Install existing modules for synthetic catalog
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          for module in restaurants users integration; do
+            npm --prefix "modules/$module" install --ignore-scripts --no-audit --no-fund
+          done
+      - name: Upgrade five-database pilot profile in place
+        run: node scripts/telegram-kali-upgrade-rehearsal-ci.mjs

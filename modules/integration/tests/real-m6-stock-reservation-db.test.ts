@@ -1,3 +1,8 @@
+import {createHostedTestClient} from '../adapters/hosted-test-client-lab.js';
+import {createTelegramHostedSessionLab} from '../adapters/telegram-hosted-session-lab.js';
+import {reconcileHostedPaidLab,reconcileHostedExpiredLab} from '../adapters/hosted-paid-reconcile-lab.js';
+import {readTelegramDriverRouteLab} from '../adapters/telegram-operator-lab.js';
+import {runLogisticsRuntimeLab} from '../adapters/logistics-runtime-lab.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -656,7 +661,10 @@ test('LAB7 customer/merchant cross-tenant authorization and uncommitted pickup o
 
 async function offlineStripeTest(){
  const pi='pi_'+randomBytes(14).toString('hex');
- let creates=0,gets=0,owner='',value=0;
+ const payoutId='po_'+randomBytes(14).toString('hex'),payoutTxn='txn_'+randomBytes(14).toString('hex');
+ let foreignPayoutCharge=false;
+ let creates=0,gets=0,owner='',value=0,balanceStatus:'pending'|'available'='pending',balanceFee=400;
+ const charge='ch_'+randomBytes(14).toString('hex'),txn='txn_'+randomBytes(14).toString('hex');
  const client=await createM8StripeTestClient({
   apiKey:'sk_test_M11_OFFLINE_FIXTURE_2026_NO_LIVE',
   transport:async(endpoint,init)=>{
@@ -666,8 +674,25 @@ async function offlineStripeTest(){
     const args=new URLSearchParams(String(init?.body??''));
     owner=String(args.get('metadata[m8_payment_id]'));
     value=Number(args.get('amount'));
+   }else if(path.endsWith('/v1/payouts/'+payoutId)&&method==='GET'){
+    return new Response(JSON.stringify({id:payoutId,object:'payout',amount:value-balanceFee,arrival_date:1796500000,automatic:true,balance_transaction:payoutTxn,
+     currency:'mxn',destination:'ba_TestFixture1234',failure_balance_transaction:null,failure_code:null,livemode:false,method:'standard',
+     original_payout:null,reconciliation_status:'completed',reversed_by:null,source_type:'card',status:'paid',type:'bank_account'}));
+   }else if(path.includes('/v1/balance_transactions?payout='+payoutId+'&limit=50')&&method==='GET'){
+    return new Response(JSON.stringify({object:'list',url:'/v1/balance_transactions',has_more:false,data:[
+     {id:foreignPayoutCharge?'txn_ForeignTest1234':txn,object:'balance_transaction',source:charge,currency:'mxn',amount:value,fee:balanceFee,net:value-balanceFee,
+      status:'available',exchange_rate:null,reporting_category:'charge',type:'charge'}]}));
+   }else if(path.includes('latest_charge.balance_transaction')&&method==='GET'){
+    return new Response(JSON.stringify({id:pi,object:'payment_intent',livemode:false,amount:value,amount_received:value,currency:'mxn',status:'succeeded',metadata:{m8_payment_id:owner},client_secret:null,
+     latest_charge:{id:charge,object:'charge',livemode:false,payment_intent:pi,currency:'mxn',amount:value,amount_captured:value,amount_refunded:0,paid:true,captured:true,status:'succeeded',refunded:false,disputed:false,transfer_data:null,application_fee:null,on_behalf_of:null,
+      balance_transaction:{id:txn,object:'balance_transaction',source:charge,currency:'mxn',amount:value,fee:balanceFee,net:value-balanceFee,status:balanceStatus,available_on:1796500000,exchange_rate:null,reporting_category:'charge',type:'charge'}}}),{status:200});
    }else if(path.includes('/v1/payment_intents/')&&method==='GET'){
     gets++;
+   }else if(path.endsWith('/v1/refunds')&&method==='POST'){
+    const args=new URLSearchParams(String(init?.body??''));
+    return new Response(JSON.stringify({id:'re_'+randomBytes(14).toString('hex'),object:'refund',livemode:false,
+     payment_intent:pi,amount:Number(args.get('amount')),currency:'mxn',status:'pending',
+     metadata:{m8_refund_id:args.get('metadata[m8_refund_id]')}}),{status:200});
    }else{return new Response('{}',{status:404});}
    return new Response(JSON.stringify({
     id:pi,object:'payment_intent',livemode:false,
@@ -678,7 +703,7 @@ async function offlineStripeTest(){
    }),{status:200});
   }
  });
- return {client,pi,stats:()=>({creates,gets}),amount:()=>value};
+ return {client,pi,payoutId,setForeignPayoutCharge:(v:boolean)=>{foreignPayoutCharge=v;},stats:()=>({creates,gets}),amount:()=>value,setBalance:(status:'pending'|'available',fee=400)=>{balanceStatus=status;balanceFee=fee;}};
 }
 function signedTestStripeWebhook(paymentId:string,pi:string,money:number,
  opts:{livemode?:boolean,amountOverride?:number}={}){
@@ -1095,17 +1120,19 @@ test('Telegram acceptance: natural conversation to verified prepaid pickup, rece
 import {PrivateLocationCipher} from '../../locations/src/crypto.js';
 import {createZone,updateZone} from '../../locations/src/zones.js';
 import {saveTelegramDeliveryPlaceLab,listTelegramDeliveryPlacesLab,deleteTelegramDeliveryPlaceLab,previewTelegramDeliveryLab,confirmTelegramDeliveryEstimateLab} from '../adapters/telegram-delivery-estimate-lab.js';
+import {previewTelegramCanonicalDeliveryLab} from '../adapters/telegram-delivery-estimate-lab.js';
+import {simulateTelegramCanonicalDeliveryPaymentLab} from '../adapters/telegram-offline-payment-lab.js';
 test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip and revalidation',{skip:!enabled,timeout:120000},async()=>{
  assert.ok(process.env.LOCATIONS_CI_URL?.includes('/tala_locations_v2_test'),'M7 database required for delivery acceptance');
- const f=fixture(),locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL,max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const f=fixture(),locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL,max:8}),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL,max:8});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY',TALA_DISTANCE_TARIFF_APPROVAL:'I_APPROVE_SYNTHETIC_DISTANCE_TARIFF_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
  let state:StatePort|undefined;
  try{
   const s=await setup(f.config,5,'Tacos entrega DEMO '+id().slice(0,8),true),buyer=await customer(f.config),other=await customer(f.config);
   const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']);
-  const config={...f.config,locationsPool,botToken,allowed,subjectKey:randomBytes(32),reviewKey:randomBytes(32),cipher:new PrivateLocationCipher(randomBytes(32)),tariff:{version:'demo-v1',baseMinor:2000,perKmMinor:500,maxMeters:5000},syntheticRoute:async()=>({source:'synthetic_lab' as const,distanceMeters:3000})};
+  const config={...f.config,locationsPool,paymentsPool,botToken,allowed,subjectKey:randomBytes(32),reviewKey:randomBytes(32),cipher:new PrivateLocationCipher(randomBytes(32)),tariff:{version:'demo-v1',baseMinor:2000,perKmMinor:500,maxMeters:5000},syntheticRoute:async()=>({source:'synthetic_lab' as const,distanceMeters:3000})};
   const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
   const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
   state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed}) as StatePort;
@@ -1137,19 +1164,47 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
   await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,review:{...q.review,signature:'0'.repeat(64)}}),/REVIEW_INVALID/);
   const remote=await saveTelegramDeliveryPlaceLab(config,{...cp,operationId:id(),data:{...data,label:'DEMO Fuera',point:{latitude:5,longitude:5}}});
   await assert.rejects(previewTelegramDeliveryLab(config,{...input,placeId:remote.id}),/OUTSIDE_COVERAGE/);
+  const canonical=await previewTelegramCanonicalDeliveryLab(config,input);
+  assert.equal(canonical.totals.totalMinor,'7645');assert.equal(canonical.totals.tipMinor,'0');assert.equal(canonical.source,'canonical_fixed_lab_tariff');
+  const paymentKey=randomBytes(32);
+  await assert.rejects(simulateTelegramCanonicalDeliveryPaymentLab(config,{...input,review:q.review},paymentKey),/REVIEW_CHANGED/);
+  await assert.rejects(simulateTelegramCanonicalDeliveryPaymentLab(config,{...input,...op,review:canonical.review},paymentKey),/PLACE_NOT_AVAILABLE/);
+  const purchased=await simulateTelegramCanonicalDeliveryPaymentLab(config,{...input,review:canonical.review},paymentKey);
+  assert.equal(purchased.totalMinor,'7645');assert.equal(purchased.status,'received');assert.equal(purchased.remotePaymentVerified,false);
+  assert.deepEqual(await physical(f.config,s),{m6:4,m1:4});
+  assert.equal((await readTelegramBuyerReceiptLab(config,{...cp,orderId:purchased.orderId})).fulfillment,'delivery');
+  let meters=3000;
+  const distanceConfig={...config,deliveryTariff:{tariff:config.tariff,syntheticRoute:async()=>({source:'synthetic_lab' as const,distanceMeters:meters})}};
+  // Refresh offer version after the previous purchase; never use stale stock.
+  const refreshed=await config.restaurantsPool.query<{version:number}>('SELECT version FROM tala_restaurants_v2.variants WHERE id=$1',[s.cart.lines[0]!.variantId]);
+  const distanceInput={...input,cart:{...s.cart,lines:s.cart.lines.map(l=>({...l,expectedVariantVersion:Number(refreshed.rows[0]!.version)}))}};
+  delete process.env.TALA_DISTANCE_TARIFF_APPROVAL;
+  await assert.rejects(previewTelegramCanonicalDeliveryLab(distanceConfig,distanceInput),/DISTANCE_TARIFF_DISABLED/);
+  process.env.TALA_DISTANCE_TARIFF_APPROVAL=flags.TALA_DISTANCE_TARIFF_APPROVAL;
+  const distance=await previewTelegramCanonicalDeliveryLab(distanceConfig,distanceInput);
+  assert.equal(distance.source,'canonical_distance_lab_tariff');assert.equal(distance.totals.deliveryFeeMinor,'3500');assert.equal(distance.totals.totalMinor,'7245');
+  meters=4000;
+  await assert.rejects(simulateTelegramCanonicalDeliveryPaymentLab(distanceConfig,{...distanceInput,review:distance.review},paymentKey),/REVIEW_CHANGED/);
+  assert.deepEqual(await physical(f.config,s),{m6:4,m1:4});
+  meters=3000;
+  const delivery=await simulateTelegramCanonicalDeliveryPaymentLab(distanceConfig,{...distanceInput,review:distance.review},paymentKey);
+  assert.equal(delivery.totalMinor,'7245');assert.equal(delivery.remotePaymentVerified,false);
+  const snapshot=(await f.config.ordersPool.query<{price_snapshot:Record<string,unknown>}>('SELECT price_snapshot FROM tala_core_v2.orders WHERE id=$1',[delivery.orderId])).rows[0]!.price_snapshot;
+  assert.deepEqual(snapshot.deliveryPricing,{source:'synthetic_lab',tariffVersion:'demo-v1',distanceMeters:3000,deliveryFeeMinor:'3500',driverBaseMinor:'3500'});
+  assert.equal(snapshot.totalMinor,'7245');
   await deleteTelegramDeliveryPlaceLab(config,{...cp,placeId:place.id,expectedVersion:places[0]!.version});
   await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,review:q.review}),/PLACE_NOT_AVAILABLE/);
-  assert.deepEqual(await physical(f.config,s),{m6:5,m1:5});
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
   await state.commit(123456789,3,{}, {withdrawal:true});
   await assert.rejects(listTelegramDeliveryPlacesLab(config,cp),/CURRENT_CONSENT_REQUIRED/);
- }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([locationsPool.end(),f.close()]);}
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([locationsPool.end(),paymentsPool.end(),f.close()]);}
 });
 
 import {listTelegramBuyerReceiptsLab} from '../adapters/telegram-tracking-lab.js';
 import {prepareTelegramPickupPurchaseLab,assertTelegramPurchasePreflight} from '../adapters/telegram-purchase-lab.js';
 test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchase, rejects total drift and keeps payment pending',{skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY'};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
  let state:StatePort|undefined;
@@ -1196,6 +1251,89 @@ test('Telegram LAB: confirmed conversation cart starts one hosted pickup purchas
   await assert.rejects(readTelegramBuyerReceiptLab(config,{initData:signed(987654321),sessionToken:other.sessionToken,orderId:result.orderId}));
   const methods=await paymentsPool.query<{method:string}>(`SELECT m.method FROM tala_payments_v2.stripe_test_methods m JOIN tala_payments_v2.payments p ON p.id=m.payment_id WHERE p.order_ref=$1::uuid`,[result.orderId]);
   assert.deepEqual(methods.rows,[{method:'hosted_checkout'}]);
+  process.env.TALA_HOSTED_WINDOW_APPROVAL='I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY';
+  // Existing short holds cannot be silently extended.
+  await assert.rejects(prepareTelegramPickupPurchaseLab(config,input),/WINDOW_INSUFFICIENT/);
+  const next=await setup(f.config,4,'Tacos ventana DEMO '+id().slice(0,8));
+  const nextReview={...review,id:id(),expires:Date.now()+240000};
+  const nextInput={...proof,cart:next.cart,review:nextReview,reviewId:nextReview.id};
+  const prepared=await prepareTelegramPickupPurchaseLab(config,nextInput);
+  assert.equal(prepared.providerSessionCreated,false);
+  assert.equal(prepared.executable,false);
+  assert.ok(prepared.checkoutExpiresAt);
+  const replay=await prepareTelegramPickupPurchaseLab(config,nextInput);
+  assert.equal(replay.orderId,prepared.orderId);assert.equal(replay.checkoutExpiresAt,prepared.checkoutExpiresAt);
+  const window=(await config.integrationPool.query<{expires_at:Date;intent_id:string;request_hash:string}>(`SELECT w.expires_at,w.intent_id,w.request_hash FROM tala_integration_v2.hosted_checkout_windows w JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=w.intent_id WHERE i.m1_order_id=$1`,[prepared.orderId])).rows[0]!;
+  const hold=await inspectM6StockHold(config.restaurantsPool,window.intent_id);
+  assert.ok(hold);assert.equal(Math.floor(Date.parse(hold.expiresAt)/1000)-Math.floor(window.expires_at.getTime()/1000),300);
+  assert.match(window.request_hash,/^[a-f0-9]{64}$/);
+  await assert.rejects(config.integrationPool.query('UPDATE tala_integration_v2.hosted_checkout_windows SET expires_at=clock_timestamp() WHERE intent_id=$1',[window.intent_id]));
+  assert.deepEqual(await physical(f.config,next),{m6:3,m1:3});
+  const p=(await config.integrationPool.query<{m8_payment_id:string}>('SELECT m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[window.intent_id])).rows[0]!;
+  const sessionId='cs_test_Tala'+randomBytes(12).toString('hex'),piId='pi_Tala'+randomBytes(12).toString('hex'),expires=Math.floor(window.expires_at.getTime()/1000);
+  const meta={order_id:prepared.orderId,m8_payment_id:p.m8_payment_id};
+  const base={id:sessionId,object:'checkout.session',livemode:false,mode:'payment',currency:'mxn',amount_total:3745,client_reference_id:prepared.orderId,metadata:meta,expires_at:expires};
+  let calls=0,gets=0,uncertain=true,paid=false;
+  const transport:typeof fetch=async(url,options)=>{
+   assert.equal(options?.redirect,'error');
+   if(options?.method==='POST'){
+    calls++;assert.equal(String(url),'https://api.stripe.com/v1/checkout/sessions');
+    assert.equal(new Headers(options.headers).get('Idempotency-Key'),'te-checkout-'+p.m8_payment_id);
+    if(uncertain){uncertain=false;throw Error('simulated response loss');}
+    return Response.json({...base,status:'open',payment_status:'unpaid',payment_intent:null,url:'https://checkout.stripe.com/c/pay/'+sessionId});
+   }
+   gets++;assert.equal(String(url),'https://api.stripe.com/v1/checkout/sessions/'+sessionId);
+   return Response.json({...base,status:paid?'complete':'open',payment_status:paid?'paid':'unpaid',payment_intent:paid?piId:null});
+  };
+  const client=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport}),host={authenticated:true,canCreateHostedTest:true};
+  const sessionInput={...proof,orderId:prepared.orderId,paymentId:p.m8_payment_id};
+  await assert.rejects(createTelegramHostedSessionLab(config,client,{authenticated:true},sessionInput),/HOST_DENIED/);
+  await assert.rejects(createTelegramHostedSessionLab(config,client,host,sessionInput),/NETWORK_UNCERTAIN/);
+  const created=await createTelegramHostedSessionLab(config,client,host,sessionInput);
+  assert.equal(created.providerSessionCreated,true);assert.equal(created.paymentConfirmed,false);assert.equal(created.sessionId,sessionId);assert.equal(calls,2);
+  assert.equal((await createTelegramHostedSessionLab(config,client,host,sessionInput)).replayed,true);assert.equal(calls,2);assert.equal(gets,1);
+  assert.equal((await readTelegramBuyerReceiptLab(config,{...proof,orderId:prepared.orderId})).paymentStatus,'pending');
+  const secret='whsec_talaHostedFixture000000000000';
+  const sign=(type:string,o:unknown)=>{
+   const raw=Buffer.from(JSON.stringify({id:'evt_Tala'+randomBytes(12).toString('hex'),livemode:false,type,data:{object:o}})),timestamp=Math.floor(Date.now()/1000);
+   return {raw,signature:'t='+timestamp+',v1='+createHmac('sha256',secret).update(timestamp+'.').update(raw).digest('hex')};
+  };
+  const sessionEvent=sign('checkout.session.completed',{...base,status:'complete',payment_status:'paid',payment_intent:piId});
+  const intentEvent=sign('payment_intent.succeeded',{object:'payment_intent',id:piId,livemode:false,status:'succeeded',amount:3745,amount_received:3745,currency:'mxn',metadata:meta});
+  const reconcileInput={intentId:window.intent_id,secret,sessionEvent,intentEvent},reconcileHost={authenticated:true,canReconcileHostedTest:true};
+  await assert.rejects(reconcileHostedPaidLab(config,client,reconcileHost,{...reconcileInput,intentEvent:{...intentEvent,signature:'invalid'}}));
+  await assert.rejects(reconcileHostedPaidLab(config,client,reconcileHost,reconcileInput),/REMOTE_PROOF_REQUIRED/);
+  paid=true;
+  const received=await reconcileHostedPaidLab(config,client,reconcileHost,reconcileInput);
+  assert.equal(received.status,'received');
+  const repeated=await reconcileHostedPaidLab(config,client,reconcileHost,reconcileInput);assert.equal(repeated.status,'received');assert.equal('replayed' in repeated&&repeated.replayed,true);
+  assert.equal((await readTelegramBuyerReceiptLab(config,{...proof,orderId:prepared.orderId})).paymentStatus,'paid');
+  assert.equal((await inspectM6StockHold(config.restaurantsPool,window.intent_id))?.state,'confirmed');
+  assert.deepEqual(await physical(f.config,next),{m6:3,m1:3});
+  const facts=await paymentsPool.query<{count:string}>("SELECT count(*)::text FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type='FundsConfirmed.v1'",[p.m8_payment_id]);assert.equal(facts.rows[0]?.count,'1');
+  const expProduct=await setup(f.config,4,'Tacos vencimiento DEMO '+id().slice(0,8));
+  const expReview={...review,id:id(),expires:Date.now()+240000};
+  const expOrder=await prepareTelegramPickupPurchaseLab(config,{...proof,cart:expProduct.cart,review:expReview,reviewId:expReview.id});
+  const exp=(await config.integrationPool.query<{intent_id:string;m8_payment_id:string;expires:number}>(`SELECT i.intent_id,i.m8_payment_id,extract(epoch from w.expires_at)::int AS expires FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id WHERE i.m1_order_id=$1`,[expOrder.orderId])).rows[0]!;
+  const expId='cs_test_Tala'+randomBytes(12).toString('hex');
+  const expBase={...base,id:expId,client_reference_id:expOrder.orderId,metadata:{order_id:expOrder.orderId,m8_payment_id:exp.m8_payment_id},expires_at:exp.expires};
+  let remoteExpired=false,ambiguous=false;
+  const expTransport:typeof fetch=async(_url,options)=>Response.json({...expBase,status:options?.method==='POST'?'open':remoteExpired?'expired':'open',payment_status:'unpaid',payment_intent:ambiguous?piId:null,url:'https://checkout.stripe.com/c/pay/'+expId});
+  const expClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:expTransport});
+  await createTelegramHostedSessionLab(config,expClient,host,{...proof,orderId:expOrder.orderId,paymentId:exp.m8_payment_id});
+  const expEvent=sign('checkout.session.expired',{...expBase,status:'expired',payment_status:'unpaid',payment_intent:null});
+  const expInput={intentId:exp.intent_id,secret,sessionEvent:expEvent};
+  await assert.rejects(reconcileHostedExpiredLab(config,expClient,reconcileHost,expInput),/EXPIRY_UNPROVEN/);
+  remoteExpired=true;ambiguous=true;
+  await assert.rejects(reconcileHostedExpiredLab(config,expClient,reconcileHost,expInput),/EXPIRY_UNPROVEN/);
+  assert.deepEqual(await physical(f.config,expProduct),{m6:3,m1:3});
+  ambiguous=false;
+  const cancelled=await reconcileHostedExpiredLab(config,expClient,reconcileHost,expInput);assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.inventoryRestored,true);assert.equal(cancelled.replayed,false);
+  assert.equal((await reconcileHostedExpiredLab(config,expClient,reconcileHost,expInput)).replayed,true);
+  assert.deepEqual(await physical(f.config,expProduct),{m6:4,m1:4});
+  assert.equal((await inspectM6StockHold(config.restaurantsPool,exp.intent_id))?.state,'released');
+  await assert.rejects(prepareTelegramPickupPurchaseLab(config,{...proof,cart:expProduct.cart,review:expReview,reviewId:expReview.id}),/HOSTED_CHECKOUT_EXPIRED/);
+
   await state.commit(123456789,3,{}, {withdrawal:true});
   await assert.rejects(prepareTelegramPickupPurchaseLab(config,input),/CURRENT_CONSENT_REQUIRED/);
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
@@ -1249,9 +1387,14 @@ test('RC9 private account port prepares a persisted M1/M8 order and returns owne
 });
 
 import {createTelegramDemoOperatorPort} from '../adapters/telegram-demo-operator-runtime.js';
-test('RC9 offline payment and independent merchant/driver fixtures complete digital pickup and presence',{skip:!enabled,timeout:120000},async()=>{
+import {recordCompletedDigitalPickupHeldLab} from '../adapters/completed-digital-pickup-finance-lab.js';
+import {runPickupHeldRetryTick,runPickupHeldRetryLab} from '../adapters/pickup-held-retry-lab.js';
+test('RC9 offline payment and independent merchant/driver fixtures complete digital pickup, held posting, failure recovery and presence',{skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL:'I_APPROVE_SINGLE_TESTER_OPERATOR_FIXTURES_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY'};
+ const financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL??'',max:8});
+ const unavailableFinance=new pg.Pool({connectionString:process.env.FINANCE_CI_URL??'',max:1});
+ await unavailableFinance.end();
+ const flags={TALA_TELEGRAM_FINANCE_APPROVAL:'I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY',TALA_TELEGRAM_PICKUP_HELD_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_HELD_ONLY',TALA_TELEGRAM_PICKUP_RETRY_APPROVAL:'I_APPROVE_PRIVATE_DEMO_PICKUP_RETRY_ONLY',TALA_WORKER_LOOP_APPROVAL:'I_APPROVE_SYNTHETIC_WORKER_LOOP_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL:'I_APPROVE_SINGLE_TESTER_OPERATOR_FIXTURES_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
  try{
@@ -1290,7 +1433,12 @@ test('RC9 offline payment and independent merchant/driver fixtures complete digi
   await f.config.ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1::uuid,$2::uuid,true)',[product.restaurantId,merchant]);
   const driver=(await f.config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES('telegram-demo-driver@example.test','Repartidor DEMO',$1,'driver') RETURNING id",[await hashPassword(password)])).rows[0]!.id;
   await f.config.ordersPool.query('INSERT INTO tala_core_v2.driver_profiles(account_id,approved) VALUES($1::uuid,true)',[driver]);
-  const operator=await createTelegramDemoOperatorPort({...config,paymentsPool},randomBytes(32));
+  const operatorKey=randomBytes(32);
+  const operator=await createTelegramDemoOperatorPort({...config,paymentsPool,financePool:unavailableFinance},operatorKey);
+  const recovery={...config,paymentsPool,financePool};
+  const authority={authenticated:true,canRecordHeldFinance:true};
+  await assert.rejects(recordCompletedDigitalPickupHeldLab(recovery,authority,result.orderId),/M11_PICKUP_HELD_PROOF_REQUIRED/);
+  await assert.rejects(runPickupHeldRetryTick(recovery,driver),/M11_PICKUP_RETRY_SCOPE_INVALID/);
   await assert.rejects(operator.run(proof(),{role:'merchant',action:'queue'}),/CURRENT_CONSENT_REQUIRED/);
   await state!.commit(123456789,2,{onboarding:{...consent,role:'merchant'}});
   const queue=await operator.run(proof(),{role:'merchant',action:'queue'});
@@ -1299,7 +1447,7 @@ test('RC9 offline payment and independent merchant/driver fixtures complete digi
   let version=queue.orders[0]!.version;
   for(const target of ['confirmed','preparing','ready'] as const){
    const next=await operator.run(proof(),{role:'merchant',action:'advance',orderId:result.orderId,expectedVersion:version,target});
-   assert.ok('version' in next);version=next.version;
+   assert.ok('version' in next&&typeof next.version==='string');version=next.version;
   }
   await state!.commit(123456789,3,{onboarding:consent});
   // Respect the same per-subject request cooldown used by the private Mini App.
@@ -1309,11 +1457,1062 @@ test('RC9 offline payment and independent merchant/driver fixtures complete digi
   await state!.commit(123456789,4,{onboarding:{...consent,role:'merchant'}});
   const done=await operator.run(proof(),{role:'merchant',action:'finish',orderId:result.orderId,expectedVersion:version,pin:pin.pin});
   assert.ok('status' in done);assert.equal(done.status,'delivered');
-  await state!.commit(123456789,5,{onboarding:{...consent,role:'driver'}});
+  assert.ok('heldAccounting' in done);assert.equal(done.heldAccounting,'pending_retry');
+  const journal=async(orderId:string)=>(await financePool.query<{snapshot:{totalMinor:string;merchantPayableMinor:string;platformGrossMinor:string};lines:{side:string;amountMinor:string}[]}>('SELECT snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1',[orderId])).rows;
+  assert.equal((await journal(result.orderId)).length,0);
+  // Retry from committed outbox, independent of the PIN/session or process.
+  const controller=new AbortController();
+  let tick:{posted:number;retry:number}|undefined;
+  const loop=await runPickupHeldRetryLab(recovery,merchant,{signal:controller.signal,intervalMs:5000,onCycle:r=>{tick=r;controller.abort();},onFailure:()=>controller.abort()});
+  assert.equal(loop.ticks,1);assert.equal(loop.failures,0);
+  assert.equal(tick?.posted,1);assert.equal(tick?.retry,0);
+  const row=(await journal(result.orderId))[0]!;
+  assert.equal(row.snapshot.totalMinor,'3745');assert.equal(row.snapshot.merchantPayableMinor,'2905');assert.equal(row.snapshot.platformGrossMinor,'840');
+  assert.equal(row.lines.filter(l=>l.side==='debit').reduce((n,l)=>n+BigInt(l.amountMinor),0n),3745n);
+  assert.equal(row.lines.filter(l=>l.side==='credit').reduce((n,l)=>n+BigInt(l.amountMinor),0n),3745n);
+  const repeats=await Promise.all([recordCompletedDigitalPickupHeldLab(recovery,authority,result.orderId),recordCompletedDigitalPickupHeldLab(recovery,authority,result.orderId)]);
+  assert.ok(repeats.every(x=>x.replayed));
+  const again=await runPickupHeldRetryTick(recovery,merchant);
+  assert.equal(again.posted,0);assert.ok(again.present>=1);
+  assert.equal((await journal(result.orderId)).length,1);
+  assert.deepEqual(await physical(f.config,product),{m6:3,m1:3});
+
+  // Second independent purchase: healthy finance is posted immediately.
+  const healthy=await createTelegramDemoOperatorPort(recovery,operatorKey);
+  await state!.commit(123456789,5,{onboarding:consent});
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const secondReview={...review,id:id(),expires:Date.now()+240000};
+  const second=await port.run(proof(),'simulate-payment',()=>({cart:product.cart,review:secondReview}));
+  assert.ok('orderId' in second);assert.notEqual(second.orderId,result.orderId);
+  await state!.commit(123456789,6,{onboarding:{...consent,role:'merchant'}});
+  const q2=await healthy.run(proof(),{role:'merchant',action:'queue'});
+  assert.ok('orders' in q2);let v2=q2.orders.find(o=>o.orderId===second.orderId)!.version;
+  for(const target of ['confirmed','preparing','ready'] as const){
+   const next=await healthy.run(proof(),{role:'merchant',action:'advance',orderId:second.orderId,expectedVersion:v2,target});
+   assert.ok('version' in next&&typeof next.version==='string');v2=next.version;
+  }
+  await state!.commit(123456789,7,{onboarding:consent});
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const pin2=await port.run(proof(),'pickup-pin',undefined,second.orderId);
+  assert.ok('pin' in pin2);
+  await state!.commit(123456789,8,{onboarding:{...consent,role:'merchant'}});
+  const done2=await healthy.run(proof(),{role:'merchant',action:'finish',orderId:second.orderId,expectedVersion:v2,pin:pin2.pin});
+  assert.ok('heldAccounting' in done2);assert.equal(done2.heldAccounting,'recorded');
+  assert.equal((await journal(second.orderId)).length,1);
+  assert.deepEqual(await physical(f.config,product),{m6:2,m1:2});
+  await state!.commit(123456789,9,{onboarding:{...consent,role:'driver'}});
   const presence=await operator.run(proof(),{role:'driver',action:'presence'});
   assert.ok('presenceVersion' in presence);assert.equal(presence.dispatchEnabled,false);
   const online=await operator.run(proof(),{role:'driver',action:'toggle',online:true,expectedVersion:presence.presenceVersion});
-  assert.ok('online' in online);assert.equal(online.online,true);assert.equal(online.dispatchEnabled,false);
+  assert.ok('online' in online&&'dispatchEnabled' in online);assert.equal(online.online,true);assert.equal(online.dispatchEnabled,false);
   await assert.rejects(operator.run(proof(),{role:'merchant',action:'queue'}),/CURRENT_CONSENT_REQUIRED/);
- }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),financePool.end(),f.close()]);}
+});
+
+import {createReservedLabDelivery,reconcileReservedLabDelivery} from '../adapters/inventory-checkout-lab.js';
+import {startStripeTestLabDelivery,reconcileStripeTestLabDelivery} from '../adapters/stripe-test-checkout-lab.js';
+test('RC25I reuses M6/M1 reserved checkout for delivery: modality, address-bound retry and recovery',
+ {skip:!enabled,timeout:120000},async()=>{
+ const f=fixture();
+ try{
+  const s=await setup(f.config,4,undefined,true),u=await customer(f.config);
+  const input={sessionToken:u.sessionToken,cart:s.cart,idempotencyKey:'rc25i-delivery-'+id(),
+   deliveryAddress:'Calle Prueba 100, Tala'};
+  await assert.rejects(createReservedLabDelivery(f.config,{...input,labFaultAfter:'after_m1_commit'}),isError('M11_TEST_INJECTED_CRASH'));
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  await assert.rejects(createReservedLabDelivery(f.config,{...input,deliveryAddress:'Calle Otra 200, Tala'}),isError('M11_INTENT_IDEMPOTENCY_CONFLICT'));
+  await assert.rejects(createReservedLabPickup(f.config,input),isError('M11_INTENT_IDEMPOTENCY_CONFLICT'));
+  const recovered=await reconcileReservedLabDelivery(f.config,input);
+  assert.equal(recovered.state,'confirmed');
+  const first=await createReservedLabDelivery(f.config,input);
+  assert.equal(first.replayed,true);assert.equal(first.totalMinor,'7645');
+  const row=(await f.config.ordersPool.query<{fulfillment:string;delivery_address:string}>('SELECT fulfillment,delivery_address FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0];
+  assert.deepEqual(row,{fulfillment:'delivery',delivery_address:input.deliveryAddress});
+  assert.equal((await record(f.config,first.holdId)).state,'confirmed');
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  const disabled=await setup(f.config,2,undefined,false);
+  await assert.rejects(createReservedLabDelivery(f.config,{...input,cart:disabled.cart,idempotencyKey:'rc25i-disabled-'+id()}),isError('M11_BRANCH_NOT_OPEN_FOR_DELIVERY'));
+  assert.deepEqual(await physical(f.config,disabled),{m6:2,m1:2});
+ }finally{await f.close();}
+});
+
+test('RC25K Stripe TEST delivery: frozen fees, shared stock reservation, verified webhook and payment-method isolation',
+ {skip:!enabled,timeout:150000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
+ try{
+  const s=await setup(f.config,4,undefined,true),u=await customer(f.config),provider=await offlineStripeTest();
+  const config={...f.config,paymentsPool},input={m4SessionToken:u.sessionToken,cart:s.cart,idempotencyKey:'rc25k-'+id(),deliveryAddress:'Calle Prueba 200, Tala'};
+  const first=await startStripeTestLabDelivery(config,provider.client,input);
+  assert.equal(first.orderStatus,'awaiting_payment');assert.equal(provider.amount(),7645);
+  assert.equal(first.m6HoldConfirmed,false);assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  await assert.rejects(startStripeTestLabDelivery(config,provider.client,{...input,deliveryAddress:'Calle Otra 300, Tala'}),isError('M11_STRIPE_IDEMPOTENCY_CONFLICT'));
+  await assert.rejects(startStripeTestLabPickup(config,provider.client,input),isError('M11_STRIPE_IDEMPOTENCY_CONFLICT'));
+  await assert.rejects(createReservedLabDelivery(config,{sessionToken:u.sessionToken,cart:s.cart,idempotencyKey:input.idempotencyKey,deliveryAddress:input.deliveryAddress}),isError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT'));
+  const authority={authenticated:true,canReconcileStripeTest:true};
+  assert.equal((await reconcileStripeTestLabDelivery(config,authority,first.intentId)).status,'awaiting_verified_test_webhook');
+  await assert.rejects(reconcileStripeTestLabPickup(config,authority,first.intentId),isError('M11_STRIPE_PAYMENT_ORDER_MISMATCH'));
+  const signed=signedTestStripeWebhook(first.paymentId,provider.pi,provider.amount());
+  await ingestM8StripeTestWebhook(paymentsPool,signed.secret,signed.raw,signed.signature);
+  const paid=await reconcileStripeTestLabDelivery(config,authority,first.intentId);
+  assert.equal(paid.status,'received');assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'confirmed');
+  const again=await startStripeTestLabDelivery(config,provider.client,input);
+  assert.equal(again.orderId,first.orderId);assert.equal(again.paymentId,first.paymentId);assert.equal(again.m6HoldConfirmed,true);
+  assert.equal(provider.stats().creates,1);
+  assert.equal((await config.integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[first.intentId])).rows[0]?.state,'verified');
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  const cashKey='rc25k-cash-'+id();
+  await createReservedLabDelivery(config,{sessionToken:u.sessionToken,cart:s.cart,idempotencyKey:cashKey,deliveryAddress:input.deliveryAddress});
+  await assert.rejects(startStripeTestLabDelivery(config,provider.client,{...input,idempotencyKey:cashKey}),isError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT'));
+  assert.deepEqual(await physical(f.config,s),{m6:2,m1:2});
+ }finally{await Promise.all([f.close(),paymentsPool.end()]);}
+});
+
+
+import {createCreceEnrollmentLab as createStripeCustomerGateway} from '../adapters/crece-enrollment-gateway-lab.js';
+import {createIntegrationLabHttpServer} from '../src/http-lab.js';
+import {createCreceLabClient} from '../src/crece-client-lab.js';
+import {DATABASES,type DbKey} from '../src/admission.js';
+import type {AddressInfo} from 'node:net';
+import {createPlace} from '../../locations/src/places.js';
+import {advanceMerchantOrder,MerchantOrderError} from '../../../src/modules/orders/merchant-orders.ts';
+import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
+import {advanceDelivery,issueBuyerHandoffPin,finishCashOrder,finishVerifiedStripeTestDelivery,attestCash} from '../../../src/modules/orders/handoff.ts';
+import {dispatchVerifiedStripeTestOrder,issueLinkedStripeTestDeliveryPin} from '../adapters/stripe-test-dispatch-lab.js';
+import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance,inspectCompletedStripeTestBalance,postVerifiedStripeTestCharge,inspectCompletedStripeTestPayout,recordVerifiedStripeTestPayout} from '../adapters/completed-delivery-consumers-lab.js';
+
+import {listTelegramDigitalOffersLab,respondTelegramDigitalOfferLab,advanceTelegramDigitalDeliveryLab,finishTelegramDigitalDeliveryLab,recordTelegramDigitalLocationLab} from '../adapters/telegram-operator-lab.js';
+import {issueTelegramDigitalDeliveryPinLab} from '../adapters/telegram-tracking-lab.js';
+
+import {readTelegramOperatorBalanceLab} from '../adapters/telegram-operator-lab.js';
+
+import {runVerifiedDeliveryWorkerTick} from '../adapters/verified-delivery-worker-lab.js';
+
+import {shareTelegramDeliveryLocationLab,stopTelegramDeliveryLocationLab} from '../adapters/telegram-operator-lab.js';
+import {readTelegramSharedDeliveryTrackingLab} from '../adapters/telegram-tracking-lab.js';
+
+import {runVerifiedDispatchWorkerTick} from '../adapters/verified-dispatch-worker-lab.js';
+test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collection and default deny',
+ {skip:!enabled,timeout:120000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:10});
+ const notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL??'',max:10}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL??'',max:10}),financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL??'',max:10});
+ const previous=process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED,previousGateway=process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED,previousPublic=process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED;
+ process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED='false';
+ const telegramFlags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB'};
+ const telegramPrior=Object.fromEntries([...Object.keys(telegramFlags),'TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL','TALA_TELEGRAM_FINANCE_APPROVAL','TALA_TELEGRAM_TRACKING_APPROVAL','TALA_DISPATCH_WORKER_APPROVAL','TALA_OSRM_ROUTE_APPROVAL'].map(k=>[k,process.env[k]]));
+ Object.assign(process.env,telegramFlags);delete process.env.TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL;
+ const locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL??''}),securityPool=new pg.Pool({connectionString:process.env.SECURITY_CI_URL??''}),locationCipher=new PrivateLocationCipher(randomBytes(32));
+ let server:ReturnType<typeof createIntegrationLabHttpServer>|undefined;
+ try{
+  const s=await setup(f.config,3,undefined,true),u=await customer(f.config),provider=await offlineStripeTest();
+  const config={...f.config,paymentsPool},input={m4SessionToken:u.sessionToken,cart:s.cart,idempotencyKey:'rc25l-'+id(),deliveryAddress:'Calle Prueba 300, Tala'};
+  const zoneAdmin={actorId:id(),canManageZones:true},center={latitude:20.65,longitude:-103.7};
+  const zone=await createZone(locationsPool,zoneAdmin,{operationId:id(),slug:'stripe-'+id().slice(0,12),name:'Zona Stripe LAB',city:'tala',center,radiusMeters:2000});
+  await updateZone(locationsPool,zoneAdmin,{zoneId:zone.id,expectedVersion:1,status:'active'});
+  const place=await createPlace(locationsPool,locationCipher,{actorId:u.m4Id},{operationId:id(),data:{label:'Casa LAB',addressLine:input.deliveryAddress,city:'tala',point:center,postalCode:null,reference:''}});
+  const gate=createStripeCustomerGateway({...config,locationsPool,locationCipher,stripeTestClient:provider.client,security:{pool:securityPool,keyring:{stripe01:randomBytes(32)},pseudonymKey:randomBytes(32)},grantKeyId:'stripe01'});
+  const dbUrls=Object.fromEntries(Object.entries(DATABASES).map(([key,db])=>[key,'postgresql://integration_ci:only_ci@127.0.0.1:5432/'+db])) as Record<DbKey,string>;
+  server=createIntegrationLabHttpServer({env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:gate});
+  const http=server;
+  await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
+  const client=createCreceLabClient('http://127.0.0.1:'+(http.address() as AddressInfo).port);
+  const checkout={cart:s.cart,idempotencyKey:input.idempotencyKey,placeId:place.id,expectedPlaceVersion:1};
+  delete process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED;
+  await assert.rejects(client.call('createLinkedStripeTestDelivery',u.sessionToken,checkout),isError('M11_STRIPE_CUSTOMER_GATEWAY_DISABLED'));
+  process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED='true';
+  const foreign=await customer(config);
+  await assert.rejects(client.call('createLinkedStripeTestDelivery',foreign.sessionToken,checkout),isError('M11_PLACE_NOT_FOUND'));
+  await assert.rejects(client.call('createLinkedStripeTestDelivery',u.sessionToken,{...checkout,expectedPlaceVersion:2}),isError('M11_PLACE_VERSION_CONFLICT'));
+  const first=await client.call('createLinkedStripeTestDelivery',u.sessionToken,checkout);
+  assert.equal(first.testOnly,true);assert.equal(first.commercialReady,false);
+  assert.equal((await client.call('createLinkedStripeTestDelivery',u.sessionToken,checkout)).orderId,first.orderId);
+  assert.equal(provider.stats().creates,1);
+  const merchant=(await config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Merchant TEST',$2,'merchant') RETURNING id",['stripe-merchant-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
+  const driver=(await config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Driver TEST',$2,'driver') RETURNING id",['stripe-driver-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
+  await config.ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1,$2,true)',[s.restaurantId,merchant]);
+  await config.ordersPool.query("INSERT INTO tala_core_v2.driver_profiles(account_id,approved,is_online,dispatch_heartbeat_at) VALUES($1,true,true,clock_timestamp())",[driver]);
+  const botToken='123456:'+randomBytes(32).toString('base64url');
+  const tgConfig={...config,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321'])};
+  const sign=(n:number)=>{const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:n})};const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');return new URLSearchParams({...data,hash}).toString();};
+  const driverProof={initData:sign(123456789),sessionToken:await issueSession(config.ordersPool,driver)},buyerProof={initData:sign(987654321),sessionToken:u.sessionToken};
+  await linkTelegramOperatorLab(tgConfig,driverProof);await linkTelegramCustomerLab(tgConfig,buyerProof);
+  await assert.rejects(listTelegramDigitalOffersLab(tgConfig,driverProof),/DIGITAL_DELIVERY_DISABLED/);
+  process.env.TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL='I_APPROVE_SYNTHETIC_TELEGRAM_DIGITAL_DELIVERY_ONLY';
+  const scope={orderIds:[first.orderId],driverIds:[driver]},host={authenticated:true,canDispatchStripeTest:true};
+  process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED='true';
+  await assert.rejects(dispatchVerifiedStripeTestOrder(config,host,first.orderId,[driver]),isError('M11_STRIPE_DISPATCH_NOT_VERIFIED'));
+  assert.equal((await dispatchNext(config.ordersPool,scope)).state,'idle');
+  const workerHost={authenticated:true,canRunDispatchWorker:true};
+  delete process.env.TALA_DISPATCH_WORKER_APPROVAL;
+  await assert.rejects(runVerifiedDispatchWorkerTick(config,workerHost,scope),isError('M11_DISPATCH_WORKER_DISABLED'));
+  process.env.TALA_DISPATCH_WORKER_APPROVAL='I_APPROVE_SYNTHETIC_DISPATCH_COHORT_ONLY';
+  assert.equal((await runVerifiedDispatchWorkerTick(config,workerHost,scope)).results[0]?.state,'not_ready');
+  await assert.rejects(runVerifiedDispatchWorkerTick(config,workerHost,{...scope,driverIds:[driver,driver]}),isError('M11_DISPATCH_WORKER_SCOPE_INVALID'));
+  const signed=signedTestStripeWebhook(first.paymentId,provider.pi,provider.amount());
+  await ingestM8StripeTestWebhook(paymentsPool,signed.secret,signed.raw,signed.signature);
+  await reconcileStripeTestLabDelivery(config,{authenticated:true,canReconcileStripeTest:true},first.intentId);
+  let v=2n;
+  for(const target of ['confirmed','preparing','ready'] as const)
+   v=(await advanceMerchantOrder(config.ordersPool,{orderId:first.orderId,actorId:merchant,target,expectedVersion:v,commandKey:id()})).version;
+  delete process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED;
+  assert.equal((await dispatchNext(config.ordersPool,scope)).state,'idle');
+  process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED='true';
+  await assert.rejects(dispatchVerifiedStripeTestOrder(config,{authenticated:true},first.orderId,[driver]),isError('M11_STRIPE_DISPATCH_FORBIDDEN'));
+  const batches=await Promise.all([runVerifiedDispatchWorkerTick(config,workerHost,scope),runVerifiedDispatchWorkerTick(config,workerHost,scope)]);
+  const offered=batches.flatMap(x=>x.results).filter(x=>x.state==='offered');
+  assert.equal(offered.length,1);
+  const offer=offered[0]!;
+  assert.ok(offer.offerId);
+  assert.equal((await runVerifiedDispatchWorkerTick(config,workerHost,scope)).results[0]?.state,'idle');
+  assert.equal((await runVerifiedDispatchWorkerTick(config,workerHost,{...scope,orderIds:[id()]})).results[0]?.state,'needs_review');
+  const rows=await listDriverDispatchOffers(config.ordersPool,driver);
+  assert.equal(rows[0]?.paymentMethod,'stripe');assert.ok(!JSON.stringify(rows).includes(input.deliveryAddress));
+  const tgOffers=await listTelegramDigitalOffersLab(tgConfig,driverProof);
+  assert.equal(tgOffers.offers[0]?.offerId,offer.offerId);assert.ok(!JSON.stringify(tgOffers).includes(input.deliveryAddress));
+  await assert.rejects(respondTelegramDigitalOfferLab(tgConfig,{...driverProof,offerId:id(),accept:true}),/OFFER_DENIED/);
+  const results=await Promise.all([acceptDispatchOffer(config.ordersPool,driver,offer.offerId),respondTelegramDigitalOfferLab(tgConfig,{...driverProof,offerId:offer.offerId,accept:true})]);
+  assert.equal(results.filter(x=>!x.replayed).length,1);
+  const assigned=results[0]! as Awaited<ReturnType<typeof acceptDispatchOffer>>;
+  assert.equal(assigned.status,'assigned');assert.ok(assigned.version);
+  const pickup=await advanceTelegramDigitalDeliveryLab(tgConfig,{...driverProof,orderId:first.orderId,commandKey:id(),expectedVersion:String(assigned.version),target:'picked_up'});
+  const transit=await advanceTelegramDigitalDeliveryLab(tgConfig,{...driverProof,orderId:first.orderId,commandKey:id(),expectedVersion:pickup.version,target:'on_the_way'});
+  const gps={...driverProof,orderId:first.orderId,latitude:20.65,longitude:-103.7,accuracyMeters:20,sequence:'1',observedAt:new Date().toISOString()};
+  const fix=await recordTelegramDigitalLocationLab(tgConfig,gps);assert.equal(fix.accepted,true);
+  assert.equal((await recordTelegramDigitalLocationLab(tgConfig,gps)).replayed,true);
+  const trackingProof={...buyerProof,orderId:first.orderId};
+  delete process.env.TALA_TELEGRAM_TRACKING_APPROVAL;
+  await assert.rejects(shareTelegramDeliveryLocationLab(tgConfig,{...gps,consent:true}),/SHARE_DISABLED/);
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof)).location,null);
+  process.env.TALA_TELEGRAM_TRACKING_APPROVAL='I_APPROVE_PRIVATE_LAB_ORDER_LOCATION_SHARE_ONLY';
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof)).location,null);
+  assert.equal((await shareTelegramDeliveryLocationLab(tgConfig,{...gps,consent:true})).shared,true);
+  const tracked=await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof);
+  assert.equal(tracked.status,'on_the_way');assert.equal(tracked.etaMinutes,null);
+  assert.equal(tracked.location?.latitude,20.65);assert.equal(tracked.location?.longitude,-103.7);assert.equal(tracked.location?.approximate,true);
+  assert.doesNotMatch(JSON.stringify(tracked),/driverId|subjectHash|sequence|Destino|Calle Prueba|pin/i);
+  let routeCalls=0,routeFails=false;
+  const routingConfig={...tgConfig,trackingRoute:{locationsPool,cipher:locationCipher,route:async(p:{origin:{latitude:number;longitude:number};destination:{latitude:number;longitude:number}})=>{
+   routeCalls++;assert.deepEqual(p.origin,{latitude:20.65,longitude:-103.7});assert.deepEqual(p.destination,center);
+   if(routeFails)throw Error('route unavailable');
+   return {source:'osrm_local_lab' as const,distanceMeters:700,durationSeconds:121,geometry:[[-103.7,20.65],[-103.699,20.651],[-103.7,20.65]] as const,trafficVerified:false as const,commercialReady:false as const};
+  }}};
+  delete process.env.TALA_OSRM_ROUTE_APPROVAL;
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof)).etaMinutes,null);assert.equal(routeCalls,0);
+  process.env.TALA_OSRM_ROUTE_APPROVAL='I_APPROVE_LOCAL_LAB_ROUTE_PREVIEW_ONLY';
+  const estimate=await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof);
+  assert.equal(estimate.etaMinutes,3);assert.equal(estimate.routeDistanceMeters,700);assert.equal(estimate.routeSource,'osrm_local_lab');assert.equal(routeCalls,1);assert.equal(estimate.routeDiagram?.kind,'relative_route');assert.ok(estimate.routeDiagram?.points.every(p=>p.every(n=>n>=0&&n<=100)));
+  assert.doesNotMatch(JSON.stringify(estimate),/geometry|place_id|driverId|Calle Prueba/i);
+  const driverRoute=await readTelegramDriverRouteLab(routingConfig,{...driverProof,orderId:first.orderId});
+  assert.equal(driverRoute.destination,input.deliveryAddress);assert.equal(driverRoute.etaMinutes,3);assert.equal(driverRoute.routeDiagram?.kind,'relative_route');
+  await assert.rejects(readTelegramDriverRouteLab(routingConfig,{...driverProof,orderId:id()}));
+  routeFails=true;assert.equal((await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof)).etaMinutes,null);routeFails=false;
+  await assert.rejects(readTelegramSharedDeliveryTrackingLab(tgConfig,{...trackingProof,initData:driverProof.initData}),/LINK_DENIED/);
+  await assert.rejects(readTelegramSharedDeliveryTrackingLab(tgConfig,{...trackingProof,orderId:id()}));
+  await tgConfig.integrationPool.query("UPDATE tala_integration_v2.telegram_order_location_shares SET expires_at=clock_timestamp()-interval '1 second' WHERE order_id=$1",[first.orderId]);
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof)).location,null);
+  const expiredCalls=routeCalls;assert.equal((await readTelegramSharedDeliveryTrackingLab(routingConfig,trackingProof)).etaMinutes,null);assert.equal(routeCalls,expiredCalls);
+  await stopTelegramDeliveryLocationLab(tgConfig,{...driverProof,orderId:first.orderId});
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,trackingProof)).location,null);
+  assert.equal(transit.status,'on_the_way');
+  assert.equal((await config.ordersPool.query<{payment_status:string}>('SELECT payment_status FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0]?.payment_status,'paid');
+  await assert.rejects(issueBuyerHandoffPin(config.ordersPool,u.buyerId,first.orderId),(e:unknown)=>e instanceof OrderServiceError&&e.code==='HANDOFF_NOT_READY');
+  await assert.rejects(attestCash(config.ordersPool,first.orderId,driver,'driver'),(e:unknown)=>e instanceof OrderServiceError&&e.code==='CASH_HANDOFF_NOT_READY');
+  const outsider=await customer(config);
+  await assert.rejects(issueLinkedStripeTestDeliveryPin(config,{sessionToken:outsider.sessionToken,orderId:first.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
+  const downstream={...config,notificationPool,analyticsPool,financePool,kid:'stripe01',
+    keys:{orders:{stripe01:randomBytes(32)},logistics:{stripe01:randomBytes(32)},payments:{stripe01:randomBytes(32)}} satisfies IssuerKeys};
+  const authority={authenticated:true,canRelayM1Outbox:true,canRecordHeldFinance:true};
+  await assert.rejects(connectCompletedStripeTestDelivery(downstream,authority,first.orderId),isError('M11_STRIPE_HANDOFF_NOT_PROVEN'));
+  await assert.rejects(client.call('issueLinkedStripeTestCustomerPin',outsider.sessionToken,{orderId:first.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
+  const issued=await issueTelegramDigitalDeliveryPinLab(tgConfig,{...buyerProof,orderId:first.orderId});
+  const command={orderId:first.orderId,actorId:driver,commandKey:id(),expectedVersion:BigInt(transit.version)};
+  await assert.rejects(finishCashOrder(config.ordersPool,command,'driver',issued.pin),(e:unknown)=>e instanceof OrderServiceError&&e.code==='HANDOFF_NOT_READY');
+  const wrong=issued.pin==='10000000'?'10000001':'10000000';
+  await assert.rejects(finishVerifiedStripeTestDelivery(config.ordersPool,command,wrong),(e:unknown)=>e instanceof OrderServiceError&&e.code==='PIN_INVALID');
+  const completed=await Promise.all([finishVerifiedStripeTestDelivery(config.ordersPool,command,issued.pin),finishTelegramDigitalDeliveryLab(tgConfig,{...driverProof,orderId:first.orderId,expectedVersion:transit.version,commandKey:command.commandKey,pin:issued.pin})]);
+  assert.equal(completed.filter(x=>!x.replayed).length,1);assert.equal(completed[0]?.status,'delivered');
+  assert.equal((await readTelegramSharedDeliveryTrackingLab(tgConfig,{...buyerProof,orderId:first.orderId})).location,null);
+  await assert.rejects(readTelegramDriverRouteLab(tgConfig,{...driverProof,orderId:first.orderId}));
+  await assert.rejects(finishVerifiedStripeTestDelivery(config.ordersPool,command,wrong),(e:unknown)=>e instanceof OrderServiceError&&e.code==='IDEMPOTENCY_CONFLICT');
+  const proof=await config.ordersPool.query<{status:string;payment_status:string;consumed:boolean;cash_ack:boolean;events:number}>(
+    "SELECT o.status,o.payment_status,h.pin_consumed_at IS NOT NULL AS consumed,(h.buyer_cash_ack_at IS NOT NULL OR h.custodian_cash_ack_at IS NOT NULL OR h.custody_settled_at IS NOT NULL) AS cash_ack,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=o.id AND event_type='order.delivered') AS events FROM tala_core_v2.orders o JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id WHERE o.id=$1",[first.orderId]);
+  assert.deepEqual(proof.rows[0],{status:'delivered',payment_status:'paid',consumed:true,cash_ack:false,events:1});
+  await assert.rejects(connectCompletedCashDelivery(downstream,authority,first.orderId),isError('M11_CASH_HANDOFF_NOT_PROVEN'));
+  await assert.rejects(connectCompletedStripeTestDelivery(downstream,{...authority,canRecordHeldFinance:false},first.orderId),isError('M11_DELIVERY_HOST_FORBIDDEN'));
+  const auditAuth={authenticated:true,canAuditHeldFinance:true};
+  const missing=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);
+  assert.equal(missing.entries[0]?.reason,'M3_ALLOCATION_MISSING');
+  const posted=await connectCompletedStripeTestDelivery(downstream,authority,first.orderId);
+  assert.equal(posted.paymentMethod,'stripe');assert.equal(posted.journalReplayed,false);assert.equal(posted.driverClaimReplayed,false);
+  assert.equal(posted.merchantPendingMinor,'2905');assert.equal(posted.driverPendingMinor,'3200');
+  assert.equal(posted.withdrawable,false);assert.equal(posted.externalTransfersEnabled,false);
+  delete process.env.TALA_TELEGRAM_FINANCE_APPROVAL;
+  const balanceConfig={...tgConfig,financePool};
+  await assert.rejects(readTelegramOperatorBalanceLab(balanceConfig,driverProof),/FINANCE_DISABLED/);
+  process.env.TALA_TELEGRAM_FINANCE_APPROVAL='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY';
+  const driverBalance=await readTelegramOperatorBalanceLab(balanceConfig,driverProof);
+  assert.equal(driverBalance.pendingMinor,'3200');assert.equal(driverBalance.availableMinor,'0');assert.equal(driverBalance.withdrawable,false);
+  const merchantConfig={...balanceConfig,subjectKey:randomBytes(32)};
+  const merchantProof={initData:driverProof.initData,sessionToken:await issueSession(config.ordersPool,merchant)};
+  await linkTelegramOperatorLab(merchantConfig,merchantProof);
+  const merchantBalance=await readTelegramOperatorBalanceLab(merchantConfig,merchantProof);
+  assert.equal(merchantBalance.pendingMinor,'2905');assert.equal(merchantBalance.availableMinor,'0');
+  await assert.rejects(readTelegramOperatorBalanceLab(balanceConfig,merchantProof),/LINK_DENIED/);
+  await revokeTelegramOperatorLab(merchantConfig,merchantProof);
+  await assert.rejects(readTelegramOperatorBalanceLab(merchantConfig,merchantProof),/LINK_DENIED/);
+  assert.equal('delivered' in posted.notification&&posted.notification.delivered,true);
+  assert.equal('delivered' in posted.analytics&&posted.analytics.delivered,true);
+  const replay=await connectCompletedStripeTestDelivery(downstream,authority,first.orderId);
+  assert.equal(replay.journalId,posted.journalId);assert.equal(replay.driverClaimId,posted.driverClaimId);
+  assert.equal(replay.duplicateEvent,true);assert.equal(replay.journalReplayed,true);assert.equal(replay.driverClaimReplayed,true);
+  const priorWorker=process.env.TALA_DELIVERY_WORKER_APPROVAL;
+  try{
+   delete process.env.TALA_DELIVERY_WORKER_APPROVAL;
+   const workerAuth={authenticated:true,canRunDeliveryWorker:true};
+   await assert.rejects(runVerifiedDeliveryWorkerTick(downstream,workerAuth,[first.orderId]),isError('M11_DELIVERY_WORKER_DISABLED'));
+   process.env.TALA_DELIVERY_WORKER_APPROVAL='I_APPROVE_SYNTHETIC_DELIVERY_REPLAY_ONLY';
+   const absent=id();
+   const batch=await runVerifiedDeliveryWorkerTick(downstream,workerAuth,[absent,first.orderId]);
+   assert.deepEqual(batch.results,[{orderId:absent,state:'needs_review'},{orderId:first.orderId,state:'completed'}]);
+   assert.equal(batch.withdrawable,false);
+   assert.equal((await runVerifiedDeliveryWorkerTick(downstream,workerAuth,[first.orderId])).results[0]?.state,'completed');
+   await assert.rejects(runVerifiedDeliveryWorkerTick(downstream,workerAuth,[first.orderId,first.orderId]),isError('M11_DELIVERY_WORKER_SCOPE_INVALID'));
+  }finally{if(priorWorker===undefined)delete process.env.TALA_DELIVERY_WORKER_APPROVAL;else process.env.TALA_DELIVERY_WORKER_APPROVAL=priorWorker;}
+  const runtimeFlags={CORE_V2_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_DELIVERY_WORKER_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_REPLAY_ONLY',TALA_WORKER_LOOP_APPROVAL:'I_APPROVE_SYNTHETIC_WORKER_LOOP_ONLY',TALA_LOGISTICS_RUNTIME_APPROVAL:'I_APPROVE_ISOLATED_LOGISTICS_RUNTIME_ONLY'};
+  const runtimePrior=Object.fromEntries(Object.keys(runtimeFlags).map(k=>[k,process.env[k]]));
+  Object.assign(process.env,runtimeFlags);
+  try{
+   const controller=new AbortController();let cycles=0;
+   const runtime=await runLogisticsRuntimeLab(downstream,scope,{intervalMs:5000,signal:controller.signal,onFailure:()=>controller.abort(),onCycle:r=>{cycles++;controller.abort();assert.equal(r.delivery[0]?.state,'completed');}});
+   assert.equal(runtime.ticks,1);assert.equal(cycles,1);
+   const restarted=new AbortController();const second=await runLogisticsRuntimeLab(downstream,scope,{intervalMs:5000,signal:restarted.signal,onFailure:()=>restarted.abort(),onCycle:r=>{restarted.abort();assert.equal(r.delivery[0]?.state,'completed');}});
+   assert.equal(second.ticks,1);
+  }finally{for(const [k,v] of Object.entries(runtimePrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+  const audit=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);
+  assert.equal(audit.matched,1);assert.equal(audit.needsReview,0);
+  assert.equal(audit.entries[0]?.custodyState,'stripe_test_bank_unsettled');
+  assert.equal(audit.stripeTestBankUnsettledMinor,'7645');assert.equal(audit.cashCustodyUnsettledMinor,'0');
+  assert.equal(audit.entries[0]?.stripeChargeState,'unposted');assert.equal(audit.entries[0]?.stripePlatformAfterFeePostedMinor,null);
+  assert.equal(audit.stripeGrossUnpostedMinor,'7645');assert.equal(audit.stripeGrossPostedMinor,'0');
+  assert.equal(audit.stripeChargesUnposted,1);assert.equal(audit.stripeChargesPosted,0);
+  assert.equal(audit.merchantHeldMinor,'2905');assert.equal(audit.driverHeldMinor,'3200');assert.equal(audit.platformHeldMinor,'1540');
+  assert.equal(audit.availableMinor,'0');assert.equal(audit.withdrawalsAuthorized,false);
+  const balanceAuth={authenticated:true,canInspectStripeTestBalance:true};
+  await assert.rejects(inspectCompletedStripeTestBalance(downstream,provider.client,{authenticated:true},first.orderId),isError('M11_STRIPE_BALANCE_FORBIDDEN'));
+  const pending=await inspectCompletedStripeTestBalance(downstream,provider.client,balanceAuth,first.orderId);
+  assert.equal(pending.stripeBalanceStatus,'pending');assert.equal(pending.grossMinor,'7645');assert.equal(pending.processorFeeMinor,'400');assert.equal(pending.netMinor,'7245');
+  assert.equal(pending.platformAfterProcessorFeeMinor,'1140');assert.equal(pending.fundingShortfallMinor,'0');
+  provider.setBalance('available');
+  const available=await inspectCompletedStripeTestBalance(downstream,provider.client,balanceAuth,first.orderId);
+  assert.equal(available.stripeBalanceStatus,'available');assert.equal(available.bankReconciled,false);assert.equal(available.availableForWithdrawalMinor,'0');
+  const payoutAuth={authenticated:true,canInspectStripeTestPayout:true};
+  const payoutInput={payoutId:provider.payoutId,orderIds:[first.orderId]};
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,{authenticated:true},payoutInput),isError('M11_STRIPE_PAYOUT_FORBIDDEN'));
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,{...payoutInput,orderIds:[first.orderId,first.orderId]}),isError('M11_STRIPE_PAYOUT_SCOPE_INVALID'));
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_POSTINGS_REQUIRED'));
+  const postingAuth={authenticated:true,canPostStripeTestCharge:true};
+  await assert.rejects(postVerifiedStripeTestCharge(downstream,provider.client,{authenticated:true},first.orderId),isError('M11_STRIPE_CHARGE_POST_FORBIDDEN'));
+  const fees=await Promise.all([postVerifiedStripeTestCharge(downstream,provider.client,postingAuth,first.orderId),postVerifiedStripeTestCharge(downstream,provider.client,postingAuth,first.orderId)]);
+  assert.equal(fees.filter(x=>!x.replayed).length,1);assert.equal(fees[0]?.postingId,fees[1]?.postingId);
+  assert.equal(fees[0]?.feeMinor,'400');assert.equal(fees[0]?.netMinor,'7245');assert.equal(fees[0]?.withdrawalsAuthorized,false);
+  const postedAudit=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);
+  assert.equal(postedAudit.matched,1);assert.equal(postedAudit.stripeProcessorFeePostedMinor,'400');assert.equal(postedAudit.stripeNetReceivablePostedMinor,'7245');
+  assert.equal(postedAudit.merchantHeldMinor,'2905');assert.equal(postedAudit.driverHeldMinor,'3200');
+  assert.equal(postedAudit.entries[0]?.stripeChargeState,'posted');
+  assert.equal(postedAudit.stripeGrossUnpostedMinor,'0');assert.equal(postedAudit.stripeGrossPostedMinor,'7645');
+  assert.equal(postedAudit.stripeChargesUnposted,0);assert.equal(postedAudit.stripeChargesPosted,1);
+  assert.equal(postedAudit.stripePlatformAfterFeePostedMinor,'1140');assert.equal(postedAudit.stripeFundingShortfallPostedMinor,'0');
+  assert.equal(postedAudit.entries[0]?.stripePlatformAfterFeePostedMinor,'1140');
+  assert.equal(postedAudit.entries[0]?.stripeFundingShortfallPostedMinor,'0');
+  assert.equal(postedAudit.stripeTestBankUnsettledMinor,'7645');assert.equal(postedAudit.availableMinor,'0');
+  assert.equal(postedAudit.withdrawalsAuthorized,false);assert.equal(postedAudit.externallyReconciled,false);
+  const feeLedger=await financePool.query<{side:string;amount_minor:string}>('SELECT side,amount_minor::text FROM tala_finance_v2.stripe_test_charge_ledger WHERE order_id=$1',[first.orderId]);
+  assert.equal(feeLedger.rowCount,3);assert.equal(feeLedger.rows.reduce((n,x)=>n+(x.side==='debit'?1n:-1n)*BigInt(x.amount_minor),0n),0n);
+  const payout=await inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput);
+  assert.equal(payout.cohortMatched,true);assert.equal(payout.payoutAmountMinor,'7245');assert.equal(payout.orders[0]?.postingId,fees[0]?.postingId);
+  assert.equal(payout.bankReconciled,false);assert.equal(payout.financialWrites,false);assert.equal(payout.availableForWithdrawalMinor,'0');
+  const recordAuth={authenticated:true,canRecordStripeTestPayout:true};
+  await assert.rejects(recordVerifiedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_RECORD_FORBIDDEN'));
+  const recorded=await Promise.all([recordVerifiedStripeTestPayout(downstream,provider.client,recordAuth,payoutInput),recordVerifiedStripeTestPayout(downstream,provider.client,recordAuth,payoutInput)]);
+  assert.equal(recorded.filter(x=>!x.replayed).length,1);assert.equal(recorded[0]?.payoutAmountMinor,'7245');
+  assert.equal(recorded[0]?.bankReconciled,false);assert.equal(recorded[0]?.availableForWithdrawalMinor,'0');
+  const storedPayout=await financePool.query<{amount:string;members:number}>(
+   'SELECT p.amount_minor::text AS amount,count(m.posting_id)::int AS members FROM tala_finance_v2.stripe_test_payout_evidence p JOIN tala_finance_v2.stripe_test_payout_members m ON m.payout_id=p.payout_id WHERE p.payout_id=$1 GROUP BY p.payout_id',[provider.payoutId]);
+  assert.deepEqual(storedPayout.rows,[{amount:'7245',members:1}]);
+  await assert.rejects(financePool.query('UPDATE tala_finance_v2.stripe_test_payout_evidence SET amount_minor=amount_minor WHERE payout_id=$1',[provider.payoutId]));
+  await assert.rejects(financePool.query('DELETE FROM tala_finance_v2.stripe_test_payout_members WHERE payout_id=$1',[provider.payoutId]));
+  await assert.rejects(financePool.query("INSERT INTO tala_finance_v2.stripe_test_payout_evidence(payout_id,payout_balance_transaction_id,amount_minor,arrival_date,item_count) VALUES('po_EmptyFixture1234','txn_EmptyFixture1234',7245,1796500000,1)"),/FINANCE_STRIPE_PAYOUT_COHORT_INVALID/);
+  const otherPayout='po_'+randomBytes(14).toString('hex'),otherTxn='txn_'+randomBytes(14).toString('hex');
+  const readOriginal=provider.client.retrieveAutomaticPayout;
+  assert.ok(readOriginal);
+  const otherClient={...provider.client,
+   retrieveChargeBalance:provider.client.retrieveChargeBalance!.bind(provider.client),
+   retrieveAutomaticPayout:async()=>({...await readOriginal.call(provider.client,provider.payoutId),payoutId:otherPayout,payoutBalanceTransactionId:otherTxn})};
+  await assert.rejects(recordVerifiedStripeTestPayout(downstream,otherClient,recordAuth,{...payoutInput,payoutId:otherPayout}),/FINANCE_STRIPE_PAYOUT_CONFLICT/);
+  assert.equal((await financePool.query('SELECT 1 FROM tala_finance_v2.stripe_test_payout_evidence WHERE payout_id=$1',[otherPayout])).rowCount,0);
+  provider.setForeignPayoutCharge(true);
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_COHORT_MISMATCH'));
+  await assert.rejects(recordVerifiedStripeTestPayout(downstream,provider.client,recordAuth,payoutInput),isError('M11_STRIPE_PAYOUT_COHORT_MISMATCH'));
+  provider.setForeignPayoutCharge(false);
+  provider.setBalance('pending');
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_POSTING_MISMATCH'));
+  provider.setBalance('available',2000);
+  await assert.rejects(inspectCompletedStripeTestPayout(downstream,provider.client,payoutAuth,payoutInput),isError('M11_STRIPE_PAYOUT_POSTING_MISMATCH'));
+  const deficit=await inspectCompletedStripeTestBalance(downstream,provider.client,balanceAuth,first.orderId);
+  assert.equal(deficit.platformAfterProcessorFeeMinor,'-460');assert.equal(deficit.fundingShortfallMinor,'460');assert.equal(deficit.financialWrites,false);
+  await assert.rejects(postVerifiedStripeTestCharge(downstream,provider.client,postingAuth,first.orderId),/FINANCE_STRIPE_CHARGE_CONFLICT/);
+  const afterConflict=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);
+  assert.equal(afterConflict.stripePlatformAfterFeePostedMinor,'1140');assert.equal(afterConflict.stripeProcessorFeePostedMinor,'400');
+  const {paymentsPool:unusedPaymentPool,...withoutM8}=downstream;
+  const noM8=await auditCompletedDeliveryFinance(withoutM8,auditAuth,[first.orderId]);
+  assert.equal(noM8.entries[0]?.reason,'M8_PROOF_UNAVAILABLE');assert.equal(noM8.stripeTestBankUnsettledMinor,'0');
+  assert.equal(noM8.entries[0]?.stripeChargeState,'unverified');assert.equal(noM8.entries[0]?.stripeGrossPostedMinor,null);
+  assert.equal(noM8.stripeChargesPosted,0);assert.equal(noM8.stripeChargesUnposted,0);
+  const facts=await analyticsPool.query<{completed:number;deliveries:number}>("SELECT (SELECT count(*)::int FROM tala_analytics_v2.order_outcomes WHERE order_id=$1 AND kind='order.completed') AS completed,(SELECT count(*)::int FROM tala_analytics_v2.delivery_facts WHERE order_id=$1) AS deliveries",[first.orderId]);
+  assert.deepEqual(facts.rows[0],{completed:1,deliveries:1});
+  const inbox=await readInbox(notificationPool,{recipientId:u.m4Id,app:'customer'});
+  assert.equal(inbox.items.filter(x=>x.data.resourceId===first.orderId&&x.eventType==='order.delivered').length,1);
+  const journal=await financePool.query<{snapshot:{totalMinor:string};lines:{side:string;amountMinor:string}[]}>("SELECT snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1",[first.orderId]);
+  assert.equal(journal.rowCount,1);assert.equal(journal.rows[0]?.snapshot.totalMinor,'7645');
+  const sum=(side:string)=>journal.rows[0]!.lines.filter(x=>x.side===side).reduce((a,x)=>a+BigInt(x.amountMinor),0n);
+  assert.equal(sum('debit'),7645n);assert.equal(sum('credit'),7645n);
+
+  assert.deepEqual(await physical(f.config,s),{m6:2,m1:2});
+ }finally{
+  if(server?.listening){const http=server;await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
+  for(const [k,v] of Object.entries(telegramPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  if(previousPublic===undefined)delete process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED;else process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=previousPublic;
+  if(previousGateway===undefined)delete process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED;
+  else process.env.CORE_V2_CRECE_STRIPE_TEST_ENABLED=previousGateway;
+  await Promise.all([locationsPool.end(),securityPool.end()]);
+  if(previous===undefined)delete process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED;
+  else process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED=previous;
+  await Promise.all([f.close(),paymentsPool.end(),notificationPool.end(),analyticsPool.end(),financePool.end()]);
+ }
+});
+
+
+test('5I.3 admin snapshot reads actual isolated order and checkout counts without customer data',{skip:!enabled},async()=>{
+ const {readAdminSnapshotLab}=await import('../src/admin-view-lab.js');
+ const f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_ADMIN_VIEW_APPROVAL:'I_APPROVE_LOCAL_READ_ONLY_ADMIN_LAB'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const snapshot=await readAdminSnapshotLab(f.config);
+  const expectedOrders=await f.config.ordersPool.query<{state:string;count:number}>("SELECT status AS state,count(*)::int AS count FROM tala_core_v2.orders WHERE payment_method='stripe' GROUP BY status");
+  const expectedCheckout=await f.config.integrationPool.query<{state:string;count:number}>("SELECT state,count(*)::int AS count FROM tala_integration_v2.stripe_test_checkout_intents GROUP BY state");
+  for(const row of expectedOrders.rows)assert.equal(snapshot.orders[row.state],row.count,row.state);
+  for(const row of expectedCheckout.rows)assert.equal(snapshot.checkout[row.state],row.count,row.state);
+  assert.equal(snapshot.testOnly,true);assert.equal(snapshot.commercialReady,false);
+  assert.doesNotMatch(JSON.stringify(snapshot),/buyer_id|customer_id|address|session_id|payment_id|token/i);
+  await assert.rejects(readAdminSnapshotLab({...f.config,ordersPool:f.config.restaurantsPool}),/ADMIN_DB_ONLY/);
+  delete process.env.TALA_ADMIN_VIEW_APPROVAL;
+  await assert.rejects(readAdminSnapshotLab(f.config),/ADMIN_DISABLED/);
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+test('5I.2 M6 primary photo presentation rechecks live metadata, digest and retirement',{skip:!enabled},async()=>{
+ const {createTelegramCatalogPresentationLab,createLocalCatalogPhotoReader}=await import('../adapters/telegram-catalog-presentation-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {prepareProductPhoto,verifyProductPhoto,selectPrimaryPhoto,retireProductPhoto}=await import('../../restaurants/src/media.js');
+ const {mkdtemp,mkdir,writeFile,rm,realpath,symlink}=await import('node:fs/promises');const {tmpdir}=await import('node:os');const {join,dirname}=await import('node:path');const {createHash}=await import('node:crypto');
+ const root=await realpath(await mkdtemp(join(tmpdir(),'tala-catalog-'))),f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_MEDIA_APPROVAL:'I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(f.config,4,'Tacos Foto DEMO '+id().slice(0,8)),pool=f.config.restaurantsPool,base=createWhatsAppFoodCatalogLab(pool);
+  const offer=await base.read(row);assert.ok(offer);
+  const product=(await pool.query<{product_id:string}>('SELECT product_id FROM tala_restaurants_v2.variants WHERE id=$1',[row.variantId])).rows[0]!.product_id;
+  const reader=await createLocalCatalogPhotoReader(root),present=createTelegramCatalogPresentationLab(pool,base,reader);
+  assert.deepEqual(await present(offer),{category:'Verduras',description:''});
+  const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX3sAAAAASUVORK5CYII=','base64'),sha256=createHash('sha256').update(bytes).digest('hex');
+  const p=await prepareProductPhoto(pool,row.actor,{storeId:row.storeId,productId:product,sha256,contentType:'image/png'});
+  const path=join(root,p.objectKey);await mkdir(dirname(path),{recursive:true});await writeFile(path,bytes);
+  assert.equal((await present(offer))?.photo,undefined);
+  await verifyProductPhoto(pool,{storeId:row.storeId,photoId:p.id,verify:async proof=>Boolean(await reader({object_key:proof.objectKey,content_sha256:proof.sha256,content_type:proof.contentType}))});
+  await selectPrimaryPhoto(pool,row.actor,{storeId:row.storeId,productId:product,photoId:p.id});
+  assert.equal((await present(offer))?.photo,'data:image/png;base64,'+bytes.toString('base64'));
+  const proof={object_key:p.objectKey,content_sha256:sha256,content_type:'image/png'};
+  assert.equal(await reader({...proof,content_type:'image/jpeg'}),null);
+  assert.equal(await reader({...proof,object_key:'../'+p.objectKey}),null);
+  const outside=join(root,'outside.png');await writeFile(outside,bytes);await rm(path);await symlink(outside,path);assert.equal(await reader(proof),null);assert.equal((await present(offer))?.photo,undefined);await rm(path);await writeFile(path,bytes);
+  const oversized=Buffer.concat([bytes,Buffer.alloc(128*1024)]);await writeFile(path,oversized);assert.equal(await reader({...proof,content_sha256:createHash('sha256').update(oversized).digest('hex')}),null);
+  await writeFile(path,Buffer.concat([bytes,Buffer.from('tampered')]));assert.equal((await present(offer))?.photo,undefined);
+  await writeFile(path,bytes);delete process.env.TALA_TELEGRAM_MEDIA_APPROVAL;assert.equal((await present(offer))?.photo,undefined);process.env.TALA_TELEGRAM_MEDIA_APPROVAL=flags.TALA_TELEGRAM_MEDIA_APPROVAL;
+  await retireProductPhoto(pool,row.actor,{storeId:row.storeId,productId:product,photoId:p.id});assert.equal((await present(offer))?.photo,undefined);
+  assert.equal(await present({...offer,priceMinor:'9999'}),null);
+ }finally{await f.close();await rm(root,{recursive:true,force:true});for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+test('5I.2 restaurant directory and menus use current scoped M6 availability',{skip:!enabled},async()=>{
+ const {createTelegramRestaurantDirectoryLab}=await import('../adapters/telegram-restaurant-directory-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {createHash}=await import('node:crypto');
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const first=await setup(f.config,4,'AAA Directorio '+id().slice(0,8)),second=await setup(f.config,4,'AAA Menú '+id().slice(0,8));
+  const pool=f.config.restaurantsPool,base=createWhatsAppFoodCatalogLab(pool),port=createTelegramRestaurantDirectoryLab(pool,base);
+  const selector=(x:{storeId:string;branchId:string})=>createHash('sha256').update(JSON.stringify([x.storeId,x.branchId])).digest('hex').slice(0,24);
+  // Fresh names sort ahead of the other synthetic fixture restaurants.
+  await pool.query("UPDATE tala_restaurants_v2.stores SET display_name='AAA Directorio '||id::text WHERE id=ANY($1::uuid[])",[[first.storeId,second.storeId]]);
+  const directory=await port.directory();assert.ok(directory.some(x=>x.key===selector(first)));assert.ok(directory.some(x=>x.key===selector(second)));
+  const menu=await port.menu(selector(first));assert.ok(menu);assert.equal(menu.offers.length,1);assert.equal(menu.offers[0]?.variantId,first.variantId);assert.equal(menu.offers[0]?.branchId,first.branchId);assert.ok(menu.offers.every(o=>o.storeId===first.storeId));
+  assert.equal(await port.menu('f'.repeat(24)),null);
+  const product=(await pool.query<{product_id:string}>('SELECT product_id FROM tala_restaurants_v2.variants WHERE id=$1',[first.variantId])).rows[0]!.product_id;
+  for(let i=0;i<9;i++)await createVariant(pool,first.actor,{storeId:first.storeId,productId:product,operationId:id(),label:'Variante '+i,priceCents:3500+i,stockQuantity:2,trackStock:true});
+  const page1=await port.menu(selector(first),0),page2=await port.menu(selector(first),page1!.nextOffset!);assert.ok(page1&&page2);assert.equal(page1.offers.length,8);assert.equal(page2.offers.length,2);assert.equal(page2.nextOffset,null);assert.equal(new Set([...page1.offers,...page2.offers].map(o=>o.variantId)).size,10);assert.ok([...page1.offers,...page2.offers].every(o=>o.branchId===first.branchId));
+  const search=await port.menu(selector(first),0,'variante 3');assert.equal(search?.offers.length,1);assert.equal(search?.offers[0]?.label,'Variante 3');assert.equal((await port.menu(selector(first),0,'no existe'))?.offers.length,0);await assert.rejects(port.menu(selector(first),-1),/PAGE_INVALID/);
+  await pool.query('UPDATE tala_restaurants_v2.branches SET is_active=false WHERE id=$1',[first.branchId]);
+  assert.equal(await port.menu(selector(first)),null);
+  assert.ok(!(await port.directory()).some(x=>x.key===selector(first)));
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('5I.2 global M6 search handles accents and variant labels without surfacing unavailable stock',{skip:!enabled},async()=>{
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const suffix=id().slice(0,8),row=await setup(f.config,4,'Café '+suffix),pool=f.config.restaurantsPool,port=createWhatsAppFoodCatalogLab(pool);
+  const product=(await pool.query<{product_id:string}>('SELECT product_id FROM tala_restaurants_v2.variants WHERE id=$1',[row.variantId])).rows[0]!.product_id;
+  const variant=await createVariant(pool,row.actor,{storeId:row.storeId,productId:product,operationId:id(),label:'Tamaño '+suffix,priceCents:4500,stockQuantity:2,trackStock:true});
+  const unavailable=await createVariant(pool,row.actor,{storeId:row.storeId,productId:product,operationId:id(),label:'Tamaño agotado '+suffix,priceCents:4500,stockQuantity:0,trackStock:true});
+  const result=await port.search('CAFE '+suffix);assert.ok(result.some(o=>o.variantId===row.variantId));assert.ok(result.some(o=>o.variantId===variant.id));assert.ok(!result.some(o=>o.variantId===unavailable.id));
+  const byVariant=await port.search('tamano '+suffix);assert.equal(byVariant.length,1);assert.equal(byVariant[0]?.variantId,variant.id);
+  await pool.query('UPDATE tala_restaurants_v2.branches SET is_active=false WHERE id=$1',[row.branchId]);assert.equal((await port.search('café '+suffix)).length,0);
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('5I.2 host-only modifier preview uses persisted schema, canonical prices and stock without writing an order',{skip:!enabled},async()=>{
+ const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(f.config,4,'Taco Personalizable '+id().slice(0,8)),pool=f.config.ordersPool,port=createWhatsAppFoodCatalogLab(f.config.restaurantsPool);
+  const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'},{id:'especial',title:'Especial',extraMinor:'500'}]}];
+  await pool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[row.storeId,row.branchId,row.variantId,JSON.stringify(groups)]);
+  const svc=createTelegramModifierPreviewLab(pool,port),schema=await svc.describe(row);
+  assert.deepEqual(schema.groups,groups);assert.equal(schema.previewOnly,true);
+  const input={ref:row,expectedVersion:schema.version,expectedBaseUnitMinor:schema.baseUnitMinor,schemaDigest:schema.schemaDigest,quantity:2,selections:[{groupId:'salsa',optionIds:['especial']}]};
+  const before=(await pool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders')).rows[0]?.n;
+  const result=await svc.preview(input);
+  assert.equal(result.extraUnitMinor,'500');assert.equal(result.itemsMinor,'8000');assert.equal(result.serviceFeeMinor,'560');assert.equal(result.illustrativeTotalMinor,'8560');assert.equal(result.commercialReady,false);assert.equal(result.cartChanged,false);assert.equal(result.stockReserved,false);assert.equal(result.paymentConfirmed,false);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders')).rows[0]?.n,before);
+  await assert.rejects(svc.preview({...input,selections:[]}),/MODIFIER_REQUIRED/);
+  await assert.rejects(svc.preview({...input,quantity:5}),/MODIFIER_STOCK/);
+  await assert.rejects(svc.preview({...input,expectedBaseUnitMinor:'1'}),/MODIFIER_STALE/);
+  await assert.rejects(svc.preview({...input,selections:[{groupId:'salsa',optionIds:['unknown']}]}),/MODIFIER_INVALID/);
+  await pool.query('UPDATE tala_whatsapp_v2.food_modifier_schemas SET groups=$4::jsonb WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[row.storeId,row.branchId,row.variantId,JSON.stringify([{...groups[0],options:[{id:'especial',title:'Especial',extraMinor:'1000'}]}])]);
+  await assert.rejects(svc.preview(input),/MODIFIER_STALE/);
+  delete process.env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL;await assert.rejects(svc.describe(row),/MODIFIER_LAB_ONLY/);
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('5I.2 coupon preview uses pinned Crece rule and actual mapped M6/M1 quote without reserving or redeeming',{skip:!enabled},async()=>{
+ const {createTelegramCouponPreviewLab}=await import('../adapters/telegram-coupon-preview-lab.js');
+ const {createCreceCouponReservationLab}=await import('../adapters/crece-coupon-reservation-lab.js');
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(f.config,4,'Taco cupón '+id().slice(0,8)),pool=f.config.integrationPool,draftId=id(),owner=id(),proposal={code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'};
+  await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,row.storeId,owner]);
+  await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify(proposal)]);
+  const lab=createCreceCouponReservationLab(pool),rule=await lab.registerRule({storeId:row.storeId,draftId,revision:1}),preview=createTelegramCouponPreviewLab(f.config);
+  const q=await preview(row.cart,'lab10');assert.equal(q.discountMinor,'350');assert.equal(q.originalTotalMinor,'3745');assert.equal(q.illustrativeTotalMinor,'3395');assert.equal(q.illustrativeMerchantPayableMinor,'2905');assert.equal(q.serviceFeeMinor,'245');assert.equal(q.usageReserved,false);assert.equal(q.redeemed,false);assert.equal(q.cartChanged,false);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_holds WHERE rule_id=$1',[rule.ruleId])).rows[0]?.n,0);
+  await assert.rejects(preview(row.cart,'BADCODE'),/COUPON_UNAVAILABLE/);
+  const hold=await lab.reserve({storeId:row.storeId,ruleId:rule.ruleId,checkoutRef:id(),operationId:id()});
+  await assert.rejects(preview(row.cart,'LAB10'),/COUPON_LIMIT_REACHED/);
+  await lab.release({storeId:row.storeId,ruleId:rule.ruleId,holdId:hold.holdId,operationId:id()});
+  assert.equal((await preview(row.cart,'LAB10')).discountMinor,'350');
+  await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,2,$4)',[draftId,id(),owner,JSON.stringify({...proposal,percentBps:2000})]);
+  await assert.rejects(preview(row.cart,'LAB10'),/COUPON_UNAVAILABLE/);
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('5I.2 combined customized pickup checkout review binds options, Crece coupon and canonical allocations',{skip:!enabled},async()=>{
+ const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
+ const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
+ const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {createCreceCouponReservationLab}=await import('../adapters/crece-coupon-reservation-lab.js');
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(f.config,4,'Taco combinado '+id().slice(0,8)),pool=f.config.integrationPool,orders=f.config.ordersPool,owner=id(),draftId=id(),actor=id();
+  const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'},{id:'especial',title:'Especial',extraMinor:'500'}]}];
+  await orders.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[row.storeId,row.branchId,row.variantId,JSON.stringify(groups)]);
+  const schema=await createTelegramModifierPreviewLab(orders,createWhatsAppFoodCatalogLab(f.config.restaurantsPool)).describe(row);
+  await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,row.storeId,owner]);
+  await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify({code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'})]);
+  const lab=createCreceCouponReservationLab(pool),rule=await lab.registerRule({storeId:row.storeId,draftId,revision:1}),config={...f.config,reviewKey:randomBytes(32)},svc=createTelegramCustomizedCheckoutLab(config);
+  const input={cart:{...row.cart,lines:[{...row.cart.lines[0]!,quantity:2}]},choices:[{variantId:row.variantId,schemaDigest:schema.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB10'};
+  const before=(await orders.query('SELECT count(*)::int AS n FROM tala_core_v2.orders')).rows[0]?.n;
+  const q=await svc.preview(actor,input);
+  assert.equal(q.baseItemsMinor,'7000');assert.equal(q.modifierExtrasMinor,'1000');assert.equal(q.totals.itemsMinor,'8000');assert.equal(q.totals.serviceFeeMinor,'560');assert.equal(q.totals.merchantCommissionMinor,'1360');assert.equal(q.coupon?.discountMinor,'800');assert.equal(q.finalTotalMinor,'7760');assert.equal(q.merchantPayableMinor,'6640');assert.equal(q.platformNetMinor,'1120');
+  const confirmed=await svc.confirm(actor,input,q.review);assert.equal(confirmed.reviewConfirmed,true);assert.equal(confirmed.orderCreated,false);assert.equal(confirmed.paymentAuthorized,false);assert.equal(confirmed.usageReserved,false);assert.equal(confirmed.stockReserved,false);
+  const evidence=createTelegramCustomCheckoutEvidenceLab(config),operation=id();
+  const records=await Promise.all([evidence.record(actor,operation,input,q.review),evidence.record(actor,operation,input,q.review)]);
+  assert.equal(records[0]!.evidenceId,records[1]!.evidenceId);assert.equal(records.filter(x=>!x.replayed).length,1);assert.equal(records[0]!.snapshot.finalTotalMinor,'7760');assert.equal(records[0]!.executable,false);
+  const restarted=createTelegramCustomCheckoutEvidenceLab(config);
+  assert.equal((await restarted.read(actor,records[0]!.evidenceId))?.snapshot.finalTotalMinor,'7760');assert.equal(await restarted.read(id(),records[0]!.evidenceId),null);
+  await assert.rejects(restarted.record(actor,id(),input,q.review),/EVIDENCE_CONFLICT/);
+  await assert.rejects(restarted.record(actor,operation,{...input,couponCode:'OTHER'},q.review),/EVIDENCE_CONFLICT/);
+  await assert.rejects(pool.query('UPDATE tala_integration_v2.telegram_custom_checkout_reviews SET snapshot=snapshot WHERE id=$1',[records[0]!.evidenceId]));
+  await assert.rejects(pool.query('DELETE FROM tala_integration_v2.telegram_custom_checkout_reviews WHERE id=$1',[records[0]!.evidenceId]));
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_integration_v2.telegram_custom_checkout_reviews WHERE actor_id=$1',[actor])).rows[0]?.n,1);
+  await assert.rejects(svc.confirm(id(),input,q.review),/CHECKOUT_REVIEW_CHANGED/);
+  await assert.rejects(svc.confirm(actor,input,{...q.review,signature:'0'.repeat(64)}),/CHECKOUT_REVIEW_INVALID/);
+  await assert.rejects(svc.confirm(actor,input,{...q.review,expires:Date.now()-1}),/CHECKOUT_REVIEW_INVALID/);
+  await assert.rejects(svc.confirm(actor,{...input,choices:[{...input.choices[0]!,selections:[{groupId:'salsa',optionIds:['verde']}]}]},q.review),/CHECKOUT_REVIEW_CHANGED/);
+  await assert.rejects(svc.preview(actor,{...input,choices:[]}),/CHECKOUT_INPUT_INVALID/);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_holds WHERE rule_id=$1',[rule.ruleId])).rows[0]?.n,0);
+  const hold=await lab.reserve({storeId:row.storeId,ruleId:rule.ruleId,checkoutRef:id(),operationId:id()});
+  await assert.rejects(svc.confirm(actor,input,q.review),/COUPON_LIMIT_REACHED/);
+  await lab.release({storeId:row.storeId,ruleId:rule.ruleId,holdId:hold.holdId,operationId:id()});
+  await orders.query('UPDATE tala_whatsapp_v2.food_modifier_schemas SET groups=$4::jsonb WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[row.storeId,row.branchId,row.variantId,JSON.stringify([{...groups[0],options:[{id:'especial',title:'Especial',extraMinor:'1000'}]}])]);
+  await assert.rejects(svc.confirm(actor,input,q.review),/MODIFIER_STALE/);
+  assert.equal((await orders.query('SELECT count(*)::int AS n FROM tala_core_v2.orders')).rows[0]?.n,before);
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('5I.2 persisted custom review creates one existing M1 pending pickup order with frozen modifiers and M6 hold, no provider call',{skip:!enabled||!(process.env.PAYMENTS_CI_URL??'').includes('/tala_payments_v2_test'),timeout:120000},async()=>{
+ const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
+ const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
+ const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {prepareCustomizedStripeTestLabPickup}=await import('../adapters/stripe-test-checkout-lab.js');
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL!}),config={...f.config,paymentsPool,reviewKey:randomBytes(32)};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(config,4,'Taco orden personalizada '+id().slice(0,8)),buyer=await customer(config),other=await customer(config);
+  const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'especial',title:'Especial',extraMinor:'500'}]}];
+  await config.ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[row.storeId,row.branchId,row.variantId,JSON.stringify(groups)]);
+  const m=await createTelegramModifierPreviewLab(config.ordersPool,createWhatsAppFoodCatalogLab(config.restaurantsPool)).describe(row);
+  const input={cart:{...row.cart,lines:[{...row.cart.lines[0]!,quantity:2}]},choices:[{variantId:row.variantId,schemaDigest:m.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}]};
+  const quote=await createTelegramCustomizedCheckoutLab(config).preview(buyer.m4Id,input);
+  const receipt=await createTelegramCustomCheckoutEvidenceLab(config).record(buyer.m4Id,id(),input,quote.review);
+  await assert.rejects(prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:other.sessionToken,evidenceId:receipt.evidenceId}),/CUSTOM_ORDER_EVIDENCE_REQUIRED/);
+  const args={m4SessionToken:buyer.sessionToken,evidenceId:receipt.evidenceId};
+  const first=await prepareCustomizedStripeTestLabPickup(config,args),retry=await prepareCustomizedStripeTestLabPickup(config,args);
+  assert.equal(first.orderId,retry.orderId);assert.equal(first.paymentId,retry.paymentId);assert.equal(first.intentId,retry.intentId);assert.equal(first.orderStatus,'awaiting_payment');assert.equal(first.providerSessionCreated,false);assert.equal(first.paymentConfirmed,false);
+  const stored=(await config.ordersPool.query<{total_minor:string;price_snapshot:{customizationEvidenceId:string;lines:Array<{modifierLabels:string[];unitMinor:string;baseUnitMinor:string}>}}>('SELECT total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0]!;
+  assert.equal(stored.total_minor,'8560');assert.equal(stored.price_snapshot.customizationEvidenceId,receipt.evidenceId);assert.equal(stored.price_snapshot.lines[0]?.baseUnitMinor,'3500');assert.equal(stored.price_snapshot.lines[0]?.unitMinor,'4000');assert.deepEqual(stored.price_snapshot.lines[0]?.modifierLabels,['Salsa: Especial']);
+  const line=(await config.ordersPool.query('SELECT unit_minor::text,quantity FROM tala_core_v2.order_lines WHERE order_id=$1',[first.orderId])).rows[0];assert.equal(line.unit_minor,'4000');assert.equal(line.quantity,2);
+  assert.deepEqual(await physical(config,row),{m6:2,m1:2});assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'reserved');
+  assert.equal((await config.ordersPool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyer.buyerId])).rows[0]?.n,1);
+  const {simulateCustomizedPickupPaymentLab}=await import('../adapters/telegram-offline-payment-lab.js');
+  const key=randomBytes(32),originalApproval=process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;
+  try{
+   delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;
+   await assert.rejects(simulateCustomizedPickupPaymentLab(config,args,key),/OFFLINE_PAYMENT_DISABLED/);
+   process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY';
+   await assert.rejects(simulateCustomizedPickupPaymentLab(config,{m4SessionToken:other.sessionToken,evidenceId:receipt.evidenceId},key),/CUSTOM_ORDER_EVIDENCE_REQUIRED/);
+   const result=await simulateCustomizedPickupPaymentLab(config,args,key);
+   assert.equal(result.orderId,first.orderId);assert.equal(result.totalMinor,'8560');assert.equal(result.status,'received');assert.equal(result.remotePaymentVerified,false);assert.equal(result.providerSessionCreated,false);
+   const paid=(await config.ordersPool.query('SELECT status,payment_status,total_minor::text FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0];assert.deepEqual(paid,{status:'received',payment_status:'paid',total_minor:'8560'});
+   assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'confirmed');assert.deepEqual(await physical(config,row),{m6:2,m1:2});
+   const again=await simulateCustomizedPickupPaymentLab(config,args,key);assert.equal(again.orderId,first.orderId);assert.deepEqual(await physical(config,row),{m6:2,m1:2});
+   assert.equal((await config.ordersPool.query("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.payment.verified.test'",[first.orderId])).rows[0]?.n,1);
+   assert.equal((await paymentsPool.query('SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1',[first.paymentId])).rows[0]?.n,1);
+  }finally{if(originalApproval===undefined)delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;else process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL=originalApproval;}
+ }finally{await paymentsPool.end();await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('5I.2 authenticated persisted coupon review reserves one limited use and denies stale rule or foreign actor',{skip:!enabled,timeout:120000},async()=>{
+ const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
+ const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
+ const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {createCreceCouponReservationLab}=await import('../adapters/crece-coupon-reservation-lab.js');
+ const {reserveCustomizedCouponLab}=await import('../adapters/telegram-custom-coupon-reservation-lab.js');
+ const f=fixture(),config={...f.config,reviewKey:randomBytes(32)},flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_COUPON_HOLD_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(config,4,'Taco cupón durable '+id().slice(0,8)),a=await customer(config),b=await customer(config),pool=config.integrationPool,owner=id(),draftId=id(),proposal={code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'};
+  await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,row.storeId,owner]);
+  await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify(proposal)]);
+  const rule=await createCreceCouponReservationLab(pool).registerRule({storeId:row.storeId,draftId,revision:1});
+  const schema=await createTelegramModifierPreviewLab(config.ordersPool,createWhatsAppFoodCatalogLab(config.restaurantsPool)).describe(row);
+  const input={cart:row.cart,choices:[{variantId:row.variantId,schemaDigest:schema.schemaDigest,selections:[]}],couponCode:'LAB10'};
+  const svc=createTelegramCustomizedCheckoutLab(config),evidence=createTelegramCustomCheckoutEvidenceLab(config);
+  const qa=await svc.preview(a.m4Id,input),qb=await svc.preview(b.m4Id,input);
+  const ea=await evidence.record(a.m4Id,id(),input,qa.review),eb=await evidence.record(b.m4Id,id(),input,qb.review);
+  await assert.rejects(reserveCustomizedCouponLab(config,{m4SessionToken:b.sessionToken,evidenceId:ea.evidenceId}),/COUPON_EVIDENCE_REQUIRED/);
+  const args={m4SessionToken:a.sessionToken,evidenceId:ea.evidenceId};
+  const hold=await reserveCustomizedCouponLab(config,args),retry=await reserveCustomizedCouponLab(config,args);
+  assert.equal(hold.holdId,retry.holdId);assert.equal(retry.replayed,true);assert.equal(hold.usageReserved,true);assert.equal(hold.redeemed,false);assert.equal(hold.discountMinor,'350');assert.equal(hold.reviewedTotalMinor,'3395');assert.equal(hold.orderCreated,false);
+  await assert.rejects(reserveCustomizedCouponLab(config,{m4SessionToken:b.sessionToken,evidenceId:eb.evidenceId}),/COUPON_LIMIT_REACHED/);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_holds WHERE rule_id=$1',[rule.ruleId])).rows[0]?.n,1);
+  await createCreceCouponReservationLab(pool).release({storeId:row.storeId,ruleId:rule.ruleId,holdId:hold.holdId,operationId:id()});
+  await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,2,$4)',[draftId,id(),owner,JSON.stringify({...proposal,percentBps:2000})]);
+  await assert.rejects(reserveCustomizedCouponLab(config,{m4SessionToken:b.sessionToken,evidenceId:eb.evidenceId}),/COUPON_RULE_CHANGED/);
+  assert.deepEqual(await physical(config,row),{m6:4,m1:4});
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('5I.2 coupon applied to canonical personalized pending order binds capacity and exact discounted M8 amount',{skip:!enabled||!(process.env.PAYMENTS_CI_URL??'').includes('/tala_payments_v2_test'),timeout:120000},async()=>{
+ const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
+ const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
+ const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {createCreceCouponReservationLab}=await import('../adapters/crece-coupon-reservation-lab.js');
+ const {prepareCustomizedStripeTestLabPickup}=await import('../adapters/stripe-test-checkout-lab.js');
+ const {requireCouponOrderSnapshot}=await import('../src/crece-coupon-order-policy.js');
+ const {requireApprovedV4Snapshot}=await import('../src/policy-v3.js');
+ const {readM8TestPayment}=await import('../adapters/m8-test-boundary.js');
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL!}),botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789','987654321']),config={...f.config,paymentsPool,reviewKey:randomBytes(32),botToken,allowed,subjectKey:randomBytes(32)};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_COUPON_HOLD_ONLY',TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_DISCOUNTED_PENDING_ORDER_ONLY',TALA_TELEGRAM_AUTH_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_AUTHENTICATED_CUSTOM_CHECKOUT_ONLY',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let state:{commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
+ try{
+  const row=await setup(config,4,'Taco cupón aplicado '+id().slice(0,8)),buyer=await customer(config),other=await customer(config),pool=config.integrationPool,owner=id(),draftId=id();
+  await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,row.storeId,owner]);
+  await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify({code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'})]);
+  const crece=createCreceCouponReservationLab(pool),rule=await crece.registerRule({storeId:row.storeId,draftId,revision:1});
+  const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'especial',title:'Especial',extraMinor:'500'}]}];
+  await config.ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[row.storeId,row.branchId,row.variantId,JSON.stringify(groups)]);
+  const schema=await createTelegramModifierPreviewLab(config.ordersPool,createWhatsAppFoodCatalogLab(config.restaurantsPool)).describe(row);
+  const input={cart:{...row.cart,lines:[{...row.cart.lines[0]!,quantity:2}]},choices:[{variantId:row.variantId,schemaDigest:schema.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB10'};
+  const {createTelegramAuthenticatedCustomCheckoutLab}=await import('../adapters/telegram-authenticated-custom-checkout-lab.js');
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed});
+  const consent={version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'};
+  const signed=(userId:number)=>{
+   const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:userId})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+   return new URLSearchParams({...data,hash}).toString();
+  };
+  const proof={initData:signed(123456789),sessionToken:buyer.sessionToken},foreign={initData:signed(987654321),sessionToken:other.sessionToken};
+  const bridge=createTelegramAuthenticatedCustomCheckoutLab(config,randomBytes(32));
+  await linkTelegramCustomerLab(config,proof);await linkTelegramCustomerLab(config,foreign);
+  await assert.rejects(bridge.preview(proof,input),/CURRENT_CONSENT_REQUIRED/);
+  await state!.commit(123456789,1,{onboarding:consent});await state!.commit(987654321,1,{onboarding:consent});
+  await assert.rejects(bridge.preview({...proof,sessionToken:other.sessionToken},input),/LINK_DENIED/);
+  const q=await bridge.preview(proof,input);
+  assert.equal(q.totalMinor,'7760');assert.equal(q.discountMinor,'800');assert.equal(q.paymentConfirmed,false);assert.deepEqual(q.lines[0]?.labels,['Salsa: Especial']);
+  assert.equal('merchantPayableMinor' in q,false);assert.equal('platformNetMinor' in q,false);
+  await assert.rejects(bridge.confirm(foreign,input,q.review,id()),/CHECKOUT_REVIEW_CHANGED/);
+  const op=id(),e=await bridge.confirm(proof,input,q.review,op);
+  assert.equal((await bridge.confirm(proof,input,q.review,op)).evidenceId,e.evidenceId);
+  assert.equal(e.totalMinor,'7760');assert.equal(e.paymentConfirmed,false);
+  const args={m4SessionToken:buyer.sessionToken,evidenceId:e.evidenceId};
+  delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL;
+  await assert.rejects(prepareCustomizedStripeTestLabPickup(config,args),/COUPON_NOT_SUPPORTED/);
+  process.env.TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL=flags.TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL;
+  await assert.rejects(prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:other.sessionToken,evidenceId:e.evidenceId}),/EVIDENCE_REQUIRED/);
+  const first=await prepareCustomizedStripeTestLabPickup(config,args),retry=await prepareCustomizedStripeTestLabPickup(config,args);
+  assert.equal(first.orderId,retry.orderId);assert.equal(first.paymentId,retry.paymentId);assert.equal(first.orderStatus,'awaiting_payment');assert.equal(first.providerSessionCreated,false);
+  const order=(await config.ordersPool.query<{total_minor:string;price_snapshot:Record<string,unknown>}>('SELECT total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[first.orderId])).rows[0]!;
+  assert.equal(order.total_minor,'7760');
+  const money=requireCouponOrderSnapshot(order.price_snapshot,order.total_minor);assert.equal(money.base.itemsMinor,'8000');assert.equal(money.base.merchantPayableMinor,'6640');assert.equal(money.base.serviceFeeMinor,'560');assert.equal(money.discountMinor,'800');assert.equal(money.platformNetMinor,'1120');
+  assert.throws(()=>requireApprovedV4Snapshot(order.price_snapshot,'pickup',order.total_minor));
+  assert.throws(()=>requireCouponOrderSnapshot({...order.price_snapshot,totalMinor:'7759'},'7759'));
+  const payment=await readM8TestPayment(paymentsPool,{actorId:buyer.m4Id,canReadPayments:true},first.paymentId);assert.equal(payment.amountCents,7760);assert.equal(payment.state,'pending');assert.equal(payment.provider,'simulated_lab');
+  const binding=(await pool.query<{hold_id:string;intent_id:string}>('SELECT hold_id,intent_id FROM tala_integration_v2.crece_coupon_lab_applications WHERE evidence_id=$1',[e.evidenceId])).rows[0]!;
+  assert.equal(binding.intent_id,first.intentId);assert.equal(binding.hold_id,money.application.holdId);
+  await assert.rejects(crece.release({storeId:row.storeId,ruleId:rule.ruleId,holdId:binding.hold_id,operationId:id()}),/COUPON_APPLICATION_BOUND/);
+  await assert.rejects(crece.reserve({storeId:row.storeId,ruleId:rule.ruleId,checkoutRef:id(),operationId:id()}),/COUPON_LIMIT_REACHED/);
+  assert.deepEqual(await physical(config,row),{m6:2,m1:2});
+  assert.equal((await config.ordersPool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyer.buyerId])).rows[0]?.n,1);
+  const financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL??''}),previousOffline=process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL,previousSettlement=process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;
+  try{
+   const {simulateCustomizedPickupPaymentLab}=await import('../adapters/telegram-offline-payment-lab.js');
+   const key=randomBytes(32);
+   process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL='I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY';
+   delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;
+   await assert.rejects(simulateCustomizedPickupPaymentLab({...config,financePool},args,key),/COUPON_SETTLEMENT_DISABLED/);
+   process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL='I_APPROVE_SYNTHETIC_COUPON_HELD_ACCOUNTING_ONLY';
+   await assert.rejects(simulateCustomizedPickupPaymentLab({...config,financePool:config.ordersPool},args,key),/COUPON_FINANCE_DB_ONLY/);
+   assert.equal((await readM8TestPayment(paymentsPool,{actorId:buyer.m4Id,canReadPayments:true},first.paymentId)).state,'pending');
+   const paymentBridge=createTelegramAuthenticatedCustomCheckoutLab({...config,financePool},key);
+   await assert.rejects(paymentBridge.simulate(foreign,e.evidenceId),/EVIDENCE_REQUIRED/);
+   await state!.commit(123456789,2,{onboarding:{...consent,role:'merchant'}});
+   await assert.rejects(paymentBridge.simulate(proof,e.evidenceId),/CURRENT_CONSENT_REQUIRED/);
+   await state!.commit(123456789,3,{onboarding:consent});
+   const paid=await paymentBridge.simulate(proof,e.evidenceId);
+   assert.equal(paid.status,'received');assert.equal(paid.totalMinor,'7760');assert.equal(paid.remotePaymentVerified,false);
+   const again=await paymentBridge.simulate(proof,e.evidenceId);assert.equal(again.orderId,paid.orderId);
+   const consumption=(await pool.query('SELECT order_id,payment_id,journal_id FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[binding.hold_id])).rows[0];assert.equal(consumption.order_id,first.orderId);assert.equal(consumption.payment_id,first.paymentId);
+   const journal=(await financePool.query('SELECT snapshot,lines FROM tala_finance_v2.journals WHERE id=$1',[consumption.journal_id])).rows[0];
+   assert.equal(journal.snapshot.originalTotalMinor,'8560');assert.equal(journal.snapshot.discountMinor,'800');assert.equal(journal.snapshot.totalMinor,'7760');assert.equal(journal.snapshot.merchantPayableMinor,'6640');assert.equal(journal.snapshot.platformGrossMinor,'1120');
+   assert.equal(journal.lines.reduce((sum:number,l:{side:string;amountMinor:string})=>sum+(l.side==='debit'?1:-1)*Number(l.amountMinor),0),0);
+   assert.equal((await financePool.query('SELECT count(*)::int AS n FROM tala_finance_v2.journals WHERE order_id=$1',[first.orderId])).rows[0]?.n,1);
+   assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[first.orderId])).rows[0]?.n,1);
+   assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'confirmed');
+   assert.deepEqual(await physical(config,row),{m6:2,m1:2});
+  }finally{await financePool.end();if(previousOffline===undefined)delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;else process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL=previousOffline;if(previousSettlement===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL=previousSettlement;}
+ }finally{await state?.close();await paymentsPool.end();await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('5I.2 authorized M6 PNG upload decodes bytes, resumes idempotently and exposes verified primary only',{skip:!enabled,timeout:120000},async()=>{
+ const {createTelegramCatalogPhotoUploadLab,normalizeCatalogPng}=await import('../adapters/telegram-catalog-photo-upload-lab.js');
+ const {createTelegramCatalogPresentationLab,createLocalCatalogPhotoReader}=await import('../adapters/telegram-catalog-presentation-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {mkdtemp,rm,realpath}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path'),{crc32,deflateSync}=await import('node:zlib');
+ const root=await realpath(await mkdtemp(join(tmpdir(),'tala-photo-upload-'))),f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_MEDIA_APPROVAL:'I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY',TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL:'I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(f.config,4,'Taco carga foto '+id().slice(0,8)),pool=f.config.restaurantsPool;
+  const productId=(await pool.query<{product_id:string}>('SELECT product_id FROM tala_restaurants_v2.variants WHERE id=$1',[row.variantId])).rows[0]!.product_id;
+  const chunk=(type:string,data:Buffer)=>{const b=Buffer.alloc(8);b.writeUInt32BE(data.length);b.write(type,4);const crc=Buffer.alloc(4);crc.writeUInt32BE(crc32(Buffer.concat([b.subarray(4),data])));return Buffer.concat([b,data,crc]);};
+  const h=Buffer.alloc(13);h.writeUInt32BE(2);h.writeUInt32BE(1,4);h[8]=8;h[9]=2;
+  const png=(raw:Buffer,header=h)=>Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]);
+  const bytes=png(Buffer.from([1,255,0,0,0,255,0])),normalized=normalizeCatalogPng(bytes);
+  assert.equal(normalized.width,2);assert.equal(normalized.height,1);assert.equal(normalizeCatalogPng(normalized.bytes).sha256,normalized.sha256);
+  const colored=Buffer.concat([bytes.subarray(0,33),chunk('sRGB',Buffer.from([0])),bytes.subarray(33)]);
+  assert.equal(normalizeCatalogPng(colored).sha256,normalized.sha256);
+  const textChunk=Buffer.concat([bytes.subarray(0,33),chunk('tEXt',Buffer.from('secret metadata')),bytes.subarray(33)]);
+  assert.throws(()=>normalizeCatalogPng(textChunk),/FORMAT_UNSUPPORTED/);
+  assert.throws(()=>normalizeCatalogPng(Buffer.concat([bytes.subarray(0,33),chunk('sRGB',Buffer.from([4])),bytes.subarray(33)])),/IMAGE_INVALID/);
+  const upload=await createTelegramCatalogPhotoUploadLab(pool,root),input={storeId:row.storeId,productId,contentType:'image/png',bytes,makePrimary:true};
+  await assert.rejects(upload({actorId:id()},input),/M6_FORBIDDEN/);
+  await assert.rejects(upload(row.actor,{...input,contentType:'image/jpeg'}),/FORMAT_UNSUPPORTED/);
+  await assert.rejects(upload(row.actor,{...input,bytes:Buffer.concat([bytes,Buffer.from('junk')])}),/IMAGE_INVALID/);
+  await assert.rejects(upload(row.actor,{...input,bytes:png(Buffer.from([5,255,0,0,0,255,0]))}),/IMAGE_INVALID/);
+  const big=Buffer.from(h);big.writeUInt32BE(50000);await assert.rejects(upload(row.actor,{...input,bytes:png(Buffer.from([0]),big)}),/FORMAT_UNSUPPORTED/);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_restaurants_v2.product_photos WHERE product_id=$1',[productId])).rows[0]?.n,0);
+  const results=await Promise.all([upload(row.actor,input),upload(row.actor,input)]);
+  assert.equal(results[0]!.photoId,results[1]!.photoId);assert.equal(results.filter(x=>!x.replayed).length,1);assert.ok(results.every(x=>x.status==='ready'&&x.primary&&x.commercialReady===false));
+  const catalog=createWhatsAppFoodCatalogLab(pool),offer=await catalog.read(row);assert.ok(offer);
+  const present=createTelegramCatalogPresentationLab(pool,catalog,await createLocalCatalogPhotoReader(root));
+  assert.equal((await present(offer))?.photo,'data:image/png;base64,'+normalized.bytes.toString('base64'));
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_restaurants_v2.product_photos WHERE product_id=$1',[productId])).rows[0]?.n,1);
+  const {telegramMerchantPhotoLab}=await import('../adapters/telegram-operator-lab.js');
+  const {requireTelegramRoleConsentLab}=await import('../adapters/telegram-account-onboarding-lab.js');
+  const {revokeTelegramOperatorLab}=await import('../adapters/telegram-operator-lab.js');
+  const merchant=await merchantM1(f.config,row),foreignRow=await setup(f.config,2,'Otro restaurante '+id().slice(0,8));
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url');
+  const config={...f.config,botToken,allowed:new Set(['123456789']),subjectKey:randomBytes(32),photoRoot:root};
+  const extraFlags={TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL:'I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+  const extraOld=Object.fromEntries(Object.keys(extraFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,extraFlags);
+  let state:{commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
+  try{
+   const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+   const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+   state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed:config.allowed});
+   const d={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123456789})};
+   const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+d.auth_date+'\nuser='+d.user).digest('hex');
+   const proof={initData:new URLSearchParams({...d,hash}).toString(),sessionToken:merchant.sessionToken};
+   const command={action:'photo-upload' as const,storeId:row.storeId,productId,pngBase64:bytes.toString('base64')};
+   await linkTelegramOperatorLab(config,proof);
+   await assert.rejects(requireTelegramRoleConsentLab(config,proof.initData,'merchant'),/CURRENT_CONSENT_REQUIRED/);
+   await state!.commit(123456789,1,{onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'}});
+   await requireTelegramRoleConsentLab(config,proof.initData,'merchant');
+   const list=async()=>{const x=await telegramMerchantPhotoLab(config,proof,{action:'photo-products'});assert.ok('products' in x);return x.products;};
+   assert.deepEqual(await list(),[]);
+   await assert.rejects(telegramMerchantPhotoLab(config,proof,command),/M6_FORBIDDEN/);
+   // Trusted fixture assignment, never an automatic permission grant by the UI.
+   await pool.query("INSERT INTO tala_restaurants_v2.store_staff(store_id,actor_id,role) VALUES($1,$2,'editor')",[row.storeId,merchant.id]);
+   await pool.query("INSERT INTO tala_restaurants_v2.store_staff(store_id,actor_id,role) VALUES($1,$2,'editor')",[foreignRow.storeId,merchant.id]);
+   assert.deepEqual((await list()).map(x=>x.productId),[productId]);
+   await assert.rejects(telegramMerchantPhotoLab(config,proof,{...command,storeId:foreignRow.storeId}),/PHOTO_DENIED/);
+   const uploaded=await telegramMerchantPhotoLab(config,proof,command);assert.ok('photoId' in uploaded);assert.equal(uploaded.photoId,results[0]!.photoId);
+   await revokeTelegramOperatorLab(config,proof);
+   await assert.rejects(telegramMerchantPhotoLab(config,proof,command),/LINK_DENIED/);
+  }finally{await state?.close();for(const [k,v] of Object.entries(extraOld)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+  delete process.env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL;await assert.rejects(upload(row.actor,input),/UPLOAD_DISABLED/);
+ }finally{await f.close();await rm(root,{recursive:true,force:true});for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('5I.2 durable multi-product Telegram basket survives restart and reconciles one paid discounted order',{skip:!enabled||!(process.env.PAYMENTS_CI_URL??'').includes('/tala_payments_v2_test')||!(process.env.FINANCE_CI_URL??'').includes('/tala_finance_v2_test'),timeout:150000},async()=>{
+ const {createTelegramAuthenticatedCustomCheckoutLab}=await import('../adapters/telegram-authenticated-custom-checkout-lab.js');
+ const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const {createCreceCouponReservationLab}=await import('../adapters/crece-coupon-reservation-lab.js');
+ const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+ const {runCatalogView}=await import(new URL('../../../src/modules/telegram/catalog-view.mjs',import.meta.url).href);
+ const {catalogChoiceKey}=await import(new URL('../../../src/modules/telegram/catalog-cart.mjs',import.meta.url).href);
+ const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL!}),financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL!});
+ const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789']);
+ const config={...f.config,paymentsPool,financePool,botToken,allowed,subjectKey:randomBytes(32),reviewKey:randomBytes(32)};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_COUPON_HOLD_ONLY',TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_DISCOUNTED_PENDING_ORDER_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_HELD_ACCOUNTING_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TALA_TELEGRAM_AUTH_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_AUTHENTICATED_CUSTOM_CHECKOUT_ONLY',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let state:{get:(id:number)=>unknown;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
+ try{
+  const suffix=id().slice(0,8).replace(/[0-9]/g,n=>String.fromCharCode(103+Number(n))),first=await setup(config,4,'Taco multiple '+suffix),buyer=await customer(config),pool=config.restaurantsPool,owner=first.actor.actorId,draftId=id();
+  const product=await createProduct(pool,first.actor,{storeId:first.storeId,operationId:id(),name:'Agua '+suffix,category:'Bebidas'});
+  const variant=await createVariant(pool,first.actor,{storeId:first.storeId,productId:product.id,operationId:id(),label:'Vaso',priceCents:1500,stockQuantity:0,trackStock:true});
+  await enableBranchInventory(pool,first.actor,{storeId:first.storeId,variantId:variant.id,expectedVersion:1});
+  await adjustBranchStock(pool,first.actor,{storeId:first.storeId,branchId:first.branchId,variantId:variant.id,operationId:id(),delta:4,reason:'restock'});
+  const m1=(await config.ordersPool.query<{id:string}>('INSERT INTO tala_core_v2.catalog_products(restaurant_id,name,price_minor,stock,is_available) VALUES($1,$2,1500,4,true) RETURNING id',[first.restaurantId,'Agua '+suffix+' — Vaso'])).rows[0]!;
+  await linkM6VariantToM1Catalog(config,labStaff,{storeId:first.storeId,branchId:first.branchId,variantId:variant.id,m1RestaurantId:first.restaurantId,m1ProductId:m1.id});
+  const second={...first,variantId:variant.id,m1ProductId:m1.id};
+  await config.integrationPool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,first.storeId,owner]);
+  await config.integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify({code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'})]);
+  await createCreceCouponReservationLab(config.integrationPool).registerRule({storeId:first.storeId,draftId,revision:1});
+  const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'especial',title:'Especial',extraMinor:'500'}]}];
+  await config.ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[first.storeId,first.branchId,first.variantId,JSON.stringify(groups)]);
+  const base=createWhatsAppFoodCatalogLab(pool),modifierPreview=createTelegramModifierPreviewLab(config.ordersPool,base),port={...base,modifierPreview};
+  const offer=await base.read(first);assert.ok(offer);
+  const proofData={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123456789})};
+  const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+proofData.auth_date+'\nuser='+proofData.user).digest('hex');
+  const proof={initData:new URLSearchParams({...proofData,hash}).toString(),sessionToken:buyer.sessionToken};
+  await linkTelegramCustomerLab(config,proof);
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed});
+  const choices={offers:[offer],expires:Date.now()+300000};
+  await state!.commit(123456789,1,{onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},role:'customer',catalogChoices:choices});
+  const bridge=createTelegramAuthenticatedCustomCheckoutLab(config,randomBytes(32));
+  type Request={input:Parameters<typeof bridge.preview>[1];review?:Parameters<typeof bridge.confirm>[2];operationId?:string;evidenceId?:string};
+  const customCheckout=async(action:string,r:Request)=>{
+   if(action==='custom-quote')return bridge.preview(proof,r.input);
+   if(!r.review||!r.operationId)throw Error('TEST_REVIEW_REQUIRED');
+   const saved=await bridge.confirm(proof,r.input,r.review,r.operationId);
+   if(action==='custom-confirm')return saved;
+   if(saved.evidenceId!==r.evidenceId)throw Error('TEST_REVIEW_REQUIRED');
+   return bridge.simulate(proof,saved.evidenceId);
+  };
+  const run=(payload:Record<string,unknown>)=>runCatalogView({state,port,userId:123456789,payload,customCheckout});
+  const v=await run({action:'view',key:catalogChoiceKey(choices)});
+  const staged=await run({action:'customStage',key:v.key,revision:v.revision,index:1,quantity:2,schemaDigest:v.offers[0].modifier.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]});
+  assert.equal(staged.customBasket.length,1);
+  const found=await run({action:'search',key:staged.key,revision:staged.revision,query:'agua '+suffix});
+  assert.equal(found.offers.length,1);assert.equal(found.customBasket.length,1);
+  const both=await run({action:'customStage',key:found.key,revision:found.revision,index:1,quantity:1,schemaDigest:found.offers[0].plainSchemaDigest,selections:[]});
+  assert.equal(both.customBasket.length,2);
+  await state!.close();state=undefined;state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed});
+  const restored=await run({action:'view',key:'cart'});assert.equal(restored.customBasket.length,2);assert.equal(restored.offers.length,0);
+  const request={key:'cart',revision:restored.revision,basket:true,couponCode:'LAB10'};
+  const q=(await run({...request,action:'customQuote'})).customQuote;
+  assert.equal(q.itemsMinor,'9500');assert.equal(q.serviceFeeMinor,'665');assert.equal(q.discountMinor,'950');assert.equal(q.totalMinor,'9215');assert.equal(q.lines.length,2);
+  const confirmed=(await run({...request,action:'customConfirm',review:q.review})).customConfirmation;
+  assert.equal(confirmed.totalMinor,'9215');assert.equal(confirmed.paymentConfirmed,false);
+  const beforeRecovery=await bridge.recover(proof,confirmed.evidenceId);
+  assert.equal(beforeRecovery.status,'not_observed');assert.equal(beforeRecovery.executionAuthorized,false);
+  assert.equal(beforeRecovery.order,null);
+  await assert.rejects(bridge.recover(proof,id()),/RECOVERY_NOT_FOUND/);
+  assert.deepEqual(await physical(config,first),{m6:4,m1:4});assert.deepEqual(await physical(config,second),{m6:4,m1:4});
+  const receipt=await run({...request,action:'customSimulate',review:q.review,evidenceId:confirmed.evidenceId});
+  assert.equal(receipt.customReceipt.status,'received');assert.equal(receipt.customReceipt.totalMinor,'9215');assert.equal(receipt.customReceipt.remotePaymentVerified,false);assert.equal(receipt.customBasket,undefined);
+  assert.deepEqual(await physical(config,first),{m6:2,m1:2});assert.deepEqual(await physical(config,second),{m6:3,m1:3});
+  const orderId=receipt.customReceipt.orderId;
+  const {readTelegramBuyerReceiptLab,listTelegramBuyerReceiptsLab}=await import('../adapters/telegram-tracking-lab.js');
+  const fromHistory=await listTelegramBuyerReceiptsLab(config,proof);
+  assert.equal(fromHistory.orders.length,1);
+  assert.equal(fromHistory.orders[0]?.orderId,orderId);
+  assert.equal(fromHistory.orders[0]?.discountMinor,'950');
+  assert.equal(fromHistory.orders[0]?.totalMinor,'9215');
+  assert.deepEqual(fromHistory.orders[0]?.lines.find(l=>l.name.includes('Taco multiple'))?.modifierLabels,['Salsa: Especial']);
+  assert.equal(fromHistory.orders[0]?.lines.find(l=>l.name.includes('Agua '))?.modifierLabels,undefined);
+  assert.equal(JSON.stringify(fromHistory).includes('modifierSelections'),false);
+  assert.equal((await readTelegramBuyerReceiptLab(config,{...proof,orderId})).paymentStatus,'paid');
+  const recovered=await createTelegramAuthenticatedCustomCheckoutLab(config,randomBytes(32)).recover(proof,confirmed.evidenceId);
+  assert.equal(recovered.status,'verified_lab');assert.equal(recovered.order?.orderId,orderId);
+  assert.equal(recovered.order?.discountMinor,'950');assert.equal(recovered.executionAuthorized,false);assert.equal(recovered.remotePaymentVerified,false);
+  assert.equal((await bridge.recoverLatest(proof))?.order?.orderId,orderId);
+  const lines=(await config.ordersPool.query<{product_id:string;quantity:number;unit_minor:string}>('SELECT product_id,quantity,unit_minor::text FROM tala_core_v2.order_lines WHERE order_id=$1 ORDER BY product_id',[orderId])).rows;
+  assert.equal(lines.length,2);assert.equal(lines.find(x=>x.product_id===first.m1ProductId)?.unit_minor,'4000');assert.equal(lines.find(x=>x.product_id===second.m1ProductId)?.unit_minor,'1500');
+  const journal=(await financePool.query('SELECT snapshot FROM tala_finance_v2.journals WHERE order_id=$1',[orderId])).rows[0];
+  assert.equal(journal.snapshot.totalMinor,'9215');assert.equal(journal.snapshot.merchantPayableMinor,'7885');assert.equal(journal.snapshot.platformGrossMinor,'1330');
+  assert.equal((await config.integrationPool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]?.n,1);
+  await assert.rejects(run({...request,action:'customSimulate',review:q.review,evidenceId:confirmed.evidenceId}),/CART_CHANGED/);
+  assert.equal((await config.ordersPool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyer.buyerId])).rows[0]?.n,1);
+  const {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation}=await import('../adapters/stripe-test-checkout-lab.js');
+  const linked=(await config.integrationPool.query<{intent_id:string;m8_payment_id:string}>('SELECT intent_id,m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_order_id=$1',[orderId])).rows[0]!;
+  const paymentIntent='pi_TalaOffline'+linked.m8_payment_id.replace(/-/g,'');
+  const refundClient=await createM8StripeTestClient({apiKey:'sk_test_TALA_OFFLINE_REFUND_ONLY',transport:async(url,opts)=>{
+   assert.equal(String(url),'https://api.stripe.com/v1/refunds');assert.equal(opts?.method,'POST');
+   const params=new URLSearchParams(String(opts?.body)),refundId=params.get('metadata[m8_refund_id]')!;
+   assert.equal(params.get('payment_intent'),paymentIntent);assert.equal(params.get('amount'),'9215');
+   return new Response(JSON.stringify({id:'re_TalaOffline'+refundId.replace(/-/g,''),object:'refund',livemode:false,amount:9215,currency:'mxn',status:'pending',payment_intent:paymentIntent,metadata:{m8_refund_id:refundId}}));
+  }});
+  const host={authenticated:true,canRequestFullStripeTestCancellation:true,canReconcileStripeTest:true},refundConfig={...config,couponFinance:financePool};
+  const priorApproval=process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL;
+  try{
+   delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL;
+   await assert.rejects(requestFullStripeTestCancellation(refundConfig,refundClient,host,linked.intent_id),/COUPON_REFUND_DISABLED/);
+   process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL='I_APPROVE_SYNTHETIC_FULL_COUPON_REFUND_ONLY';
+   const pending=await requestFullStripeTestCancellation(refundConfig,refundClient,host,linked.intent_id);
+   await assert.rejects(reconcileFullStripeTestCancellation(refundConfig,host,linked.intent_id),/FULL_REFUND_PROOF_REQUIRED/);
+   assert.deepEqual(await physical(config,first),{m6:2,m1:2});
+   const event={id:'evt_TalaRefund'+pending.refundId.replace(/-/g,''),type:'refund.updated',livemode:false,data:{object:{id:pending.stripeRefundId,object:'refund',livemode:false,amount:9215,currency:'mxn',status:'succeeded',payment_intent:paymentIntent,metadata:{m8_refund_id:pending.refundId}}}};
+   const raw=Buffer.from(JSON.stringify(event)),secret='whsec_'+randomBytes(32).toString('hex'),ts=String(Math.floor(Date.now()/1000));
+   await ingestM8StripeTestWebhook(paymentsPool,secret,raw,'t='+ts+',v1='+createHmac('sha256',secret).update(ts).update('.').update(raw).digest('hex'));
+   const cancelled=await reconcileFullStripeTestCancellation(refundConfig,host,linked.intent_id),retry=await reconcileFullStripeTestCancellation(refundConfig,host,linked.intent_id);
+   assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.paymentStatus,'refunded');
+   const refundedReceipt=await readTelegramBuyerReceiptLab(config,{...proof,orderId});
+   assert.equal(refundedReceipt.paymentStatus,'refunded');assert.equal(refundedReceipt.totalMinor,'9215');assert.equal(refundedReceipt.discountMinor,'950');
+   const refundedRecovery=await bridge.recover(proof,confirmed.evidenceId);
+   assert.equal(refundedRecovery.status,'review_required');assert.equal(refundedRecovery.order?.paymentStatus,'refunded');
+   assert.equal(refundedRecovery.executionAuthorized,false);assert.equal(cancelled.couponCompensation?.couponCapacityRestored,true);assert.equal(retry.couponCompensation?.reversalId,cancelled.couponCompensation?.reversalId);
+   assert.deepEqual(await physical(config,first),{m6:4,m1:4});assert.deepEqual(await physical(config,second),{m6:4,m1:4});
+   assert.equal((await financePool.query('SELECT count(*)::int AS n FROM tala_finance_v2.held_reversals WHERE order_id=$1',[orderId])).rows[0]?.n,1);
+   assert.equal((await config.integrationPool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]?.n,1);
+   const capacity=(await config.integrationPool.query<{hold_id:string}>('SELECT hold_id FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]!;
+   assert.equal((await config.integrationPool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[capacity.hold_id])).rows[0]?.operation_id,pending.refundId);
+  }finally{if(priorApproval===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL=priorApproval;}
+  const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
+  const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
+  const {prepareCustomizedStripeTestLabPickup,cancelUnissuedCustomCheckoutLab}=await import('../adapters/stripe-test-checkout-lab.js');
+  const another=await customer(config),schema=await modifierPreview.describe(first);
+  await assert.rejects(readTelegramBuyerReceiptLab(config,{...proof,sessionToken:another.sessionToken,orderId}));
+  await assert.rejects(bridge.recover({...proof,sessionToken:another.sessionToken},confirmed.evidenceId));
+  const customInput={cart:first.cart,choices:[{variantId:first.variantId,schemaDigest:schema.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB10'};
+  const quote=await createTelegramCustomizedCheckoutLab(config).preview(buyer.m4Id,customInput);
+  const pendingOp=id();
+  const evidence=await createTelegramCustomCheckoutEvidenceLab(config).record(buyer.m4Id,pendingOp,customInput,quote.review);
+  const pendingOrder=await prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:buyer.sessionToken,evidenceId:evidence.evidenceId});
+  assert.equal(pendingOrder.orderStatus,'awaiting_payment');assert.deepEqual(await physical(config,first),{m6:3,m1:3});
+  // An unfinished intent survives adapter recreation and fences a distinct
+  // confirmation or payment, while exact confirmation replay remains valid.
+  const reopened= createTelegramAuthenticatedCustomCheckoutLab(config,randomBytes(32));
+  await assert.rejects(reopened.assertNoUnresolvedCustom(proof),/CUSTOM_RECOVERY_REQUIRED/);
+  await assert.rejects(reopened.confirm(proof,customInput,quote.review,id()),/CUSTOM_RECOVERY_REQUIRED/);
+  await assert.rejects(reopened.simulate(proof,confirmed.evidenceId),/CUSTOM_RECOVERY_REQUIRED/);
+  const replay=await reopened.confirm(proof,customInput,quote.review,pendingOp);
+  assert.equal(replay.evidenceId,evidence.evidenceId);assert.equal(replay.replayed,true);
+  const pendingRecovery=await reopened.recoverLatest(proof);
+  assert.equal(pendingRecovery?.evidenceId,evidence.evidenceId);assert.equal(pendingRecovery?.status,'review_required');
+  assert.equal(pendingRecovery?.order?.orderId,pendingOrder.orderId);
+  assert.equal(pendingRecovery?.executionAuthorized,false);
+  const oldCancel=process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL;
+  try{
+   delete process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL;
+   const host={authenticated:true,canCancelUnissuedCustom:true};
+   await assert.rejects(cancelUnissuedCustomCheckoutLab(config,host,pendingOrder.intentId),/CANCEL_DISABLED/);
+   process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL='I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY';
+   const cancelled=await cancelUnissuedCustomCheckoutLab(config,host,pendingOrder.intentId),repeat=await cancelUnissuedCustomCheckoutLab(config,host,pendingOrder.intentId);
+   assert.equal(cancelled.couponCapacityRestored,true);assert.equal(repeat.replayed,true);assert.deepEqual(await physical(config,first),{m6:4,m1:4});
+   assert.equal((await config.paymentsPool.query('SELECT state FROM tala_payments_v2.payments WHERE id=$1',[pendingOrder.paymentId])).rows[0]?.state,'canceled');
+   assert.equal((await financePool.query('SELECT count(*)::int AS n FROM tala_finance_v2.journals WHERE order_id=$1',[pendingOrder.orderId])).rows[0]?.n,0);
+   await assert.rejects(prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:buyer.sessionToken,evidenceId:evidence.evidenceId}));
+   await reopened.assertNoUnresolvedCustom(proof);
+   await assert.rejects(cancelUnissuedCustomCheckoutLab(config,host,linked.intent_id),/UNPAID_NOT_FOUND/);
+  }finally{if(oldCancel===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL=oldCancel;}
+ }finally{await state?.close();await Promise.all([paymentsPool.end(),financePool.end(),f.close()]);for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+
+test('5I.2 synthetic sponsor approval is immutable, revocable, bounded and never changes organic order',{skip:!enabled,timeout:120000},async()=>{
+ const {createSponsoredDirectoryLab}=await import('../adapters/telegram-sponsored-directory-lab.js');
+ const {createTelegramRestaurantDirectoryLab}=await import('../adapters/telegram-restaurant-directory-lab.js');
+ const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+ const f=fixture(),flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_SPONSORED_APPROVAL:'I_APPROVE_SYNTHETIC_SPONSORED_DIRECTORY_ONLY'},old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const row=await setup(f.config,4,'Patrocinio DEMO '+id().slice(0,8)),base=createWhatsAppFoodCatalogLab(f.config.restaurantsPool),s=createSponsoredDirectoryLab(f.config.integrationPool),d=createTelegramRestaurantDirectoryLab(f.config.restaurantsPool,base,()=>s.read());
+  const host={authenticated:true,canApproveSyntheticSponsorship:true},now=Date.now(),input={storeId:row.storeId,branchId:row.branchId,operationId:id(),approved:true,priority:1,startsAt:new Date(now-60000).toISOString(),endsAt:new Date(now+600000).toISOString()};
+  const organic=(await d.directoryPage(0)).restaurants;
+  await assert.rejects(s.record({...host,canApproveSyntheticSponsorship:false},input),/SPONSORED_FORBIDDEN/);
+  assert.equal((await s.record(host,input)).billed,false);assert.equal((await s.record(host,input)).replayed,true);
+  await assert.rejects(s.record(host,{...input,priority:2}),/OPERATION_CONFLICT/);
+  const p=await d.directoryPage(0);assert.deepEqual(p.restaurants,organic);assert.ok(p.sponsored?.some(x=>x.name.includes('Patrocinio DEMO')));
+  const expired={...input,storeId:id(),branchId:id(),operationId:id(),startsAt:new Date(now-120000).toISOString(),endsAt:new Date(now-60000).toISOString()};
+  await s.record(host,expired);assert.ok(!(await s.read()).some(x=>x.storeId===expired.storeId));
+  await s.record(host,{...input,operationId:id(),approved:false});assert.ok(!(await s.read()).some(x=>x.storeId===row.storeId));assert.ok(!(await d.directoryPage(0)).sponsored?.some(x=>x.name.includes('Patrocinio DEMO')));
+  await assert.rejects(f.config.integrationPool.query('UPDATE tala_integration_v2.crece_sponsored_directory_events SET approved=true WHERE operation_id=$1',[input.operationId]));
+ }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });

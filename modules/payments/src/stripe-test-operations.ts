@@ -197,3 +197,28 @@ export async function sendStripeTestRefund(pool:Pool,client:StripeTestClient,
  return Object.freeze({refundId:id,stripeRefundId:result.id,
   status:result.status,livemode:false as const,provider:'stripe_test' as const});
 }
+
+/** Read-only TEST observation. Check local signed facts before and after
+ * network IO; no lock or transaction spans Stripe. No payout/settlement.
+ */
+export async function inspectStripeTestChargeBalance(pool:Pool,client:StripeTestClient,actor:Actor,paymentId:string){
+ requireActor(actor,'canMonitorPayments');
+ const id=uuid(paymentId);
+ const local=()=>tx(pool,async c=>{
+  const p=(await c.query<{version:string;provider_ref:string;amount_cents:string}>(
+   "SELECT p.version::text,p.provider_ref,p.amount_cents::text FROM tala_payments_v2.payments p "+
+   "JOIN tala_payments_v2.stripe_test_intents i ON i.payment_id=p.id AND i.stripe_intent_id=p.provider_ref "+
+   "WHERE p.id=$1 AND p.provider='stripe_test' AND p.state='succeeded' AND p.currency='MXN' "+
+   "AND EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_facts f WHERE f.payment_id=p.id AND f.fact_type='FundsConfirmed.v1') "+
+   "AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.refunds r WHERE r.payment_id=p.id AND r.state IN ('requested','succeeded')) "+
+   "AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_facts f WHERE f.payment_id=p.id AND f.refund_id IS NOT NULL)",[id])).rows[0];
+  if(!p)throw new PaymentError('M8_STRIPE_BALANCE_LOCAL_PROOF_REQUIRED');
+  return p;
+ },true);
+ const before=await local();
+ const observation=await client.retrieveChargeBalance({paymentId:id,intentId:before.provider_ref,amountCents:Number(before.amount_cents)});
+ const after=await local();
+ if(before.version!==after.version||before.provider_ref!==after.provider_ref||before.amount_cents!==after.amount_cents)
+  throw new PaymentError('M8_STRIPE_BALANCE_LOCAL_CHANGED');
+ return observation;
+}

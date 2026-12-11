@@ -82,12 +82,16 @@ function validateSnapshot(
     m.platformGrossMinor!==m.totalMinor-m.merchantPayableMinor-m.driverPayableMinor||
     m.platformGrossMinor<0n)reject();
  if(fulfillment==='pickup'){
-  if(m.deliveryFeeMinor!==0n||m.driverPayableMinor!==0n||
+  if(value.deliveryPricing!==undefined||m.deliveryFeeMinor!==0n||m.driverPayableMinor!==0n||
      m.tipMinor!==0n)reject();
  }else{
   // Driver earnings include the FULL gratuity; the platform's margin may
   // NEVER take a percentage or rounding deduction from a tip.
   if(m.deliveryFeeMinor<=0n||m.driverPayableMinor<=m.tipMinor)reject();
+  if(value.deliveryPricing!==undefined){
+   const evidence=value.deliveryPricing as Record<string,unknown>|null;
+   if(!evidence||typeof evidence!=='object'||Array.isArray(evidence)||evidence.source!=='synthetic_lab'||typeof evidence.tariffVersion!=='string'||!/^[a-zA-Z0-9_.-]{1,40}$/.test(evidence.tariffVersion)||typeof evidence.distanceMeters!=='number'||!Number.isSafeInteger(evidence.distanceMeters)||evidence.distanceMeters<1||evidence.distanceMeters>50000||evidence.deliveryFeeMinor!==m.deliveryFeeMinor.toString()||evidence.driverBaseMinor!==(m.driverPayableMinor-m.tipMinor).toString()||m.driverPayableMinor!==m.deliveryFeeMinor+m.tipMinor)reject();
+  }
  }
  const normalized=Object.fromEntries(
   FIELDS.map(k=>[k,m[k].toString()])) as Record<MoneyKey,string>;

@@ -1,30 +1,32 @@
 {
-  "version": 2,
-  "purpose": "Ten-module isolated M11 CI snapshot pins; RC5 current pricing v4 capped, historical v3 retained for validation only.",
+  "version": 8,
+  "purpose": "Unified LAB tranche 2: M1 digital handoff/refund guards, M2 scoped dispatch, M8 TEST evidence, M9 action scopes; preserve RC5 pricing and security retries.",
   "rootSource": "feat/core-v2-logistica-lab1",
   "rootTree": "43774c0f6cada4582fe4dce2d88952bcdae2afec",
   "origins": [
     {
       "id": "M1",
       "domain": "orders",
-      "source": "release/core-v2-rc5-pm2-single-stage",
+      "source": "feat/core-v2-unified",
       "path": "src/modules/orders",
-      "tree": "8baaaefd95ad1ee4775494626def6eefddca7ea6",
-      "note": "RC5 new-order v4 17% merchant / 7% customer capped at 2500 MXN cents; historical snapshots unchanged."
+      "tree": "224043159f10e315ec41f6b98c8146b956837ae3",
+      "note": "Unified digital handoff and refund fence from Crece; Telegram pricing v4 unchanged. Explicit read-only receipt and kitchen projection changes in 470e2f2 and 5bcf665; frozen Crece discount and modifiers; no pricing or payment mutation."
     },
     {
       "id": "M2",
       "domain": "logistics",
-      "source": "feat/core-v2-logistica-lab1",
+      "source": "feat/core-v2-unified",
       "path": "src/modules/logistics",
-      "tree": "e8b7895a06f8eee0a052c12be95d4d24fcdf8bb7"
+      "tree": "244fd043475d02bad82f6a407a0c5ce53bfb8f24",
+      "note": "Exact Crece source tree; isolated TEST only."
     },
     {
       "id": "M3",
       "domain": "finance",
-      "source": "feat/core-v2-finanzas-foundation",
+      "source": "feat/core-v2-unified",
       "path": "modules/finance",
-      "tree": "d0fdaeb26e4a6875abc5c15b704ca2e0b879ddc4"
+      "tree": "1ba8abac713854fd7ad638c3ec1e2a59cd340a62",
+      "note": "5I.2 explicit TEST coupon held allocation policy, original M3 tree 8018d6a39b216a9c234263f2979cd9d4fda88eac; no withdrawal. Post-lock reversal check at b1ffc9d; deterministic contention regression; historical SQL unchanged."
     },
     {
       "id": "M4",
@@ -59,17 +61,18 @@
     {
       "id": "M8",
       "domain": "payments",
-      "source": "feat/core-v2-pagos-foundation",
+      "source": "feat/core-v2-unified",
       "path": "modules/payments",
-      "tree": "7a90e290a21369b5720de7a0123e53e4df6b35e7"
+      "tree": "b1e800307926fdf8455dada0b160b851084944f0",
+      "note": "Exact Crece source tree; isolated TEST only."
     },
     {
       "id": "M9",
       "domain": "security",
-      "source": "release/core-v2-rc5-pm2-single-stage",
+      "source": "feat/core-v2-unified",
       "path": "modules/security",
-      "tree": "efbe2927854506a8a5ad0ad4b7821c239a7fc422",
-      "note": "RC5: bounded retry of authorization transactions after confirmed rollback; recheck expiry under lock and preserve anti-replay; add lock-timeout regression."
+      "tree": "37d3f0aca90a4575d0cfc08c06ea3bf0f53d9039",
+      "note": "Crece action scopes and tests, preserve RC5 gate transaction retry."
     },
     {
       "id": "M10",
