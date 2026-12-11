@@ -52,6 +52,23 @@ const fingerprint=(port='15451')=>targets.map(([db,table])=>sql(db,"SELECT count
 const snapshots=fingerprint(),initialCount=applied.size;
 assert.equal(sql(core,'SHOW server_version_num').slice(0,2),major);
 assert.equal(snapshots[1].split(':')[0],'10');assert.equal(snapshots[2].split(':')[0],'100');
+// Capture the old schema and its data before applying any forward migration.
+// These archives are restored to separate names on the disposable restore
+// cluster, alongside the upgraded archives; no existing DB is dropped.
+process.umask(0o077);
+const rollbackTemp=mkdtempSync(join(process.env.RUNNER_TEMP,'tala-preupgrade-rollback-'));
+const domainTables=(db,port='15451')=>sql(db,"SELECT schemaname||'.'||tablename FROM pg_tables WHERE schemaname LIKE 'tala_%' ORDER BY 1",port).split('\n').filter(Boolean);
+const tableDigest=(db,table,port='15451')=>{
+ assert.match(table,/^tala_[a-z0-9_]+\.[a-z0-9_]+$/);
+ return sql(db,"SELECT count(*)::text||':'||md5(coalesce(string_agg(to_jsonb(t)::text,',' ORDER BY to_jsonb(t)::text),'')) FROM "+table+' t',port);
+};
+const rollbackArchives=[];
+for(const db of oldDbs){
+ const tables=domainTables(db);
+ const archive=join(rollbackTemp,db+'.dump');
+ execFileSync(bin+'pg_dump',['--format=custom','--no-password','--file',archive,'--dbname',db],{env:pgEnv,stdio:'pipe'});
+ rollbackArchives.push({db,archive,sha256:createHash('sha256').update(readFileSync(archive)).digest('hex'),tables:tables.map(table=>[table,tableDigest(db,table)])});
+}
 // Forward-only missing steps, without reapplying historical DDL or seed.
 for(const m of after){
  create(m.db);
@@ -67,6 +84,9 @@ assert.notEqual(replay.status,0);assert.match(replay.stderr??'',/TELEGRAM_SEED_N
 const restorePort='15452',restoreEnv={...pgEnv,PGPORT:restorePort};
 assert.equal(sql(core,"SELECT current_database()||':'||host(inet_server_addr())||':'||current_user",restorePort),core+':127.0.0.1:integration_ci');
 assert.equal(sql(core,'SHOW server_version_num',restorePort).slice(0,2),major);
+assert.equal(sql(core,'SELECT inet_server_port()',restorePort),restorePort);
+assert.equal(sql(core,'SELECT inet_server_port()'),'15451');
+assert.notEqual(sql(core,'SHOW data_directory',restorePort),sql(core,'SHOW data_directory'));
 assert.equal(sql(core,"SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'tala_%'",restorePort),'0');
 assert.equal(sql(core,"SELECT count(*) FROM pg_database WHERE datname LIKE 'tala_%_v2_test'",restorePort),'1');
 // A database archive does not contain cluster-wide roles. Restore the known
@@ -103,9 +123,28 @@ try{
  assert.deepEqual(fingerprint(restorePort),snapshots);assert.deepEqual(fingerprint(),snapshots);
 }finally{rmSync(temp,{recursive:true,force:true});}
 assert.equal(restored,10);
+// Restore the exact pre-migration backup without undoing the successful
+// forward rehearsal or mutating the original cluster.
+let rollbackRestored=0;
+try{
+ for(const {db,archive,sha256,tables} of rollbackArchives){
+  assert.ok(oldDbs.has(db));const target='rollback_'+db;
+  assert.equal(sql(core,"SELECT count(*) FROM pg_database WHERE datname='"+target+"'",restorePort),'0');
+  assert.equal(createHash('sha256').update(readFileSync(archive)).digest('hex'),sha256);
+  execFileSync(bin+'pg_restore',['--list',archive],{env:restoreEnv,stdio:'pipe'});
+  sql(core,'CREATE DATABASE '+target,restorePort);
+  execFileSync(bin+'pg_restore',['--exit-on-error','--single-transaction','--no-password','--dbname',target,archive],{env:restoreEnv,stdio:'pipe'});
+  assert.deepEqual(domainTables(target,restorePort),tables.map(([table])=>table));
+  for(const [table,digest] of tables)assert.equal(tableDigest(target,table,restorePort),digest,'Pre-upgrade rollback mismatch '+table);
+  rollbackRestored++;console.log('UPGRADE_PREVIOUS_SCHEMA_RESTORE_PASS '+db+' TABLES='+tables.length);
+ }
+ assert.deepEqual(fingerprint(),snapshots);
+ assert.deepEqual(fingerprint(restorePort),snapshots);
+}finally{rmSync(rollbackTemp,{recursive:true,force:true});}
+assert.equal(rollbackRestored,5);
 const users='tala_users_v2_test';
 const roleAcl="SELECT has_schema_privilege('tala_users_v2_runtime','tala_users_v2','USAGE')::text||':'||has_table_privilege('tala_users_v2_runtime','tala_users_v2.account_roles','SELECT')::text||':'||has_table_privilege('tala_users_v2_runtime','tala_users_v2.account_roles','INSERT')::text||':'||has_table_privilege('tala_users_v2_runtime','tala_users_v2.account_roles','UPDATE')::text||':'||has_table_privilege('tala_users_v2_runtime','tala_users_v2.account_roles','DELETE')::text";
 assert.equal(sql(users,roleAcl),'true:true:false:false:false');
 assert.equal(sql(users,roleAcl,restorePort),sql(users,roleAcl));
 console.log('UPGRADE_RESTORE_ROLE_ACL_PASS');
-console.log(JSON.stringify({status:'UPGRADE_REHEARSAL_PASS',baseline,source:sha,initialMigrations:initialCount,addedMigrations:applied.size-initialCount,totalMigrations:applied.size,databases:created.size,preservedFixtureTables:targets.length,restaurants:10,products:100,reseedDenied:true,restoredDatabases:restored,restoreVerified:true,leastPrivilegeAclVerified:true,postgresVersion:sql(core,'SHOW server_version'),commercialReady:false}));
+console.log(JSON.stringify({status:'UPGRADE_REHEARSAL_PASS',baseline,source:sha,initialMigrations:initialCount,addedMigrations:applied.size-initialCount,totalMigrations:applied.size,databases:created.size,preservedFixtureTables:targets.length,restaurants:10,products:100,reseedDenied:true,restoredDatabases:restored,restoreVerified:true,rollbackRestoredDatabases:rollbackRestored,preUpgradeRestoreVerified:true,leastPrivilegeAclVerified:true,postgresVersion:sql(core,'SHOW server_version'),commercialReady:false}));
