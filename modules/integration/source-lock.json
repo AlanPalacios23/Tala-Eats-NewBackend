@@ -25,8 +25,8 @@
       "domain": "finance",
       "source": "feat/core-v2-unified",
       "path": "modules/finance",
-      "tree": "c422a48c889012956b28f0dbd4d415fc479e891a",
-      "note": "5I.2 explicit TEST coupon held allocation policy, original M3 tree 8018d6a39b216a9c234263f2979cd9d4fda88eac; no withdrawal."
+      "tree": "1ba8abac713854fd7ad638c3ec1e2a59cd340a62",
+      "note": "5I.2 explicit TEST coupon held allocation policy, original M3 tree 8018d6a39b216a9c234263f2979cd9d4fda88eac; no withdrawal. Post-lock reversal check at b1ffc9d; deterministic contention regression; historical SQL unchanged."
     },
     {
       "id": "M4",
