@@ -2360,6 +2360,7 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
   const recovered=await createTelegramAuthenticatedCustomCheckoutLab(config,randomBytes(32)).recover(proof,confirmed.evidenceId);
   assert.equal(recovered.status,'verified_lab');assert.equal(recovered.order?.orderId,orderId);
   assert.equal(recovered.order?.discountMinor,'950');assert.equal(recovered.executionAuthorized,false);assert.equal(recovered.remotePaymentVerified,false);
+  assert.equal((await bridge.recoverLatest(proof))?.order?.orderId,orderId);
   const lines=(await config.ordersPool.query<{product_id:string;quantity:number;unit_minor:string}>('SELECT product_id,quantity,unit_minor::text FROM tala_core_v2.order_lines WHERE order_id=$1 ORDER BY product_id',[orderId])).rows;
   assert.equal(lines.length,2);assert.equal(lines.find(x=>x.product_id===first.m1ProductId)?.unit_minor,'4000');assert.equal(lines.find(x=>x.product_id===second.m1ProductId)?.unit_minor,'1500');
   const journal=(await financePool.query('SELECT snapshot FROM tala_finance_v2.journals WHERE order_id=$1',[orderId])).rows[0];

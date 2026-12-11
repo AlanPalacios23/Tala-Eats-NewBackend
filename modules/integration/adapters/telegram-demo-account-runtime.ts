@@ -37,9 +37,9 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
  if(custom&&(!purchase||!offline||custom.reviewKey.length!==32||process.env.TALA_TELEGRAM_AUTH_CUSTOM_CHECKOUT_APPROVAL!=='I_APPROVE_SYNTHETIC_AUTHENTICATED_CUSTOM_CHECKOUT_ONLY'||process.env.TALA_TELEGRAM_CUSTOM_UI_APPROVAL!=='I_APPROVE_SYNTHETIC_SINGLE_PRODUCT_CHECKOUT_ONLY'))throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
  const customReady=()=>Boolean(custom&&purchase&&offline&&process.env.TALA_TELEGRAM_CUSTOM_UI_APPROVAL==='I_APPROVE_SYNTHETIC_SINGLE_PRODUCT_CHECKOUT_ONLY');
  const deliveryReady=()=>Boolean(delivery&&purchase&&offline&&process.env.TALA_TELEGRAM_DELIVERY_APPROVAL==='I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY'&&process.env.TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL==='I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY');
- return {get customCheckoutEnabled(){return customReady();},get deliveryPurchaseEnabled(){return deliveryReady();},purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,get digitalDeliveryEnabled(){return Boolean(purchase&&offline&&telegramDigitalDeliveryEnabled());},async run(initData:string,action:'open'|'profile'|'dashboard'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin'|'delivery-pin'|'delivery-places'|'delivery-quote'|'delivery-simulate'|'tracking'|'custom-quote'|'custom-confirm'|'custom-simulate',selection?:()=>ConfirmedSelection,orderId?:string,deliveryRequest?:DeliveryRequest,customRequest?:CustomRequest){
-  if(action!=='open'&&action!=='profile'&&action!=='dashboard'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin'&&action!=='delivery-pin'&&action!=='tracking'&&!['delivery-places','delivery-quote','delivery-simulate','custom-quote','custom-confirm','custom-simulate'].includes(action))throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
-  if(action.startsWith('custom-')&&(!customReady()||!customRequest))throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
+ return {get customCheckoutEnabled(){return customReady();},get deliveryPurchaseEnabled(){return deliveryReady();},purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,get digitalDeliveryEnabled(){return Boolean(purchase&&offline&&telegramDigitalDeliveryEnabled());},async run(initData:string,action:'open'|'profile'|'dashboard'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin'|'delivery-pin'|'delivery-places'|'delivery-quote'|'delivery-simulate'|'tracking'|'custom-quote'|'custom-confirm'|'custom-simulate'|'custom-recovery',selection?:()=>ConfirmedSelection,orderId?:string,deliveryRequest?:DeliveryRequest,customRequest?:CustomRequest){
+  if(action!=='open'&&action!=='profile'&&action!=='dashboard'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin'&&action!=='delivery-pin'&&action!=='tracking'&&!['delivery-places','delivery-quote','delivery-simulate','custom-quote','custom-confirm','custom-simulate','custom-recovery'].includes(action))throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
+  if(action.startsWith('custom-')&&(!customReady()||(action!=='custom-recovery'&&!customRequest)))throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
   if((action==='prepare-order'&&(offline||!purchase||!selection))||(action==='simulate-payment'&&(!offline||!purchase||!selection)))throw Error('TELEGRAM_DEMO_PURCHASE_DISABLED');
   const subject=await requireTelegramCustomerConsentLab(config,initData);
   const key=subject.botId+':'+subject.subjectHash;
@@ -67,8 +67,10 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
     if(action==='open')await provisionTelegramEnrolledCustomerLab(config,proof);
     const space=await readTelegramCustomerSpaceLab(config,proof);
     if(action.startsWith('custom-')){
-     if(!custom||!purchase||!customRequest||!customReady())throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
+     if(!custom||!purchase||!customReady())throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
      const bridge=createTelegramAuthenticatedCustomCheckoutLab({...config,...purchase,...custom},credentialKey);
+     if(action==='custom-recovery')return {recovery:await bridge.recoverLatest(proof),testOnly:true,commercialReady:false};
+     if(!customRequest)throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
      if(action==='custom-quote')return bridge.preview(proof,customRequest.input);
      if(!customRequest.review||!customRequest.operationId)throw Error('TELEGRAM_CUSTOM_UI_REVIEW_REQUIRED');
      const confirmed=await bridge.confirm(proof,customRequest.input,customRequest.review,customRequest.operationId);
@@ -77,7 +79,7 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
      return bridge.simulate(proof,confirmed.evidenceId);
     }
     if(action==='orders')return await listTelegramBuyerReceiptsLab(config,proof);
-    if(action==='dashboard'){const history=purchase?await listTelegramBuyerReceiptsLab(config,proof):{orders:[]};return {registered:true,displayName:space.profile.displayName,identityVerified:space.profile.identityVerified,accountLinked:space.profile.accountLinked,orders:history.orders,testOnly:true,commercialReady:false};}
+    if(action==='dashboard'){const history=purchase?await listTelegramBuyerReceiptsLab(config,proof):{orders:[]};return {registered:true,displayName:space.profile.displayName,identityVerified:space.profile.identityVerified,accountLinked:space.profile.accountLinked,orders:history.orders,customRecoveryEnabled:customReady(),testOnly:true,commercialReady:false};}
     if(['delivery-places','delivery-quote','delivery-simulate'].includes(action)){
      if(!deliveryReady()||!delivery||!purchase)throw Error('TELEGRAM_DELIVERY_PURCHASE_DISABLED');
      const c={...config,...purchase,...delivery};

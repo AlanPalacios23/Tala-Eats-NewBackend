@@ -1516,3 +1516,32 @@ test('5I.2 merchant photo workspace converts JPEG locally and sends only bounded
   assert.ok(find('Fotografía verificada y publicada en el catálogo de prueba.'));
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
+
+
+test('reopened customer view consults persisted custom confirmation read-only without sending evidence or payment commands',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {customerBrowserScript}=await import('../src/modules/telegram/customer-browser.mjs');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.textContent='';this.classList={add(){}};}
+  append(...children){this.children.push(...children);}
+  replaceChildren(...children){this.children=children;}
+  setAttribute(){}
+  contains(n){return this===n||this.children.some(x=>x.contains(n));}
+  all(){return [this,...this.children.flatMap(x=>x.all())];}
+  querySelectorAll(s){return this.all().filter(x=>x.tag===s);}
+  querySelector(){return null;}
+ }
+ const root=new Element('root'),window={},calls=[];
+ const fetch=async(_url,opts)=>{const p=JSON.parse(opts.body);calls.push(p);
+  if(p.action==='dashboard')return {ok:true,json:async()=>({registered:true,orders:[],customRecoveryEnabled:true})};
+  if(p.action==='custom-recovery')return {ok:true,json:async()=>({recovery:{status:'verified_lab',totalMinor:'9215',order:{orderId:'11111111-1111-4111-8111-111111111111',paymentStatus:'paid'},executionAuthorized:false,testOnly:true}})};
+  throw Error('unexpected action');
+ };
+ runInNewContext(customerBrowserScript,{window,document:{createElement:tag=>new Element(tag),hidden:false},fetch,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl,Date});
+ await window.TalaCustomer.mount({root,tg:{initData:'fixture'},offline:true,purchase:true});
+ const find=t=>root.all().find(e=>e.textContent===t);
+ await find('Consultar última confirmación').onclick();
+ assert.ok(find('Pedido de prueba verificado. No hubo cobro real.'));
+ assert.ok(find('Pedido #11111111'));
+ assert.deepEqual(calls,[{initData:'fixture',action:'dashboard'},{initData:'fixture',action:'custom-recovery'}]);
+});

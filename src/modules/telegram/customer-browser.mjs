@@ -25,7 +25,7 @@ function customerClient(){
  window.TalaRouteDiagram=routeDiagram;
  window.TalaCustomer={async mount({root,tg,checkout,cart=[],offline,digitalDelivery=false,deliveryPurchase=false,purchase,backToCatalog}){
   const flow=el('div','customer-flow'),notice=el('p','muted','Consultando tu cuenta…');notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');root.append(flow);flow.append(notice);
-  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false,places=null,deliveryQuote=null,tracking=null,trackingExpires=0,orderFilter='active',selectedShortcut='',fulfillment=checkout?'pickup':deliveryPurchase?'delivery':'pickup';
+  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false,customRecovery=null,places=null,deliveryQuote=null,tracking=null,trackingExpires=0,orderFilter='active',selectedShortcut='',fulfillment=checkout?'pickup':deliveryPurchase?'delivery':'pickup';
   const mutationActions=new Set(['simulate-payment','prepare-order','delivery-simulate']);
   const refreshUntil=Date.now()+240000;
   const shortcuts=el('div','workspace-nav');shortcuts.setAttribute('role','navigation');shortcuts.setAttribute('aria-label','Mi espacio');const body=el('div');flow.append(shortcuts,body);
@@ -43,6 +43,7 @@ function customerClient(){
      account=d;if(Array.isArray(d.orders))orders=d.orders;
      notice.textContent=d.registered?'Tu cuenta está lista.':'Crea tu cuenta para continuar; no necesitamos datos personales reales.';
     }else if(action==='orders'){const next=d.orders??[];if(automatic&&JSON.stringify(next)===JSON.stringify(orders))return;orders=next;notice.textContent=automatic?'Tu pedido tiene una actualización.':'Pedidos actualizados.';}
+    else if(action==='custom-recovery'){customRecovery={result:d.recovery??null};notice.textContent='Confirmación consultada. No se ejecutó ningún pago.';}
     else if(action==='tracking'){tracking=d;trackingExpires=Date.now()+Math.max(0,Math.min(90,90-(d.location?.ageSeconds??90)))*1000;const current=d;setTimeout(()=>{if(tracking===current&&root.contains(flow)&&Date.now()>=trackingExpires){tracking={...current,location:null,etaMinutes:null,routeDistanceMeters:null,routeSource:null,routeDiagram:null};render()}},Math.max(0,trackingExpires-Date.now())+20);notice.textContent='Seguimiento actualizado.';}
     else if(action==='delivery-places'){places=d.places??[];deliveryQuote=null;notice.textContent='Elige un destino de prueba.';}
     else if(action==='delivery-quote'){deliveryQuote=d;notice.textContent='Revisa el total de tu entrega antes de continuar.';}
@@ -71,6 +72,19 @@ function customerClient(){
    if(account===null){const p=panel('Tu cuenta');p.append(button('Reintentar',()=>request(purchase?'dashboard':'profile')));return}
    if(!account.registered){
     const p=panel('Continúa con Telegram');p.append(el('p','','Crea tu cuenta de prueba con un toque, sin correo ni contraseña reales.'),button('Crear o recuperar cuenta DEMO',()=>request('open')));return;
+   }
+   if(account.customRecoveryEnabled===true){
+    const recovery=panel('Recuperar compra personalizada');
+    recovery.append(el('p','muted','Consulta tu última confirmación guardada, incluso si cerraste Telegram. No se repetirá el pago.'),button('Consultar última confirmación',()=>request('custom-recovery'),true));
+    if(customRecovery){
+     const r=customRecovery.result;
+     if(!r)recovery.append(el('p','muted','No hay confirmaciones personalizadas guardadas.'));
+     else{
+      recovery.append(el('p','money',money(r.totalMinor)));
+      if(r.order)recovery.append(el('p','muted','Pedido #'+String(r.order.orderId).slice(0,8).toUpperCase()));
+      recovery.append(el('p','',r.status==='verified_lab'?'Pedido de prueba verificado. No hubo cobro real.':r.order?.paymentStatus==='refunded'?'El pedido figura como reembolsado. No vuelvas a pagar esta confirmación.':r.status==='not_observed'?'No se observó un pedido para esta confirmación. Esto no autoriza repetir la compra.':'El resultado requiere revisión. No repitas el pago.'));
+     }
+    }
    }
    if(deliveryPurchase&&cart.length&&!paid&&!pendingRecovery){
     const p=panel('¿Cómo quieres recibir tu pedido?');const modes=el('div','fulfillment-modes');modes.setAttribute('role','group');modes.setAttribute('aria-label','Modalidad de entrega');

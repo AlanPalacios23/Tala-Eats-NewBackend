@@ -65,6 +65,12 @@ export function createTelegramAuthenticatedCustomCheckoutLab(config:Config,key:B
    if(JSON.stringify(current)!==JSON.stringify(order))throw Error('TELEGRAM_CUSTOM_RECOVERY_CHANGED');
    return {...flags,status:verified?'verified_lab' as const:'review_required' as const,order:current};
   },
+  async recoverLatest(p:Proof){
+   const owner=await actor(p);
+   const last=(await config.integrationPool.query<{id:string}>(
+    'SELECT id FROM tala_integration_v2.telegram_custom_checkout_reviews WHERE actor_id=$1::uuid ORDER BY recorded_at DESC,id DESC LIMIT 1',[owner])).rows[0];
+   return last?this.recover(p,last.id):null;
+  },
   async simulate(p:Proof,evidenceId:string){
    await actor(p);
    const r=await simulateCustomizedPickupPaymentLab(config,{m4SessionToken:p.sessionToken,evidenceId},key);
