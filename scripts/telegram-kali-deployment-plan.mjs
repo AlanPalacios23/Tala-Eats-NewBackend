@@ -74,41 +74,8 @@ try{
    entry.inventoryConnection='LOCAL_PG18_READONLY';
    // Missing runtime configuration must not hide already installed schema.
    // Report only application relation identifiers; never query table contents.
-   const objects=(await p.query("SELECT n.nspname AS schema,c.relname AS name,c.relkind AS kind FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname ~ '^tala_[a-z0-9_]+
-   // Presence of objects does not prove a migration or its checksum was applied.
-   entry.history='UNVERIFIED';
-  }catch{entry.status='CONNECTION_DENIED';incomplete=true;}
- }
- for(const [name,flags] of Object.entries(configGroups)){
-  report.flags[name]=Object.entries(flags).map(([key,expected])=>({key,status:process.env[key]===expected?'MATCH':process.env[key]?'INVALID':'MISSING'}));
-  if(report.flags[name].some(x=>x.status!=='MATCH'))incomplete=true;
- }
- if(process.env.TELEGRAM_MEDIA_ROOT){
-  try{const p=process.env.TELEGRAM_MEDIA_ROOT,s=await lstat(p);
-   report.media=s.isDirectory()&&!s.isSymbolicLink()&&s.uid===process.getuid?.()&&(s.mode&0o077)===0&&await realpath(p)===p?'PRIVATE_ROOT':'INVALID_ROOT';
-  }catch{report.media='INVALID_ROOT';}
- }
- if(report.media!=='PRIVATE_ROOT')incomplete=true;
- const orders=connected.get('tala_core_v2_test'),restaurants=connected.get('tala_restaurants_v2_test');
- if(orders&&restaurants){
-  try{
-   const actors=(await orders.query("SELECT id FROM tala_core_v2.accounts WHERE email='telegram-demo-merchant@example.test' AND role='merchant' AND is_active")).rows;
-   if(actors.length!==1)throw Error('FIXTURE');
-   const id=actors[0].id;
-   const members=(await orders.query('SELECT restaurant_id FROM tala_core_v2.restaurant_memberships WHERE member_id=$1 AND is_active',[id])).rows.map(x=>x.restaurant_id);
-   const stores=(await root.query('SELECT DISTINCT m6_store_id FROM tala_integration_v2.branch_catalog_links WHERE m1_restaurant_id=ANY($1::uuid[])',[members])).rows.map(x=>x.m6_store_id);
-   const assigned=(await restaurants.query("SELECT count(DISTINCT store_id)::int AS n FROM tala_restaurants_v2.store_staff WHERE actor_id=$1 AND store_id=ANY($2::uuid[]) AND role IN ('owner','manager','editor')",[id,stores])).rows[0].n;
-   report.merchantScope={mappedStores:stores.length,authorizedStores:assigned,status:stores.length>0&&assigned===stores.length?'MATCH':'MISSING_EXPLICIT_M6_GRANT'};
-  }catch{report.merchantScope='CHECK_FAILED';}
- }
- if(report.merchantScope.status!=='MATCH')incomplete=true;
-}catch{report.status='TARGET_DENIED';incomplete=true;}finally{await Promise.allSettled(pools.map(p=>p.end()));}
-report.status=report.status==='TARGET_DENIED'?'TARGET_DENIED':incomplete?'BLOCKED':'INVENTORY_PRESENT_HISTORY_UNVERIFIED';
-console.log(JSON.stringify(report,null,2));
-// No automatic green deploy decision: history and restore evidence are separate.
-process.exitCode=1;
- AND c.relkind IN ('r','p','v','m') ORDER BY n.nspname,c.relname LIMIT 2001")).rows;
-   if(objects.length>2000||objects.some(o=>!/^tala_[a-z0-9_]+$/.test(o.schema)||! /^[a-z][a-z0-9_]{0,62}$/.test(o.name)))throw Error('OBJECT_REVIEW_REQUIRED');
+   const objects=(await p.query("SELECT n.nspname AS schema,c.relname AS name,c.relkind AS kind FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname ~ '^tala_[a-z0-9_]+$' AND c.relkind IN ('r','p','v','m') ORDER BY n.nspname,c.relname LIMIT 2001")).rows;
+   if(objects.length>2000||objects.some(o=>!/^tala_[a-z0-9_]+$/.test(o.schema)||!/^[a-z][a-z0-9_]{0,62}$/.test(o.name)))throw Error('OBJECT_REVIEW_REQUIRED');
    entry.objects=objects.map(o=>({schema:o.schema,name:o.name,kind:o.kind}));
    // Presence of objects does not prove a migration or its checksum was applied.
    entry.history='UNVERIFIED';
