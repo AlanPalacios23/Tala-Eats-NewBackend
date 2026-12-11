@@ -6,7 +6,7 @@ function customerClient(){
  const deliveryStages=[['received','Pedido recibido'],['confirmed','Restaurante aceptó'],['preparing','En preparación'],['ready','Listo para entregar'],['assigned','Repartidor asignado'],['picked_up','Pedido recogido'],['on_the_way','En camino'],['delivered','Entregado']];
  const el=(tag,cls,text)=>{const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x};
  const money=v=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(Number(v)/100);
- const errors={BUSY:'Espera unos segundos y vuelve a intentar.',ACCOUNT_REQUIRED:'Crea tu cuenta para continuar.',CONFIRMED_REVIEW_REQUIRED:'El importe caducó. Revisa tu carrito nuevamente antes de pagar.',ROLE_REQUIRED:'Regresa al chat y selecciona el perfil cliente.',AUTH_EXPIRED:'Vuelve a abrir tu espacio desde Telegram.',ORIGIN_DENIED:'No pudimos verificar el origen de esta pantalla.',PIN_INVALID:'No se pudo generar el PIN. Actualiza tu pedido.'};
+ const errors={RECOVERY_REQUIRED:'Tienes una compra pendiente de revisar. Consulta tus pedidos antes de continuar.',BUSY:'Espera unos segundos y vuelve a intentar.',ACCOUNT_REQUIRED:'Crea tu cuenta para continuar.',CONFIRMED_REVIEW_REQUIRED:'El importe caducó. Revisa tu carrito nuevamente antes de pagar.',ROLE_REQUIRED:'Regresa al chat y selecciona el perfil cliente.',AUTH_EXPIRED:'Vuelve a abrir tu espacio desde Telegram.',ORIGIN_DENIED:'No pudimos verificar el origen de esta pantalla.',PIN_INVALID:'No se pudo generar el PIN. Actualiza tu pedido.'};
  function routeDiagram(d){
    let diagramZoom=1;
    const button=(label,fn)=>{const b=el('button','secondary',label);b.onclick=fn;return b};

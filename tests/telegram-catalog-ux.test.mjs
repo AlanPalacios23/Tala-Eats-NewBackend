@@ -111,7 +111,7 @@ test('sponsored directory clearly labels advertising separately from organic res
 
 
 test('custom payment interruption or stale revision blocks further purchase in the current view and opens own order history',async()=>{
- for(const failure of ['network','CART_CHANGED','OPERATION_FAILED']){
+ for(const failure of ['network','CART_CHANGED','OPERATION_FAILED','RECOVERY_REQUIRED']){
   const root=new Element('root'),status=new Element('p'),calls=[],window={};let opened=0;
   const offer={index:1,name:'Taco especial',restaurant:'DEMO',branch:'Centro',label:'Orden',priceMinor:'3500',maxQuantity:4,compatible:true,modifier:{schemaDigest:'a'.repeat(64),groups:[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'}]}],previewOnly:true}};
   const review={fingerprint:'b'.repeat(64),signature:'c'.repeat(64),expires:Date.now()+300000},evidenceId='11111111-1111-4111-8111-111111111111';

@@ -26,7 +26,7 @@ function catalogClient(){
      // Once execution was requested, a stale revision or an uncertain
      // response may mean the server already received the order. Do not
      // reset the confirmation and invite a second purchase.
-     if(action==='customSimulate'){
+     if(action==='customSimulate'||result.error==='RECOVERY_REQUIRED'){
       paymentUncertain=true;setNotice('No pudimos confirmar el resultado. Consulta tus pedidos antes de intentar otra compra.');return;
      }
      if(result.error==='CATALOG_EXPIRED'){key='cart';data=null;needsSync=true;refresh=!recovering;setNotice('La búsqueda anterior caducó. Tu carrito sigue guardado.');return;}
