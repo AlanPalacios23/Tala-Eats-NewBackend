@@ -2349,6 +2349,9 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
   assert.equal(fromHistory.orders[0]?.orderId,orderId);
   assert.equal(fromHistory.orders[0]?.discountMinor,'950');
   assert.equal(fromHistory.orders[0]?.totalMinor,'9215');
+  assert.deepEqual(fromHistory.orders[0]?.lines.find(l=>l.name.includes('Taco multiple'))?.modifierLabels,['Salsa: Especial']);
+  assert.equal(fromHistory.orders[0]?.lines.find(l=>l.name.includes('Agua '))?.modifierLabels,undefined);
+  assert.equal(JSON.stringify(fromHistory).includes('modifierSelections'),false);
   assert.equal((await readTelegramBuyerReceiptLab(config,{...proof,orderId})).paymentStatus,'paid');
   const lines=(await config.ordersPool.query<{product_id:string;quantity:number;unit_minor:string}>('SELECT product_id,quantity,unit_minor::text FROM tala_core_v2.order_lines WHERE order_id=$1 ORDER BY product_id',[orderId])).rows;
   assert.equal(lines.length,2);assert.equal(lines.find(x=>x.product_id===first.m1ProductId)?.unit_minor,'4000');assert.equal(lines.find(x=>x.product_id===second.m1ProductId)?.unit_minor,'1500');
