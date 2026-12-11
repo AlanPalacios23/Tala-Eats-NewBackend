@@ -25,13 +25,27 @@ export function createTelegramAuthenticatedCustomCheckoutLab(config:Config,key:B
   if(!u)throw Error('TELEGRAM_AUTH_CUSTOM_CHECKOUT_IDENTITY_REQUIRED');
   return u.id;
  }
+ // Persisted M11 state, not a browser flag. The private runtime serializes
+ // customer commands; this read fence is not a cross-worker distributed lock.
+ async function unresolved(owner:string){
+  const result=await config.integrationPool.query<{evidence_id:string|null;operation_id:string|null}>(
+   "SELECT r.id AS evidence_id,r.operation_id FROM tala_integration_v2.stripe_test_checkout_intents i LEFT JOIN tala_integration_v2.telegram_custom_checkout_reviews r ON r.actor_id=i.m4_customer_id AND i.idempotency_key='custom-review-'||r.id::text WHERE i.m4_customer_id=$1::uuid AND i.idempotency_key LIKE 'custom-review-%' AND i.state NOT IN ('verified','expired') ORDER BY i.created_at,i.intent_id LIMIT 2",[owner]);
+  if(result.rows.length>1||result.rows.some(r=>!r.evidence_id||!r.operation_id))throw Error('TELEGRAM_CUSTOM_RECOVERY_REQUIRED');
+  return result.rows[0]??null;
+ }
  return {
+  async assertNoUnresolvedCustom(p:Proof){
+   if(await unresolved(await actor(p)))throw Error('TELEGRAM_CUSTOM_RECOVERY_REQUIRED');
+  },
   async preview(p:Proof,input:Input){
    const q=await reviews.preview(await actor(p),input);
    return {review:q.review,lines:q.lines.map(l=>({name:l.name,quantity:l.quantity,unitMinor:l.unitMinor,labels:l.labels})),itemsMinor:q.totals.itemsMinor,serviceFeeMinor:q.totals.serviceFeeMinor,discountMinor:q.coupon?.discountMinor??'0',totalMinor:q.finalTotalMinor,currency:'MXN' as const,testOnly:true as const,commercialReady:false as const,paymentConfirmed:false as const};
   },
   async confirm(p:Proof,input:Input,review:Review,operationId:string){
-   const r=await evidence.record(await actor(p),operationId,input,review);
+   const owner=await actor(p),pending=await unresolved(owner);
+   if(pending&&pending.operation_id!==validUuid(operationId))throw Error('TELEGRAM_CUSTOM_RECOVERY_REQUIRED');
+   const r=await evidence.record(owner,operationId,input,review);
+   if(pending&&r.evidenceId!==pending.evidence_id)throw Error('TELEGRAM_CUSTOM_RECOVERY_REQUIRED');
    return {evidenceId:r.evidenceId,expiresAt:r.expiresAt,expired:r.expired,totalMinor:r.snapshot.finalTotalMinor,currency:'MXN' as const,replayed:r.replayed,testOnly:true as const,commercialReady:false as const,paymentConfirmed:false as const};
   },
   /** Recover exact confirmed review without recreating a payment or order.
@@ -66,13 +80,15 @@ export function createTelegramAuthenticatedCustomCheckoutLab(config:Config,key:B
    return {...flags,status:verified?'verified_lab' as const:'review_required' as const,order:current};
   },
   async recoverLatest(p:Proof){
-   const owner=await actor(p);
+   const owner=await actor(p),pending=await unresolved(owner);
+   if(pending?.evidence_id)return this.recover(p,pending.evidence_id);
    const last=(await config.integrationPool.query<{id:string}>(
     'SELECT id FROM tala_integration_v2.telegram_custom_checkout_reviews WHERE actor_id=$1::uuid ORDER BY recorded_at DESC,id DESC LIMIT 1',[owner])).rows[0];
    return last?this.recover(p,last.id):null;
   },
   async simulate(p:Proof,evidenceId:string){
-   await actor(p);
+   const owner=await actor(p),pending=await unresolved(owner);
+   if(pending&&pending.evidence_id!==validUuid(evidenceId))throw Error('TELEGRAM_CUSTOM_RECOVERY_REQUIRED');
    const r=await simulateCustomizedPickupPaymentLab(config,{m4SessionToken:p.sessionToken,evidenceId},key);
    return {orderId:r.orderId,totalMinor:r.totalMinor,currency:r.currency,status:r.status,offlineSimulation:true as const,testOnly:true as const,commercialReady:false as const,remotePaymentVerified:false as const,providerSessionCreated:false as const};
   }

@@ -2409,10 +2409,23 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
   await assert.rejects(readTelegramBuyerReceiptLab(config,{...proof,sessionToken:another.sessionToken,orderId}));
   await assert.rejects(bridge.recover({...proof,sessionToken:another.sessionToken},confirmed.evidenceId));
   const customInput={cart:first.cart,choices:[{variantId:first.variantId,schemaDigest:schema.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB10'};
-  const quote=await createTelegramCustomizedCheckoutLab(config).preview(another.m4Id,customInput);
-  const evidence=await createTelegramCustomCheckoutEvidenceLab(config).record(another.m4Id,id(),customInput,quote.review);
-  const pendingOrder=await prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:another.sessionToken,evidenceId:evidence.evidenceId});
+  const quote=await createTelegramCustomizedCheckoutLab(config).preview(buyer.m4Id,customInput);
+  const pendingOp=id();
+  const evidence=await createTelegramCustomCheckoutEvidenceLab(config).record(buyer.m4Id,pendingOp,customInput,quote.review);
+  const pendingOrder=await prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:buyer.sessionToken,evidenceId:evidence.evidenceId});
   assert.equal(pendingOrder.orderStatus,'awaiting_payment');assert.deepEqual(await physical(config,first),{m6:3,m1:3});
+  // An unfinished intent survives adapter recreation and fences a distinct
+  // confirmation or payment, while exact confirmation replay remains valid.
+  const reopened= createTelegramAuthenticatedCustomCheckoutLab(config,randomBytes(32));
+  await assert.rejects(reopened.assertNoUnresolvedCustom(proof),/CUSTOM_RECOVERY_REQUIRED/);
+  await assert.rejects(reopened.confirm(proof,customInput,quote.review,id()),/CUSTOM_RECOVERY_REQUIRED/);
+  await assert.rejects(reopened.simulate(proof,confirmed.evidenceId),/CUSTOM_RECOVERY_REQUIRED/);
+  const replay=await reopened.confirm(proof,customInput,quote.review,pendingOp);
+  assert.equal(replay.evidenceId,evidence.evidenceId);assert.equal(replay.replayed,true);
+  const pendingRecovery=await reopened.recoverLatest(proof);
+  assert.equal(pendingRecovery?.evidenceId,evidence.evidenceId);assert.equal(pendingRecovery?.status,'review_required');
+  assert.equal(pendingRecovery?.order?.orderId,pendingOrder.orderId);
+  assert.equal(pendingRecovery?.executionAuthorized,false);
   const oldCancel=process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL;
   try{
    delete process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL;
@@ -2423,7 +2436,8 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
    assert.equal(cancelled.couponCapacityRestored,true);assert.equal(repeat.replayed,true);assert.deepEqual(await physical(config,first),{m6:4,m1:4});
    assert.equal((await config.paymentsPool.query('SELECT state FROM tala_payments_v2.payments WHERE id=$1',[pendingOrder.paymentId])).rows[0]?.state,'canceled');
    assert.equal((await financePool.query('SELECT count(*)::int AS n FROM tala_finance_v2.journals WHERE order_id=$1',[pendingOrder.orderId])).rows[0]?.n,0);
-   await assert.rejects(prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:another.sessionToken,evidenceId:evidence.evidenceId}));
+   await assert.rejects(prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:buyer.sessionToken,evidenceId:evidence.evidenceId}));
+   await reopened.assertNoUnresolvedCustom(proof);
    await assert.rejects(cancelUnissuedCustomCheckoutLab(config,host,linked.intent_id),/UNPAID_NOT_FOUND/);
   }finally{if(oldCancel===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL=oldCancel;}
  }finally{await state?.close();await Promise.all([paymentsPool.end(),financePool.end(),f.close()]);for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}

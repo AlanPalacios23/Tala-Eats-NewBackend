@@ -66,6 +66,10 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
     const proof={initData,sessionToken:login.sessionToken};
     if(action==='open')await provisionTelegramEnrolledCustomerLab(config,proof);
     const space=await readTelegramCustomerSpaceLab(config,proof);
+    // A different purchase route must not hide an unfinished custom intent.
+    if(custom&&purchase&&['prepare-order','simulate-payment','delivery-simulate'].includes(action)){
+     await createTelegramAuthenticatedCustomCheckoutLab({...config,...purchase,...custom},credentialKey).assertNoUnresolvedCustom(proof);
+    }
     if(action.startsWith('custom-')){
      if(!custom||!purchase||!customReady())throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
      const bridge=createTelegramAuthenticatedCustomCheckoutLab({...config,...purchase,...custom},credentialKey);
