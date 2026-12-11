@@ -100,6 +100,7 @@ function customerClient(){
     for(const l of o.lines??[]){const row=el('div','order-line');row.append(el('span','',l.quantity+' × '+l.name),el('strong','',money(l.lineTotalMinor)));details.append(row)}
     const mode=o.fulfillment==='delivery'?'Entrega a domicilio':o.fulfillment==='pickup'?'Recoger en restaurante':null;if(mode)card.append(el('p','muted',mode));
     for(const [label,value] of [['Productos',o.itemsMinor],['Servicio',o.serviceFeeMinor],['Envío',o.deliveryFeeMinor],['Propina',o.tipMinor]]){if(typeof value!=='string'||!/^\d+$/.test(value)||(['Envío','Propina'].includes(label)&&value==='0'))continue;const row=el('div','order-line');row.append(el('span','',label),el('span','',money(value)));details.append(row)}
+    if(typeof o.discountMinor==='string'&&/^[1-9]\d*$/.test(o.discountMinor)){const row=el('div','order-line');row.append(el('span','','Descuento'),el('span','','−'+money(o.discountMinor)));details.append(row)}
     const total=el('div','order-line order-total');total.append(el('strong','','Total'),el('strong','',money(o.totalMinor)));card.append(total);
     if(o.status==='awaiting_payment')card.append(el('p','muted','El pago aún no está confirmado. No se iniciará la preparación hasta verificarlo.'));
     const stages=o.fulfillment==='pickup'?pickupStages:o.fulfillment==='delivery'?deliveryStages:[];
