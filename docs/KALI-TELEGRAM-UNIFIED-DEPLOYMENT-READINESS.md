@@ -1,11 +1,11 @@
 # TALA EATS — preparación de actualización Kali / Telegram Food
 2026-12-10 · PR #27 · feat/core-v2-unified
 
-**Estado: PREPARACIÓN LAB PRIVADO; NO-GO comercial.** No se ha cambiado Kali, PM2, Cloudflare, PostgreSQL ni configuración de pagos. No fusionar ni reiniciar el piloto por este documento. El objetivo es actualizar una sola instalación existente, conservar sus datos y validar todos los componentes antes de un despliegue autorizado.
+**Estado: CI CERTIFICADA; INVENTARIO KALI PENDIENTE; NO-GO comercial.** No se ha cambiado Kali, PM2, Cloudflare, PostgreSQL ni configuración de pagos. No fusionar ni reiniciar el piloto por este documento. El objetivo es actualizar una sola instalación existente, conservar sus datos y validar todos los componentes antes de un despliegue autorizado.
 
 ## Fuente y certificados
 - Baseline funcional f7cb338f17602927a972c3b95b95e91d9f8b9dd3: 4/4 workflows PASS; M11 115/115, M3 29/29, Telegram 83/83, cero omitidas/fallidas. Certificación visual previa ambos motores. Ver docs/5I2-LAB-CERTIFICATION.md y docs/5I3-LAB-ACCEPTANCE.md.
-- Baseline de desarrollo e9a0b5a283fed8651e035a785d2a2c5f15d44db2: M11, pedidos y RC3 PASS; Telegram FAIL en ambos navegadores por no abrir el desplegable de personalización antes de seleccionar el ingrediente. La corrección del ensayo debe integrarse a GitHub y volver a ejecutar los cuatro workflows; la herramienta de escritura rechazó ese cambio. No presentar este SHA como release certificada.
+- Baseline histórico e9a0b5a: Telegram browser FAIL por no abrir personalización. Corregido en 92de071; cuatro workflows PASS. Candidato fijo posterior `2bef41abbd8717598c2f50b9b1541dda4088024a`: cuatro workflows PASS y ensayo de restauración anterior/posterior en PG16 y PG18. Ver acta al final.
 - Script de inventario añadido en ab8704e y corregido en 22c210a y 3843c3b; solo lectura, no cambia runtime. Aún no ejecutado contra Kali.
 - Manifiesto de liberación todavía tiene commercialActivation=false, commercialReady=false; los 27 beneficios Crece tienen estado comercial bloqueado. Los controles RC3 son NO-GO por diseño; que pasen no habilita LIVE.
 
@@ -15,7 +15,7 @@
 | Cliente Telegram: onboarding, roles, sesión persistente, búsqueda contextual, catálogo, directorio, filtros y paginación | LAB PASS | Mantener allowlist, bot único, HTTPS Mini App y conexión a M1/M4/M6/M11 |
 | Checkout personalizado, varias variantes de una sucursal, carrito durable, revisión firmada | LAB PASS | Esquema de modificadores y migraciones M11 032-034; habilitar dependencias sintéticas en bloque |
 | Cupones: reserva, aplicación, consumo, contabilidad, compensación | LAB PASS | M3 001-009, M11 019/032-034, M8 y stocks; cupón de prueba explícito |
-| Fotografías, portada, JPEG/PNG/WebP convertidos localmente | LAB PASS; navegador ampliado pendiente | Directorio privado de medios, permisos M1/M6 coincidentes, imágenes autorizadas |
+| Fotografías, portada, JPEG/PNG/WebP convertidos localmente | LAB PASS; navegador ampliado PASS en CI | Directorio privado de medios, permisos M1/M6 coincidentes, imágenes autorizadas |
 | Restaurantes patrocinados separados del orgánico | LAB PASS | M11 035; aprobar fixture de prueba, sin ventas de anuncios |
 | Restaurantes y repartidores: pedidos, cocina, disponibilidad, PIN | LAB integrado | Identidades demo ya existentes, estado, stock y flujo sintético |
 | Domicilio, despacho, GPS opt-in, ruta y mapa | Contratos LAB; operación física pendiente | M7 ubicación, M11 027-028, cobertura, destinos; OSRM/tiles locales opcionales; worker acotado |
@@ -86,7 +86,7 @@ Con SHA certificado y lista de migraciones revisada, congelar escrituras del pil
 - Guardar evidencia sanitizada por SHA, versiones, migraciones, backups/restores, smoke, navegador/dispositivo y aprobación. Mantener el go/no-go comercial separado.
 
 ## Decisión
-Preparación de despliegue iniciada; inventario real pendiente y actualización todavía no autorizada. No cambiar LIVE ni aprobar release comercial. No declarar CLOSED LAB de 5I.2 hasta certificar el recorrido visual ampliado.
+Preparación de despliegue iniciada; inventario real pendiente y actualización todavía no autorizada. No cambiar LIVE ni aprobar release comercial. Recorrido visual ampliado certificado en CI; aceptación en Telegram físico pendiente.
 
 
 ## Herramientas preparadas posteriormente — actualización en sitio
@@ -100,7 +100,8 @@ Desde raíz del checkout existente; no hacer checkout de otra rama, no npm insta
 ```bash
 set -o pipefail
 git fetch origin feat/core-v2-unified
-REF=$(git rev-parse origin/feat/core-v2-unified)
+REF=2bef41abbd8717598c2f50b9b1541dda4088024a
+git merge-base --is-ancestor "$REF" origin/feat/core-v2-unified || exit 1
 git show "$REF:scripts/telegram-kali-deployment-plan.mjs" |
   node --input-type=module - --manifest "$REF"
 git show "$REF:scripts/telegram-kali-deployment-plan.mjs" |
@@ -116,7 +117,7 @@ El segundo comando devuelve 1 intencionalmente aun con objetos presentes, pues f
 Después de autorización de mantenimiento, congelar escrituras, drenar procesos de LAB y verificar el SHA previo. El script comprueba conexiones visibles antes y después de cada archivo; la ventana de mantenimiento sigue siendo necesaria. Ejecutar desde el checkout que contiene el script, usando el config privado, con el literal de aprobación explícita documentado en el script. Almacenar respaldo en la carpeta privada del LAB; nunca subir a GitHub ni compartir pilot.env. Restaurar y ensayar únicamente en un entorno desechable con destino aislado antes de aplicar migraciones reales.
 
 ### Bloqueos restantes
-- Última escritura al ensayo visual fue denegada por la herramienta de conexión; no se modificó el ensayo ni se desactivaron las pruebas. Requiere corrección autorizada en el repositorio y nuevo CI.
+- Bloqueo visual resuelto por 92de071 y certificado nuevamente por 2bef41a en Chromium y WebKit; no se eliminaron pruebas.
 - Sin acceso directo a Kali no se conoce el historial real de 15465, permisos ni configuración instalada. No se puede decidir qué DDL aplicar, conceder permisos M6, generar claves nuevas ni reiniciar PM2 a ciegas.
 - No se han creado bases, realizado backups, aplicado migraciones, iniciado worker/admin ni desplegado procesos. Estado: PREPARED_FOR_READONLY_PREFLIGHT, no READY_FOR_DEPLOY ni GO LIVE.
 
@@ -126,4 +127,60 @@ Después de autorización de mantenimiento, congelar escrituras, drenar procesos
 - PostgreSQL 16.16. Perfil original del instalador: 5 DB y 44 migraciones. Aplicadas 58 adicionales en el ensayo (total 102, 10 DB), incluyendo bases que no existían y DDL de canal retenido no instalado en el perfil previo. Esto no contradice la comparación de árboles (72 archivos históricos, 30 nuevos): presencia en el repo no implica instalación en Kali.
 - Conservación de 10 restaurantes, 100 productos y fingerprints de 9 tablas de fixtures, con rechazo de reseed. M11 115/115 y M3 29/29, cero omitidas y fallidas. Pedidos y RC3 PASS; Telegram visual FAIL separado. No se probó contra datos de Kali.
 - [Nueva matriz 16/18](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48666170116), head 77c9742d705d79baeb417fc9d8bfa49d1191beeb: amplía el mismo ensayo a PG16 y PG18. Cada job usa un cluster de origen 15451 y un cluster de restauración independiente 15452 en runner GitHub-hosted desechable, no en Kali. Se comprueba backup custom, SHA256, pg_restore --exit-on-error --single-transaction, nombres de tablas, cantidad y huella de datos por tabla de los dominios, además del fingerprint de fixtures. Estado: CI pendiente al registrar. No equivale a restore del backup real ni rollback anterior a la migración en Kali.
-- La producción sigue bloqueada; sin inventario de 15465, no aplicar DDL ni actualizar PM2. La ampliación del ensayo browser continúa pendiente y no se ha deshabilitado.
+- La producción sigue bloqueada; sin inventario de 15465, no aplicar DDL ni actualizar PM2. La ampliación del ensayo browser estaba pendiente en esa fecha; resuelta en el candidato posterior.
+
+
+## Acta de candidato fijo y punto de entrada al inventario — 2026-12-10 (México)
+
+Candidato de código: `2bef41abbd8717598c2f50b9b1541dda4088024a`. No sustituir por HEAD móvil sin nueva certificación. Evidencia de workflows push del mismo SHA:
+
+- [M11 #957](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48716167856): PASS, composición y ensayos PostgreSQL 16.16/18.7.
+- [Telegram #582](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48716167876): PASS.
+- [Pedidos #2118](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48716167932): PASS.
+- [RC3 #739](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48716167938): PASS (NO-GO comercial por diseño).
+
+Los dos jobs de actualización certifican 44 migraciones iniciales + 58 adicionales = 102 en diez DB TEST; nueve tablas fixture preservadas, diez restaurantes, cien productos, rechazo de reseed, restauración de diez DB actualizadas y cinco DB previas con comparación de tablas y huellas, ACL de rol limitado conservada. Los respaldos y destinos fueron desechables de CI, no Kali. Esto no demuestra rollback en el servidor real ni reanudación de una migración interrumpida allí.
+
+### Paso inmediato: inventario real, sin mantenimiento
+
+Desde la raíz del checkout piloto **existente**, con usuario no root, Bash y Node 24. Ejecutar el bloque en una subshell para no cerrar la sesión interactiva. No imprime configuración, tokens, IDs ni logs PM2. El código de salida 1 del plan es intencional y no autoriza despliegue.
+
+```bash
+(
+  set -euo pipefail
+  REF=2bef41abbd8717598c2f50b9b1541dda4088024a
+  CFG="$HOME/.config/tala-telegram/pilot.env"
+  [[ $(id -u) != 0 ]]
+  [[ -f "$CFG" && ! -L "$CFG" && ! -L "$(dirname "$CFG")" ]]
+  [[ $(stat -c '%u:%a' "$CFG") == "$(id -u):600" ]]
+  [[ $(stat -c '%u:%a' "$(dirname "$CFG")") == "$(id -u):700" ]]
+  [[ $(node -p 'process.versions.node.split(".")[0]') == 24 ]]
+  [[ -z $(git status --porcelain --untracked-files=no) && ! -e .env ]]
+  git fetch origin feat/core-v2-unified
+  git merge-base --is-ancestor "$REF" origin/feat/core-v2-unified
+  printf 'CURRENT_SHA=%s\nCANDIDATE_SHA=%s\n' "$(git rev-parse HEAD)" "$REF"
+  export NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab
+  export CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false
+  # No approval or payment flag is set here.
+  rc=0
+  git show "$REF:scripts/telegram-kali-inventory-readonly.mjs" |
+    node --env-file="$CFG" --input-type=module - || rc=$?
+  printf 'OBJECT_INVENTORY_EXIT=%s\n' "$rc"
+  rc=0
+  git show "$REF:scripts/telegram-kali-deployment-plan.mjs" |
+    node --env-file="$CFG" --input-type=module - --inspect "$REF" || rc=$?
+  printf 'DEPLOY_PLAN_EXIT=%s\n' "$rc"
+)
+```
+
+Interpretación: revisar ambos resultados y el SHA actual; cualquier guard denegado obliga a detener la preparación. La presencia de tablas no prueba versiones DDL ni checksums. El inventario no debe abrir acceso a LIVE ni aprobar flags faltantes.
+
+### Puertas posteriores (no ejecutar automáticamente)
+
+1. Conciliar historia de cada DB con el manifiesto fijo, elaborar lista exacta de SQL pendientes y revisión de dependencias; no asumir que las 58 de CI sean las de Kali.
+2. Ventana autorizada: congelar escrituras de LAB, drenar bot/worker/admin y tomar backup de DB, configuración y medios usando el script de backup existente; probar restore independiente previo a tocar esquemas.
+3. Ensayar el plan exacto sobre copia desechable del servidor, incluyendo parada/reanudación y rollback; aprobar ledger/checksums. No reseed, no DROP ni reescritura de migraciones históricas.
+4. Actualizar únicamente la instalación piloto fijada a un SHA certificado. Reutilizar configuración y claves, instalar dependencias en mantenimiento, aplicar solo migraciones revisadas y validar permisos específicos de operadores.
+5. Preflight de puertos, un solo bot PM2, Mini App HTTPS y pruebas físicas de los tres perfiles; worker/admin solo tras su propia admisión. Stripe remoto TEST requiere autorización separada y conciliación verificable. LIVE, payouts y comercio permanecen deshabilitados.
+
+Decisión: `CANDIDATE_CI_PASS / KALI_INVENTORY_PENDING / NO_GO_LIVE`. No se ha autorizado ni ejecutado despliegue, backup o migración en el servidor.
