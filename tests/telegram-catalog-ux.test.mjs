@@ -108,3 +108,32 @@ test('sponsored directory clearly labels advertising separately from organic res
  assert.ok(find('Restaurantes patrocinados'));assert.ok(find('Publicidad · Selección de prueba'));assert.ok(find('Patrocinado · Centro'));assert.ok(find('Restaurantes disponibles'));assert.ok(find('Orgánico DEMO'));
  const open=root.all().find(e=>e.attributes['aria-label']==='Ver menú patrocinado de Patrocinado DEMO');await open.onclick();assert.equal(calls.at(-1).restaurantKey,sponsor.key);
 });
+
+
+test('custom payment interruption or stale revision blocks further purchase in the current view and opens own order history',async()=>{
+ for(const failure of ['network','CART_CHANGED','OPERATION_FAILED']){
+  const root=new Element('root'),status=new Element('p'),calls=[],window={};let opened=0;
+  const offer={index:1,name:'Taco especial',restaurant:'DEMO',branch:'Centro',label:'Orden',priceMinor:'3500',maxQuantity:4,compatible:true,modifier:{schemaDigest:'a'.repeat(64),groups:[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'}]}],previewOnly:true}};
+  const review={fingerprint:'b'.repeat(64),signature:'c'.repeat(64),expires:Date.now()+300000},evidenceId='11111111-1111-4111-8111-111111111111';
+  const fetch=async(_url,opts)=>{
+   const p=JSON.parse(opts.body);calls.push(p);
+   if(p.action==='customSimulate'){
+    if(failure==='network')throw Error('connection lost after request');
+    return {ok:false,status:409,json:async()=>({error:failure})};
+   }
+   const base={key:'tacos',revision:'revision',offers:[offer],cart:[],customCheckoutEnabled:true};
+   return {ok:true,json:async()=>({...base,...(p.action==='customQuote'?{customQuote:{review,lines:[],itemsMinor:'3500',serviceFeeMinor:'245',discountMinor:'0',totalMinor:'3745'}}:p.action==='customConfirm'?{customConfirmation:{evidenceId,totalMinor:'3745'}}:{})})};
+  };
+  runInNewContext(catalogBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl});
+  await window.TalaCatalog.mount({root,status,tg:{initData:'fixture',close(){}},key:'tacos',openAccount:()=>{opened++}});
+  const find=t=>root.all().find(e=>e.textContent===t);
+  root.all().find(e=>e.type==='radio').checked=true;
+  await find('Revisar pedido personalizado').onclick();
+  await find('Confirmar pedido personalizado').onclick();
+  const simulate=find('Simular pago').onclick;
+  await simulate();assert.ok(find('Verifica tu pedido'));assert.equal(find('Simular pago'),undefined);
+  await simulate();assert.equal(calls.filter(p=>p.action==='customSimulate').length,1);
+  assert.deepEqual(calls.map(p=>p.action),['view','customQuote','customConfirm','customSimulate']);
+  await find('Consultar mis pedidos').onclick();assert.equal(opened,1);
+ }
+});

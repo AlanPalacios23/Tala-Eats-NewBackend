@@ -8,13 +8,13 @@ function catalogClient(){
  const art=name=>/taco|birria/i.test(name)?'🌮':/hamburg/i.test(name)?'🍔':/pizza/i.test(name)?'🍕':/ensalada/i.test(name)?'🥗':/burrito/i.test(name)?'🌯':/pollo/i.test(name)?'🍗':/pozole/i.test(name)?'🍲':/torta/i.test(name)?'🥪':'🍽️';
  const messages={CATALOG_EXPIRED:'Este catálogo caducó. Regresa al chat y vuelve a buscar.',CART_CHANGED:'Tu carrito cambió. Actualiza para ver la selección actual.',ROLE_REQUIRED:'Selecciona primero el perfil cliente en el chat.',AUTH_EXPIRED:'Vuelve a abrir el catálogo desde Telegram.',ORIGIN_DENIED:'No se pudo verificar el origen de esta pantalla.',CONFIRMED_REVIEW_REQUIRED:'Revisa de nuevo el carrito antes de confirmar.',INVALID_REQUEST:'No se pudo validar esa selección.'};
  window.TalaCatalog={async mount({root,status,tg,key,quantity=1,openAccount,browseRestaurants=false}){
-  let data=null,busy=false,alive=true,notice='',quantities=new Map(),sort='recommended',onlyCompatible=false,query='',needsSync=false,category='',restaurant=null,menuPage=null,menuHistory=[],customSelection=null,customReview=null,customEvidence=null,basketCoupon='';
+  let data=null,busy=false,alive=true,notice='',quantities=new Map(),sort='recommended',onlyCompatible=false,query='',needsSync=false,category='',restaurant=null,menuPage=null,menuHistory=[],customSelection=null,customReview=null,customEvidence=null,basketCoupon='',paymentUncertain=false;
   root.replaceChildren();
   const message=el('p','catalog-notice','Buscando opciones disponibles…');message.setAttribute('role','status');message.setAttribute('aria-live','polite');
   const screen=el('div');root.append(message,screen);
   const setNotice=t=>{notice=t;message.textContent=t};
   const request=async(action,extra={},recovering=false)=>{
-   if(busy||!alive||!root.contains(screen)||(needsSync&&action!=='view'))return;
+   if(busy||!alive||paymentUncertain||!root.contains(screen)||(needsSync&&action!=='view'))return;
    busy=true;screen.setAttribute('aria-busy','true');for(const b of [...screen.querySelectorAll('button'),...screen.querySelectorAll('input')])b.disabled=true;
    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
    let refresh=false;
@@ -23,6 +23,12 @@ function catalogClient(){
     const result=await response.json();if(!root.contains(screen))return;
     if(!response.ok){
      if(response.status===401||['AUTH_EXPIRED','ROLE_REQUIRED'].includes(result.error)){alive=false;screen.replaceChildren();setNotice(messages[result.error]||messages.AUTH_EXPIRED);const close=el('button','catalog-primary','Volver al chat');close.onclick=()=>tg.close();screen.append(close);return;}
+     // Once execution was requested, a stale revision or an uncertain
+     // response may mean the server already received the order. Do not
+     // reset the confirmation and invite a second purchase.
+     if(action==='customSimulate'){
+      paymentUncertain=true;setNotice('No pudimos confirmar el resultado. Consulta tus pedidos antes de intentar otra compra.');return;
+     }
      if(result.error==='CATALOG_EXPIRED'){key='cart';data=null;needsSync=true;refresh=!recovering;setNotice('La búsqueda anterior caducó. Tu carrito sigue guardado.');return;}
      if(result.error==='CART_CHANGED'){needsSync=true;refresh=!recovering;setNotice(messages.CART_CHANGED);return;}
      if(action.startsWith('custom')){setNotice(result.error==='BUSY'?'La operación anterior acaba de terminar. Vuelve a intentar.':'No pude completar esta operación. Puedes reintentar la misma confirmación sin duplicar el pedido.');return;}
@@ -32,11 +38,17 @@ function catalogClient(){
     if(result.expired){screen.replaceChildren();setNotice(messages.CATALOG_EXPIRED);alive=false;return;}
     if(action==='customQuote'){customSelection=extra;customReview=result.customQuote?.review??null;customEvidence=null;}else if(action==='customConfirm'){customEvidence=result.customConfirmation?.evidenceId??null;}else if(action==='customSimulate'){customSelection=null;customReview=null;customEvidence=null;}else{customSelection=null;customReview=null;customEvidence=null;}
     const changed=Boolean(data&&data.revision!==result.revision);if(action==='customSimulate')basketCoupon='';if(result.key!==key||action==='search'||action==='menu'||action==='directory'){key=result.key;quantities.clear();onlyCompatible=false;quantity=1;category='';}if(action==='menu'){restaurant=result.restaurant??null;menuPage=restaurant?{offset:result.menuOffset??0,next:result.menuNextOffset??null,query:result.menuQuery??''}:null;}else if(action==='search'||action==='directory'||result.key==='cart'||recovering){restaurant=null;menuPage=null;menuHistory=[];}data=result;needsSync=false;setNotice(recovering?'Carrito actualizado. Revisa tu selección antes de continuar.':result.message||'Elige lo que más se te antoje.');if(action==='add'&&changed){try{tg.HapticFeedback?.selectionChanged?.()}catch{}}
-   }catch(e){if(!root.contains(screen))return;if(action.startsWith('custom')){setNotice('No recibimos la respuesta. Reintenta la misma operación; no se duplicará el pedido.');return;}needsSync=true;refresh=!recovering&&action!=='view';setNotice('No pudimos confirmar la actualización. Recupera tu carrito antes de continuar.');}
+   }catch(e){if(!root.contains(screen))return;if(action==='customSimulate'){paymentUncertain=true;setNotice('No recibimos la respuesta del pedido. Consulta tus pedidos antes de intentar otra compra.');return;}if(action.startsWith('custom')){setNotice('No recibimos la respuesta. Revisa tu selección e intenta de nuevo.');return;}needsSync=true;refresh=!recovering&&action!=='view';setNotice('No pudimos confirmar la actualización. Recupera tu carrito antes de continuar.');}
    finally{clearTimeout(timeout);busy=false;screen.setAttribute('aria-busy','false');if(alive&&root.contains(screen)){if(refresh)await request('view',{},true);else render();}}
   };
   function render(){
    screen.replaceChildren();
+   if(paymentUncertain){
+    const recovery=el('section','catalog-cart');
+    recovery.append(el('h2','','Verifica tu pedido'),el('p','','La solicitud pudo haberse guardado. No la enviaremos de nuevo desde esta pantalla.'),el('p','food-meta','Consulta el estado y la referencia en tu historial. Si no aparece, no inicies otra compra hasta verificar el resultado.'));
+    const history=el('button','catalog-primary','Consultar mis pedidos');history.onclick=()=>{if(!busy&&alive&&root.contains(screen)){alive=false;return openAccount()}};recovery.append(history);
+    const close=el('button','','Volver al chat');close.onclick=()=>tg.close();recovery.append(close);screen.append(recovery);return;
+   }
    if(!data||needsSync){const retry=el('button','catalog-primary','Actualizar catálogo');retry.onclick=()=>request('view');screen.append(retry);return}
    if(data.customQuote||data.customConfirmation||data.customReceipt){
     const section=el('section','catalog-cart'),q=data.customQuote,confirmation=data.customConfirmation,receipt=data.customReceipt;
@@ -44,7 +56,7 @@ function catalogClient(){
     if(q){for(const line of q.lines??[])section.append(el('p','',line.quantity+' × '+line.name),el('p','food-meta',(line.labels??[]).join(' · ')));
      section.append(el('p','food-meta','Productos: '+money(q.itemsMinor)),el('p','food-meta','Servicio: '+money(q.serviceFeeMinor)),el('p','food-meta','Descuento: −'+money(q.discountMinor)));}
     const current=q??confirmation??receipt;section.append(el('strong','food-price','Total: '+money(current.totalMinor)),el('p','food-meta','Recogida · Simulación privada, sin cargos reales.'));
-    if(receipt)section.append(el('p','food-meta','Consulta tu pedido en tu cuenta.'),el('p','food-meta','Referencia: '+receipt.orderId));
+    if(receipt){section.append(el('p','food-meta','Consulta tu pedido en tu cuenta.'),el('p','food-meta','Referencia: '+receipt.orderId));const history=el('button','catalog-primary','Consultar mis pedidos');history.onclick=()=>openAccount();section.append(history);}
     else if(customSelection&&customReview){const action=el('button','catalog-primary',confirmation?'Simular pago':'Confirmar pedido personalizado');action.onclick=()=>confirmation&&customEvidence?request('customSimulate',{...customSelection,review:customReview,evidenceId:customEvidence}):request('customConfirm',{...customSelection,review:customReview});section.append(action);}
     const back=el('button','','Volver al catálogo');back.onclick=()=>request('view');section.append(back);screen.append(section);return;
    }
