@@ -13,7 +13,7 @@ import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
 export async function respondToPilot(text,session,{port,assistant,mini,onboarding,demoAccountEnabled=false,demoPurchaseEnabled=false,offlinePaymentEnabled=false,visualCatalogEnabled=false}={}){
  const customerHome=()=>({inline_keyboard:[...cartViewButton(mini,session.catalogCart?.length?'Continuar mi carrito':'Explorar catálogo').inline_keyboard,...miniAppButton(mini,'customer').inline_keyboard]});
- if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply){if(visualCatalogEnabled&&mini&&session.onboarding?.role==='customer'&&navigationRequest(text)==='customer'&&reply.reply_markup?.inline_keyboard?.some(row=>row.some(b=>b.web_app)))return {text:'¡Bienvenido a TALA EATS! 😊 Dime qué se te antoja o explora el catálogo. Si prefieres, también puedes consultar tu cuenta y tus pedidos.',reply_markup:customerHome()};return reply;}}
+ if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply){if(visualCatalogEnabled&&mini&&session.onboarding?.role==='customer'&&navigationRequest(text)==='customer'&&reply.reply_markup?.inline_keyboard?.some(row=>row.some(b=>b.web_app)))return {text:'¡Bienvenido a TALA EATS! 😊 ¿Qué se te antoja hoy? Puedes pedirme comida directamente por aquí. Si prefieres, también tienes el catálogo y tu cuenta como opciones adicionales.',reply_markup:customerHome()};return reply;}}
  const demoActions=new Map([['demo:menu','menu'],['demo:cart','carrito'],['demo:review','revisar carrito'],['demo:status','seguimiento']]);
  const demoAction=demoActions.get(text);
  if(/^catalog:pick:[1-8]:[a-f0-9]{12}(?::(?:[1-9]|10))?$/.test(text)){

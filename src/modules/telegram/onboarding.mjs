@@ -1,6 +1,7 @@
 // Private synthetic onboarding only. This is NOT a published legal notice or M4 login.
 import {createHash} from 'node:crypto';
 import {navigationRequest} from './pilot.mjs';
+import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
 import {miniAppButton} from './miniapp-auth.mjs';
 export const POLICY_VERSION='private-demo-2026-12-v2';
 const roles=new Set(['customer','merchant','driver']);
@@ -19,7 +20,7 @@ export function createDemoAccessRegistry({clock=Date.now,ttlMs=900000}={}){
  const grants=new Map();
  return {grant(id){grants.set(String(id),clock()+ttlMs);},has(id){const k=String(id),until=grants.get(k);if(!until||until<=clock()){grants.delete(k);return false;}return true;},revoke(id){grants.delete(String(id));}};
 }
-function welcome(){return {text:'¡Hola! 👋 Bienvenido a TALA EATS. Soy tu asistente para descubrir restaurantes y pedir comida.\n\nEste es un piloto privado, sin compras reales. Antes de continuar, revisa los documentos disponibles abajo. Términos de la demostración: acceso por invitación y sin cobros. Privacidad: utilizamos datos limitados de prueba. No compartas información personal real ni bancaria.',reply_markup:buttons};}
+function welcome(){return {text:'¡Hola! 👋 Bienvenido a TALA EATS. Soy tu asistente de comida. Aquí puedes buscar lo que se te antoja, comparar opciones y armar tu pedido por chat.\n\nEste es un piloto privado, sin compras reales ni cobros. Antes de comenzar, revisa los Términos de la demostración y el aviso de privacidad. Usa únicamente datos de prueba; no compartas información personal real ni bancaria.',reply_markup:buttons};}
 function accessPrompt(mini,role){
  const markup=miniAppButton(mini,role);
  return markup?{text:'Verifica tu identidad de Telegram para entrar a la demostración. Esto no crea una cuenta de TALA EATS ni te autoriza a comprar o trabajar como operador.',reply_markup:markup}:say('La verificación de acceso todavía no está disponible. No puedo habilitar la demostración hasta conectar la Mini App.');
@@ -38,11 +39,20 @@ export function onboardingReply(text,session,{mini,access,subject,chatVerified=f
   if(t!=='onboard:accept:v2'&&t!=='acepto la demostracion')return welcome();
   for(const k of Object.keys(session))delete session[k];
   access.revoke(subject);session.onboarding={version:POLICY_VERSION,acceptedAt:now};
-  return {text:'Gracias por aceptar las condiciones de la demostración. ¿Cómo te gustaría utilizar TALA EATS?',reply_markup:roleButtons};
+  return {text:'¡Listo! Gracias por aceptar las condiciones de la demostración. ¿Cómo te gustaría empezar? Puedes decirme «quiero tacos» o «recomiéndame algo de comer».',reply_markup:roleButtons};
  }
  if(!accepted.role){
   const role=navigationRequest(text);
-  if(!role)return {text:'¿Quieres pedir comida, afiliar un restaurante o explorar las entregas?',reply_markup:roleButtons};
+  // A read intent can choose the customer navigation space only after consent
+  // and trusted chat verification. No account, operator grant or payment is created.
+  if(!role&&chatVerified===true){
+   const intent=naturalFoodIntent(text);
+   if(intent?.kind==='search'||intent?.kind==='discover'){
+    session.onboarding={...accepted,role:'customer'};session.role='customer';session.welcomed=true;
+    return null; // Process the same message via the existing conversation entrypoint.
+   }
+  }
+  if(!role)return {text:'Cuéntame qué se te antoja o elige cómo quieres utilizar TALA EATS.',reply_markup:roleButtons};
   session.onboarding={...accepted,role};session.role=role;
   if(chatVerified===true){session.welcomed=true;const entry=say(role==='customer'?(hasCatalog?'¡Va! ¿Qué se te antoja? Cuéntame qué buscas y consulto el catálogo de prueba.':'¡Va! ¿Qué se te antoja? Hoy podemos probar tacos al pastor, hamburguesas o quesadillas de un menú ficticio. Pídeme lo que quieras por aquí.'):role==='merchant'?'¡Bienvenido! Cuéntame qué necesitas para tu restaurante. Podemos explorar la afiliación o simular un pedido desde este chat.':'¡Bienvenido! Podemos hablar de los requisitos y simular una entrega desde aquí. ¿En qué te ayudo?');const markup=miniAppButton(mini,role);return markup?{...entry,reply_markup:markup}:entry;}
   return accessPrompt(mini,role);

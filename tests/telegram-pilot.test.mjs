@@ -1605,3 +1605,33 @@ test('reopened customer view consults persisted custom confirmation read-only wi
  assert.ok(find('Pedido #11111111'));
  assert.deepEqual(calls,[{initData:'fixture',action:'dashboard'},{initData:'fixture',action:'custom-recovery'}]);
 });
+
+
+test('UX01/02 first-time verified customer can search directly after explicit consent',async()=>{
+ const s={},access=createDemoAccessRegistry();let searches=0;
+ const port={search:async()=>{searches++;return [catalogFixture()];}};
+ const say=t=>respondToPilot(t,s,{port,onboarding:{access,subject:123456789,chatVerified:true}});
+ const first=await say('quiero tacos');
+ assert.match(first.text,/Bienvenido a TALA EATS/);
+ assert.equal(searches,0);assert.equal(s.onboarding,undefined);assert.equal(s.role,undefined);
+ assert.match((await say('sí')).text,/Bienvenido/);assert.equal(searches,0);
+ await say('onboard:accept:v2');
+ assert.equal(s.onboarding.role,undefined);assert.equal(searches,0);
+ const result=await say('quiero tacos');
+ assert.match(result.text,/Tacos DEMO/);assert.equal(searches,1);
+ assert.equal(s.role,'customer');assert.equal(s.onboarding.role,'customer');
+ assert.equal(s.journey,undefined);assert.equal(access.has(123456789),false);
+ await say('retirar aceptación');assert.deepEqual(s,{});
+ await say('quiero tacos');assert.equal(searches,1);
+});
+
+test('UX01/02 natural entry does not bypass identity or grant operator role',async()=>{
+ const access=createDemoAccessRegistry(),s={};let searches=0;
+ const port={search:async()=>{searches++;return [catalogFixture()];}};
+ const say=t=>respondToPilot(t,s,{port,onboarding:{access,subject:123456789,chatVerified:false}});
+ await say('onboard:accept:v2');await say('quiero tacos');
+ assert.equal(s.onboarding.role,undefined);assert.equal(searches,0);
+ await say('role:customer');assert.equal(s.onboarding.role,'customer');
+ const blocked=await say('quiero tacos');assert.match(blocked.text,/verificación de acceso/);
+ assert.equal(searches,0);assert.equal(access.has(123456789),false);
+});
