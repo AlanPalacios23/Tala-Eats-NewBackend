@@ -2343,6 +2343,13 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
   assert.equal(receipt.customReceipt.status,'received');assert.equal(receipt.customReceipt.totalMinor,'9215');assert.equal(receipt.customReceipt.remotePaymentVerified,false);assert.equal(receipt.customBasket,undefined);
   assert.deepEqual(await physical(config,first),{m6:2,m1:2});assert.deepEqual(await physical(config,second),{m6:3,m1:3});
   const orderId=receipt.customReceipt.orderId;
+  const {readTelegramBuyerReceiptLab,listTelegramBuyerReceiptsLab}=await import('../adapters/telegram-tracking-lab.js');
+  const fromHistory=await listTelegramBuyerReceiptsLab(config,proof);
+  assert.equal(fromHistory.orders.length,1);
+  assert.equal(fromHistory.orders[0]?.orderId,orderId);
+  assert.equal(fromHistory.orders[0]?.discountMinor,'950');
+  assert.equal(fromHistory.orders[0]?.totalMinor,'9215');
+  assert.equal((await readTelegramBuyerReceiptLab(config,{...proof,orderId})).paymentStatus,'paid');
   const lines=(await config.ordersPool.query<{product_id:string;quantity:number;unit_minor:string}>('SELECT product_id,quantity,unit_minor::text FROM tala_core_v2.order_lines WHERE order_id=$1 ORDER BY product_id',[orderId])).rows;
   assert.equal(lines.length,2);assert.equal(lines.find(x=>x.product_id===first.m1ProductId)?.unit_minor,'4000');assert.equal(lines.find(x=>x.product_id===second.m1ProductId)?.unit_minor,'1500');
   const journal=(await financePool.query('SELECT snapshot FROM tala_finance_v2.journals WHERE order_id=$1',[orderId])).rows[0];
@@ -2372,7 +2379,9 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
    const raw=Buffer.from(JSON.stringify(event)),secret='whsec_'+randomBytes(32).toString('hex'),ts=String(Math.floor(Date.now()/1000));
    await ingestM8StripeTestWebhook(paymentsPool,secret,raw,'t='+ts+',v1='+createHmac('sha256',secret).update(ts).update('.').update(raw).digest('hex'));
    const cancelled=await reconcileFullStripeTestCancellation(refundConfig,host,linked.intent_id),retry=await reconcileFullStripeTestCancellation(refundConfig,host,linked.intent_id);
-   assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.paymentStatus,'refunded');assert.equal(cancelled.couponCompensation?.couponCapacityRestored,true);assert.equal(retry.couponCompensation?.reversalId,cancelled.couponCompensation?.reversalId);
+   assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.paymentStatus,'refunded');
+   const refundedReceipt=await readTelegramBuyerReceiptLab(config,{...proof,orderId});
+   assert.equal(refundedReceipt.paymentStatus,'refunded');assert.equal(refundedReceipt.totalMinor,'9215');assert.equal(refundedReceipt.discountMinor,'950');assert.equal(cancelled.couponCompensation?.couponCapacityRestored,true);assert.equal(retry.couponCompensation?.reversalId,cancelled.couponCompensation?.reversalId);
    assert.deepEqual(await physical(config,first),{m6:4,m1:4});assert.deepEqual(await physical(config,second),{m6:4,m1:4});
    assert.equal((await financePool.query('SELECT count(*)::int AS n FROM tala_finance_v2.held_reversals WHERE order_id=$1',[orderId])).rows[0]?.n,1);
    assert.equal((await config.integrationPool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]?.n,1);
@@ -2383,6 +2392,7 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
   const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
   const {prepareCustomizedStripeTestLabPickup,cancelUnissuedCustomCheckoutLab}=await import('../adapters/stripe-test-checkout-lab.js');
   const another=await customer(config),schema=await modifierPreview.describe(first);
+  await assert.rejects(readTelegramBuyerReceiptLab(config,{...proof,sessionToken:another.sessionToken,orderId}));
   const customInput={cart:first.cart,choices:[{variantId:first.variantId,schemaDigest:schema.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB10'};
   const quote=await createTelegramCustomizedCheckoutLab(config).preview(another.m4Id,customInput);
   const evidence=await createTelegramCustomCheckoutEvidenceLab(config).record(another.m4Id,id(),customInput,quote.review);
