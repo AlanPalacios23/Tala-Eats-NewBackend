@@ -1,3 +1,5 @@
+import {digitalPickupHeldEnabled,recordCompletedDigitalPickupHeldLab} from './completed-digital-pickup-finance-lab.js';
+import {IntegrationError} from '../src/events.js';
 import type {TrackingRouteOptions} from './telegram-tracking-lab.js';
 /** Exactly one explicitly allowed tester can switch between preseeded lab identities.
  * No public registration, no dynamic membership/role grants, no dispatch or settlement.
@@ -41,7 +43,20 @@ export async function createTelegramDemoOperatorPort(config:Config&{financePool?
    }
    if(role==='merchant'&&input.action==='queue')return {...await listTelegramOperatorOrdersLab(c,proof,{details:true}),photoEnabled:photoEnabled(),balanceEnabled:Boolean(c.financePool&&process.env.TALA_TELEGRAM_FINANCE_APPROVAL==='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY')};
    if(role==='merchant'&&input.action==='advance'&&input.orderId&&input.expectedVersion&&input.target)return await advanceTelegramMerchantLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,target:input.target,commandKey});
-   if(role==='merchant'&&input.action==='finish'&&input.orderId&&input.expectedVersion&&input.pin)return await finishTelegramDigitalPickupLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,commandKey,pin:input.pin});
+   if(role==='merchant'&&input.action==='finish'&&input.orderId&&input.expectedVersion&&input.pin){
+    const result=await finishTelegramDigitalPickupLab(c,{...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,commandKey,pin:input.pin});
+    if(!c.financePool||!digitalPickupHeldEnabled())return result;
+    // M1 handoff already committed: a finance failure must never reopen it
+    // or ask the buyer for a fresh PIN. Outbox evidence remains durable.
+    try{
+     const posted=await recordCompletedDigitalPickupHeldLab({...c,financePool:c.financePool},{authenticated:true,canRecordHeldFinance:true},result.orderId);
+     return {...result,heldAccounting:'recorded' as const,heldAccountingReplayed:posted.replayed};
+    }catch(e){
+     if(e instanceof IntegrationError&&e.code==='M11_PICKUP_HELD_POLICY_OUT_OF_SCOPE')return {...result,heldAccounting:'separate_policy_review' as const};
+     console.error('TELEGRAM_PICKUP_HELD_RETRY_REQUIRED');
+     return {...result,heldAccounting:'pending_retry' as const};
+    }
+   }
    if(role==='driver'&&input.action==='presence')return {...await readTelegramDriverPresenceLab(c,proof),digitalDeliveryEnabled:telegramDigitalDeliveryEnabled(),balanceEnabled:Boolean(c.financePool&&process.env.TALA_TELEGRAM_FINANCE_APPROVAL==='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY')};
    if(role==='driver'&&input.action==='deliveries')return {...await listTelegramOperatorOrdersLab(c,proof),digitalDeliveryEnabled:telegramDigitalDeliveryEnabled(),trackingShareEnabled:telegramTrackingShareEnabled()};
    if(role==='driver'&&input.action==='delivery-route'&&input.orderId)return await readTelegramDriverRouteLab(c,{...proof,orderId:input.orderId});
