@@ -41,7 +41,8 @@ export async function runPickupHeldRetryTick(c:Config,merchantId:string,after:st
    // audited separately; this count does not certify them.
    const existing=await c.financePool.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[row.id]);
    if(existing.rowCount){present++;continue;}
-   await recordCompletedDigitalPickupHeldLab(c,host,row.id);posted++;
+   const result=await recordCompletedDigitalPickupHeldLab(c,host,row.id);
+   if(result.replayed)present++;else posted++;
   }catch{retry++;}
  }
  return {next:page.rows.length===10?page.rows[9]!.id:null,scanned:page.rows.length,posted,present,retry,testOnly:true as const,commercialReady:false as const};
