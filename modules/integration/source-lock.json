@@ -9,8 +9,8 @@
       "domain": "orders",
       "source": "feat/core-v2-unified",
       "path": "src/modules/orders",
-      "tree": "3bee0cf1e932b2d9b2e88b2be585958ad0c25ead",
-      "note": "Unified digital handoff and refund fence from Crece; Telegram pricing v4 unchanged."
+      "tree": "224043159f10e315ec41f6b98c8146b956837ae3",
+      "note": "Unified digital handoff and refund fence from Crece; Telegram pricing v4 unchanged. Explicit read-only receipt and kitchen projection changes in 470e2f2 and 5bcf665; frozen Crece discount and modifiers; no pricing or payment mutation."
     },
     {
       "id": "M2",
