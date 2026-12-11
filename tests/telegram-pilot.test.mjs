@@ -1635,3 +1635,18 @@ test('UX01/02 natural entry does not bypass identity or grant operator role',asy
  const blocked=await say('quiero tacos');assert.match(blocked.text,/verificación de acceso/);
  assert.equal(searches,0);assert.equal(access.has(123456789),false);
 });
+
+
+test('UX production-quality onboarding copy retains explicit private disclosure and consent callback',async()=>{
+ const s={},access=createDemoAccessRegistry();
+ const say=t=>respondToPilot(t,s,{onboarding:{access,subject:123456789,chatVerified:true}});
+ const welcome=await say('hola');
+ assert.match(welcome.text,/Tu comida favorita, a un mensaje/);
+ assert.match(welcome.text,/piloto privado/);assert.match(welcome.text,/sin compras reales ni cobros/);
+ assert.equal(welcome.reply_markup.inline_keyboard[1][0].text,'Aceptar y comenzar');
+ assert.equal(welcome.reply_markup.inline_keyboard[1][0].callback_data,'onboard:accept:v2');
+ assert.equal(s.onboarding,undefined);
+ const accepted=await say('onboard:accept:v2');
+ assert.match(accepted.text,/Cuéntame qué se te antoja/);
+ assert.equal(s.onboarding.version,POLICY_VERSION);
+});

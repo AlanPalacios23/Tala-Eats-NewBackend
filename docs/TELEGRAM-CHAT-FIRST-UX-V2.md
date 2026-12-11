@@ -2,6 +2,25 @@
 Fecha: 2026-12-11 · Estado: propuesta de diseño para implementación y validación, NO certificación.
 Base: 41e57dfda560af2096ca6134e4a272ae5d99620b (feat/core-v2-unified).
 Alcance: cliente desde primer contacto hasta pago confirmado, con continuidad hasta entrega y posventa. Telegram es el canal operativo; Mini Apps son vistas opcionales, no un requisito de compra. Stripe Checkout alojado es una excepción necesaria para datos de tarjeta. Piloto privado: sin cobro real, sin exposición comercial ni cambios a infraestructura.
+## Estándar comercial de diseño (obligatorio)
+La referencia visual y conversacional de todas las etapas es el producto comercial definitivo, nunca una interfaz de demostración. No usar DEMO, LAB, nombres de módulos o detalles técnicos como identidad, navegación o tono de marca. Diseñar estados completos, accesibilidad, errores y recuperación como producción. Las etiquetas de entorno, avisos de consentimiento privado y resultados de pago/entrega simulados deben seguir siendo claros y veraces en el piloto, separados de la narrativa comercial y visibles donde cambie el significado de una acción. No esconderlos ni reutilizar términos privados como consentimiento comercial. No habilitar un modo comercial con un interruptor visual: requiere autorización, términos definitivos, verificación de Stripe, seguridad y certificación operativa.
+
+### Copy objetivo comercial (diseño, no activado)
+| Momento | Mensaje / CTA |
+|---|---|
+| Entrada | ¡Hola! 👋 Bienvenido a TALA EATS. Tu comida favorita, a un mensaje. Cuéntame qué se te antoja y te ayudo a encontrar opciones y armar tu pedido sin salir del chat. |
+| Consentimiento | Antes de comenzar, revisa nuestros términos y aviso de privacidad. [Términos y condiciones] [Aviso de privacidad] [Aceptar y comenzar] [No aceptar] |
+| Descubrimiento | ¡Listo! ¿Qué se te antoja hoy? Cuéntame qué buscas, para cuántas personas o cuánto quieres gastar. |
+| Selección | ¡Buena elección! ¿Cómo prefieres tu pedido? [Agregar al carrito] |
+| Carrito | Esto es lo que llevas. ¿Agregamos algo más o continuamos? [Revisar pedido] |
+| Entrega | ¿Te lo llevamos a domicilio o prefieres recogerlo? |
+| Checkout | Revisa tu pedido y el total. [Confirmar y pagar] [Modificar pedido] |
+| Pago pendiente | Estamos verificando tu pago. Te avisaré cuando se confirme. |
+| Pago verificado | ¡Tu pedido está confirmado! Te mantendré al tanto por aquí. |
+| Entrega verificada | ¡Buen provecho! ¿Cómo estuvo tu pedido? |
+
+En piloto, los CTA de pago, los recibos y los estados simulados conservarán su identificación de prueba; el flujo visual y de interacción deberá ser equivalente al comercial, sin afirmar resultados reales.
+
 ## Principios
 - Conversación en español MX, breve, cálida, sin simular ser persona; una pregunta concreta por turno; sin comandos obligatorios. El botón nativo Start de Telegram puede ser necesario.
 - Texto libre y botones invocan la misma operación autorizada. El modelo propone intención; el backend valida precio, identidad, disponibilidad, permisos, estados, cotización y efectos. No inventar resultados.
