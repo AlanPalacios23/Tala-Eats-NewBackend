@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes,randomUUID as uid} from 'node:crypto';
+import {createHmac,randomBytes,randomUUID as uid} from 'node:crypto';
 import pg from 'pg';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
 import {createDriverIdentityBridgeLab} from '../adapters/driver-identity-bridge-lab.js';
@@ -10,6 +10,7 @@ import {issueLabEmailChallenge,verifyLabEmailChallenge} from '../../users/src/st
 import {hashPassword,issueSession} from '../../../src/modules/orders/lab-auth.js';
 import {createStore,createBranch} from '../../restaurants/src/stores.js';
 import {IntegrationError} from '../src/events.js';
+import {linkTelegramIndependentOperatorLab,readTelegramIndependentOperatorLab} from '../adapters/telegram-operator-lab.js';
 
 const urls={users:process.env.USERS_CI_URL??'',orders:process.env.CORE_CI_URL??'',restaurants:process.env.RESTAURANTS_CI_URL??'',integration:process.env.INTEGRATION_CI_URL??'',payments:process.env.PAYMENTS_CI_URL??''};
 const names={users:'tala_users_v2_test',orders:'tala_core_v2_test',restaurants:'tala_restaurants_v2_test',integration:'tala_integration_v2_test',payments:'tala_payments_v2_test'};
@@ -29,8 +30,9 @@ async function account(pool:pg.Pool,role:'merchant'|'courier'|'customer'){
 test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver accounts, revocation and guarded dispatch',{skip:!enabled,timeout:120000},async()=>{
  const usersPool=new pg.Pool({connectionString:urls.users}),ordersPool=new pg.Pool({connectionString:urls.orders}),restaurantsPool=new pg.Pool({connectionString:urls.restaurants}),integrationPool=new pg.Pool({connectionString:urls.integration}),paymentsPool=new pg.Pool({connectionString:urls.payments});
  const config={usersPool,ordersPool,restaurantsPool,integrationPool,paymentsPool,usersPasswordPepper:pepper};
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false'};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let state:{close:()=>Promise<void>;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>}|undefined;
  try{
   const owner=await account(usersPool,'merchant'),courier=await account(usersPool,'courier'),foreign=await account(usersPool,'customer');
   const makeM1=async(email:string,role:'merchant'|'driver')=>(await ordersPool.query<{id:string}>('INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,$2,$3,$4) RETURNING id',[email,'Unified LAB',await hashPassword(password),role])).rows[0]!.id;
@@ -52,6 +54,26 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await assert.rejects(driver.link(dp),denied('M11_DRIVER_NOT_APPROVED'));
   await ordersPool.query('UPDATE tala_core_v2.driver_profiles SET approved=true WHERE account_id=$1',[driverId]);
   assert.equal((await driver.link(dp)).linked,true);
+  const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+  const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+  const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url');
+  const merchantSubject=123456781,driverSubject=123456782,allowed=new Set([String(merchantSubject),String(driverSubject)]);
+  const tc={...config,botToken,allowed,subjectKey:randomBytes(32)};
+  state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed});
+  const signed=(id:number)=>{const d={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+d.auth_date+'\nuser='+d.user).digest('hex');return new URLSearchParams({...d,hash}).toString();};
+  const tm={...scope,role:'merchant' as const,initData:signed(merchantSubject),sessionToken:mp.m1SessionToken,m4SessionToken:owner.session};
+  const td={role:'driver' as const,initData:signed(driverSubject),sessionToken:dp.m1SessionToken,m4SessionToken:courier.session};
+  await assert.rejects(linkTelegramIndependentOperatorLab(tc,tm),/CURRENT_CONSENT_REQUIRED/);
+  await state!.commit(merchantSubject,1,{onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'},role:'merchant'});
+  await state!.commit(driverSubject,2,{onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'driver'},role:'driver'});
+  await assert.rejects(linkTelegramIndependentOperatorLab(tc,{...tm,m4SessionToken:foreign.session}));
+  await assert.rejects(linkTelegramIndependentOperatorLab(tc,{...tm,sessionToken:dp.m1SessionToken}),/INDEPENDENT_OPERATOR_DENIED/);
+  await assert.rejects(linkTelegramIndependentOperatorLab(tc,{...tm,branchId:uid()}),/MERCHANT_BRANCH_NOT_LINKED/);
+  assert.equal((await linkTelegramIndependentOperatorLab(tc,tm)).linked,true);
+  assert.equal((await linkTelegramIndependentOperatorLab(tc,td)).linked,true);
+  assert.equal((await readTelegramIndependentOperatorLab(tc,tm)).mutationAuthorized,false);
+  assert.equal((await readTelegramIndependentOperatorLab(tc,td)).sessionIssued,false);
+  await assert.rejects(readTelegramIndependentOperatorLab(tc,{...td,initData:tm.initData}),/CURRENT_CONSENT_REQUIRED/);
   const before=await driver.readLogistics({sessionToken:courier.session});
   assert.equal(before.online,false);
   await driver.changePresence({sessionToken:courier.session,online:true,expectedVersion:before.presenceVersion,operationId:uid()});
@@ -61,8 +83,10 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   process.env.CORE_V2_DISPATCH_STRIPE_TEST_ENABLED='true';
   await assert.rejects(dispatchVerifiedStripeTestOrder(config,{authenticated:true,canDispatchStripeTest:true},uid(),[driverId]),denied('M11_STRIPE_DISPATCH_NOT_VERIFIED'));
   await driver.revoke({sessionToken:courier.session,operationId:uid()});
+  await assert.rejects(readTelegramIndependentOperatorLab(tc,td),/DRIVER_LINK_REVOKED/);
   await assert.rejects(driver.readLogistics({sessionToken:courier.session}),denied('M11_DRIVER_LINK_REVOKED'));
   await merchant.revoke({sessionToken:owner.session,operationId:uid()});
+  await assert.rejects(readTelegramIndependentOperatorLab(tc,tm),/IDENTITY_LINK_REVOKED/);
   await assert.rejects(merchant.resolveReadScope({...scope,sessionToken:owner.session}),denied('M11_IDENTITY_LINK_REVOKED'));
- }finally{for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([usersPool.end(),ordersPool.end(),restaurantsPool.end(),integrationPool.end(),paymentsPool.end()]);}
+ }finally{await state?.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([usersPool.end(),ordersPool.end(),restaurantsPool.end(),integrationPool.end(),paymentsPool.end()]);}
 });

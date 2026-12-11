@@ -20,6 +20,10 @@ import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
 import {validUuid} from '../src/events.js';
+import {requireLabAccountRole} from '../../users/src/auth.js';
+import {requireTelegramRoleConsentLab} from './telegram-account-onboarding-lab.js';
+import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.js';
+import {createDriverIdentityBridgeLab} from './driver-identity-bridge-lab.js';
 import {createTelegramCatalogPhotoUploadLab} from './telegram-catalog-photo-upload-lab.js';
 type Config={integrationPool:Pool;ordersPool:Pool;botToken:string;allowed:Set<string>;subjectKey:Buffer};
 type Proof={initData:string;sessionToken:string};
@@ -64,6 +68,47 @@ export async function linkTelegramOperatorLab(c:Config,p:Proof){
 }
 export async function revokeTelegramOperatorLab(c:Config,p:Proof){
  await association(c,p,'revoke');return {revoked:true as const,testOnly:true as const};
+}
+/** Host-only independent operator enrollment/readiness. Both domain sessions
+ * must already exist and the host must have verified custody. No browser route,
+ * session exchange, automatic role grant, staff grant or commercial action.
+ * The older single-tester runtime is deliberately not changed by this port.
+ */
+type IndependentConfig=Config&{usersPool:Pool;restaurantsPool:Pool;usersPasswordPepper:Buffer};
+type IndependentProof=Proof&{m4SessionToken:string}&(
+ {role:'merchant';storeId:string;branchId:string}|{role:'driver'});
+async function independentOperatorScope(c:IndependentConfig,p:IndependentProof){
+ if(p.role!=='merchant'&&p.role!=='driver')throw Error('TELEGRAM_INDEPENDENT_OPERATOR_DENIED');
+ await requireTelegramRoleConsentLab(c,p.initData,p.role);
+ const s=await subject(c,p);
+ if(s.role!==p.role)throw Error('TELEGRAM_INDEPENDENT_OPERATOR_DENIED');
+ await check(c.restaurantsPool,'tala_restaurants_v2_test');
+ const m4=await requireLabAccountRole(c.usersPool,{sessionToken:p.m4SessionToken,secret:c.usersPasswordPepper,allowedRoles:[p.role==='merchant'?'merchant':'courier']});
+ const actor=validUuid(m4.userId);
+ // Verify existing domain link and revocation before linking Telegram. The
+ // explicit role branches avoid dynamic SQL derived from external input.
+ if(p.role==='merchant'){
+  const scope=await createMerchantIdentityBridgeLab(c).resolveReadScope({sessionToken:p.m4SessionToken,storeId:p.storeId,branchId:p.branchId});
+  const link=await c.integrationPool.query("SELECT 1 FROM tala_integration_v2.merchant_identity_links l WHERE l.m4_user_id=$1 AND l.m1_merchant_id=$2 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.merchant_identity_revocations r WHERE r.m4_user_id=l.m4_user_id)",[actor,s.id]);
+  if(link.rowCount!==1)throw Error('TELEGRAM_INDEPENDENT_OPERATOR_DENIED');
+  return {role:'merchant' as const,storeId:scope.storeId,branchId:scope.branchId};
+ }
+ await createDriverIdentityBridgeLab(c).readLogistics({sessionToken:p.m4SessionToken});
+ const link=await c.integrationPool.query("SELECT 1 FROM tala_integration_v2.driver_identity_links l WHERE l.m4_user_id=$1 AND l.m1_driver_id=$2 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.driver_identity_revocations r WHERE r.m4_user_id=l.m4_user_id)",[actor,s.id]);
+ if(link.rowCount!==1)throw Error('TELEGRAM_INDEPENDENT_OPERATOR_DENIED');
+ return {role:'driver' as const};
+}
+export async function readTelegramIndependentOperatorLab(c:IndependentConfig,p:IndependentProof){
+ const scope=await independentOperatorScope(c,p);
+ const s=await association(c,p,'read');
+ if(s.role!==scope.role)throw Error('TELEGRAM_INDEPENDENT_OPERATOR_DENIED');
+ return Object.freeze({...scope,linked:true as const,testOnly:true as const,commercialReady:false as const,mutationAuthorized:false as const,sessionIssued:false as const});
+}
+export async function linkTelegramIndependentOperatorLab(c:IndependentConfig,p:IndependentProof){
+ await independentOperatorScope(c,p);
+ await linkTelegramOperatorLab(c,p);
+ // A concurrently revoked domain link must not produce an authorized result.
+ return readTelegramIndependentOperatorLab(c,p);
 }
 type MerchantConfig=Config&{restaurantsPool:Pool;paymentsPool:Pool};
 export async function requireVerifiedOrder(c:Pick<MerchantConfig,'ordersPool'|'restaurantsPool'|'paymentsPool'|'integrationPool'>,orderId:string){
