@@ -101,3 +101,9 @@ No exponer panel admin: material de enrolamiento MFA fue compartido accidentalme
 Primero realizar consulta read-only y validar cotización a domicilio; después confirmar el flujo remoto TEST autorizado para obtener el único pedido elegible del worker. No hacer checkout, migración, restart, flags de comercio ni modificar datos para crear pruebas ficticias de pago. Mantener el runtime instalado fijado al SHA funcional. Cada caso cerrado debe añadir fecha, SHA, entorno, resultado y evidencia sanitizada a esta acta, sin borrar los fallos previos.
 
 **Decisión vigente:** `PRIVATE_PICKUP_UI_PASS / DELIVERY_SETUP_PASS / DISPATCH_PENDING / REMOTE_STRIPE_TEST_PENDING / NO_GO_LIVE`.
+
+
+## 7. Auditoría de recogida — preparación
+Se añadió [`scripts/telegram-kali-pickup-audit-readonly.mjs`](../scripts/telegram-kali-pickup-audit-readonly.mjs) en b38c8e8104cb7ea3149f6e2bdb1aee56caacaeeb. Solo lee cinco DB PG18 TEST de 15465, verifica pedido abreviado único, líneas congeladas y política v4, evento terminal, enlace M11, pago y hecho M8, reserva M6 y journal M3 si existe. No prueba delta histórico M1 ni certificado de proveedor remoto. Pendiente ejecutar en Kali y registrar salida; no contabiliza ni altera estados.
+
+**Precisión del gate de despacho:** el simulador offline usa el adaptador Stripe TEST con transporte local y referencias `pi_TalaOffline...` / `evt_TalaOffline...`. El gate `verifyStripeDelivery` comprueba hechos M8 locales, no consulta al proveedor ni discrimina por sí solo ese prefijo. Por tanto puede admitir evidencia sintética dentro de LAB si el resto de condiciones coincide. No considerar una oferta o entrega así producida como prueba remota Stripe TEST. Certificar el flujo offline y el remoto por separado, sin fabricar evidencia ni activar comercio. La recomendación de obtener evidencia remota antes de certificar despacho remoto sigue vigente.
