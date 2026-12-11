@@ -5,6 +5,7 @@
 import {createHash} from 'node:crypto';
 import type {Pool} from 'pg';
 import {discoverReadyBranches} from '../../restaurants/src/discovery.js';
+import {getBranchAvailability} from '../../restaurants/src/stores.js';
 import type {FoodCatalogPort,FoodOffer,OfferRef} from '../../../src/modules/whatsapp/food-catalog.ts';
 const key=(store:string,branch:string)=>createHash('sha256').update(JSON.stringify([store,branch])).digest('hex').slice(0,24);
 export function createTelegramRestaurantDirectoryLab(pool:Pool,port:FoodCatalogPort,sponsors?:()=>Promise<{storeId:string;branchId:string}[]>){
@@ -28,6 +29,11 @@ export function createTelegramRestaurantDirectoryLab(pool:Pool,port:FoodCatalogP
   return out;
  }
  return {
+  async cartDeliveryAvailable(ref:Pick<OfferRef,'storeId'|'branchId'>){
+   await gate();
+   const status=await getBranchAvailability(pool,ref);
+   return status.deliveryAvailable===true;
+  },
   async directory(){return (await branches()).items.map(project);},
   async directoryPage(offset:number){if(!Number.isSafeInteger(offset)||offset<0||offset>=300||offset%30!==0)throw Error('TELEGRAM_DIRECTORY_PAGE_INVALID');const page=await branches(offset);return {restaurants:page.items.map(project),...(sponsors&&offset===0?{sponsored:await sponsored()}:{}),nextOffset:page.nextOffset!==null&&page.nextOffset<300?page.nextOffset:null};},
   async menu(selector:string,offset=0,query=''){
