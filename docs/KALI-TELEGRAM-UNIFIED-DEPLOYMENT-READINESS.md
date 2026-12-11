@@ -184,3 +184,8 @@ Interpretación: revisar ambos resultados y el SHA actual; cualquier guard deneg
 5. Preflight de puertos, un solo bot PM2, Mini App HTTPS y pruebas físicas de los tres perfiles; worker/admin solo tras su propia admisión. Stripe remoto TEST requiere autorización separada y conciliación verificable. LIVE, payouts y comercio permanecen deshabilitados.
 
 Decisión: `CANDIDATE_CI_PASS / KALI_INVENTORY_PENDING / NO_GO_LIVE`. No se ha autorizado ni ejecutado despliegue, backup o migración en el servidor.
+
+
+## Actualización operativa — 2026-12-11
+
+La decisión histórica anterior queda superada para el piloto privado por las evidencias reportadas de actualización en Kali, arranque de bot/admin, cobertura sintética y primera recogida simulada. Ver [acta operativa y backlog de certificación](KALI-TELEGRAM-PILOT-ACCEPTANCE-2026-12-11.md). SHA funcional instalado: `769eab9bf0154126fc42a1d657d48b8aab1235bf`. El historial DDL sigue pendiente de reconciliación; no repetir migraciones ni reseed. Stripe TEST remoto, despacho, multiusuario y aceptación comercial no certificados. NO-GO LIVE. Las actas históricas se conservan sin alterar sus resultados originales.
