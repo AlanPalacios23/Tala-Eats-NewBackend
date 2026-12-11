@@ -95,6 +95,8 @@ try{
   assert.equal(await page.getByRole('button',{name:'Agregar Pizza de prueba de Otro restaurante'}).isDisabled(),true);
   assert.deepEqual(unexpected,[],'catalog navigation must use the intended API scope');
   await page.goto(miniOrigin+'/telegram/?space=customer&view=catalog&key=custom-fixture');
+  // Open the collapsed modifier section just as a customer would.
+  await page.getByText('Personalizar platillo',{exact:true}).click();
   await page.getByRole('radio',{name:/Verde/}).check();await page.getByRole('button',{name:'Guardar en selección'}).click();
   await page.getByRole('heading',{name:'Mi selección personalizada'}).waitFor();await page.getByRole('textbox',{name:'Cupón para la selección'}).fill('LAB10');
   await page.getByRole('button',{name:'Revisar selección completa'}).click();await page.getByText('Total: $53.35',{exact:true}).waitFor();await capture('checkout-personalizado');
