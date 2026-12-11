@@ -1388,7 +1388,7 @@ test('RC9 private account port prepares a persisted M1/M8 order and returns owne
 
 import {createTelegramDemoOperatorPort} from '../adapters/telegram-demo-operator-runtime.js';
 import {recordCompletedDigitalPickupHeldLab} from '../adapters/completed-digital-pickup-finance-lab.js';
-import {runPickupHeldRetryTick} from '../adapters/pickup-held-retry-lab.js';
+import {runPickupHeldRetryTick,runPickupHeldRetryLab} from '../adapters/pickup-held-retry-lab.js';
 test('RC9 offline payment and independent merchant/driver fixtures complete digital pickup, held posting, failure recovery and presence',{skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
  const financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL??'',max:8});
@@ -1461,8 +1461,11 @@ test('RC9 offline payment and independent merchant/driver fixtures complete digi
   const journal=async(orderId:string)=>(await financePool.query<{snapshot:{totalMinor:string;merchantPayableMinor:string;platformGrossMinor:string};lines:{side:string;amountMinor:string}[]}>('SELECT snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1',[orderId])).rows;
   assert.equal((await journal(result.orderId)).length,0);
   // Retry from committed outbox, independent of the PIN/session or process.
-  const tick=await runPickupHeldRetryTick(recovery,merchant);
-  assert.equal(tick.posted,1);assert.equal(tick.retry,0);
+  const controller=new AbortController();
+  let tick:{posted:number;retry:number}|undefined;
+  const loop=await runPickupHeldRetryLab(recovery,merchant,{signal:controller.signal,intervalMs:5000,onCycle:r=>{tick=r;controller.abort();},onFailure:()=>controller.abort()});
+  assert.equal(loop.ticks,1);assert.equal(loop.failures,0);
+  assert.equal(tick?.posted,1);assert.equal(tick?.retry,0);
   const row=(await journal(result.orderId))[0]!;
   assert.equal(row.snapshot.totalMinor,'3745');assert.equal(row.snapshot.merchantPayableMinor,'2905');assert.equal(row.snapshot.platformGrossMinor,'840');
   assert.equal(row.lines.filter(l=>l.side==='debit').reduce((n,l)=>n+BigInt(l.amountMinor),0n),3745n);
