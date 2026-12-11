@@ -1288,6 +1288,13 @@ test('customer Mini App reviews the canonical delivery amount and never submits 
  assert.deepEqual(calls[4],{initData:'fixture',action:'delivery-simulate',placeId,review});
  assert.equal(find('Confirmar y simular entrega'),undefined);
  assert.ok(root.all().some(e=>e.textContent==='¡Pedido recibido!'));
+ const pickupRoot=new Element('root');calls.length=0;
+ await window.TalaCustomer.mount({root:pickupRoot,tg:{initData:'fixture'},cart:['1 × Tacos'],offline:true,purchase:true,deliveryPurchase:true,cartDeliveryAvailable:false});
+ const pickupButton=pickupRoot.all().find(e=>e.tag==='button'&&e.textContent==='A domicilio');
+ assert.equal(pickupButton.disabled,true);pickupButton.onclick();
+ assert.ok(pickupRoot.all().some(e=>e.textContent.includes('Este restaurante solo ofrece recogida')));
+ assert.equal(pickupRoot.all().some(e=>e.textContent==='Elegir entrega a domicilio'),false);
+ assert.deepEqual(calls.map(p=>p.action),['dashboard']);
 });
 
 test('5I contextual quantity questions quote fresh offers without cart mutations or invented ingredients',async()=>{
