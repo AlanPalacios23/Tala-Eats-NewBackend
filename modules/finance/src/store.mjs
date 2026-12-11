@@ -226,16 +226,19 @@ export async function assignLabDriverHeldClaim(pool,{
     .update('finance.driver-held-claim.v1|'+order+'|'+commandKey).digest('hex');
   return tx(pool,false,async c=>{
     const source=await c.query(`
-      SELECT j.id,j.order_id,j.restaurant_id,j.snapshot,
-        EXISTS (SELECT 1 FROM tala_finance_v2.held_reversals r
-          WHERE r.original_journal_id=j.id) AS reversed
+      SELECT j.id,j.order_id,j.restaurant_id,j.snapshot
       FROM tala_finance_v2.journals j
       WHERE j.order_id=$1::uuid AND j.kind='allocation_held'
       FOR UPDATE OF j`,[order]);
     if(source.rowCount!==1)
       throw new FinanceError('FINANCE_ALLOCATION_NOT_FOUND');
     const j=source.rows[0];
-    if(j.reversed)throw new FinanceError('FINANCE_ALREADY_REVERSED');
+    // READ COMMITTED takes a fresh statement snapshot only after the
+    // original journal lock has been acquired. A reversal can commit while
+    // the preceding SELECT FOR UPDATE waits; its subquery would be stale.
+    const reversed=await c.query(
+      'SELECT 1 FROM tala_finance_v2.held_reversals WHERE original_journal_id=$1::uuid',[j.id]);
+    if(reversed.rowCount)throw new FinanceError('FINANCE_ALREADY_REVERSED');
     if(j.snapshot?.fulfillment!=='delivery'||
        !/^[1-9][0-9]*$/.test(j.snapshot?.driverPayableMinor??''))
       throw new FinanceError('FINANCE_NO_DRIVER_HELD');
