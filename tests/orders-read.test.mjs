@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {Pool} from 'pg';
 import {createOrderApp} from '../src/modules/orders/lab-http.ts';
 import {hashPassword} from '../src/modules/orders/lab-auth.ts';
-import {readBuyerReceipt} from '../src/modules/orders/orders-read.ts';
+import {readBuyerReceipt,frozenOrderModifierLabels} from '../src/modules/orders/orders-read.ts';
 
 const url=process.env.PG_CI_URL??'';
 const enabled=url.includes('/tala_core_v2_test');
@@ -309,4 +309,14 @@ test('buyer receipt projects only an exact frozen Crece coupon discount and reje
  for(const mutate of [r=>r.price_snapshot.couponApplication.discountMinor='951',r=>r.price_snapshot.couponApplication.percentBps=999,r=>r.price_snapshot.originalTotalMinor='10166',r=>r.pricing_policy_version='legacy',r=>r.total_minor='9214',r=>r.lines[0].unitMinor='3999']){
   Object.assign(row,structuredClone(original));mutate(row);await assert.rejects(readBuyerReceipt(pool,buyer,id),/RECEIPT_UNAVAILABLE/);
  }
+});
+
+test('frozen order modifier labels are tied to the stored product, quantity and price',()=>{
+ const productId=randomUUID(),line={productId,name:'Tacos',quantity:2,unitMinor:'4000'};
+ const snapshot={customizationEvidenceId:randomUUID(),lines:[{...line,modifierLabels:['Salsa: Verde','Sin cebolla'],modifierSelections:[{private:'not for UI'}]}]};
+ assert.deepEqual(frozenOrderModifierLabels(snapshot,line),['Salsa: Verde','Sin cebolla']);
+ assert.equal(frozenOrderModifierLabels({},line),undefined);
+ assert.throws(()=>frozenOrderModifierLabels(snapshot,{...line,quantity:3}),/RECEIPT_UNAVAILABLE/);
+ assert.throws(()=>frozenOrderModifierLabels(snapshot,{...line,productId:randomUUID()}),/RECEIPT_UNAVAILABLE/);
+ assert.throws(()=>frozenOrderModifierLabels({...snapshot,lines:[...snapshot.lines,...snapshot.lines]},line),/RECEIPT_UNAVAILABLE/);
 });

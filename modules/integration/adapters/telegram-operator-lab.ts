@@ -10,7 +10,7 @@ import {createHmac} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {verifyInitData} from '../../../src/modules/telegram/miniapp-auth.mjs';
 import {resolveSession} from '../../../src/modules/orders/lab-auth.ts';
-import {readOrderTimeline} from '../../../src/modules/orders/orders-read.ts';
+import {frozenOrderModifierLabels,readOrderTimeline} from '../../../src/modules/orders/orders-read.ts';
 import {verifyStripeDelivery} from './stripe-test-dispatch-lab.js';
 import {listDriverDispatchOffers,acceptDispatchOffer,declineDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
 import {advanceDelivery,finishVerifiedStripeTestDelivery} from '../../../src/modules/orders/handoff.ts';
@@ -134,11 +134,12 @@ export async function listTelegramOperatorOrdersLab(c:MerchantConfig,p:Proof,{de
   const timeline=await readOrderTimeline(c.ordersPool,s.id,s.role,row.id);
   await requireVerifiedOrder(c,row.id);
   if(s.role==='merchant'&&!['received','confirmed','preparing','ready'].includes(timeline.status)||s.role==='driver'&&!['assigned','picked_up','on_the_way'].includes(timeline.status))continue;
-  let detail:{restaurant:string;fulfillment:string;lines:{name:string;quantity:number}[]}|undefined;
+  let detail:{restaurant:string;fulfillment:string;lines:{name:string;quantity:number;modifierLabels?:string[]}[]}|undefined;
   if(details&&s.role==='merchant'){
-   const result=await c.ordersPool.query<{restaurant:string;fulfillment:string;lines:{name:string;quantity:number}[]}>(
-    "SELECT r.name AS restaurant,o.fulfillment,COALESCE((SELECT jsonb_agg(jsonb_build_object('name',l.product_name_snapshot,'quantity',l.quantity) ORDER BY l.line_number) FROM tala_core_v2.order_lines l WHERE l.order_id=o.id),'[]'::jsonb) AS lines FROM tala_core_v2.orders o JOIN tala_core_v2.restaurants r ON r.id=o.restaurant_id WHERE o.id=$1::uuid AND o.version=$3::bigint AND EXISTS(SELECT 1 FROM tala_core_v2.restaurant_memberships m WHERE m.restaurant_id=o.restaurant_id AND m.member_id=$2::uuid AND m.is_active)",[row.id,s.id,timeline.version]);
-   detail=result.rows[0];if(!detail)continue;
+   const result=await c.ordersPool.query<{restaurant:string;fulfillment:string;price_snapshot:Record<string,unknown>;lines:{productId:string;name:string;quantity:number;unitMinor:string}[]}>(
+    "SELECT r.name AS restaurant,o.fulfillment,o.price_snapshot,COALESCE((SELECT jsonb_agg(jsonb_build_object('productId',l.product_id,'name',l.product_name_snapshot,'quantity',l.quantity,'unitMinor',l.unit_minor::text) ORDER BY l.line_number) FROM tala_core_v2.order_lines l WHERE l.order_id=o.id),'[]'::jsonb) AS lines FROM tala_core_v2.orders o JOIN tala_core_v2.restaurants r ON r.id=o.restaurant_id WHERE o.id=$1::uuid AND o.version=$3::bigint AND EXISTS(SELECT 1 FROM tala_core_v2.restaurant_memberships m WHERE m.restaurant_id=o.restaurant_id AND m.member_id=$2::uuid AND m.is_active)",[row.id,s.id,timeline.version]);
+   const raw=result.rows[0];if(!raw)continue;
+   detail={restaurant:raw.restaurant,fulfillment:raw.fulfillment,lines:raw.lines.map(l=>{const modifierLabels=frozenOrderModifierLabels(raw.price_snapshot,l);return {name:l.name,quantity:l.quantity,...(modifierLabels?.length?{modifierLabels}:{})};})};
   }
   orders.push(Object.freeze({orderId:timeline.orderId,status:timeline.status,version:timeline.version,...(detail??{})}));
  }

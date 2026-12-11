@@ -61,11 +61,27 @@ export type OrderReceipt={
   orderId:string;status:string;paymentMethod:string;paymentStatus:string;
   currency:string;fulfillment:string;itemsMinor:string;serviceFeeMinor:string;
   deliveryFeeMinor:string;tipMinor:string;totalMinor:string;discountMinor?:string;
-  lines:{name:string;quantity:number;unitMinor:string;lineTotalMinor:string}[];
+  lines:{name:string;quantity:number;unitMinor:string;lineTotalMinor:string;modifierLabels?:string[]}[];
 };
 
 const isMinor=(value:unknown):value is string=>
   typeof value==='string'&&/^(0|[1-9]\d*)$/.test(value);
+
+/** Customer/kitchen presentation of frozen choices only. No current menu,
+ * modifier prices, schema internals or IDs are exposed to either interface. */
+export function frozenOrderModifierLabels(snapshot:Record<string,unknown>,line:{productId?:string;name:string;quantity:number;unitMinor:string}):string[]|undefined{
+  if(!snapshot.customizationEvidenceId)return undefined;
+  if(typeof snapshot.customizationEvidenceId!=='string'||!uuid.test(snapshot.customizationEvidenceId)||
+    !line.productId||!uuid.test(line.productId)||!Array.isArray(snapshot.lines))
+    throw new OrderServiceError('RECEIPT_UNAVAILABLE');
+  const matches=snapshot.lines.filter(x=>x&&typeof x==='object'&&x.productId===line.productId);
+  const frozen=matches[0];
+  if(matches.length!==1||frozen.name!==line.name||frozen.quantity!==line.quantity||
+    frozen.unitMinor!==line.unitMinor||!Array.isArray(frozen.modifierLabels)||frozen.modifierLabels.length>64||
+    !frozen.modifierLabels.every((x:unknown)=>typeof x==='string'&&x.length>0&&x.length<=200))
+    throw new OrderServiceError('RECEIPT_UNAVAILABLE');
+  return [...frozen.modifierLabels];
+}
 
 export async function readBuyerReceipt(
   pool:Pool,buyerId:string,orderId:string
@@ -78,13 +94,13 @@ export async function readBuyerReceipt(
     id:string;status:string;payment_method:string;payment_status:string;
     currency:string;fulfillment:string;total_minor:string;pricing_policy_version:string;
     price_snapshot:Record<string,unknown>;
-    lines:{name:string;quantity:number;unitMinor:string}[];
+    lines:{productId:string;name:string;quantity:number;unitMinor:string}[];
   }>(`
     SELECT o.id,o.status,o.payment_method,o.payment_status,o.currency,
       o.fulfillment,o.total_minor,o.pricing_policy_version,o.price_snapshot,
       COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
-          'name',l.product_name_snapshot,'quantity',l.quantity,
+          'productId',l.product_id,'name',l.product_name_snapshot,'quantity',l.quantity,
           'unitMinor',l.unit_minor::text
         ) ORDER BY l.line_number)
         FROM tala_core_v2.order_lines l WHERE l.order_id=o.id
@@ -101,10 +117,12 @@ export async function readBuyerReceipt(
     !row.lines.every(line=>Number.isSafeInteger(line.quantity)&&
       line.quantity>0&&isMinor(line.unitMinor)))
     throw new OrderServiceError('RECEIPT_UNAVAILABLE');
-  const lines=row.lines.map(line=>({
-    name:line.name,quantity:line.quantity,unitMinor:line.unitMinor,
-    lineTotalMinor:(BigInt(line.unitMinor)*BigInt(line.quantity)).toString()
-  }));
+  const lines=row.lines.map(line=>{
+    const modifierLabels=frozenOrderModifierLabels(snapshot,line);
+    return {name:line.name,quantity:line.quantity,unitMinor:line.unitMinor,
+      lineTotalMinor:(BigInt(line.unitMinor)*BigInt(line.quantity)).toString(),
+      ...(modifierLabels?.length?{modifierLabels}:{})};
+  });
   const original=BigInt(items)+BigInt(service)+BigInt(delivery)+BigInt(tip);
   let discountMinor:string|undefined;
   // Project only the customer-facing frozen discount for the explicit coupon
