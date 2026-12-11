@@ -58,3 +58,67 @@ test('Kali backup refuses unapproved and non-LAB invocations before reading conf
   assert.equal(denied.status,1);assert.match(denied.stderr,/TELEGRAM_LAB_BACKUP_DENIED_OR_FAILED/);
  }
 });
+
+test('Kali inventory distinguishes installed unconfigured databases and denies incorrect server identity without network',async()=>{
+ const {execFileSync,spawnSync}=await import('node:child_process');
+ const {mkdtempSync,mkdirSync,writeFileSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join,resolve}=await import('node:path');
+ const root=resolve('.');
+ const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
+ const gitDir=execFileSync('git',['rev-parse','--absolute-git-dir'],{encoding:'utf8'}).trim();
+ const temp=mkdtempSync(join(tmpdir(),'tala-inventory-fixture-'));
+ try{
+  // The planner resolves pg from cwd. Supply a deliberately isolated fake
+  // package so no real credentials, database or network can ever be used.
+  const pkg=join(temp,'modules/integration/node_modules/pg');
+  mkdirSync(pkg,{recursive:true});
+  writeFileSync(join(temp,'modules/integration/package.json'),'{}');
+  writeFileSync(join(pkg,'index.js'),`
+const assert=require('node:assert/strict');
+const available=['tala_integration_v2_test','tala_finance_v2_test','tala_locations_v2_test'];
+exports.Pool=class {
+ constructor(config){
+  const url=new URL(config.connectionString);
+  assert.equal(url.hostname,'127.0.0.1');assert.equal(url.port,'15465');
+  assert.equal(url.username,'tala_telegram_lab');
+  assert.equal(config.options,'-c default_transaction_read_only=on');
+  this.db=url.pathname.slice(1);assert.ok(available.includes(this.db));
+ }
+ on(){}
+ async end(){}
+ async query(sql){
+  assert.match(sql,/^SELECT /);
+  if(sql.startsWith('SELECT current_database()'))return {rows:[{db:this.db,local:true,port:process.env.FIXTURE_WRONG_PORT==='1'?15445:15465,actor:process.env.FIXTURE_WRONG_ACTOR==='1'?'other':'tala_telegram_lab',ro:'on',version:180007}]};
+  if(sql.startsWith('SELECT datname FROM pg_database'))return {rows:available.map(datname=>({datname}))};
+  if(sql.startsWith('SELECT n.nspname AS schema'))return {rows:[{schema:'tala_fixture',name:'fixture_table',kind:'r'}]};
+  throw Error('unexpected query');
+ }
+};`);
+  const env={PATH:process.env.PATH,GIT_DIR:gitDir,GIT_WORK_TREE:root,NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TELEGRAM_STATE_DB_URL:'postgresql://tala_telegram_lab:synthetic_inventory_password@127.0.0.1:15465/tala_integration_v2_test'};
+  const run=extra=>{
+   const result=spawnSync(process.execPath,[join(root,'scripts/telegram-kali-deployment-plan.mjs'),'--inspect',sha],{cwd:temp,env:{...env,...extra},encoding:'utf8',timeout:15000});
+   assert.ifError(result.error);assert.equal(result.status,1,result.stderr);
+   assert.ok(!result.stdout.includes('synthetic_inventory_password'));
+   const report=JSON.parse(result.stdout);
+   assert.equal(report.executed,false);assert.equal(report.commercialReady,false);
+   return report;
+  };
+  const report=run({});
+  const entry=(r,db)=>r.databases.find(x=>x.db===db);
+  assert.equal(report.status,'BLOCKED');
+  assert.equal(entry(report,'tala_finance_v2_test').status,'MISSING_CONFIGURATION');
+  assert.equal(entry(report,'tala_finance_v2_test').inventoryConnection,'LOCAL_PG18_READONLY');
+  assert.deepEqual(entry(report,'tala_finance_v2_test').objects,[{schema:'tala_fixture',name:'fixture_table',kind:'r'}]);
+  assert.equal(entry(report,'tala_finance_v2_test').history,'UNVERIFIED');
+  assert.equal(entry(report,'tala_core_v2_test').status,'MISSING_DATABASE');
+  const invalid=run({TELEGRAM_DEMO_FINANCE_DB_URL:'postgresql://tala_telegram_lab:synthetic_inventory_password@127.0.0.1:15445/tala_finance_v2_test'});
+  assert.equal(entry(invalid,'tala_finance_v2_test').status,'CONNECTION_DENIED');
+  assert.equal(entry(invalid,'tala_finance_v2_test').objects,undefined);
+  for(const extra of [{FIXTURE_WRONG_PORT:'1'},{FIXTURE_WRONG_ACTOR:'1'}]){
+   const denied=run(extra);
+   assert.equal(denied.status,'TARGET_DENIED');
+   assert.deepEqual(denied.databases,[]);
+  }
+ }finally{rmSync(temp,{recursive:true,force:true});}
+});
