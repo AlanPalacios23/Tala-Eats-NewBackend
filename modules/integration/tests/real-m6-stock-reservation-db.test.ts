@@ -2338,6 +2338,10 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
   assert.equal(q.itemsMinor,'9500');assert.equal(q.serviceFeeMinor,'665');assert.equal(q.discountMinor,'950');assert.equal(q.totalMinor,'9215');assert.equal(q.lines.length,2);
   const confirmed=(await run({...request,action:'customConfirm',review:q.review})).customConfirmation;
   assert.equal(confirmed.totalMinor,'9215');assert.equal(confirmed.paymentConfirmed,false);
+  const beforeRecovery=await bridge.recover(proof,confirmed.evidenceId);
+  assert.equal(beforeRecovery.status,'not_observed');assert.equal(beforeRecovery.executionAuthorized,false);
+  assert.equal(beforeRecovery.order,null);
+  await assert.rejects(bridge.recover(proof,id()),/RECOVERY_NOT_FOUND/);
   assert.deepEqual(await physical(config,first),{m6:4,m1:4});assert.deepEqual(await physical(config,second),{m6:4,m1:4});
   const receipt=await run({...request,action:'customSimulate',review:q.review,evidenceId:confirmed.evidenceId});
   assert.equal(receipt.customReceipt.status,'received');assert.equal(receipt.customReceipt.totalMinor,'9215');assert.equal(receipt.customReceipt.remotePaymentVerified,false);assert.equal(receipt.customBasket,undefined);
@@ -2353,6 +2357,9 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
   assert.equal(fromHistory.orders[0]?.lines.find(l=>l.name.includes('Agua '))?.modifierLabels,undefined);
   assert.equal(JSON.stringify(fromHistory).includes('modifierSelections'),false);
   assert.equal((await readTelegramBuyerReceiptLab(config,{...proof,orderId})).paymentStatus,'paid');
+  const recovered=await createTelegramAuthenticatedCustomCheckoutLab(config,randomBytes(32)).recover(proof,confirmed.evidenceId);
+  assert.equal(recovered.status,'verified_lab');assert.equal(recovered.order?.orderId,orderId);
+  assert.equal(recovered.order?.discountMinor,'950');assert.equal(recovered.executionAuthorized,false);assert.equal(recovered.remotePaymentVerified,false);
   const lines=(await config.ordersPool.query<{product_id:string;quantity:number;unit_minor:string}>('SELECT product_id,quantity,unit_minor::text FROM tala_core_v2.order_lines WHERE order_id=$1 ORDER BY product_id',[orderId])).rows;
   assert.equal(lines.length,2);assert.equal(lines.find(x=>x.product_id===first.m1ProductId)?.unit_minor,'4000');assert.equal(lines.find(x=>x.product_id===second.m1ProductId)?.unit_minor,'1500');
   const journal=(await financePool.query('SELECT snapshot FROM tala_finance_v2.journals WHERE order_id=$1',[orderId])).rows[0];
@@ -2384,7 +2391,10 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
    const cancelled=await reconcileFullStripeTestCancellation(refundConfig,host,linked.intent_id),retry=await reconcileFullStripeTestCancellation(refundConfig,host,linked.intent_id);
    assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.paymentStatus,'refunded');
    const refundedReceipt=await readTelegramBuyerReceiptLab(config,{...proof,orderId});
-   assert.equal(refundedReceipt.paymentStatus,'refunded');assert.equal(refundedReceipt.totalMinor,'9215');assert.equal(refundedReceipt.discountMinor,'950');assert.equal(cancelled.couponCompensation?.couponCapacityRestored,true);assert.equal(retry.couponCompensation?.reversalId,cancelled.couponCompensation?.reversalId);
+   assert.equal(refundedReceipt.paymentStatus,'refunded');assert.equal(refundedReceipt.totalMinor,'9215');assert.equal(refundedReceipt.discountMinor,'950');
+   const refundedRecovery=await bridge.recover(proof,confirmed.evidenceId);
+   assert.equal(refundedRecovery.status,'review_required');assert.equal(refundedRecovery.order?.paymentStatus,'refunded');
+   assert.equal(refundedRecovery.executionAuthorized,false);assert.equal(cancelled.couponCompensation?.couponCapacityRestored,true);assert.equal(retry.couponCompensation?.reversalId,cancelled.couponCompensation?.reversalId);
    assert.deepEqual(await physical(config,first),{m6:4,m1:4});assert.deepEqual(await physical(config,second),{m6:4,m1:4});
    assert.equal((await financePool.query('SELECT count(*)::int AS n FROM tala_finance_v2.held_reversals WHERE order_id=$1',[orderId])).rows[0]?.n,1);
    assert.equal((await config.integrationPool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]?.n,1);
@@ -2396,6 +2406,7 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
   const {prepareCustomizedStripeTestLabPickup,cancelUnissuedCustomCheckoutLab}=await import('../adapters/stripe-test-checkout-lab.js');
   const another=await customer(config),schema=await modifierPreview.describe(first);
   await assert.rejects(readTelegramBuyerReceiptLab(config,{...proof,sessionToken:another.sessionToken,orderId}));
+  await assert.rejects(bridge.recover({...proof,sessionToken:another.sessionToken},confirmed.evidenceId));
   const customInput={cart:first.cart,choices:[{variantId:first.variantId,schemaDigest:schema.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB10'};
   const quote=await createTelegramCustomizedCheckoutLab(config).preview(another.m4Id,customInput);
   const evidence=await createTelegramCustomCheckoutEvidenceLab(config).record(another.m4Id,id(),customInput,quote.review);

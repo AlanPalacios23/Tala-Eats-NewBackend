@@ -6,6 +6,9 @@ import {readAuthenticatedProfile} from '../../users/src/auth.js';
 import {createTelegramCustomizedCheckoutLab} from './telegram-customized-checkout-lab.js';
 import {createTelegramCustomCheckoutEvidenceLab} from './telegram-custom-checkout-evidence-lab.js';
 import {simulateCustomizedPickupPaymentLab} from './telegram-offline-payment-lab.js';
+import {readTelegramBuyerReceiptLab} from './telegram-tracking-lab.js';
+import {requireVerifiedOrder} from './telegram-operator-lab.js';
+import {validUuid} from '../src/events.js';
 type Config=Parameters<typeof readTelegramExistingAccountLab>[0]&Parameters<typeof simulateCustomizedPickupPaymentLab>[0];
 type Proof={initData:string;sessionToken:string};
 type Input=Parameters<ReturnType<typeof createTelegramCustomizedCheckoutLab>['preview']>[1];
@@ -30,6 +33,37 @@ export function createTelegramAuthenticatedCustomCheckoutLab(config:Config,key:B
   async confirm(p:Proof,input:Input,review:Review,operationId:string){
    const r=await evidence.record(await actor(p),operationId,input,review);
    return {evidenceId:r.evidenceId,expiresAt:r.expiresAt,expired:r.expired,totalMinor:r.snapshot.finalTotalMinor,currency:'MXN' as const,replayed:r.replayed,testOnly:true as const,commercialReady:false as const,paymentConfirmed:false as const};
+  },
+  /** Recover exact confirmed review without recreating a payment or order.
+   * Expiration prevents execution, not reading immutable evidence. A missing
+   * intent does not authorize a new purchase: a concurrent request may start.
+   */
+  async recover(p:Proof,evidenceId:string){
+   const owner=await actor(p),id=validUuid(evidenceId);
+   const review=await evidence.read(owner,id);
+   if(!review)throw Error('TELEGRAM_CUSTOM_RECOVERY_NOT_FOUND');
+   const total=review.snapshot.finalTotalMinor;
+   if(!/^[1-9]\d{0,8}$/.test(total))throw Error('TELEGRAM_CUSTOM_RECOVERY_MISMATCH');
+   const flags={evidenceId:id,totalMinor:total,currency:'MXN' as const,testOnly:true as const,commercialReady:false as const,executionAuthorized:false as const,remotePaymentVerified:false as const};
+   const load=()=>config.integrationPool.query<{intent_id:string;state:string;m1_order_id:string|null;m8_payment_id:string|null}>(
+    'SELECT intent_id,state,m1_order_id,m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE m4_customer_id=$1::uuid AND idempotency_key=$2 LIMIT 2',[owner,'custom-review-'+id]);
+   const rows=(await load()).rows;
+   if(rows.length>1)throw Error('TELEGRAM_CUSTOM_RECOVERY_MISMATCH');
+   const i=rows[0];
+   if(!i)return {...flags,status:'not_observed' as const,order:null};
+   if(!i.m1_order_id)return {...flags,status:'review_required' as const,order:null};
+   const order=await readTelegramBuyerReceiptLab(config,{...p,orderId:i.m1_order_id});
+   if(order.totalMinor!==total||order.currency!=='MXN'||order.fulfillment!=='pickup'||order.paymentMethod!=='stripe')throw Error('TELEGRAM_CUSTOM_RECOVERY_MISMATCH');
+   let verified=false;
+   if(i.state==='verified'&&i.m8_payment_id&&order.paymentStatus==='paid'&&order.status!=='cancelled'){
+    await requireVerifiedOrder(config,order.orderId);
+    verified=true;
+   }
+   const latest=(await load()).rows;
+   if(latest.length!==1||latest[0]?.intent_id!==i.intent_id||latest[0]?.state!==i.state||latest[0]?.m1_order_id!==i.m1_order_id||latest[0]?.m8_payment_id!==i.m8_payment_id)throw Error('TELEGRAM_CUSTOM_RECOVERY_CHANGED');
+   const current=await readTelegramBuyerReceiptLab(config,{...p,orderId:order.orderId});
+   if(JSON.stringify(current)!==JSON.stringify(order))throw Error('TELEGRAM_CUSTOM_RECOVERY_CHANGED');
+   return {...flags,status:verified?'verified_lab' as const:'review_required' as const,order:current};
   },
   async simulate(p:Proof,evidenceId:string){
    await actor(p);
