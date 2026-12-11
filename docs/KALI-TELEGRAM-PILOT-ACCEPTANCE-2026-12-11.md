@@ -1,0 +1,103 @@
+# TALA EATS Food — Acta de aceptación operativa del piloto privado
+**Fecha:** 2026-12-11 (America/Mexico_City).  
+**Estado:** PICKUP_E2E_OBSERVED / DELIVERY_SETUP_PASS / COMMERCIAL_READY=false.  
+**Rama:** feat/core-v2-unified · [PR #27 (draft)](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/27).  
+**Código instalado y candidato certificado:** `769eab9bf0154126fc42a1d657d48b8aab1235bf`. Este documento no cambia el código ni el SHA instalado.
+
+## 1. Alcance y calidad de la evidencia
+El piloto Food usa Telegram (chat y Mini Apps) sobre el monolito modular Node.js, PostgreSQL 18, PM2 y los dominios existentes, incluido Dispatch Engine. No crear otro backend ni aplicaciones públicas separadas. Redis y Cloudflare forman parte de la infraestructura histórica; esta acta no acredita sus pruebas operativas específicas. WhatsApp, Ride, Market y Express quedan fuera de esta certificación.
+- **PASS-CI:** verificación automatizada en GitHub, no equivale a ejecución física.
+- **PASS-KALI:** salida de terminal compartida por el operador; no inspección remota independiente.
+- **PASS-UI:** evidencia de pantalla del operador en Telegram; no prueba por sí sola el estado de todos los libros contables.
+- **CONFIGURADO:** capacidad o permiso instalado; requiere prueba de uso.
+- **PENDIENTE:** no hay evidencia suficiente para cerrar.
+- **NO-GO:** comercio real, payouts y exposición pública no autorizados.
+
+## 2. Hito histórico: primera compra simulada documentada
+Fecha local 11-dic-2026, capturas aproximadamente 00:16–00:17. Identificador visible **#E07C18F1** (abreviado por la interfaz, no UUID completo). Modalidad **recoger en restaurante**, no entrega a domicilio. Historial 1, activos 0. Estado visible Entregado; mensaje «¡Recogida confirmada! 😊 El pedido de prueba está terminado. Gracias por probar TALA EATS.» y aviso de entorno privado sin cobros reales. Se observa «Pago de prueba conciliado».
+
+| Concepto | MXN |
+|---|---:|
+| 5 órdenes de tacos al pastor (51.00 cada una) | 255.00 |
+| Servicio 7% | 17.85 |
+| Total mostrado | 272.85 |
+
+Secuencia observada: pedido recibido → restaurante aceptó → preparación → listo para recoger → recogida confirmada → historial y notificación. PASS-UI para el ciclo de recogida en el piloto de un usuario. No atribuir el pedido a DEMO 01 sin prueba de la sucursal (el precio observado no lo acredita). No afirmar que el PIN, el stock, el asiento M3, M8 remoto o los reintentos fueron verificados por las capturas.
+
+Regla económica prevista: restaurante 17%; servicio cliente 7% con máximo 25 MXN; propinas sin comisión; solo tarjeta en futura operación autorizada, sin efectivo ni cargo fijo adicional inicial. Para este ejemplo, comisión teórica 43.35, neto teórico restaurante 211.65, ingreso bruto plataforma 61.20 antes de costos e impuestos. No son ingresos reales ni saldos comprobados. El tope de servicio y otros casos financieros requieren validación de frontera y conciliación. Las capturas se conservan en la conversación del operador; aquí se transcribe evidencia sanitizada, sin adjuntar datos privados.
+
+## 3. Certificación de código
+Workflows push del SHA instalado, consultados en GitHub:
+| Suite | Ejecución | Resultado |
+|---|---|---|
+| Telegram Food pilot | [48718323789](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48718323789) | PASS-CI |
+| M11 integración de diez módulos | [48718323692](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48718323692) | PASS-CI |
+| Core v2 Pedidos | [48718323695](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48718323695) | PASS-CI |
+| RC3 preproducción | [48718324286](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48718324286) | PASS-CI; NO-GO comercial por diseño |
+
+Referencias históricas: [5I.2 LAB](5I2-LAB-CERTIFICATION.md), [5I.3 LAB](5I3-LAB-ACCEPTANCE.md), [plan de despliegue](KALI-TELEGRAM-UNIFIED-DEPLOYMENT-READINESS.md). Los resultados anteriores conservan su alcance y SHA; no trasladar automáticamente pruebas de LAB a producción. Las pruebas de navegador con respuestas simuladas no sustituyen WebView físico ni operación independiente.
+
+## 4. Inventario operativo reportado por el operador
+| Área | Estado | Evidencia / límite |
+|---|---|---|
+| Checkout piloto y dependencias | PASS-KALI | SHA fijo anterior; Node 24.21.0, PM2 7.1.3; preflight y 85/85 pruebas Telegram reportadas |
+| PostgreSQL LAB | PASS-KALI | PG18 local puerto 15465; 44 migraciones previas + 58 aplicadas = 102, diez DB TEST; no reseed; puertos stage/live fuera del alcance |
+| Ensayo de recuperación | PASS-KALI | Cinco archivos previos restaurados en cluster desechable 15467; ensayo de upgrade 15468 con nueve huellas fixture conservadas. Backup inmediatamente anterior al upgrade: cinco dumps con SHA y schema comprobados, sin restore independiente aún |
+| Historial DDL | PENDIENTE | Inventario presente, historial UNVERIFIED por diseño. Conservar journal del upgrade y reconciliar ledger/checksums; no reejecutar migraciones |
+| Bot privado | PASS-KALI / PASS-UI | PM2 tala-eats-telegram online; Mini App loopback 18288; chat, cambio de perfil de prueba y recogida observados. Groq y puertos internos configurados; evaluación de IA pendiente |
+| Catálogo | CONFIGURADO / PASS-UI parcial | 10 restaurantes DEMO, 100 productos preservados; cotización de compra observada; búsqueda, imágenes y variantes por probar en dispositivo |
+| Identidad | PASS-UI parcial | Cuenta DEMO y vínculo de cliente; un tester autorizado. Otra cuenta no recibe respuesta según operador: compatible con allowlist; verificar denegación en logs seguros |
+| Restaurante | PASS-UI / CONFIGURADO | Aceptar, preparar y cerrar recogida observado; actor DEMO autorizado como editor de diez tiendas para fotos; verificar upload físico y rechazo de tienda ajena |
+| Finanzas, custom checkout, cupones, patrocinados, fotos, tracking | CONFIGURADO / PASS-CI según alcance | Flags LAB y adaptadores disponibles; no afirmar aceptación física de cada función |
+| Panel administrativo | PASS-KALI parcial | MFA enrolado (ADMIN_ACCOUNT=READY, ADMIN_MFA=PASS reportados); PM2 tala-eats-admin-lab online; ADMIN_HTTP=PASS en 127.0.0.1:18451. Read-only; falta login real, snapshot autenticado, logout, rechazo sin sesión y revocación |
+| Recursos | Observación | Bot 65.0 MB, admin 64.9 MB, host RAM 48.2% y CPU 23.9% en una muestra. No prueba capacidad bajo carga |
+| Cobertura M7 | PASS-KALI | COVERAGE_INSIDE=PASS, COVERAGE_OUTSIDE=PASS, DELIVERY_SETUP=PASS; geocerca poligonal sintética, no límites comerciales ni ruta real |
+| Sucursal para reparto | PASS-KALI | DEMO_BRANCH_DELIVERY=READY para DEMO 01; no habilitar todas automáticamente |
+| Domicilio cifrado | PASS-KALI | CUSTOMER_PLACE=READY, LOCATION_ENCRYPTION=READY; destino ficticio del tester; no dirección personal |
+| Repartidor | CONFIGURADO | Un perfil DEMO aprobado en inventario previo; presencia, heartbeat, ofertas y entrega pendientes |
+| Worker logístico | PENDIENTE | No arrancado ni certificado en Kali; scope acotado de pedidos y repartidores, no escaneo global |
+| Stripe remoto TEST | PENDIENTE | Checkout remoto deshabilitado; cero checkouts verificados en inventario previo. Pago offline sintético no equivale a Stripe TEST remoto |
+| Comercio | NO-GO | COMMERCIAL_READY=false; sin cargos reales, liquidaciones, retiros, ni apertura pública |
+
+No exponer panel admin: material de enrolamiento MFA fue compartido accidentalmente en la conversación; tratarlo como comprometido, no reproducirlo. Rotación del TOTP y revocación de sesiones pendientes antes de cualquier acceso fuera de loopback. El operador decidió posponer la rotación en LAB privado. No almacenar credenciales, tokens, env, dumps ni PII en Git.
+
+## 5. Pendientes y orden de certificación
+
+### P0 — Cerrar recogida y preparar compra a domicilio
+- [ ] Consultar de forma read-only el pedido abreviado #E07C18F1, comprobar coincidencia única, estados finales, líneas, total en centavos, reservas/consumos M1/M6, pago sintético M8 y journal M3 balanceado si corresponde. Registrar únicamente resultados agregados.
+- [ ] Probar cotización de reparto en DEMO 01, elegir DEMO Domicilio 01, validar cobertura y tarifa canónica, revisar confirmación expirable, cancelar/revisar si cambian precio, stock o domicilio. Probar cotización fuera de cobertura y sin permiso.
+- [ ] No crear múltiples pedidos sin necesidad; una compra offline de reparto es útil como prueba de checkout aislada, **no** alimenta automáticamente el worker verificado.
+- [ ] Revisar configuración de tarifa sintética: si se activa distancia, exigir origen de sucursal válido y ruta sintética autorizada; la geocerca sola no verifica ruta ni GPS.
+
+### P0 — Stripe TEST verificado y despacho
+- [ ] Autorizar por separado ejecución remota **TEST**, no LIVE. Revisar checkout existente y sus gates, canal de retorno/ingress, firma y conciliación de evidencia remota; usar credenciales TEST privadas, nunca reales ni en Git. Registrar un único pedido delivery de prueba con pago verificado.
+- [ ] M11 `verified-dispatch-worker-lab.ts` y `stripe-test-dispatch-lab.ts` exigen fulfillment=delivery, payment_method=stripe, status=ready, payment_status=paid, intent state=verified, M8 provider=stripe_test y FundsConfirmed.v1 conciliado; rechazan devoluciones/estados inciertos. No falsificar estados, hechos o firmas para saltar los gates.
+- [ ] Preparación por restaurante; lista de pedidos y repartidores acotada a UUID reales de fixtures; claves de eventos compatibles con productores existentes, pepper de M4 preservado; nunca generar claves distintas que invaliden eventos ni arrancar worker global.
+- [ ] Worker PM2 separado, una instancia, ciclo y advisory lock, reinicio seguro, observabilidad y rechazo de scope ajeno. Confirmar oferta única; no asignación automática sin aceptación.
+- [ ] Repartidor online con presencia reciente, acepta oferta, recoge, tracking con consentimiento, PIN de entrega y límite de intentos, entrega terminal, notificación e historial. Reintentos, expiración/rechazo de oferta, caída del worker y recuperación sin duplicados. Verificar M1/M2/M6/M8/M11 y cierre M3.
+- [ ] GPS/OSRM físico, ETA, tarifa y cobertura comercial son pruebas separadas; no declarar validados por datos sintéticos.
+
+### P0 — Finanzas, seguridad y recuperación
+- [ ] Stripe TEST: webhook firmado, lectura remota, amount/currency/order/customer exactos, deduplicación, eventos fuera de orden, rechazo de firma incorrecta, pago fallido/cancelado, expiración y estados inciertos. Reembolso total/parcial y reversión contable, stock y cupón cuando corresponda.
+- [ ] Política 17%, 7% con tope 25 MXN, propinas 0% comisión; casos de frontera, redondeo, promociones, costo de reparto y conciliación de partidas por pedido. Stripe Connect TEST, onboarding, separación de fondos y conciliación sin payouts reales.
+- [ ] Panel privado: MFA login/logout, snapshot autorizado, 401/403 sin sesión, sesiones revocadas, CSRF/origin/cookie; rotación de secreto comprometido, auditoría. Separar panel LAB de panel comercial.
+- [ ] Nuevo backup consistente de diez DB, configuración y medios en mantenimiento autorizado; restore independiente y rollback probado. Documentar ledger DDL, permisos mínimos, restart/recovery PM2, monitoreo, TLS/túnel, salud y alertas. No subir backup a GitHub.
+- [ ] Pruebas de carga y concurrencia (stock, pedidos, pagos, cupones), fallos de red y proveedor, límites de recursos, privacidad, seguridad de archivos y rate limits.
+
+### P1 — Operación multiusuario y calidad de producto
+- [ ] Beta cerrada con al menos dos cuentas cliente y cuentas independientes restaurante/repartidor/admin; aislamiento de sesión, identidad, carrito, pedidos, direcciones, fotos, permisos y eventos. No eliminar allowlist ni ampliar roles compartidos sin revisar gates de tester único. Afiliación y aprobación segura; revocar acceso. Beta abierta posterior requiere autorización.
+- [ ] Conversación humana, contexto persistente, cambios de rol según permiso, búsqueda natural, productos y modificadores, presupuesto, carrito, errores y recuperación; respuestas sin invenciones de stock/precios/pagos. Evaluar prompts y fallos de Groq.
+- [ ] WebView Android e iOS físico: catálogo visual, categorías, checkout recogida/delivery, personalizaciones, cupones, estados, carga JPEG/PNG/WebP, accesibilidad, contraste, navegación, mensajes, rendimiento. Evitar declarar HEIC certificado.
+- [ ] Beneficios Crece: inventariar los 27 por contrato existente; matriz de implementación, pruebas positivas/negativas, criterios de aceptación de cada beneficio; no contar todos por tener M3 desplegado.
+- [ ] Membresías Ads Plus/Premium, descuento afiliado, patrocinio 6–10 según disponibilidad, elegibilidad, vigencia, cancelación, facturación TEST, etiqueta y separación del orden orgánico; no vender anuncios en LAB. Tarifas comerciales finales sujetas a aprobación.
+- [ ] Gestión empresarial: afiliaciones, horarios, stock, fotos, soporte, incidencias, reclamaciones, cancelaciones, estadísticas y auditoría. Reusar módulos existentes; no duplicar dominios.
+
+### P2 — Beta y lanzamiento
+- [ ] Aceptación física de los tres roles con usuarios distintos, cohortes controladas y comercio simulado, seguimiento de errores y satisfacción.
+- [ ] Validar demanda, restaurantes participantes, economía unitaria después de costos e impuestos, remuneración de repartidores, soporte, obligaciones legales y privacidad.
+- [ ] Checklist GO/NO-GO con evidencias fechadas, autorización explícita de operación comercial, pagos LIVE y liquidaciones por separado. No pasar a Ride/Market/Express o WhatsApp antes de consolidar Food.
+
+## 6. Próximo paso operativo
+Primero realizar consulta read-only y validar cotización a domicilio; después confirmar el flujo remoto TEST autorizado para obtener el único pedido elegible del worker. No hacer checkout, migración, restart, flags de comercio ni modificar datos para crear pruebas ficticias de pago. Mantener el runtime instalado fijado al SHA funcional. Cada caso cerrado debe añadir fecha, SHA, entorno, resultado y evidencia sanitizada a esta acta, sin borrar los fallos previos.
+
+**Decisión vigente:** `PRIVATE_PICKUP_UI_PASS / DELIVERY_SETUP_PASS / DISPATCH_PENDING / REMOTE_STRIPE_TEST_PENDING / NO_GO_LIVE`.
