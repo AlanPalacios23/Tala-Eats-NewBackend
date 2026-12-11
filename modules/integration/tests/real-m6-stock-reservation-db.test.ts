@@ -1387,9 +1387,14 @@ test('RC9 private account port prepares a persisted M1/M8 order and returns owne
 });
 
 import {createTelegramDemoOperatorPort} from '../adapters/telegram-demo-operator-runtime.js';
-test('RC9 offline payment and independent merchant/driver fixtures complete digital pickup and presence',{skip:!enabled,timeout:120000},async()=>{
+import {recordCompletedDigitalPickupHeldLab} from '../adapters/completed-digital-pickup-finance-lab.js';
+import {runPickupHeldRetryTick} from '../adapters/pickup-held-retry-lab.js';
+test('RC9 offline payment and independent merchant/driver fixtures complete digital pickup, held posting, failure recovery and presence',{skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL:'I_APPROVE_SINGLE_TESTER_OPERATOR_FIXTURES_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY'};
+ const financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL??'',max:8});
+ const unavailableFinance=new pg.Pool({connectionString:process.env.FINANCE_CI_URL??'',max:1});
+ await unavailableFinance.end();
+ const flags={TALA_TELEGRAM_FINANCE_APPROVAL:'I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY',TALA_TELEGRAM_PICKUP_HELD_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_HELD_ONLY',TALA_TELEGRAM_PICKUP_RETRY_APPROVAL:'I_APPROVE_PRIVATE_DEMO_PICKUP_RETRY_ONLY',TALA_WORKER_LOOP_APPROVAL:'I_APPROVE_SYNTHETIC_WORKER_LOOP_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TALA_TELEGRAM_DEMO_OPERATOR_APPROVAL:'I_APPROVE_SINGLE_TESTER_OPERATOR_FIXTURES_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
  try{
@@ -1428,7 +1433,12 @@ test('RC9 offline payment and independent merchant/driver fixtures complete digi
   await f.config.ordersPool.query('INSERT INTO tala_core_v2.restaurant_memberships(restaurant_id,member_id,is_active) VALUES($1::uuid,$2::uuid,true)',[product.restaurantId,merchant]);
   const driver=(await f.config.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES('telegram-demo-driver@example.test','Repartidor DEMO',$1,'driver') RETURNING id",[await hashPassword(password)])).rows[0]!.id;
   await f.config.ordersPool.query('INSERT INTO tala_core_v2.driver_profiles(account_id,approved) VALUES($1::uuid,true)',[driver]);
-  const operator=await createTelegramDemoOperatorPort({...config,paymentsPool},randomBytes(32));
+  const operatorKey=randomBytes(32);
+  const operator=await createTelegramDemoOperatorPort({...config,paymentsPool,financePool:unavailableFinance},operatorKey);
+  const recovery={...config,paymentsPool,financePool};
+  const authority={authenticated:true,canRecordHeldFinance:true};
+  await assert.rejects(recordCompletedDigitalPickupHeldLab(recovery,authority,result.orderId),/M11_PICKUP_HELD_PROOF_REQUIRED/);
+  await assert.rejects(runPickupHeldRetryTick(recovery,driver),/M11_PICKUP_RETRY_SCOPE_INVALID/);
   await assert.rejects(operator.run(proof(),{role:'merchant',action:'queue'}),/CURRENT_CONSENT_REQUIRED/);
   await state!.commit(123456789,2,{onboarding:{...consent,role:'merchant'}});
   const queue=await operator.run(proof(),{role:'merchant',action:'queue'});
@@ -1447,13 +1457,53 @@ test('RC9 offline payment and independent merchant/driver fixtures complete digi
   await state!.commit(123456789,4,{onboarding:{...consent,role:'merchant'}});
   const done=await operator.run(proof(),{role:'merchant',action:'finish',orderId:result.orderId,expectedVersion:version,pin:pin.pin});
   assert.ok('status' in done);assert.equal(done.status,'delivered');
-  await state!.commit(123456789,5,{onboarding:{...consent,role:'driver'}});
+  assert.ok('heldAccounting' in done);assert.equal(done.heldAccounting,'pending_retry');
+  const journal=async(orderId:string)=>(await financePool.query<{snapshot:{totalMinor:string;merchantPayableMinor:string;platformGrossMinor:string};lines:{side:string;amountMinor:string}[]}>('SELECT snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1',[orderId])).rows;
+  assert.equal((await journal(result.orderId)).length,0);
+  // Retry from committed outbox, independent of the PIN/session or process.
+  const tick=await runPickupHeldRetryTick(recovery,merchant);
+  assert.equal(tick.posted,1);assert.equal(tick.retry,0);
+  const row=(await journal(result.orderId))[0]!;
+  assert.equal(row.snapshot.totalMinor,'3745');assert.equal(row.snapshot.merchantPayableMinor,'2905');assert.equal(row.snapshot.platformGrossMinor,'840');
+  assert.equal(row.lines.filter(l=>l.side==='debit').reduce((n,l)=>n+BigInt(l.amountMinor),0n),3745n);
+  assert.equal(row.lines.filter(l=>l.side==='credit').reduce((n,l)=>n+BigInt(l.amountMinor),0n),3745n);
+  const repeats=await Promise.all([recordCompletedDigitalPickupHeldLab(recovery,authority,result.orderId),recordCompletedDigitalPickupHeldLab(recovery,authority,result.orderId)]);
+  assert.ok(repeats.every(x=>x.replayed));
+  const again=await runPickupHeldRetryTick(recovery,merchant);
+  assert.equal(again.posted,0);assert.ok(again.present>=1);
+  assert.equal((await journal(result.orderId)).length,1);
+  assert.deepEqual(await physical(f.config,product),{m6:3,m1:3});
+
+  // Second independent purchase: healthy finance is posted immediately.
+  const healthy=await createTelegramDemoOperatorPort(recovery,operatorKey);
+  await state!.commit(123456789,5,{onboarding:consent});
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const secondReview={...review,id:id(),expires:Date.now()+240000};
+  const second=await port.run(proof(),'simulate-payment',()=>({cart:product.cart,review:secondReview}));
+  assert.ok('orderId' in second);assert.notEqual(second.orderId,result.orderId);
+  await state!.commit(123456789,6,{onboarding:{...consent,role:'merchant'}});
+  const q2=await healthy.run(proof(),{role:'merchant',action:'queue'});
+  assert.ok('orders' in q2);let v2=q2.orders.find(o=>o.orderId===second.orderId)!.version;
+  for(const target of ['confirmed','preparing','ready'] as const){
+   const next=await healthy.run(proof(),{role:'merchant',action:'advance',orderId:second.orderId,expectedVersion:v2,target});
+   assert.ok('version' in next&&typeof next.version==='string');v2=next.version;
+  }
+  await state!.commit(123456789,7,{onboarding:consent});
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const pin2=await port.run(proof(),'pickup-pin',undefined,second.orderId);
+  assert.ok('pin' in pin2);
+  await state!.commit(123456789,8,{onboarding:{...consent,role:'merchant'}});
+  const done2=await healthy.run(proof(),{role:'merchant',action:'finish',orderId:second.orderId,expectedVersion:v2,pin:pin2.pin});
+  assert.ok('heldAccounting' in done2);assert.equal(done2.heldAccounting,'recorded');
+  assert.equal((await journal(second.orderId)).length,1);
+  assert.deepEqual(await physical(f.config,product),{m6:2,m1:2});
+  await state!.commit(123456789,9,{onboarding:{...consent,role:'driver'}});
   const presence=await operator.run(proof(),{role:'driver',action:'presence'});
   assert.ok('presenceVersion' in presence);assert.equal(presence.dispatchEnabled,false);
   const online=await operator.run(proof(),{role:'driver',action:'toggle',online:true,expectedVersion:presence.presenceVersion});
   assert.ok('online' in online&&'dispatchEnabled' in online);assert.equal(online.online,true);assert.equal(online.dispatchEnabled,false);
   await assert.rejects(operator.run(proof(),{role:'merchant',action:'queue'}),/CURRENT_CONSENT_REQUIRED/);
- }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),financePool.end(),f.close()]);}
 });
 
 import {createReservedLabDelivery,reconcileReservedLabDelivery} from '../adapters/inventory-checkout-lab.js';
