@@ -23,9 +23,9 @@ function customerClient(){
   }
 
  window.TalaRouteDiagram=routeDiagram;
- window.TalaCustomer={async mount({root,tg,checkout,cart=[],offline,digitalDelivery=false,deliveryPurchase=false,purchase,backToCatalog}){
+ window.TalaCustomer={async mount({root,tg,checkout,cart=[],offline,digitalDelivery=false,deliveryPurchase=false,cartDeliveryAvailable=null,purchase,backToCatalog}){
   const flow=el('div','customer-flow'),notice=el('p','muted','Consultando tu cuenta…');notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');root.append(flow);flow.append(notice);
-  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false,customRecovery=null,places=null,deliveryQuote=null,selectedPlace=null,deliveryStatus='',deliveryError=false,tracking=null,trackingExpires=0,orderFilter='active',selectedShortcut='',fulfillment=checkout?'pickup':deliveryPurchase?'delivery':'pickup';
+  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false,customRecovery=null,places=null,deliveryQuote=null,selectedPlace=null,deliveryStatus='',deliveryError=false,tracking=null,trackingExpires=0,orderFilter='active',selectedShortcut='',fulfillment=checkout||cartDeliveryAvailable===false?'pickup':deliveryPurchase?'delivery':'pickup';
   const mutationActions=new Set(['simulate-payment','prepare-order','delivery-simulate']);
   const refreshUntil=Date.now()+240000;
   const shortcuts=el('div','workspace-nav');shortcuts.setAttribute('role','navigation');shortcuts.setAttribute('aria-label','Mi espacio');const body=el('div');flow.append(shortcuts,body);
@@ -64,7 +64,7 @@ function customerClient(){
     if(deliveryRead){deliveryQuote=null;deliveryError=true;deliveryStatus=e.name==='AbortError'?'La cotización tardó demasiado. Intenta nuevamente.':e.message||'No pudimos consultar tu domicilio.';}
     if(deliveryRead||account===null||reviewInvalid||authExpired||pendingRecovery)render();
    }
-   finally{clearTimeout(timeout);busy=false;flow.setAttribute('aria-busy','false');for(const b of [...body.querySelectorAll('button'),...shortcuts.querySelectorAll('button')])b.disabled=false;}
+   finally{clearTimeout(timeout);busy=false;flow.setAttribute('aria-busy','false');for(const b of [...body.querySelectorAll('button'),...shortcuts.querySelectorAll('button')])b.disabled=cartDeliveryAvailable===false&&b.textContent==='A domicilio';}
    if(refreshOrders&&root.contains(flow)&&!authExpired)await request('orders',{},true);
   }
   function render(){
@@ -91,9 +91,9 @@ function customerClient(){
    }
    if(deliveryPurchase&&cart.length&&!paid&&!pendingRecovery){
     const p=panel('¿Cómo quieres recibir tu pedido?');const modes=el('div','fulfillment-modes');modes.setAttribute('role','group');modes.setAttribute('aria-label','Modalidad de entrega');
-    for(const [value,label] of [['pickup','Recoger'],['delivery','A domicilio']]){const b=button(label,()=>{if(busy||pendingRecovery||fulfillment===value)return;fulfillment=value;places=null;deliveryQuote=null;selectedPlace=null;deliveryStatus='';deliveryError=false;render()},true);b.setAttribute('aria-pressed',String(fulfillment===value));modes.append(b)}p.append(modes);
+    for(const [value,label] of [['pickup','Recoger'],['delivery','A domicilio']]){const b=button(label,()=>{if(busy||pendingRecovery||fulfillment===value||(value==='delivery'&&cartDeliveryAvailable===false))return;fulfillment=value;places=null;deliveryQuote=null;selectedPlace=null;deliveryStatus='';deliveryError=false;render()},true);b.setAttribute('aria-pressed',String(fulfillment===value));if(value==='delivery'&&cartDeliveryAvailable===false)b.disabled=true;modes.append(b)}p.append(modes);if(cartDeliveryAvailable===false){p.append(el('p','muted','Este restaurante solo ofrece recogida por ahora. Elige otro restaurante si quieres entrega a domicilio.'));if(backToCatalog)p.append(button('Cambiar restaurante',backToCatalog,true));}
    }
-   if(fulfillment==='delivery'&&deliveryPurchase&&cart.length&&!paid&&!pendingRecovery){
+   if(fulfillment==='delivery'&&deliveryPurchase&&cartDeliveryAvailable!==false&&cart.length&&!paid&&!pendingRecovery){
     const p=panel('Entrega a domicilio');const feedback=el('p','delivery-feedback',deliveryStatus||'Selecciona tu domicilio para calcular el envío.');feedback.setAttribute('role',deliveryError?'alert':'status');feedback.setAttribute('aria-live','polite');p.append(feedback);
     if(deliveryQuote){if(selectedPlace)p.append(el('p','', 'Destino: '+selectedPlace.label));for(const [label,value] of [['Productos',deliveryQuote.totals.itemsMinor],['Servicio',deliveryQuote.totals.serviceFeeMinor],['Envío',deliveryQuote.totals.deliveryFeeMinor]]){const row=el('div','order-line');row.append(el('span','',label),el('strong','',money(value)));p.append(row)}p.append(el('p','money',money(deliveryQuote.totals.totalMinor)),el('p','muted',deliveryQuote.source==='canonical_distance_lab_tariff'?'Envío por distancia simulada · '+(deliveryQuote.distanceMeters/1000).toFixed(2)+' km. Sin cobro real.':'Tarifa fija de laboratorio. Sin cobro real.'),button('Confirmar y simular entrega',()=>request('delivery-simulate',{placeId:deliveryQuote.placeId,review:deliveryQuote.review})),button('Cambiar destino',()=>request('delivery-places'),true));}
     else if(places){if(!places.length)p.append(el('p','muted','No tienes destinos ficticios guardados. El administrador del laboratorio debe prepararlos.'));for(const place of places){const b=button(place.label,()=>{if(busy)return;selectedPlace=place;deliveryQuote=null;deliveryStatus='Calculando tu envío…';deliveryError=false;render();return request('delivery-quote',{placeId:place.id});},true);b.setAttribute('aria-pressed',String(selectedPlace?.id===place.id));p.append(b);}if(deliveryError){p.append(button('Actualizar destinos',()=>request('delivery-places'),true));if(backToCatalog)p.append(button('Editar carrito',backToCatalog,true));}}
