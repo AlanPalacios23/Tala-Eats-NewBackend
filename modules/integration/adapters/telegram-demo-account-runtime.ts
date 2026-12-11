@@ -1,3 +1,4 @@
+import {pickupHeldRetryEnabled,runPickupHeldRetryLab} from './pickup-held-retry-lab.js';
 import {createPrivateStreetMapLab} from './private-street-map-lab.js';
 import {createLocalOsrmRouteLab} from './local-osrm-route-lab.js';
 import type {TrackingRouteOptions} from './telegram-tracking-lab.js';
@@ -107,7 +108,8 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
 export async function openTelegramDemoAccountLab(env:NodeJS.ProcessEnv,{token,allowed,returnOrigin}:{token:string;allowed:Set<string>;returnOrigin?:string}){
  if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_DEMO_ACCOUNT_KEY??''))throw Error('TELEGRAM_DEMO_ACCOUNT_DISABLED');
  const pools:pg.Pool[]=[];
- const close=async()=>{await Promise.allSettled(pools.map(p=>p.end()));};
+ let retryController:AbortController|undefined,retryTask:Promise<unknown>|undefined;
+ const close=async()=>{retryController?.abort();await retryTask;await Promise.allSettled(pools.map(p=>p.end()));};
  async function connect(raw:string|undefined,name:string){
   const u=new URL(raw??'');if(u.protocol!=='postgresql:'||u.hostname!=='127.0.0.1'||u.port!=='15465'||u.pathname!=='/'+name||u.search||u.hash||u.username!=='tala_telegram_lab'||!u.password)throw Error('TELEGRAM_DEMO_ACCOUNT_DB_INVALID');
   const p=new pg.Pool({connectionString:u.href,max:3,connectionTimeoutMillis:3000,statement_timeout:10000});pools.push(p);
@@ -149,6 +151,13 @@ export async function openTelegramDemoAccountLab(env:NodeJS.ProcessEnv,{token,al
   const customRequested=Boolean(env.TALA_TELEGRAM_CUSTOM_UI_APPROVAL);
   if(customRequested&&(!financePool||!purchase||!offline||env.TALA_TELEGRAM_CUSTOM_UI_APPROVAL!=='I_APPROVE_SYNTHETIC_SINGLE_PRODUCT_CHECKOUT_ONLY'||env.TALA_TELEGRAM_AUTH_CUSTOM_CHECKOUT_APPROVAL!=='I_APPROVE_SYNTHETIC_AUTHENTICATED_CUSTOM_CHECKOUT_ONLY'))throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
   const custom=customRequested&&financePool?{financePool,reviewKey:derive('custom-review')}:undefined;
+  if(env.TALA_TELEGRAM_PICKUP_RETRY_APPROVAL){
+   if(!pickupHeldRetryEnabled()||!operator||!purchase||!financePool||!offline||allowed.size!==1)throw Error('TELEGRAM_PICKUP_RETRY_DISABLED');
+   const actors=await ordersPool.query<{id:string}>("SELECT id FROM tala_core_v2.accounts WHERE email='telegram-demo-merchant@example.test' AND role='merchant' AND is_active");
+   if(actors.rowCount!==1)throw Error('TELEGRAM_PICKUP_RETRY_SCOPE_INVALID');
+   retryController=new AbortController();
+   retryTask=runPickupHeldRetryLab({...config,...purchase,financePool},actors.rows[0]!.id,{signal:retryController.signal,intervalMs:30000,onCycle:r=>{if(r.posted||r.retry)console.info('TELEGRAM_PICKUP_HELD_TICK '+JSON.stringify(r));},onFailure:()=>console.error('TELEGRAM_PICKUP_HELD_TICK_FAILED')}).catch(()=>console.error('TELEGRAM_PICKUP_HELD_RETRY_STOPPED'));
+  }
   return {port:createTelegramDemoAccountPort(config,derive('credential'),purchase,offline,delivery,trackingRoute,custom),operator,close};
  }catch(e){await close();throw e;}
 }
