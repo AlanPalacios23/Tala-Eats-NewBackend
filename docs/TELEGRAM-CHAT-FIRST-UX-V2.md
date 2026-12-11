@@ -1,0 +1,65 @@
+# TALA EATS Food — UX/UI 2.0 · Chat-first
+Fecha: 2026-12-11 · Estado: propuesta de diseño para implementación y validación, NO certificación.
+Base: 41e57dfda560af2096ca6134e4a272ae5d99620b (feat/core-v2-unified).
+Alcance: cliente desde primer contacto hasta pago confirmado, con continuidad hasta entrega y posventa. Telegram es el canal operativo; Mini Apps son vistas opcionales, no un requisito de compra. Stripe Checkout alojado es una excepción necesaria para datos de tarjeta. Piloto privado: sin cobro real, sin exposición comercial ni cambios a infraestructura.
+## Principios
+- Conversación en español MX, breve, cálida, sin simular ser persona; una pregunta concreta por turno; sin comandos obligatorios. El botón nativo Start de Telegram puede ser necesario.
+- Texto libre y botones invocan la misma operación autorizada. El modelo propone intención; el backend valida precio, identidad, disponibilidad, permisos, estados, cotización y efectos. No inventar resultados.
+- Priorizar el motivo de llegada sobre menús; guardar la intención inicial únicamente si consentimiento y política lo permiten; si no, invitar a repetirla. No almacenar datos personales innecesarios.
+- Jerarquía visual: nombre del producto, foto autorizada (si existe), precio y unidad, restaurante, una acción principal; máximo tres recomendaciones por turno como default, ampliar a petición. No usar fotos inventadas ni nombres ambiguos.
+- Negros/blancos de marca en assets y Mini Apps, superficies neutras, color de acción según tema Telegram, éxito verde y errores con texto explícito. No imponer colores al chat nativo; no simular componentes que Telegram no soporta.
+- No exigir cuenta o domicilio antes de explorar si controles de acceso lo permiten; conservar autenticación y consentimiento actuales hasta certificar alternativa segura. No pedir tarjeta, PIN de pago, contraseña o credenciales por chat.
+## Contrato de recorrido y mensajes
+| ID | Estado / entrada | Respuesta principal (piloto, ejemplos) | Acción y condición de salida |
+|---|---|---|---|
+| UX01 | Nuevo usuario / saludo / QR | ¡Hola! Soy el asistente de TALA EATS. ¿Qué se te antoja hoy? Esta es una prueba privada, sin cobros. Antes de continuar revisa los términos y privacidad. | Consentimiento versionado, rechazo disponible; no crear pedido ni conceder rol por texto. |
+| UX02 | Consentimiento aceptado | ¡Listo! Cuéntame qué tienes ganas de comer. | Usar identidad verificada, si existe; resolución segura de cuenta antes del checkout. Rol cliente como entrada Food cuando autorizado; otros roles por solicitud. |
+| UX03 | Antojo / presupuesto / personas | Encontré estas opciones para dos. ¿Cuál te gusta? | Catálogo real del entorno autorizado, no fallback ficticio si catálogo conectado; aclarar si presupuesto incluye entrega y servicio. |
+| UX04 | Seleccionar producto | ¿Cuántas órdenes quieres? / ¿Cómo las prefieres? | Resolver oferta por ID y versión, cantidad y modificadores válidos. Si no hay foto mostrar tarjeta textual. |
+| UX05 | Personalizar | Una sin cebolla y otra con extra queso. El extra cuesta [precio validado]. ¿Así está bien? | Líneas separadas cuando cambian modificadores; confirmar restricciones y alérgenos sin promesas no acreditadas. |
+| UX06 | Carrito | Llevas [líneas y subtotal]. ¿Agregamos algo o revisamos entrega? | Mostrar estado del carrito en chat, editar/eliminar por referencia inequívoca, preservar carrito tras interrupciones. |
+| UX07 | Entrega/recogida | ¿A domicilio o prefieres recogerlo? | Seleccionar modalidad explícita, validar dirección de prueba y cobertura o sucursal, pedir solo datos mínimos. |
+| UX08 | Cotización | Estos son los importes de tu pedido de prueba: productos, servicio, envío, descuentos, propina y total. | Cotización canónica vigente; no duplicar cálculo. Confirmar solo snapshot actual; invalidar ante cambio de cantidades, dirección, modalidad, cupón, propina o precio. |
+| UX09 | Confirmación / pago | Confirma tu pedido de prueba por [total]. | Consentimiento explícito e idempotencia. Solo tarjeta Stripe TEST si certificado; modo sintético claramente rotulado. Nunca solicitar números de tarjeta en chat. |
+| UX10 | Pago pendiente | Estoy comprobando el pago. Te aviso aquí cuando se confirme. | No inferir pago de retorno del navegador; verificación remota/conciliación según modo. Reintentos seguros. |
+| UX11 | Pago verificado | ¡Pedido de prueba confirmado! [ID y modalidad]. | Estado persistido y fuente autorizada; si rechazado conservar carrito y ofrecer reintento, no duplicar cargo. |
+| UX12 | Seguimiento | Tu pedido está [estado real]. | Consultar estado por identidad/propiedad, editar mensaje de seguimiento si es viable; notificar cambios relevantes, no fabricar ETA. |
+| UX13 | Cierre | ¡Listo! Tu pedido de prueba se entregó/recogió. ¿Cómo estuvo? | PIN cuando corresponde, cierre validado, recibo y soporte; recompra requiere nueva disponibilidad y cotización. |
+## Composición de mensajes Telegram
+Bienvenida: una tarjeta de marca opcional, saludo de 1-2 frases, botones [Términos] [Privacidad], [Aceptar demostración], [No aceptar]. El texto legal vigente se conserva íntegro y versionado.
+Catálogo: introducción corta + 1-3 mensajes de producto con foto/caption de fuente autorizada, botón callback de selección con key vigente; [Ver más] si soportado, [Abrir catálogo (opcional)]. sendPhoto con fallback a sendMessage; adaptar a límites de Bot API, no poner datos personales en callback. Las selecciones antiguas expiran sin mutación.
+Carrito: una tarjeta textual con líneas, variantes, cantidades, subtotal y acciones [Editar] [Revisar total]. Acciones de edición guiadas por contexto; evitar que un web_app sustituya al resumen.
+Checkout: modalidad, sucursal/dirección enmascarada, líneas, desglose completo, validez, [Confirmar pedido de prueba], [Modificar]. Si el total cambia, mostrar diferencia y pedir consentimiento nuevamente. No llamar a Stripe real.
+Seguimiento: mensaje compacto, estado actual, [Consultar estado], [Ayuda], Mini App de mapa opcional si se autoriza. Nunca mostrar dirección o PIN en grupos; respetar privacidad de cada rol.
+## Integración y hallazgos verificados en la base
+| Módulo existente | Hallazgo y trabajo requerido |
+|---|---|
+| src/modules/telegram/onboarding.mjs | Mantener POLICY_MANIFEST y retiro de consentimiento; simplificar copy, continuidad de intención y selección cliente sin bypass de identidad; verificar acceso fuera de Mini App únicamente con transporte confiable. |
+| src/modules/telegram/respond.mjs | customerHome, catalog:cart, restaurantes, historial y confirmación tienen rutas web_app; convertir atajos a respuestas nativas usando puertos existentes, conservar gates y priorizar comandos explícitos de Mini App solo cuando se soliciten. |
+| src/modules/telegram/catalog-view.mjs | visualCatalogReply reemplaza botones catalog:pick por web_app; nuevo presentador nativo debe conservar callbacks y ofrecer vista ampliada opcional. No alterar proyecciones canónicas ni revisión de compra. |
+| src/modules/telegram/catalog-reader.mjs / recommendations.mjs | Reutilizar búsqueda, ofertas, claves y precio. Paginar presentación sin alterar índice de callback ni stock. |
+| src/modules/telegram/catalog-cart.mjs / connected-conversation.mjs | Inspeccionar contratos de modificadores, cuenta, entrega, cotización y compra antes de habilitar mutaciones chat-first; reutilizar adaptadores existentes. |
+| scripts/telegram-bot-runtime.mjs | Transportar presentación autorizada y callback; mantener serialización, persistencia, privacidad, identidad, límites y manejo de errores. Evaluar soporte de fotografía sin duplicar catálogo. |
+| src/modules/telegram/miniapp-server.mjs / workspace-theme.mjs | Vistas complementarias: catálogo amplio, mapa, historial y configuración; diseño responsivo claro/oscuro, mismo carrito y mismas reglas. |
+## Criterios de aceptación de diseño y pruebas futuras
+No se marca PASS hasta ejecutar y adjuntar evidencia de cada caso.
+| Caso | Resultado esperado |
+|---|---|
+| CX01 Nuevo cliente con saludo y primera intención | Bienvenida única, términos accesibles, sin perder intención si está permitido. |
+| CX02 Rechazo, retiro, usuario ajeno o grupo | Sin acceso ni escrituras comerciales; no divulgar datos. |
+| CX03 Búsqueda, presupuesto, opciones agotadas y catálogo sin fotos | Resultados autorizados, orden claro, fallback textual, selección posible por chat. |
+| CX04 Selección por texto y botón; callback vencido | Misma operación autorizada; expiración sin efectos. |
+| CX05 Variantes y cantidades distintas; modificador inválido | Líneas correctas, ninguna modificación no permitida. |
+| CX06 Carrito, borrar, retomar sesión | Consistencia con Mini App, sin pérdida o duplicado. |
+| CX07 Domicilio y pickup, cobertura inválida, cambio de sucursal | Modalidad y cobertura verificadas; recuperable sin bloquear usuario. |
+| CX08 Servicio 7% y tope $25, propina sin comisión | Mismo cálculo canónico; comisión restaurante 17%, no efectivo, sin cargo fijo adicional inicial. |
+| CX09 Cambio de precio o cupón, doble confirmación, callback repetido | Nueva revisión cuando corresponda; idempotencia y consentimiento vigente. |
+| CX10 Pago sintético vs Stripe TEST remoto | Etiquetas y evidencias separadas; ningún cobro real; retorno no equivale a pago. |
+| CX11 Error API, reintento, desconexión y reingreso | Mensaje humano y estado durable; no afirmar éxito sin fuente. |
+| CX12 Seguimiento, PIN, recogida y cierre | Estados autorizados y notificaciones correctas; no confundir DEMO con comercio. |
+| CX13 Recorrido con Mini App no configurada | Descubrimiento, selección, carrito y revisión chat-first; compra completa solo si identidad y gateway seguro están disponibles. Registrar cualquier dependencia restante como bloqueo. |
+| CX14 Android, iOS, escritorio y temas claro/oscuro | Mensajes legibles, botones nativos, imágenes no recortadas críticamente; no depender solo del color. |
+## Secuencia de implementación
+1. UX01/02 bienvenida, copy y acceso; UX03/04 catálogo nativo y selección. 2. UX05/06 personalización y carrito. 3. UX07/08/09/10/11 entrega, cotización, confirmación y pago. 4. UX12/13 seguimiento y posventa. 5. Mini Apps opcionales y perfiles operadores, en trabajo separado. Cada PR incluye pruebas focalizadas y suites Telegram/Core; validar en LAB y dispositivo antes de promover. No modificar main, rama unificada, Kali, bases ni flags comerciales en esta fase.
+## Límites
+Este documento define objetivos y criterios, no certifica funcionalidades. Las capacidades actuales de chat para cuenta, personalización, entrega y cierre deben inspeccionarse e integrarse antes de prometer compra completa. Los resultados históricos de 5I.2/5I.3 y Stripe remoto conservan su alcance. Referencia: docs/KALI-TELEGRAM-PILOT-ACCEPTANCE-2026-12-11.md.
