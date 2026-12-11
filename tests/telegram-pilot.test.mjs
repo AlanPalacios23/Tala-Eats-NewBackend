@@ -1354,6 +1354,53 @@ test('5I.3 merchant workspace ignores duplicate clicks while mutation is in flig
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
 
+test('driver workspace confirms delivery only from verified terminal response',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const server=createMiniAppServer({token:'synthetic-token',allowed,state:{get:()=>({})}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const origin='http://127.0.0.1:'+server.address().port;
+  const script=await (await fetch(origin+'/telegram/app.js')).text();
+  const css=await (await fetch(origin+'/telegram/style.css')).text();
+  assert.match(css,/workspace-nav/);assert.match(css,/prefers-reduced-motion/);assert.match(css,/focus-visible/);
+  class Element{
+   constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.attrs={};this.textContent='';this.isConnected=true;}
+   append(...children){this.children.push(...children);}
+   replaceChildren(...children){for(const c of this.children)c.isConnected=false;this.children=children;}
+   setAttribute(k,v){this.attrs[k]=v;}
+   contains(n){return this===n||this.children.some(c=>c.contains(n));}
+   all(){return [this,...this.children.flatMap(c=>c.all())];}
+   querySelectorAll(sel){return this.all().filter(e=>sel.split(',').some(x=>x.startsWith('.')?e.className===x.slice(1):e.tag===x));}
+   querySelector(sel){return this.querySelectorAll(sel)[0]??null;}
+  }
+  const nodes=Object.fromEntries(['status','nav','content','title','refresh','close'].map(x=>['#'+x,new Element(x)]));
+  const calls=[];let mode='mismatch';
+  const order={orderId:'11111111-1111-4111-8111-111111111111',version:'1',status:'on_the_way',fulfillment:'delivery',restaurant:'DEMO',lines:[{quantity:1,name:'Tacos'}]};
+  const mockFetch=async(url,opts)=>{
+   const p=JSON.parse(opts.body);
+   if(url==='/telegram/api/view')return {ok:true,json:async()=>({demoOperator:true})};
+   calls.push(p.action);
+   if(p.action==='presence')return {ok:true,json:async()=>({online:true,presenceVersion:'1',activeDeliveries:1,capacity:1,digitalDeliveryEnabled:true})};
+   if(p.action==='deliveries')return {ok:true,json:async()=>({orders:[order],digitalDeliveryEnabled:true})};
+   if(p.action==='delivery-finish')return {ok:true,json:async()=>({orderId:mode==='mismatch'?'other':order.orderId,status:'delivered'})};
+   throw Error('Unexpected action');
+  };
+  runInNewContext(script,{window:{Telegram:{WebApp:{initData:'fixture',ready(){},expand(){},close(){}}}},document:{querySelector:x=>nodes[x],createElement:tag=>new Element(tag)},location:{search:'?space=driver'},fetch:mockFetch,URLSearchParams,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl});
+  await new Promise(resolve=>setImmediate(resolve));
+  const find=label=>nodes['#content'].all().find(e=>e.textContent===label);
+  await find('Consultar mis entregas').onclick();
+  const submit=()=>{const pin=nodes['#content'].all().find(e=>e.tag==='input'&&e.attrs['aria-label']==='PIN de entrega');pin.value='12345678';return find('Confirmar entrega').onclick();};
+  await submit();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(find('¡Entrega confirmada!'),undefined);
+  assert.ok(find('Confirmar entrega'));
+  mode='valid';await submit();await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(find('¡Entrega confirmada!'));
+  assert.ok(find('Pedido #11111111 entregado'));
+  assert.equal(find('Confirmar entrega'),undefined);
+  assert.deepEqual(calls,['presence','deliveries','delivery-finish','deliveries','delivery-finish']);
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});
+
 test('5I.2 commercial presentation is transient, sanitizes photo and leaves cart revision unchanged',async()=>{
  const {runCatalogView}=await import('../src/modules/telegram/catalog-view.mjs');
  const {catalogChoiceKey}=await import('../src/modules/telegram/catalog-cart.mjs');
