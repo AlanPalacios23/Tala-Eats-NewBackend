@@ -8,6 +8,7 @@ import {quoteWithDeliveryPricing,resolveDistanceTariff,type DistanceTariffConfig
  * signed Stripe TEST evidence is persisted in M8 and applied to M1.
  */
 import {createHash} from 'node:crypto';
+import {quoteOrder} from '../../../src/modules/orders/pricing.js';
 import {createTelegramCustomCheckoutEvidenceLab} from './telegram-custom-checkout-evidence-lab.js';
 import {reserveCustomizedCouponLab,bindCustomizedCouponApplicationLab} from './telegram-custom-coupon-reservation-lab.js';
 import {COUPON_ORDER_POLICY,type CouponApplication} from '../src/crece-coupon-order-policy.js';
@@ -43,7 +44,9 @@ const assertLab=()=>{
 };
 const validKey=(s:unknown):s is string=>
  typeof s==='string'&&/^[a-zA-Z0-9_.:-]{16,128}$/.test(s);
-type IntentMode=LinkedFulfillment|{fulfillment:'dine_in';sessionId:string;sessionVersion:number;reviewDigest:string;reviewExpires:number};
+type DineInIntentMode={fulfillment:'dine_in';sessionId:string;sessionVersion:number;reviewDigest:string;reviewExpires:number};
+type IntentMode=LinkedFulfillment|DineInIntentMode;
+type DineInReviewInput=PickupInput&{sessionId:string;sessionVersion:number;reviewDigest:string;reviewExpires:number;expectedTotalMinor:string};
 const cartDigest=(c:LinkedPickupCart,mode:IntentMode,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence)=>createHash('sha256')
  .update(JSON.stringify({
   storeId:c.storeId,branchId:c.branchId,
@@ -270,7 +273,24 @@ export async function bindDineInCheckoutIntentLab(config:StripeTestLabConfig,inp
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
  });
 }
-async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:PickupInput,mode:LinkedFulfillment,
+/** Complete local preparation of a previously bound intent. No provider
+ * request or client secret: hosted checkout and verified settlement are separate gates.
+ * Retry with the exact reviewed request while it remains valid; expired or
+ * ambiguous operations stay reserved for explicit reconciliation.
+ */
+export async function prepareDineInPendingCheckoutLab(config:StripeTestLabConfig,input:DineInReviewInput){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_INTENT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY'||process.env.TALA_DINE_IN_STOCK_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY'||process.env.TALA_DINE_IN_M1_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY'||process.env.TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY')throw new IntegrationError('DINE_IN_PENDING_CHECKOUT_DISABLED');
+ if(!Number.isSafeInteger(input.sessionVersion)||input.sessionVersion<1||!(/^[a-f0-9]{64}$/.test(input.reviewDigest))||!Number.isSafeInteger(input.reviewExpires)||input.reviewExpires<=Date.now()||input.reviewExpires>Date.now()+300000||!(/^[1-9][0-9]{0,8}$/.test(input.expectedTotalMinor))||BigInt(input.expectedTotalMinor)>100000000n)throw new IntegrationError('DINE_IN_REVIEW_INVALID');
+ const targets:[Pool,string][]=[[config.integrationPool,'tala_integration_v2_test'],[config.usersPool,'tala_users_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test'],[config.paymentsPool,'tala_payments_v2_test']];
+ await Promise.all(targets.map(async([pool,name])=>{
+  const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.db!==name||d.local!==true)throw new IntegrationError('M11_LAB_ONLY');
+ }));
+ const mode:DineInIntentMode={fulfillment:'dine_in',sessionId:validUuid(input.sessionId),sessionVersion:input.sessionVersion,reviewDigest:input.reviewDigest,reviewExpires:input.reviewExpires};
+ const result=await prepareStripeTestCheckout(config,input,mode,async()=>null);
+ return {...result.summary,providerIssued:false as const,paymentConfirmed:false as const,checkoutAuthorized:false as const};
+}
+async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:PickupInput,mode:IntentMode,
  finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false,pricing?:DeliveryPricingEvidence,placeRef?:{placeId:string;version:number},custom?:CustomOrderEvidence){
  assertLab();
  if(!validKey(input.idempotencyKey))
@@ -285,6 +305,16 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
  ]);
  return holdLock(config,input.m4SessionToken,input.idempotencyKey,
   async(c,buyerId,m4Id)=>{
+   let tableContext:{storeId:string;branchId:string;tableId:string;sessionId:string}|undefined;
+   if(mode.fulfillment==='dine_in'){
+    if(hosted||pricing||placeRef||custom||input.expectedTotalMinor===undefined)throw new IntegrationError('DINE_IN_PENDING_CHECKOUT_INVALID');
+    const existing=await byKey(c,buyerId,input.idempotencyKey);
+    if(!existing||existing.request_hash!==cartDigest(cart,mode)||existing.m4_customer_id!==m4Id)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
+    if(!['started','reserved','order_created','payment_created'].includes(existing.state))throw new IntegrationError('DINE_IN_INTENT_NOT_PREPARABLE');
+    const bound=(await c.query<{table_id:string}>('SELECT s.table_id FROM tala_integration_v2.dine_in_checkout_bindings b JOIN tala_integration_v2.dine_in_sessions s ON s.id=b.session_id JOIN tala_integration_v2.dine_in_tables t ON t.id=s.table_id JOIN tala_integration_v2.dine_in_participants p ON p.session_id=s.id AND p.customer_id=b.customer_id WHERE b.intent_id=$1 AND b.customer_id=$2 AND b.store_id=$3 AND b.branch_id=$4 AND b.session_id=$5 AND b.review_digest=$6 AND b.expected_total_minor=$7 AND b.review_expires_at=$8 AND b.review_expires_at>clock_timestamp() AND s.closed_at IS NULL AND s.version=$9 AND t.enabled',[existing.intent_id,m4Id,cart.storeId,cart.branchId,mode.sessionId,mode.reviewDigest,input.expectedTotalMinor,new Date(mode.reviewExpires),mode.sessionVersion])).rows[0];
+    if(!bound||await resolveLinkedBuyer(config,input.m4SessionToken,c)!==buyerId)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
+    tableContext={storeId:cart.storeId,branchId:cart.branchId,tableId:bound.table_id,sessionId:mode.sessionId};
+   }
    const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode,pricing,custom);
    if(custom?.coupon)await bindCustomizedCouponApplicationLab(c,{actorId:m4Id,evidenceId:custom.evidenceId,intentId:i.intent_id,storeId:cart.storeId,application:custom.coupon});
    if(placeRef){
@@ -302,13 +332,16 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
    };
    let hold=await inspectM6StockHold(config.restaurantsPool,i.intent_id);
    if(!hold){
-    const before=await previewLinkedM6M1Checkout(config,cart,mode);
-    const original=pricing||custom?String(quoteWithDeliveryPricing(before.lines.map(x=>({unitMinor:BigInt(pricedUnit(x.productId,x.unitMinor)),quantity:x.quantity})),mode.fulfillment,pricing).totalMinor):before.quote.totalMinor;
+    const dineIn=mode.fulfillment==='dine_in'?await previewLinkedDineInQuote(config,cart):null;
+    if(dineIn&&mode.fulfillment==='dine_in'&&dineInQuoteDigest(mode,dineIn)!==mode.reviewDigest)throw new IntegrationError('DINE_IN_REVIEW_CHANGED');
+    const before=mode.fulfillment==='dine_in'?null:await previewLinkedM6M1Checkout(config,cart,mode);
+    const original=dineIn?dineIn.totalMinor:before&&mode.fulfillment!=='dine_in'?(pricing||custom?String(quoteWithDeliveryPricing(before.lines.map(x=>({unitMinor:BigInt(pricedUnit(x.productId,x.unitMinor)),quantity:x.quantity})),mode.fulfillment,pricing).totalMinor):before.quote.totalMinor):null;
+    if(original===null)throw new IntegrationError('DINE_IN_REVIEW_INVALID');
     if(custom?.coupon&&original!==custom.coupon.originalTotalMinor)throw Error('M11_CUSTOM_ORDER_COUPON_TOTAL_CHANGED');
     const reviewed=custom?.coupon?.customerTotalMinor??original;
     if(input.expectedTotalMinor!==undefined&&reviewed!==input.expectedTotalMinor)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
     if(input.reviewExpires!==undefined&&input.reviewExpires<=Date.now())throw new IntegrationError('M11_STRIPE_REVIEW_EXPIRED');
-    const lines:ReserveLine[]=before.lines.map(x=>({
+    const lines:ReserveLine[]=dineIn?dineIn.lines.map(x=>({variantId:x.variantId,quantity:x.quantity,expectedVersion:x.expectedVariantVersion,expectedPriceMinor:x.unitMinor,expectedName:x.name})):before!.lines.map(x=>({
      variantId:x.variantId,quantity:x.quantity,
      expectedVersion:x.expectedVersion,expectedPriceMinor:x.unitMinor,
      expectedName:x.name
@@ -334,13 +367,19 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
     return {productId:x.productId,quantity:x.quantity,
      name:line.name,unitMinor:line.priceMinor};
    });
-   const frozenQuote=quoteWithDeliveryPricing(frozen.map(x=>({unitMinor:BigInt(pricedUnit(x.productId,x.unitMinor)),quantity:x.quantity})),mode.fulfillment,pricing);
+   const quoteLines=frozen.map(x=>({unitMinor:BigInt(pricedUnit(x.productId,x.unitMinor)),quantity:x.quantity}));
+   const frozenQuote=mode.fulfillment==='dine_in'?quoteOrder({lines:quoteLines,fulfillment:'dine_in',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}):quoteWithDeliveryPricing(quoteLines,mode.fulfillment,pricing);
+   if(mode.fulfillment==='dine_in'){
+    const frozenReview={policyVersion:frozenQuote.policyVersion,itemsMinor:String(frozenQuote.itemsMinor),serviceFeeMinor:String(frozenQuote.serviceFeeMinor),totalMinor:String(frozenQuote.totalMinor),deliveryFeeMinor:'0',tipMinor:'0',lines:hold.lines.map(x=>({variantId:x.variantId,name:x.name,quantity:x.quantity,unitMinor:x.priceMinor,expectedVariantVersion:x.variantVersion})),stockReserved:false as const,paymentAuthorized:false as const,commercialReady:false as const};
+    if(dineInQuoteDigest(mode,frozenReview)!==mode.reviewDigest)throw new IntegrationError('DINE_IN_REVIEW_CHANGED');
+    if(hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now()||mode.reviewExpires<=Date.now())throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+   }
    if(custom?.coupon&&String(frozenQuote.totalMinor)!==custom.coupon.originalTotalMinor)throw Error('M11_CUSTOM_ORDER_COUPON_TOTAL_CHANGED');
    const payable=custom?.coupon?.customerTotalMinor??String(frozenQuote.totalMinor);
    if(input.expectedTotalMinor!==undefined&&payable!==input.expectedTotalMinor)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
    const order=await createLabM1StripeAwaitingPayment(
     config.ordersPool,buyerId,{restaurantId:mapped.restaurantId,
-     lines:frozen,idempotencyKey:input.idempotencyKey,...mode,...(pricing?{deliveryPricing:pricing}:{}),...(custom?{customization:custom}:{})});
+     lines:frozen,idempotencyKey:input.idempotencyKey,...(mode.fulfillment==='dine_in'?{fulfillment:'dine_in' as const,dineInContext:tableContext!}:mode),...(pricing?{deliveryPricing:pricing}:{}),...(custom?{customization:custom}:{})});
    if(order.totalMinor!==payable)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
    if(order.status==='cancelled')throw new IntegrationError('M11_STRIPE_ORDER_CANCELLED');
    if(await hasStripeTestRefundFence(config.ordersPool,order.orderId))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
