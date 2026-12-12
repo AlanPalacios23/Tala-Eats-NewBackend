@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHmac,randomBytes,randomUUID as uid} from 'node:crypto';
 import pg from 'pg';
 import {createDineInExistingIdentityService} from '../adapters/dine-in-existing-identity.js';
-import {linkControlledCustomerAccounts} from '../adapters/order-ownership-lab.js';
+import {linkControlledCustomerAccounts,revokeLinkedCustomerAccount} from '../adapters/order-ownership-lab.js';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
 import {createDriverIdentityBridgeLab} from '../adapters/driver-identity-bridge-lab.js';
 import {dispatchVerifiedStripeTestOrder} from '../adapters/stripe-test-dispatch-lab.js';
@@ -66,7 +66,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await tables.joinSession(foreign.session,join)).joined,true);
   assert.equal((await tables.joinSession(foreign.session,join)).joined,true);
   await assert.rejects(tables.joinSession(owner.session,join));
-  await integrationPool.query("INSERT INTO tala_integration_v2.customer_link_revocations(m4_user_id,reason) VALUES($1,'owner_request')",[foreign.id]);
+  await revokeLinkedCustomerAccount(config,{authenticated:true,canRevokeIdentityLinks:true},foreign.id,'owner_request');
   await assert.rejects(tables.previewTable(foreign.session,table.qrToken),denied('M11_IDENTITY_LINK_REQUIRED'));
 
   await ordersPool.query('INSERT INTO tala_core_v2.driver_profiles(account_id,approved) VALUES($1,false)',[driverId]);
