@@ -13,5 +13,9 @@ export function chatServiceReply(raw,s,{mini,demoPurchaseEnabled=false,operatorA
   if(!operatorAvailable)return {text:'Tu perfil de navegación es restaurante, pero no tengo acceso operativo verificado. No he consultado ni modificado pedidos.'};
   return open('merchant','Abrir mi restaurante','Consulta tus pedidos, preparación, fotografías del catálogo o saldo desde tu espacio seguro. Las operaciones se validan con tu cuenta autorizada; no se cambia ningún pedido solo por escribir aquí.');
  }
+ if(s.role==='driver'&&/^(?:mis entregas|ver mis entregas|consultar mis entregas|tengo entregas|que entregas tengo|mi disponibilidad|ver disponibilidad|mi actividad|mis ganancias|consultar saldo|mi saldo|ver ofertas|buscar ofertas)$/.test(t)){
+  if(!operatorAvailable)return {text:'El espacio de repartidor no está conectado a una cuenta operativa autorizada. No puedo consultar tus entregas.'};
+  return open('driver','Mi actividad de reparto','Consulta tu disponibilidad, entregas asignadas y saldo de prueba en tu espacio seguro. Solo se muestran los datos autorizados por el backend.');
+ }
  return null;
 }

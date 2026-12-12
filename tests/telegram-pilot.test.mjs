@@ -1827,3 +1827,11 @@ test('UX06 and UX07 secure navigation never invents status or grants operator ac
  const m={role:'merchant'};assert.match((await respondToPilot('mis pedidos',m,opts)).text,/no tengo acceso operativo/);
  const r=await respondToPilot('mis pedidos',m,{...opts,operatorAvailable:true});assert.match(r.text,/no se cambia ningún pedido/);assert.match(r.reply_markup.inline_keyboard[0][0].web_app.url,/space=merchant/);
 });
+
+ test('UX08 driver read navigation preserves role and requires configured operator',async()=>{
+ const s={role:'driver'},mini={url:'https://example.org/telegram/'},opts={mini,chatFirstCatalog:true,operatorAvailable:true};
+ const before=structuredClone(s);const reply=await respondToPilot('mis entregas',s,opts);
+ assert.match(reply.reply_markup.inline_keyboard[0][0].web_app.url,/space=driver/);
+ assert.match(reply.text,/entregas asignadas/);
+ const denied=await respondToPilot('mi disponibilidad',s,{...opts,operatorAvailable:false});assert.match(denied.text,/cuenta operativa autorizada/);assert.equal(denied.reply_markup,undefined);assert.deepEqual(s,before);
+ });

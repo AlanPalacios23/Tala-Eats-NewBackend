@@ -112,3 +112,6 @@ UX04: selección de modificadores por opción vigente y nombres exactos del esqu
 
 ## Validación del incremento UX04/UX06/UX07
 Commit funcional 482416de8ec1c0c64d5baea2facb063d422d3c87: 8/8 trabajos exitosos; Telegram 104/104 y suite final M11 117/117. Ver [matriz de aceptación](./TELEGRAM-UX04-UX06-UX07-ACCEPTANCE.md). PASS_CI_LAB en el alcance implementado de UX04 y navegación segura UX06/UX07. Requisitos restantes y aceptación de dispositivo continúan abiertos; COMMERCIAL_READY=false.
+
+## UX08/UX09 — Incremento inicial
+Navegación de consulta de repartidor a su espacio seguro, sin otorgar permisos por selección de rol. Reutiliza la interfaz existente. Sistema visual compartido monocromático, contraste adaptable, tarjetas compactas, foco visible y ajustes de catálogo. No se alteran operaciones de entrega ni ubicación. CI y aceptación en dispositivo pendientes; no se considera rediseño integral cerrado.
