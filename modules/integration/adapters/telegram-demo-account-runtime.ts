@@ -1,3 +1,4 @@
+import {telegramCustomerNoticesLab} from './telegram-customer-notifications-lab.js';
 import {pickupHeldRetryEnabled,runPickupHeldRetryLab} from './pickup-held-retry-lab.js';
 import {createPrivateStreetMapLab} from './private-street-map-lab.js';
 import {createLocalOsrmRouteLab} from './local-osrm-route-lab.js';
@@ -22,7 +23,7 @@ import type {LinkedPickupCart} from './catalog-checkout-lab.js';
 import {logoutLabSession} from '../../users/src/auth.js';
 import {createTelegramAuthenticatedCustomCheckoutLab} from './telegram-authenticated-custom-checkout-lab.js';
 import type {Pool} from 'pg';
-type Config=Parameters<typeof registerTelegramPendingCustomerLab>[0];
+type Config=Parameters<typeof registerTelegramPendingCustomerLab>[0]&{notificationPool?:Pool};
 type PurchaseOptions=Pick<Parameters<typeof prepareTelegramPickupPurchaseLab>[0],'paymentsPool'|'restaurantsPool'|'returnOrigin'>;
 type ConfirmedSelection={cart:LinkedPickupCart;review:{id:string;status:string;expires:number;totalMinor:string}};
 type DeliveryOptions=Pick<TelegramCanonicalDeliveryConfig,'locationsPool'|'cipher'|'reviewKey'|'deliveryTariff'>;
@@ -38,8 +39,8 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
  if(custom&&(!purchase||!offline||custom.reviewKey.length!==32||process.env.TALA_TELEGRAM_AUTH_CUSTOM_CHECKOUT_APPROVAL!=='I_APPROVE_SYNTHETIC_AUTHENTICATED_CUSTOM_CHECKOUT_ONLY'||process.env.TALA_TELEGRAM_CUSTOM_UI_APPROVAL!=='I_APPROVE_SYNTHETIC_SINGLE_PRODUCT_CHECKOUT_ONLY'))throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
  const customReady=()=>Boolean(custom&&purchase&&offline&&process.env.TALA_TELEGRAM_CUSTOM_UI_APPROVAL==='I_APPROVE_SYNTHETIC_SINGLE_PRODUCT_CHECKOUT_ONLY');
  const deliveryReady=()=>Boolean(delivery&&purchase&&offline&&process.env.TALA_TELEGRAM_DELIVERY_APPROVAL==='I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY'&&process.env.TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL==='I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY');
- return {get customCheckoutEnabled(){return customReady();},get deliveryPurchaseEnabled(){return deliveryReady();},purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,get digitalDeliveryEnabled(){return Boolean(purchase&&offline&&telegramDigitalDeliveryEnabled());},async run(initData:string,action:'open'|'profile'|'dashboard'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin'|'delivery-pin'|'delivery-places'|'delivery-quote'|'delivery-simulate'|'tracking'|'custom-quote'|'custom-confirm'|'custom-simulate'|'custom-recovery',selection?:()=>ConfirmedSelection,orderId?:string,deliveryRequest?:DeliveryRequest,customRequest?:CustomRequest){
-  if(action!=='open'&&action!=='profile'&&action!=='dashboard'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin'&&action!=='delivery-pin'&&action!=='tracking'&&!['delivery-places','delivery-quote','delivery-simulate','custom-quote','custom-confirm','custom-simulate','custom-recovery'].includes(action))throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
+ return {get customerNoticesEnabled(){return Boolean(config.notificationPool&&process.env.TALA_TELEGRAM_CUSTOMER_NOTICES_APPROVAL==='I_APPROVE_PRIVATE_CUSTOMER_M5_INBOX_ONLY');},get customCheckoutEnabled(){return customReady();},get deliveryPurchaseEnabled(){return deliveryReady();},purchaseEnabled:Boolean(purchase),offlinePaymentEnabled:offline,get digitalDeliveryEnabled(){return Boolean(purchase&&offline&&telegramDigitalDeliveryEnabled());},async run(initData:string,action:'open'|'profile'|'dashboard'|'prepare-order'|'simulate-payment'|'orders'|'pickup-pin'|'delivery-pin'|'delivery-places'|'delivery-quote'|'delivery-simulate'|'tracking'|'custom-quote'|'custom-confirm'|'custom-simulate'|'custom-recovery'|'notifications'|'notification-read'|'notifications-read-all',selection?:()=>ConfirmedSelection,orderId?:string,deliveryRequest?:DeliveryRequest,customRequest?:CustomRequest){
+  if(action!=='open'&&action!=='profile'&&action!=='dashboard'&&action!=='orders'&&action!=='prepare-order'&&action!=='simulate-payment'&&action!=='pickup-pin'&&action!=='delivery-pin'&&action!=='tracking'&&!['delivery-places','delivery-quote','delivery-simulate','custom-quote','custom-confirm','custom-simulate','custom-recovery','notifications','notification-read','notifications-read-all'].includes(action))throw Error('TELEGRAM_DEMO_ACCOUNT_ACTION_DENIED');
   if(action.startsWith('custom-')&&(!customReady()||(action!=='custom-recovery'&&!customRequest)))throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
   if((action==='prepare-order'&&(offline||!purchase||!selection))||(action==='simulate-payment'&&(!offline||!purchase||!selection)))throw Error('TELEGRAM_DEMO_PURCHASE_DISABLED');
   const subject=await requireTelegramCustomerConsentLab(config,initData);
@@ -83,6 +84,10 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
      if(action!=='custom-simulate'||confirmed.evidenceId!==customRequest.evidenceId||confirmed.expired)throw Error('TELEGRAM_CUSTOM_UI_REVIEW_REQUIRED');
      return bridge.simulate(proof,confirmed.evidenceId);
     }
+    if(action==='notifications'||action==='notification-read'||action==='notifications-read-all'){
+     if(!config.notificationPool)throw Error('TELEGRAM_CUSTOMER_NOTICES_DISABLED');
+     return telegramCustomerNoticesLab({...config,notificationPool:config.notificationPool},proof,action==='notifications'?'list':action==='notification-read'?'read':'read-all',action==='notification-read'?orderId:undefined);
+    }
     if(action==='orders')return await listTelegramBuyerReceiptsLab(config,proof);
     if(action==='dashboard'){const history=purchase?await listTelegramBuyerReceiptsLab(config,proof):{orders:[]};return {registered:true,displayName:space.profile.displayName,identityVerified:space.profile.identityVerified,accountLinked:space.profile.accountLinked,orders:history.orders,customRecoveryEnabled:customReady(),testOnly:true,commercialReady:false};}
     if(['delivery-places','delivery-quote','delivery-simulate'].includes(action)){
@@ -123,7 +128,10 @@ export async function openTelegramDemoAccountLab(env:NodeJS.ProcessEnv,{token,al
   const usersPool=await connect(env.TELEGRAM_DEMO_USERS_DB_URL,'tala_users_v2_test');
   const ordersPool=await connect(env.TELEGRAM_ORDERS_QUOTE_DB_URL,'tala_core_v2_test');
   const derive=(label:string)=>createHmac('sha256',Buffer.from(env.TELEGRAM_DEMO_ACCOUNT_KEY!,'hex')).update(label).digest();
-  const config={integrationPool,usersPool,ordersPool,botToken:token,allowed,subjectKey:derive('subject'),usersPasswordPepper:derive('password-pepper'),emailSecret:derive('mail')};
+  const noticesRequested=Boolean(env.TELEGRAM_DEMO_NOTIFICATIONS_DB_URL||env.TALA_TELEGRAM_CUSTOMER_NOTICES_APPROVAL);
+  if(noticesRequested&&env.TALA_TELEGRAM_CUSTOMER_NOTICES_APPROVAL!=='I_APPROVE_PRIVATE_CUSTOMER_M5_INBOX_ONLY')throw Error('TELEGRAM_CUSTOMER_NOTICES_DISABLED');
+  const notificationPool=noticesRequested?await connect(env.TELEGRAM_DEMO_NOTIFICATIONS_DB_URL,'tala_notifications_v2_test'):undefined;
+  const config={integrationPool,usersPool,ordersPool,...(notificationPool?{notificationPool}:{}),botToken:token,allowed,subjectKey:derive('subject'),usersPasswordPepper:derive('password-pepper'),emailSecret:derive('mail')};
   const purchaseRequested=Boolean(env.TELEGRAM_DEMO_PAYMENTS_DB_URL||env.TALA_TELEGRAM_PURCHASE_APPROVAL);
   let purchase:PurchaseOptions|undefined;
   if(purchaseRequested){
