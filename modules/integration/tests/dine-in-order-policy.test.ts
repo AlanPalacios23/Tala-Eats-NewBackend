@@ -37,7 +37,10 @@ test('dine-in canonical lifecycle is card-only and requires table-service proof,
  assert.throws(()=>transitionOrder({...ready,target:'assigned',actor:'system'}),/PICKUP_HAS_NO_DRIVER|DELIVERY_ONLY_TRANSITION/);
  assert.throws(()=>transitionOrder({...ready,current:'awaiting_payment',target:'received',actor:'system',paymentVerified:false}),/PAYMENT_VERIFICATION_REQUIRED/);
  assert.equal(transitionOrder({...ready,current:'awaiting_payment',target:'received',actor:'system'}),'received');
- for(const [current,target] of [['received','confirmed'],['confirmed','preparing'],['preparing','ready']] as const)assert.equal(transitionOrder({...ready,current,target}),target);
+ for(const [current,target] of [['received','confirmed'],['confirmed','preparing'],['preparing','ready']] as const){
+  assert.equal(transitionOrder({...ready,current,target}),target);
+  assert.throws(()=>transitionOrder({...ready,current,target,paymentVerified:false}),/PAYMENT_VERIFICATION_REQUIRED/);
+ }
  assert.throws(()=>transitionOrder({...ready,fulfillment:'pickup',tableServiceVerified:true}),/PICKUP_PROOF_REQUIRED/);
  assert.equal(transitionOrder({...ready,fulfillment:'pickup',pickupProofVerified:true}),'delivered');
  assert.throws(()=>transitionOrder({...ready,fulfillment:'delivery',current:'on_the_way',actor:'driver',tableServiceVerified:true}),/DELIVERY_PIN_REQUIRED/);
