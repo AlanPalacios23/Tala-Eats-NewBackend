@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
 import {createDineInTableService,dineInQrDigest,issueDineInQrToken} from '../src/dine-in-tables.js';
-const id=()=>randomUUID();
+const id=():string=>randomUUID();
 test('dine-in QR is opaque, channel-safe, operation-scoped and deterministic for replay',()=>{
  const key=randomBytes(32),actor=id(),op=id(),scope={storeId:id(),branchId:id()};
  const token=issueDineInQrToken(key,actor,op,scope);
