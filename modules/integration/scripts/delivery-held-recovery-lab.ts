@@ -4,7 +4,6 @@
  */
 import pg from 'pg';
 import {createHmac} from 'node:crypto';
-import {verifyStripeDelivery} from '../adapters/stripe-test-dispatch-lab.js';
 import {readM8TestPayment} from '../adapters/m8-test-boundary.js';
 import {connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance} from '../adapters/completed-delivery-consumers-lab.js';
 import {requireApprovedV4Snapshot} from '../src/policy-v3.js';
@@ -43,7 +42,7 @@ async function main(){
  }
  const kid='worker01';
  const derive=(label:string)=>createHmac('sha256',Buffer.from(env.TELEGRAM_DEMO_ACCOUNT_KEY!,'hex')).update('delivery-worker:'+label).digest();
- const c={ordersPool:await pool('tala_core_v2_test'),integrationPool:await pool('tala_integration_v2_test',true),restaurantsPool:await pool('tala_restaurants_v2_test'),paymentsPool:await pool('tala_payments_v2_test'),financePool:await pool('tala_finance_v2_test',true),notificationPool:await pool('tala_notifications_v2_test',true),analyticsPool:await pool('tala_analytics_v2_test',true),kid,keys:{orders:{[kid]:derive('orders')},logistics:{[kid]:derive('logistics')},payments:{[kid]:derive('payments')}}};
+ const c={ordersPool:await pool('tala_core_v2_test'),integrationPool:await pool('tala_integration_v2_test',true),restaurantsPool:await pool('tala_restaurants_v2_test',true),paymentsPool:await pool('tala_payments_v2_test'),financePool:await pool('tala_finance_v2_test',true),notificationPool:await pool('tala_notifications_v2_test',true),analyticsPool:await pool('tala_analytics_v2_test',true),kid,keys:{orders:{[kid]:derive('orders')},logistics:{[kid]:derive('logistics')},payments:{[kid]:derive('payments')}}};
  console.log('SEVEN_LAB_DATABASES=PASS');
  async function quiet(){
   const q=one((await c.integrationPool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE backend_type='client backend' AND datname LIKE 'tala_%_v2_test' AND application_name IS DISTINCT FROM $1",[appName])).rows);
@@ -51,12 +50,21 @@ async function main(){
  }
  if(apply){stage='MAINTENANCE';await quiet();}
  stage='SOURCE_PROOF';
- const p=await verifyStripeDelivery(c,order,['delivered']);
- const pay=await readM8TestPayment(c.paymentsPool,{actorId:p.intent.m4_customer_id,canReadPayments:true},p.intent.m8_payment_id);
- const ref='TalaOffline'+p.intent.m8_payment_id.replace(/-/g,'');
- const stored=one((await c.paymentsPool.query('SELECT provider_ref FROM tala_payments_v2.payments WHERE id=$1',[p.intent.m8_payment_id])).rows);
+ // A preview must not invoke inspectM6StockHold: the operational adapter
+ // uses SELECT FOR UPDATE, which PostgreSQL correctly rejects in READ ONLY.
+ // Inspect persisted source evidence without row locks; apply still rechecks
+ // through the existing canonical coordinator under drained maintenance.
+ const intent=one((await c.integrationPool.query("SELECT intent_id,m8_payment_id,m4_customer_id,m1_buyer_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_order_id=$1 AND state='verified'",[order])).rows);
+ const source=one((await c.ordersPool.query("SELECT buyer_id,total_minor::text FROM tala_core_v2.orders WHERE id=$1 AND fulfillment='delivery' AND payment_method='stripe' AND payment_status='paid' AND status='delivered'",[order])).rows);
+ const hold=one((await c.restaurantsPool.query("SELECT state,m1_order_id FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1",[intent.intent_id])).rows);
+ need(source.buyer_id===intent.m1_buyer_id&&hold.state==='confirmed'&&hold.m1_order_id===order,'SOURCE_LINK_MISMATCH');
+ stage='M8_READONLY_PROOF';
+ const pay=await readM8TestPayment(c.paymentsPool,{actorId:intent.m4_customer_id,canReadPayments:true},intent.m8_payment_id);
+ need(pay.provider==='stripe_test'&&pay.state==='succeeded'&&pay.orderRef===order&&pay.customerRef===intent.m4_customer_id&&String(pay.amountCents)===source.total_minor&&pay.currency==='MXN'&&!pay.stripeTestFacts.some(x=>x.refundId!==null)&&!pay.refunds.some(x=>x.state==='requested'||x.state==='succeeded'),'PAYMENT_MISMATCH');
+ const ref='TalaOffline'+intent.m8_payment_id.replace(/-/g,'');
+ const stored=one((await c.paymentsPool.query('SELECT provider_ref FROM tala_payments_v2.payments WHERE id=$1',[intent.m8_payment_id])).rows);
  const facts=pay.stripeTestFacts.filter(x=>x.type==='FundsConfirmed.v1');
- need(stored.provider_ref==='pi_'+ref&&facts.length===1&&facts[0]?.eventId==='evt_'+ref&&facts[0]?.amountCents===pay.amountCents,'OFFLINE_PROOF_REQUIRED');
+ need(stored.provider_ref==='pi_'+ref&&facts.length===1&&facts[0]?.eventId==='evt_'+ref&&facts[0]?.amountCents===pay.amountCents&&facts[0]?.source==='stripe_test'&&facts[0]?.currency==='MXN','OFFLINE_PROOF_REQUIRED');
  need(!await hasStripeTestRefundFence(c.ordersPool,order),'REFUND_FENCE');
  const o=one((await c.ordersPool.query(`SELECT o.restaurant_id,o.total_minor::text,o.price_snapshot,d.driver_id,b.event_key
  FROM tala_core_v2.orders o JOIN tala_core_v2.order_driver_assignments d ON d.order_id=o.id
@@ -69,7 +77,7 @@ async function main(){
  AND e.actor_role='driver' AND e.actor_id=d.driver_id AND e.previous_status='on_the_way' AND e.new_status='delivered'
  AND e.data @> '{"pinVerified":true,"paymentProvider":"stripe_test","paymentVerified":true,"cashCollected":false}'::jsonb`,[order,driver])).rows);
  need(o.total_minor==='23160'&&/^[0-9a-f]{64}$/.test(o.event_key),'ORDER_SCOPE_MISMATCH');
- const link=await c.integrationPool.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.branch_catalog_links b ON b.m6_store_id=i.store_id AND b.m6_branch_id=i.branch_id WHERE i.m1_order_id=$1 AND i.intent_id=$2 AND b.m1_restaurant_id=$3 AND i.state='verified'",[order,p.intent.intent_id,o.restaurant_id]);
+ const link=await c.integrationPool.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.branch_catalog_links b ON b.m6_store_id=i.store_id AND b.m6_branch_id=i.branch_id WHERE i.m1_order_id=$1 AND i.intent_id=$2 AND b.m1_restaurant_id=$3 AND i.state='verified'",[order,intent.intent_id,o.restaurant_id]);
  need(link.rowCount===1,'MERCHANT_LINK_MISMATCH');
  const snapshot=requireApprovedV4Snapshot(o.price_snapshot,'delivery',o.total_minor);
  await assertStoredM1OrderLines(c.ordersPool,order,o.price_snapshot);
@@ -96,6 +104,8 @@ async function main(){
   console.log('DATABASE_WRITES=0');return;
  }
  stage='MAINTENANCE_RECHECK';await quiet();
+ // M6 needs a read-write transaction solely for the existing FOR UPDATE lock.
+ // No stock mutation is invoked. M1 and M8 remain read-only.
  // Explicitly use existing coordinator, never synthesize source events or alter M1.
  stage='POST';writesPossible=true;
  const auth={authenticated:true,canRelayM1Outbox:true,canRecordHeldFinance:true};
