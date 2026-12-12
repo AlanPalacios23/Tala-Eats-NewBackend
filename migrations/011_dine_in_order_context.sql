@@ -23,6 +23,8 @@ ALTER TABLE tala_core_v2.orders ADD CONSTRAINT orders_dine_in_context_check CHEC
   AND dine_in_table_id IS NOT NULL AND dine_in_session_id IS NOT NULL
   AND payment_method = 'stripe' AND delivery_address IS NULL
   AND status NOT IN ('assigned','picked_up','on_the_way')
+  AND (status NOT IN ('received','confirmed','preparing','ready','delivered') OR payment_status='paid')
+  AND (status <> 'awaiting_payment' OR payment_status='pending')
   AND pricing_policy_version = 'dine-in-2026-12-v1-17pct-7pct-cap2500'
   AND (price_snapshot->>'fulfillment') IS NOT DISTINCT FROM 'dine_in'
   AND (price_snapshot->>'policyVersion') IS NOT DISTINCT FROM pricing_policy_version
