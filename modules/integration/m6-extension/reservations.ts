@@ -13,7 +13,7 @@ export type ReserveLine={
 };
 export type ReserveInput={
  holdId:string,storeId:string,branchId:string,lines:ReserveLine[],
- ttlSeconds?:number,fulfillment?:'pickup'|'delivery',hostedWindow?:true
+ ttlSeconds?:number,fulfillment?:'pickup'|'delivery'|'dine_in',hostedWindow?:true
 };
 type HoldLine={
  variantId:string,quantity:number,variantVersion:number,
@@ -51,10 +51,11 @@ function normalize(input:ReserveInput){
  if(!Number.isSafeInteger(ttlSeconds)||ttlSeconds<60||ttlSeconds>(input.hostedWindow===true?HOSTED_HOLD_SECONDS:900))
   throw new IntegrationError('M11_HOLD_TTL_INVALID');
  const fulfillment=input.fulfillment??'pickup';
- if(fulfillment!=='pickup'&&fulfillment!=='delivery')throw new IntegrationError('M11_FULFILLMENT_INVALID');
- // Preserve existing pickup fingerprints. Delivery cannot replay a pickup hold.
+ if(!['pickup','delivery','dine_in'].includes(fulfillment))throw new IntegrationError('M11_FULFILLMENT_INVALID');
+ if(fulfillment==='dine_in'&&(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_STOCK_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY'))throw new IntegrationError('DINE_IN_STOCK_DISABLED');
+ // Preserve existing pickup/delivery fingerprints. Dine-in gets a distinct fingerprint.
  const fingerprint=createHash('sha256').update(JSON.stringify({
-  storeId,branchId,lines,...(fulfillment==='delivery'?{fulfillment}:{}),...(input.hostedWindow===true?{hostedWindow:true}:{})
+  storeId,branchId,lines,...(fulfillment!=='pickup'?{fulfillment}:{}),...(input.hostedWindow===true?{hostedWindow:true}:{})
  })).digest('hex');
  return {holdId,storeId,branchId,lines,ttlSeconds,fingerprint,fulfillment,hostedWindow:input.hostedWindow===true};
 }
@@ -100,7 +101,7 @@ async function readHoldLines(c:PoolClient,id:string):Promise<HoldLine[]>{
 export async function reserveM6BranchStock(pool:Pool,input:ReserveInput){
  const data=normalize(input);
  return transaction(pool,async c=>{
-  if(data.hostedWindow){const db=(await c.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];if(db?.name!=='tala_restaurants_v2_test'||db.local!==true)throw new IntegrationError('M11_M6_LAB_ONLY');}
+  if(data.hostedWindow||data.fulfillment==='dine_in'){const db=(await c.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];if(db?.name!=='tala_restaurants_v2_test'||db.local!==true)throw new IntegrationError('M11_M6_LAB_ONLY');}
   // First claim on an absent hold must serialize too. Row locking alone
   // would allow two concurrent inserts of the same hold_id to collide.
   await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,7002))',
@@ -160,7 +161,7 @@ export async function reserveM6BranchStock(pool:Pool,input:ReserveInput){
     [data.storeId,data.branchId,line.variantId]);
    const row=r.rows[0];
    if(!row||row.store_status!=='ready'||!row.branch_active||
-     !(data.fulfillment==='delivery'?row.delivery_enabled:row.pickup_enabled)||!row.schedule_open||row.closed||
+     (data.fulfillment!=='dine_in'&&!(data.fulfillment==='delivery'?row.delivery_enabled:row.pickup_enabled))||!row.schedule_open||row.closed||
      !row.control_enabled||!row.product_active||row.archived||
      !row.variant_active||!row.track_stock||!row.branch_stock_enabled)
     throw new IntegrationError('M11_M6_BRANCH_OFFER_UNAVAILABLE');
