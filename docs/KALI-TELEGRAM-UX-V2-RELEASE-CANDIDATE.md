@@ -32,7 +32,7 @@ Desde la raíz del checkout piloto existente, usuario de servicio no root. Solo 
  [[ $(stat -c '%u:%a' "$CFG") == "$(id -u):600" ]]
  [[ $(stat -c '%u:%a' "$(dirname "$CFG")") == "$(id -u):700" ]]
  git fetch origin "$BRANCH"
- git merge-base --is-ancestor "$REF" "origin/$BRANCH"
+ git merge-base --is-ancestor "$REF" FETCH_HEAD
  CURRENT=$(git rev-parse HEAD)
  printf 'CURRENT_SHA=%s\nCANDIDATE_SHA=%s\n' "$CURRENT" "$REF"
  if ! git merge-base --is-ancestor "$CURRENT" "$REF"; then
@@ -94,7 +94,7 @@ GitHub compara ese SHA con 1029a4253fa21c0681e8bcfe5dfa1a101e7fc0da: ahead 38, b
   [[ $(stat -c '%u:%a' "$CFG") == "$(id -u):600" ]]
   [[ $(stat -c '%u:%a' "$(dirname "$CFG")") == "$(id -u):700" ]]
   git fetch origin "$BRANCH"
-  git merge-base --is-ancestor "$REF" "origin/$BRANCH"
+  git merge-base --is-ancestor "$REF" FETCH_HEAD
   CURRENT=$(git rev-parse HEAD)
   printf 'CURRENT_SHA=%s\nCANDIDATE_SHA=%s\n' "$CURRENT" "$REF"
   if [[ "$CURRENT" != "$PREV" ]]; then echo BASELINE_REVIEW_REQUIRED; exit 1; fi
@@ -142,3 +142,6 @@ Este bloque no detiene, arranca ni modifica servicios o DB. La disponibilidad de
 - `src/modules/telegram/workspace-theme.mjs`
 - `tests/telegram-catalog-ux.test.mjs`
 - `tests/telegram-pilot.test.mjs`
+
+## Corrección de preflight observada en Kali
+12-dic-2026: fetch de rama UX finalizó en FETCH_HEAD pero no materializó origin/design/telegram-chat-first-ux-v2 (refspec local limitado). Se valida el SHA certificado directamente contra FETCH_HEAD inmediatamente después del fetch explícito. No hay checkout ni cambios a servicios; conservar los demás guards. La primera ejecución se detuvo antes de comprobar PM2 o HTTP.
