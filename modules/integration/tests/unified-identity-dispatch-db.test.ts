@@ -418,6 +418,46 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.payment.verified.test'",[paidOrder.orderId])).rows[0]?.n,1);
   assert.equal((await integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[paidOrder.intentId])).rows[0]?.state,'verified');
 
+  // Distinct late-paid scenario: only POST accepted, response lost.
+  // Expired review must not prevent terminal recovery.
+  const lateCart={...cart,lines:[{...cart.lines[0],quantity:1}]};
+  const lateQuote=await tables.previewQuote(foreign.session,{sessionId:service.sessionId,cart:lateCart});
+  const lateReview={...hostedReview,cart:lateCart,idempotencyKey:uid(),reviewDigest:lateQuote.reviewDigest,expectedTotalMinor:lateQuote.quote.totalMinor,reviewExpires:Date.now()+6000};
+  await bindDineInCheckoutIntentLab(config,lateReview);
+  const lateOrder=await prepareDineInPendingCheckoutLab(config,lateReview);
+  const lateWindow=await persistOwnedHostedWindowLab(planConfig,{...planInput,orderId:lateOrder.orderId,paymentId:lateOrder.paymentId});
+  const lateSession='cs_test_Tala'+randomBytes(12).toString('hex'),latePI='pi_Tala'+randomBytes(12).toString('hex');
+  const lateMeta={order_id:lateOrder.orderId,m8_payment_id:lateOrder.paymentId};
+  const lateTotal=Number(lateQuote.quote.totalMinor);
+  const lateBase={...base,id:lateSession,client_reference_id:lateOrder.orderId,metadata:lateMeta,amount_total:lateTotal,expires_at:Math.floor(Date.parse(lateWindow.expiresAt)/1000),status:'complete',payment_status:'paid',payment_intent:latePI};
+  let latePosts=0,lateGets=0,wrongRemote=true;
+  const lateClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(url,options)=>{
+   if(options?.method==='POST'){
+    latePosts++;assert.equal(new Headers(options.headers).get('Idempotency-Key'),'te-checkout-'+lateOrder.paymentId);
+    throw Error('simulated accepted POST response loss');
+   }
+   lateGets++;assert.equal(String(url),'https://api.stripe.com/v1/checkout/sessions/'+lateSession);
+   return Response.json({...lateBase,amount_total:wrongRemote?lateTotal+1:lateTotal});
+  }});
+  await assert.rejects(createDineInHostedSessionLab(planConfig,lateClient,executeHost,{sessionToken:foreign.session,orderId:lateOrder.orderId,paymentId:lateOrder.paymentId}),/NETWORK_UNCERTAIN/);
+  await delay(Math.max(0,lateReview.reviewExpires-Date.now())+100);
+  const lateInput={intentId:lateOrder.intentId,secret,fulfillment:'dine_in' as const,
+   sessionEvent:signProviderEvent('checkout.session.completed',lateBase),
+   intentEvent:signProviderEvent('payment_intent.succeeded',{object:'payment_intent',id:latePI,livemode:false,status:'succeeded',amount:lateTotal,amount_received:lateTotal,currency:'mxn',metadata:lateMeta})};
+  await assert.rejects(reconcileHostedPaidLab(config,lateClient,host,lateInput),/RESPONSE_INVALID/);
+  assert.equal((await integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[lateOrder.intentId])).rows[0]?.n,0);
+  assert.equal((await paymentsPool.query<{state:string}>('SELECT state FROM tala_payments_v2.payments WHERE id=$1',[lateOrder.paymentId])).rows[0]?.state,'pending');
+  wrongRemote=false;
+  assert.equal((await reconcileHostedPaidLab(config,lateClient,host,lateInput)).status,'received');
+  const lateReplay=await reconcileHostedPaidLab(config,lateClient,host,lateInput);
+  assert.ok('replayed' in lateReplay&&lateReplay.replayed);
+  assert.equal(latePosts,1);assert.equal(lateGets,3);
+  assert.equal((await integrationPool.query<{session_id:string}>('SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[lateOrder.intentId])).rows[0]?.session_id,lateSession);
+  assert.equal((await inspectM6StockHold(restaurantsPool,lateOrder.intentId))?.state,'confirmed');
+  assert.equal((await paymentsPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type='FundsConfirmed.v1'",[lateOrder.paymentId])).rows[0]?.n,1);
+  assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.payment.verified.test'",[lateOrder.orderId])).rows[0]?.n,1);
+  assert.equal((await integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[lateOrder.intentId])).rows[0]?.state,'verified');
+
   await revokeLinkedCustomerAccount(config,{authenticated:true,canRevokeIdentityLinks:true},foreign.id,'owner_request');
   await assert.rejects(tables.previewTable(foreign.session,table.qrToken),denied('M11_IDENTITY_LINK_REQUIRED'));
 
