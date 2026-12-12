@@ -124,6 +124,8 @@ export function createDineInTableService(config:{pool:Pool;qrKey:Buffer;auth:Aut
   const actor=validUuid((await auth.authenticateCustomer(credential)).customerId);
   const digest=dineInQrDigest(input.qrToken),sessionId=validUuid(input.confirmedSessionId),op=validUuid(input.operationId);
   return tx(pool,async c=>{
+   // Keep operation-before-table lock order identical to staff operations.
+   await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,936))',[actor+':'+op]);
    // Serializes all joins and session changes for this table across processes.
    const table=await qrTable(c,digest,true),session=await activeSession(c,table.id);
    if(!session||session.id!==sessionId)return fail('DINE_IN_SESSION_CHANGED');
