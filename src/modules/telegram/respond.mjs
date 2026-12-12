@@ -50,10 +50,17 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  }
  if(chatFirstCatalog&&port&&session.role==='customer'&&!session.journey&&/^(?:seguir comprando|continuar comprando|quiero seguir comprando)$/.test(t))return {text:'Tu carrito sigue guardado. ¿Qué más se te antoja? Puedes decirme el nombre del platillo.'};
  if(!chatFirstCatalog&&visualCatalogEnabled&&session.role==='customer'&&!session.journey&&mini&&/^(?:mi carrito|ver mi carrito|ver carrito|abrir mi carrito|abrir carrito|carrito|seguir comprando|continuar comprando|ver catalogo|abrir catalogo|menu|ver menu|que tienen|que hay de comer|quiero ver el menu|quiero ver mi carrito|quiero seguir comprando)$/.test(t))return {text:session.catalogCart?.length?'Tu selección está guardada. Puedes continuar comprando o revisar el total.':'¡Claro! Aquí puedes buscar comida y agregar lo que se te antoje.',reply_markup:cartViewButton(mini,session.catalogCart?.length?'Abrir mi carrito':'Explorar catálogo')};
+ if(chatFirstCatalog&&/^(?:mi identidad|identidad|estoy registrado|ya estoy registrado|mi registro|verificar mi identidad|iniciar sesion|registrarme|crear cuenta|quiero registrarme|quiero crear mi cuenta)$/.test(t)){
+  if(session.role!=='customer')return {text:'Para consultar tu cuenta de cliente, cambia al espacio de comida.'};
+  const verified=onboarding?.chatVerified===true;
+  const markup=demoAccountEnabled?miniAppButton(mini,'customer'):null;
+  const intro=verified?'Tu acceso a este chat de Telegram está verificado.':'Para verificar tu identidad necesitamos un acceso seguro.';
+  return markup?{text:intro+' La vinculación de tu cuenta TALA EATS se comprueba por separado. Puedes crearla o recuperarla en el acceso seguro, sin compartir contraseñas en el chat. (Entorno de prueba)',reply_markup:{inline_keyboard:[[{text:'Acceder a mi cuenta',web_app:markup.inline_keyboard[0][0].web_app}]]}}:{text:intro+' La vinculación de cuenta aún no está disponible. Puedes seguir explorando el catálogo sin comprar.'};
+ }
  if(demoAccountEnabled&&accountIntent(t)){
   if(session.role!=='customer')return {text:'Para consultar tu cuenta de cliente de prueba, primero cambia al perfil cliente diciendo «quiero pedir comida».'};
   const markup=miniAppButton(mini,'customer');
-  if(markup)return {text:'¡Claro! Abre tu cuenta y elige «Crear o recuperar cuenta DEMO». No necesitas escribir datos personales en el chat.',reply_markup:{inline_keyboard:[[{text:'Abrir mi cuenta',web_app:markup.inline_keyboard[0][0].web_app}]]}};
+  if(markup)return {text:chatFirstCatalog?'¡Claro! Puedes crear o recuperar tu cuenta desde el acceso seguro. No compartas contraseñas ni datos bancarios por chat. (Entorno de prueba)':'¡Claro! Abre tu cuenta y elige «Crear o recuperar cuenta DEMO». No necesitas escribir datos personales en el chat.',reply_markup:{inline_keyboard:[[{text:'Abrir mi cuenta',web_app:markup.inline_keyboard[0][0].web_app}]]}};
  }
  if(demoPurchaseEnabled&&session.role==='customer'&&/^(?:mis pedidos|ver mis pedidos|historial de pedidos|donde esta mi pedido|como va mi pedido|como va el pedido|que paso con mi pedido|estado de mi pedido|seguimiento de mi pedido|ya esta listo mi pedido|quiero ver mis pedidos|puedo ver mi pedido)$/.test(t)){const markup=miniAppButton(mini,'customer');if(markup)return {text:'Claro, aquí puedes consultar el estado actualizado de tus pedidos de prueba. 🍽️',reply_markup:markup};}
  const nav=navigationRequest(text);

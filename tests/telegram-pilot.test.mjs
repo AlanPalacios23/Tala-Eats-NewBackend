@@ -1687,7 +1687,7 @@ test('UX03 native catalog and cart work without a Mini App',async()=>{
 test('UX03 native sponsored directory caps active ads at six and opens a menu by name without a Mini App',async()=>{
  const restaurants=Array.from({length:8},(_,i)=>({key:(i+1).toString(16).repeat(24),name:'Restaurante '+(i+1),branch:'Centro',pickup:true,delivery:false}));
  const organic={key:'f'.repeat(24),name:'Orgánico',branch:'Centro',pickup:true,delivery:false};
- const s={role:'customer'},o=catalogFixture();
+ const s={role:'customer'},o=catalogFixture({storeName:restaurants[0].name,branchName:restaurants[0].branch});
  const port={directoryPage:async()=>({restaurants:[organic,...restaurants],sponsored:restaurants,nextOffset:null}),menu:async key=>key===restaurants[0].key?{restaurant:restaurants[0],offers:[o],nextOffset:null}:null,read:async()=>o};
  const options={port,chatFirstCatalog:true};
  const home=await respondToPilot('hola',s,options);
@@ -1739,4 +1739,39 @@ test('UX03 native media is transient, bounded, multipart and always retains text
  calls.length=0;await sendCatalogReply(api,123456789,{...reply,photos:[{photo:'https://example.org/a.png'}]});assert.deepEqual(calls.map(c=>c.method),['sendMessage']);
  const fetched=[];const transport=telegramApi('12345:synthetic-secret',async(url,opts)=>{fetched.push(opts);return {ok:true,json:async()=>({ok:true,result:[]})}});
  await transport('sendPhoto',new FormData());assert.equal(fetched[0].headers,undefined);assert.ok(fetched[0].body instanceof FormData);
+});
+
+
+test('UX03 rich catalog groups verified photos in pairs with discreet link actions and bounded fallback',async()=>{
+ const {richCatalogForm,sendCatalogReply}=await import('../src/modules/telegram/chat-media.mjs');
+ const photo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX3sAAAAASUVORK5CYII=';
+ const reply={text:'Restaurantes < catálogo',richCatalogTitle:'Restaurantes patrocinados',photos:Array.from({length:6},(_,i)=>({photo,caption:'Patrocinado',label:'Restaurante & '+i,action:'restaurant:menu:'+String(i+1).repeat(24)}))};
+ const form=richCatalogForm(123456789,reply),rich=JSON.parse(form.get('rich_message'));
+ assert.equal(rich.media.length,6);assert.equal((rich.html.match(/<tg-collage>/g)||[]).length,3);
+ assert.equal((rich.html.match(/style="link"/g)||[]).length,6);assert.match(rich.html,/Restaurante &amp;/);assert.match(rich.html,/&lt; catálogo/);
+ const calls=[];await sendCatalogReply(async(method)=>{calls.push(method);if(method==='sendRichMessage')throw Error('TELEGRAM_HTTP_400');},123456789,reply,{rich:true});
+ assert.deepEqual(calls,['sendRichMessage','sendMessage','sendMediaGroup']);
+ calls.length=0;await assert.rejects(sendCatalogReply(async(method)=>{calls.push(method);throw Error('TELEGRAM_NETWORK');},123456789,reply,{rich:true}),/TELEGRAM_NETWORK/);assert.deepEqual(calls,['sendRichMessage']);
+});
+
+test('UX02 identity copy never claims account linkage from verified transport alone',async()=>{
+ const s={},access=createDemoAccessRegistry(),mini={url:'https://example.org/telegram/'};
+ const opts={mini,chatFirstCatalog:true,demoAccountEnabled:true,onboarding:{access,subject:123456789,chatVerified:true}};
+ const pre=await respondToPilot('mi identidad',s,opts);assert.match(pre.text,/Bienvenido/);
+ await respondToPilot('onboard:accept:v2',s,opts);
+ const answer=await respondToPilot('mi identidad',s,opts);assert.match(answer.text,/chat de Telegram está verificado/);assert.match(answer.text,/se comprueba por separado/);assert.equal(answer.reply_markup.inline_keyboard[0][0].text,'Acceder a mi cuenta');
+ assert.equal(s.accountLinked,undefined);
+ await respondToPilot('retirar aceptación',s,opts);assert.deepEqual(s,{});
+});
+
+test('UX03 restaurant link rechecks availability and is denied without consent',async()=>{
+ const r={key:'a'.repeat(24),name:'Restaurante',branch:'Centro',pickup:true,delivery:false},o=catalogFixture({storeName:r.name,branchName:r.branch});
+ const s={},access=createDemoAccessRegistry();let active=true;
+ const port={directoryPage:async()=>({restaurants:active?[r]:[],sponsored:active?[r]:[]}),menu:async()=>({restaurant:r,offers:[o]})};
+ const opts={port,chatFirstCatalog:true,onboarding:{access,subject:123456789,chatVerified:true}};
+ const cb='restaurant:menu:'+r.key;
+ assert.match((await respondToPilot(cb,s,opts)).text,/Bienvenido/);
+ await respondToPilot('onboard:accept:v2',s,opts);
+ assert.match((await respondToPilot(cb,s,opts)).text,/Tacos DEMO/);
+ active=false;assert.match((await respondToPilot(cb,s,opts)).text,/No encontré/);
 });

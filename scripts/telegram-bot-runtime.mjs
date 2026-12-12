@@ -76,7 +76,7 @@ async function main(){
     return answer;});
     offset=u.update_id+1;
     if(!reply)continue;
-    try{await sendCatalogReply(api,m.chatId,reply);console.log('TELEGRAM_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+    try{await sendCatalogReply(api,m.chatId,reply,{rich:process.env.TALA_TELEGRAM_RICH_CATALOG_APPROVAL==='I_APPROVE_PRIVATE_RICH_CATALOG_ONLY'});console.log('TELEGRAM_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
    }
    failures=0;
   }catch(e){
