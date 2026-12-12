@@ -74,7 +74,9 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
     const deliveryAction=['delivery-places','delivery-quote','delivery-simulate'].includes(payload.action);
     const deliveryCart=['delivery-quote','delivery-simulate'].includes(payload.action);
     if(deliveryAction&&!demoAccount.port.deliveryPurchaseEnabled)return send(403,'{}');
-    if(Object.keys(payload).some(k=>!(preparing?['initData','action','reviewId']:payload.action==='delivery-simulate'?['initData','action','placeId','review']:payload.action==='delivery-quote'?['initData','action','placeId']:['pickup-pin','delivery-pin','tracking'].includes(payload.action)?['initData','action','orderId']:['initData','action']).includes(k))||!['open','profile','dashboard','prepare-order','simulate-payment','orders','pickup-pin','delivery-pin','delivery-places','delivery-quote','delivery-simulate','tracking','custom-recovery'].includes(payload.action))return send(400,'{}');
+    const noticeAction=['notifications','notification-read','notifications-read-all'].includes(payload.action);
+    if(noticeAction&&demoAccount.port.customerNoticesEnabled!==true)return send(403,'{}');
+    if(Object.keys(payload).some(k=>!(preparing?['initData','action','reviewId']:payload.action==='delivery-simulate'?['initData','action','placeId','review']:payload.action==='delivery-quote'?['initData','action','placeId']:payload.action==='notification-read'?['initData','action','notificationId']:['pickup-pin','delivery-pin','tracking'].includes(payload.action)?['initData','action','orderId']:['initData','action']).includes(k))||!['open','profile','dashboard','prepare-order','simulate-payment','orders','pickup-pin','delivery-pin','delivery-places','delivery-quote','delivery-simulate','tracking','custom-recovery','notifications','notification-read','notifications-read-all'].includes(payload.action))return send(400,'{}');
     if(payload.action==='custom-recovery'&&demoAccount.port.customCheckoutEnabled!==true)return send(403,'{}');
     if((preparing||payload.action==='orders'||payload.action==='dashboard')&&!demoAccount.port.purchaseEnabled)return send(403,'{}');
     if(preparing&&Boolean(demoAccount.port.offlinePaymentEnabled)!==(payload.action==='simulate-payment'))return send(403,'{}');
@@ -91,7 +93,7 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
      const deliveryRequest=deliveryCart?{cart:linkedPickupCart(before.catalogCart),placeId:payload.placeId,...(payload.action==='delivery-simulate'?{review:payload.review}:{})}:undefined;
      if(deliveryCart&&(typeof payload.placeId!=='string'||payload.placeId.length!==36))throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
      if(payload.action==='delivery-simulate'&&(!payload.review||typeof payload.review!=='object'||Array.isArray(payload.review)||Object.keys(payload.review).some(k=>!['fingerprint','expires','signature'].includes(k))))throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
-     const result=await demoAccount.port.run(payload.initData,payload.action,preparing?selection:undefined,['pickup-pin','delivery-pin','tracking'].includes(payload.action)?payload.orderId:undefined,deliveryRequest);
+     const result=await demoAccount.port.run(payload.initData,payload.action,preparing?selection:undefined,payload.action==='notification-read'?payload.notificationId:['pickup-pin','delivery-pin','tracking'].includes(payload.action)?payload.orderId:undefined,deliveryRequest);
      if(payload.action==='delivery-simulate'&&result?.offlineSimulation===true&&result.testOnly===true&&result.commercialReady===false&&result.status==='received'&&result.remotePaymentVerified===false&&typeof result.orderId==='string'&&typeof state.commitCatalog==='function'){
       const after={...before,catalogCart:[]};delete after.catalogReview;delete after.catalogChoices;
       try{await state.commitCatalog(user.id,before,after);return {...result,cartCleared:true};}
