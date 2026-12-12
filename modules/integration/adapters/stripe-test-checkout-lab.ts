@@ -44,9 +44,9 @@ const assertLab=()=>{
 };
 const validKey=(s:unknown):s is string=>
  typeof s==='string'&&/^[a-zA-Z0-9_.:-]{16,128}$/.test(s);
-type DineInIntentMode={fulfillment:'dine_in';sessionId:string;sessionVersion:number;reviewDigest:string;reviewExpires:number};
+type DineInIntentMode={fulfillment:'dine_in';sessionId:string;sessionVersion:number;reviewDigest:string;reviewExpires:number;hosted?:true};
 type IntentMode=LinkedFulfillment|DineInIntentMode;
-type DineInReviewInput=PickupInput&{sessionId:string;sessionVersion:number;reviewDigest:string;reviewExpires:number;expectedTotalMinor:string};
+type DineInReviewInput=PickupInput&{sessionId:string;sessionVersion:number;reviewDigest:string;reviewExpires:number;expectedTotalMinor:string;hosted?:true};
 const cartDigest=(c:LinkedPickupCart,mode:IntentMode,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence)=>createHash('sha256')
  .update(JSON.stringify({
   storeId:c.storeId,branchId:c.branchId,
@@ -233,9 +233,10 @@ export async function prepareCustomizedStripeTestLabPickup(config:StripeTestLabC
  */
 export async function bindDineInCheckoutIntentLab(config:StripeTestLabConfig,input:{
  m4SessionToken:string;cart:LinkedPickupCart;idempotencyKey:string;sessionId:string;
- sessionVersion:number;reviewDigest:string;reviewExpires:number;expectedTotalMinor:string
+ sessionVersion:number;reviewDigest:string;reviewExpires:number;expectedTotalMinor:string;hosted?:true
 }){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_INTENT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY')throw new IntegrationError('DINE_IN_INTENT_DISABLED');
+ if(input.hosted!==undefined&&(input.hosted!==true||!hostedWindowEnabled()||process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY'))throw new IntegrationError('DINE_IN_HOSTED_DISABLED');
  const cart=normalizedCart(input.cart),sessionId=validUuid(input.sessionId);
  if(!validKey(input.idempotencyKey)||!Number.isSafeInteger(input.sessionVersion)||input.sessionVersion<1||
   !/^[a-f0-9]{64}$/.test(input.reviewDigest)||!Number.isSafeInteger(input.reviewExpires)||input.reviewExpires<=Date.now()||
@@ -262,7 +263,7 @@ export async function bindDineInCheckoutIntentLab(config:StripeTestLabConfig,inp
    if(await resolveLinkedBuyer(config,input.m4SessionToken,c)!==buyerId)throw new IntegrationError('M11_IDENTITY_LINK_REQUIRED');
    const quote=await previewLinkedDineInQuote(config,cart);
    if(quote.totalMinor!==input.expectedTotalMinor||dineInQuoteDigest({sessionId,sessionVersion:membership.version},quote)!==input.reviewDigest||input.reviewExpires<=Date.now())throw new IntegrationError('DINE_IN_REVIEW_CHANGED');
-   const mode:IntentMode={fulfillment:'dine_in',sessionId,sessionVersion:membership.version,reviewDigest:input.reviewDigest,reviewExpires:input.reviewExpires};
+   const mode:IntentMode={fulfillment:'dine_in',sessionId,sessionVersion:membership.version,reviewDigest:input.reviewDigest,reviewExpires:input.reviewExpires,...(input.hosted===true?{hosted:true as const}:{})};
    const intent=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode);
    if(intent.state!=='started'||intent.m1_order_id||intent.m8_payment_id)throw new IntegrationError('DINE_IN_INTENT_NOT_PREPARABLE');
    await c.query('INSERT INTO tala_integration_v2.dine_in_checkout_bindings(intent_id,session_id,customer_id,store_id,branch_id,review_digest,expected_total_minor,review_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(intent_id) DO NOTHING',[intent.intent_id,sessionId,m4Id,cart.storeId,cart.branchId,input.reviewDigest,input.expectedTotalMinor,new Date(input.reviewExpires)]);
@@ -286,9 +287,10 @@ export async function prepareDineInPendingCheckoutLab(config:StripeTestLabConfig
   const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
   if(d?.db!==name||d.local!==true)throw new IntegrationError('M11_LAB_ONLY');
  }));
- const mode:DineInIntentMode={fulfillment:'dine_in',sessionId:validUuid(input.sessionId),sessionVersion:input.sessionVersion,reviewDigest:input.reviewDigest,reviewExpires:input.reviewExpires};
- const result=await prepareStripeTestCheckout(config,input,mode,async()=>null);
- return {...result.summary,providerIssued:false as const,paymentConfirmed:false as const,checkoutAuthorized:false as const};
+ if(input.hosted!==undefined&&(input.hosted!==true||!hostedWindowEnabled()||process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY'))throw new IntegrationError('DINE_IN_HOSTED_DISABLED');
+ const mode:DineInIntentMode={fulfillment:'dine_in',sessionId:validUuid(input.sessionId),sessionVersion:input.sessionVersion,reviewDigest:input.reviewDigest,reviewExpires:input.reviewExpires,...(input.hosted===true?{hosted:true as const}:{})};
+ const result=await prepareStripeTestCheckout(config,input,mode,async(paymentId,m4Id,orderId,totalMinor)=>input.hosted===true?reserveHostedCheckoutMethodLab(config.paymentsPool,{paymentId,customerId:m4Id,orderId,totalMinor}):null,input.hosted===true);
+ return {...result.summary,methodReserved:result.providerResult!==null,providerIssued:false as const,paymentConfirmed:false as const,checkoutAuthorized:false as const};
 }
 /** Expire only a bound review that provably never committed an M1 order.
  * A missing M11 reference alone is NOT proof: M1 may have committed before
@@ -348,7 +350,7 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
   async(c,buyerId,m4Id)=>{
    let tableContext:{storeId:string;branchId:string;tableId:string;sessionId:string}|undefined;
    if(mode.fulfillment==='dine_in'){
-    if(hosted||pricing||placeRef||custom||input.expectedTotalMinor===undefined)throw new IntegrationError('DINE_IN_PENDING_CHECKOUT_INVALID');
+    if(hosted!==(mode.hosted===true)||pricing||placeRef||custom||input.expectedTotalMinor===undefined)throw new IntegrationError('DINE_IN_PENDING_CHECKOUT_INVALID');
     const existing=await byKey(c,buyerId,input.idempotencyKey);
     if(!existing||existing.request_hash!==cartDigest(cart,mode)||existing.m4_customer_id!==m4Id)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
     if(!['started','reserved','order_created','payment_created'].includes(existing.state))throw new IntegrationError('DINE_IN_INTENT_NOT_PREPARABLE');
