@@ -1575,7 +1575,7 @@ import {DATABASES,type DbKey} from '../src/admission.js';
 import type {AddressInfo} from 'node:net';
 import {createPlace} from '../../locations/src/places.js';
 import {advanceMerchantOrder,MerchantOrderError} from '../../../src/modules/orders/merchant-orders.ts';
-import {dispatchNext,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
+import {dispatchNext,expireDispatchOffers,listDriverDispatchOffers,acceptDispatchOffer} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
 import {advanceDelivery,issueBuyerHandoffPin,finishCashOrder,finishVerifiedStripeTestDelivery,attestCash} from '../../../src/modules/orders/handoff.ts';
 import {dispatchVerifiedStripeTestOrder,issueLinkedStripeTestDeliveryPin} from '../adapters/stripe-test-dispatch-lab.js';
 import {connectCompletedCashDelivery,connectCompletedStripeTestDelivery,auditCompletedDeliveryFinance,inspectCompletedStripeTestBalance,postVerifiedStripeTestCharge,inspectCompletedStripeTestPayout,recordVerifiedStripeTestPayout} from '../adapters/completed-delivery-consumers-lab.js';
@@ -1662,6 +1662,15 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   assert.equal(offered.length,1);
   const offer=offered[0]!;
   assert.ok(offer.offerId);
+  // Simulate a stale heartbeat only on the disposable CI fixture. An
+  // unrelated or empty cohort must not expire this existing offer.
+  await config.ordersPool.query("UPDATE tala_core_v2.driver_profiles SET dispatch_heartbeat_at=clock_timestamp()-interval '91 seconds' WHERE account_id=$1",[driver]);
+  assert.equal(await expireDispatchOffers(config.ordersPool,20,{orderIds:[id()],driverIds:[driver]}),0);
+  assert.equal(await expireDispatchOffers(config.ordersPool,20,{orderIds:[first.orderId],driverIds:[id()]}),0);
+  assert.equal((await dispatchNext(config.ordersPool,{orderIds:[],driverIds:[driver]})).state,'idle');
+  assert.equal((await config.ordersPool.query("SELECT state FROM tala_core_v2.dispatch_offers WHERE id=$1",[offer.offerId])).rows[0]?.state,'offered');
+  // Restore presence in the fixture without changing the session version.
+  await config.ordersPool.query("UPDATE tala_core_v2.driver_profiles SET dispatch_heartbeat_at=clock_timestamp() WHERE account_id=$1",[driver]);
   assert.equal((await runVerifiedDispatchWorkerTick(config,workerHost,scope)).results[0]?.state,'idle');
   assert.equal((await runVerifiedDispatchWorkerTick(config,workerHost,{...scope,orderIds:[id()]})).results[0]?.state,'needs_review');
   const rows=await listDriverDispatchOffers(config.ordersPool,driver);
