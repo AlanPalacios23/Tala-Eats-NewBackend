@@ -10,7 +10,7 @@ import {dispatchVerifiedStripeTestOrder} from '../adapters/stripe-test-dispatch-
 import {registerCredentialedPendingUser,loginLabUser} from '../../users/src/auth.js';
 import {issueLabEmailChallenge,verifyLabEmailChallenge} from '../../users/src/store.js';
 import {hashPassword,issueSession} from '../../../src/modules/orders/lab-auth.js';
-import {createStore,createBranch} from '../../restaurants/src/stores.js';
+import {createStore,createBranch,setBranchHours,changeStoreStatus} from '../../restaurants/src/stores.js';
 import {IntegrationError} from '../src/events.js';
 import {linkTelegramIndependentOperatorLab,readTelegramIndependentOperatorLab} from '../adapters/telegram-operator-lab.js';
 
@@ -66,6 +66,27 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await tables.joinSession(foreign.session,join)).joined,true);
   assert.equal((await tables.joinSession(foreign.session,join)).joined,true);
   await assert.rejects(tables.joinSession(owner.session,join));
+  const context=await tables.readCustomerSession(foreign.session,service.sessionId);
+  assert.equal(context.tableId,table.tableId);
+  await assert.rejects(tables.readCustomerSession(foreign.session,uid()),denied('DINE_IN_SESSION_UNAVAILABLE'));
+  const staffPage=await tables.listStaffTables(owner.session,scope);
+  assert.equal(staffPage.tables.length,1);
+  assert.equal(staffPage.tables[0]?.guestCount,1);
+  assert.equal(staffPage.tables[0]?.sessionId,service.sessionId);
+  assert.equal(Object.hasOwn(staffPage.tables[0]!,'qrToken'),false);
+  await assert.rejects(tables.listStaffTables(foreign.session,scope));
+  await assert.rejects(tables.listStaffTables(owner.session,{...scope,afterTableId:uid()}),denied('DINE_IN_CURSOR_INVALID'));
+  // Only context validation: the existing cart shape, no quote or stock write.
+  const cart={...scope,lines:[{variantId:uid(),quantity:10,expectedVariantVersion:1}]};
+  await assert.rejects(tables.resolveCheckoutContext(foreign.session,{sessionId:service.sessionId,cart:{...cart,branchId:uid()}}),denied('DINE_IN_CART_SCOPE_MISMATCH'));
+  await assert.rejects(tables.resolveCheckoutContext(foreign.session,{sessionId:service.sessionId,cart}),denied('DINE_IN_BRANCH_CLOSED'));
+  await setBranchHours(restaurantsPool,{actorId:owner.id},{...scope,expectedVersion:1,days:Array.from({length:7},(_,weekday)=>({weekday,closed:false,openMinute:0,closeMinute:1440}))});
+  await changeStoreStatus(restaurantsPool,{actorId:owner.id},{storeId:store.id,expectedVersion:1,status:'ready'});
+  const checkout=await tables.resolveCheckoutContext(foreign.session,{sessionId:service.sessionId,cart});
+  assert.equal(checkout.fulfillment,'dine_in');
+  assert.equal(checkout.checkoutAuthorized,false);
+  assert.deepEqual(checkout.cart,cart);
+
   await revokeLinkedCustomerAccount(config,{authenticated:true,canRevokeIdentityLinks:true},foreign.id,'owner_request');
   await assert.rejects(tables.previewTable(foreign.session,table.qrToken),denied('M11_IDENTITY_LINK_REQUIRED'));
 
