@@ -71,3 +71,74 @@ Usar [matriz UX10 de 22 criterios](TELEGRAM-UX10-INTEGRAL-CERTIFICATION.md). Pri
 
 ## Reversión
 Ante fallo de arranque, acceso, inconsistencia de sesión o regresión de seguridad: detener solo el candidato, volver al SHA anterior registrado (checkout limpio), reutilizar config estable y arranque privado anterior; verificar salud y registros. Si hubo nuevas escrituras, reconciliar antes de restaurar datos; no restaurar a ciegas ni eliminar pedidos. Respaldos no se suben al repo. Mantener estado NO_GO_LIVE.
+
+## Continuidad del despliegue previo — 12-dic-2026
+Se recuperó el historial del operador: checkout /home/alan/tala-telegram-pilot, usuario alan, PM2_HOME dedicado, bot y admin online, último SHA reportado a8b6d253a5ae51a2cd781f9dcd4fecc31ed37145. Automatización financiera y FINANCE_RETRY_WORKER reportados PASS; hubo resultados contradictorios de HTTP loopback, por lo que se exige comprobar de nuevo. No se dispone de acceso directo al host.
+
+GitHub compara ese SHA con 1029a4253fa21c0681e8bcfe5dfa1a101e7fc0da: ahead 38, behind 0, 25 archivos. El delta incluye el adaptador de disponibilidad de sucursal, además de customer-browser y miniapp-server; no hay migraciones, lockfiles, dependencias ni cambios de worker financiero. La Fase A genérica anterior usa un alcance más estrecho basado en la rama base del PR; para este SHA histórico se utiliza la puerta exacta siguiente, que no permite un baseline distinto. No instalar si la versión real difiere.
+
+### Puerta inicial específica del host
+```bash
+(
+  set -euo pipefail
+  cd "$HOME/tala-telegram-pilot"
+  REF=1029a4253fa21c0681e8bcfe5dfa1a101e7fc0da
+  PREV=a8b6d253a5ae51a2cd781f9dcd4fecc31ed37145
+  BRANCH=design/telegram-chat-first-ux-v2
+  CFG="$HOME/.config/tala-telegram/pilot.env"
+  export PM2_HOME="$HOME/.pm2-tala-telegram"
+  [[ $(id -un) == alan ]]
+  [[ $(node -p 'process.versions.node.split(".")[0]') == 24 ]]
+  [[ -z $(git status --porcelain --untracked-files=no) && ! -e .env ]]
+  [[ -f "$CFG" && ! -L "$CFG" && ! -L "$(dirname "$CFG")" ]]
+  [[ $(stat -c '%u:%a' "$CFG") == "$(id -u):600" ]]
+  [[ $(stat -c '%u:%a' "$(dirname "$CFG")") == "$(id -u):700" ]]
+  git fetch origin "$BRANCH"
+  git merge-base --is-ancestor "$REF" "origin/$BRANCH"
+  CURRENT=$(git rev-parse HEAD)
+  printf 'CURRENT_SHA=%s\nCANDIDATE_SHA=%s\n' "$CURRENT" "$REF"
+  if [[ "$CURRENT" != "$PREV" ]]; then echo BASELINE_REVIEW_REQUIRED; exit 1; fi
+  git merge-base --is-ancestor "$CURRENT" "$REF"
+  printf 'CHANGED_FILES=%s\n' "$(git diff --name-only "$CURRENT" "$REF" | wc -l)"
+  [[ -x modules/integration/node_modules/.bin/tsx ]]
+  [[ -S "$PM2_HOME/rpc.sock" ]]
+  pm2 jlist | node --input-type=module -e 'let data="";for await(const c of process.stdin)data+=c;const ps=JSON.parse(data);const bot=ps.filter(p=>p.name==="tala-eats-telegram");if(bot.length!==1||bot[0].pm2_env.status!=="online"||bot[0].pm2_env.pm_cwd!==process.cwd())throw Error("BOT_PM2_GATE_FAILED");console.log("BOT_PM2=PASS");console.log("ADMIN_PM2="+(ps.some(p=>p.name==="tala-eats-admin-lab"&&p.pm2_env.status==="online")?"ONLINE":"REVIEW"));'
+  /usr/lib/postgresql/18/bin/pg_isready -h 127.0.0.1 -p 15465 -q
+  echo LAB_PG_PORT=READY
+  curl -fsS --max-time 10 http://127.0.0.1:18288/telegram/ -o /dev/null
+  echo MINIAPP_LOOPBACK=PASS
+  curl -fsS --max-time 10 http://127.0.0.1:18451/admin-lab/ -o /dev/null
+  echo ADMIN_LOOPBACK=PASS
+  echo PREFLIGHT_INITIAL=PASS
+  echo BACKUP_AND_MAINTENANCE_GATE=REQUIRED
+)
+```
+
+Este bloque no detiene, arranca ni modifica servicios o DB. La disponibilidad de puerto PostgreSQL no valida esquema o identidad. Revisar backup actualizado, restore, permisos y aislamiento antes de cualquier mantenimiento. No confundir PREFLIGHT_INITIAL=PASS con autorización de instalación. Si falla HTTP, no reiniciar a ciegas; revisar bind y logs filtrados. No ejecutar --prepare; no resembrar. Mantener worker financiero y admin sin reiniciar salvo necesidad comprobada. Validaciones físicas después de actualización. El candidato permanece fijado a 1029a4253fa21c0681e8bcfe5dfa1a101e7fc0da.
+
+### Delta revisado desde último SHA reportado
+- `docs/KALI-TELEGRAM-PILOT-ACCEPTANCE-2026-12-11.md`
+- `docs/TELEGRAM-CHAT-FIRST-UX-V2.md`
+- `docs/TELEGRAM-UX02-UX03-ACCEPTANCE.md`
+- `docs/TELEGRAM-UX03-UX05-ACCEPTANCE.md`
+- `docs/TELEGRAM-UX04-UX06-UX07-ACCEPTANCE.md`
+- `docs/TELEGRAM-UX08-UX09-UX10-ACCEPTANCE.md`
+- `docs/TELEGRAM-UX10-INTEGRAL-CERTIFICATION.md`
+- `modules/integration/adapters/telegram-restaurant-directory-lab.ts`
+- `scripts/telegram-bot-runtime.mjs`
+- `scripts/ux-browser-lab.mjs`
+- `src/modules/telegram/catalog-browser.mjs`
+- `src/modules/telegram/catalog-view.mjs`
+- `src/modules/telegram/chat-checkout.mjs`
+- `src/modules/telegram/chat-custom-selection.mjs`
+- `src/modules/telegram/chat-directory.mjs`
+- `src/modules/telegram/chat-media.mjs`
+- `src/modules/telegram/chat-service.mjs`
+- `src/modules/telegram/customer-browser.mjs`
+- `src/modules/telegram/miniapp-server.mjs`
+- `src/modules/telegram/onboarding.mjs`
+- `src/modules/telegram/pilot.mjs`
+- `src/modules/telegram/respond.mjs`
+- `src/modules/telegram/workspace-theme.mjs`
+- `tests/telegram-catalog-ux.test.mjs`
+- `tests/telegram-pilot.test.mjs`
