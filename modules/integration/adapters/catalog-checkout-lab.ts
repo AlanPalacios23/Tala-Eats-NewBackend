@@ -5,6 +5,7 @@
  * Never publish as a customer checkout route.
  */
 import type {Pool,PoolClient} from 'pg';
+import {createHash} from 'node:crypto';
 import {readOfferSnapshot} from '../../restaurants/src/catalog.js';
 import {getBranchAvailability} from '../../restaurants/src/stores.js';
 import {readAuthenticatedProfile,readMyIdentityRole}
@@ -308,6 +309,12 @@ export async function previewLinkedDineInQuote(config:CatalogQuoteLabConfig,inpu
    lines:verified.map(x=>({variantId:x.variantId,name:x.name,quantity:x.quantity,unitMinor:x.unitMinor,expectedVariantVersion:x.expectedVersion})),
    stockReserved:false as const,paymentAuthorized:false as const,commercialReady:false as const};
  },true);
+}
+/** Review checksum, not an authentication token or payment proof. */
+export function dineInQuoteDigest(session:{sessionId:string;sessionVersion:number},quote:Awaited<ReturnType<typeof previewLinkedDineInQuote>>){
+ return createHash('sha256').update(JSON.stringify({sessionId:validUuid(session.sessionId),sessionVersion:session.sessionVersion,
+  policyVersion:quote.policyVersion,itemsMinor:quote.itemsMinor,serviceFeeMinor:quote.serviceFeeMinor,totalMinor:quote.totalMinor,
+  lines:[...quote.lines].sort((a,b)=>a.variantId.localeCompare(b.variantId))})).digest('hex');
 }
 export async function resolveLinkedBuyer(config:Pick<CatalogLabConfig,'usersPool'|'ordersPool'|'usersPasswordPepper'>,
  sessionToken:string,c:PoolClient){
