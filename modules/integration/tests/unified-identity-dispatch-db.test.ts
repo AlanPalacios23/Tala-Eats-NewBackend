@@ -181,6 +181,49 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.cancelled'",[prepared[0].orderId])).rows[0]?.n,1);
   assert.equal((await integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[prepared[0].intentId])).rows[0]?.state,'expired');
 
+  // Certify both ambiguous commits using the same branch/session/catalog.
+  // Each order is isolated CI data; no provider request or Kali purchase.
+  for(const failedState of ['order_created','payment_created'] as const){
+   const fresh=await tables.previewQuote(foreign.session,{sessionId:service.sessionId,cart});
+   const interrupted={...reviewed,idempotencyKey:uid(),reviewDigest:fresh.reviewDigest,expectedTotalMinor:fresh.quote.totalMinor,reviewExpires:Date.now()+5000};
+   const boundIntent=await bindDineInCheckoutIntentLab(config,interrupted);
+   const interruptedIntegration=new Proxy(integrationPool,{get(target,key){
+    if(key==='connect')return async()=>{
+     const client=await target.connect();
+     return new Proxy(client,{get(connection,member){
+      if(member==='query')return async(sql:string,args?:unknown[])=>{
+       if(sql.includes('UPDATE tala_integration_v2.stripe_test_checkout_intents')&&args?.[0]===boundIntent.intentId&&args?.[1]===failedState)throw Error('INJECTED_M11_POINTER_FAILURE');
+       return connection.query(sql,args);
+      };
+      const value=Reflect.get(connection,member,connection);return typeof value==='function'?value.bind(connection):value;
+     }});
+    };
+    const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
+   }});
+   await assert.rejects(prepareDineInPendingCheckoutLab({...config,integrationPool:interruptedIntegration},interrupted),/INJECTED_M11_POINTER_FAILURE/);
+   const partial=(await integrationPool.query<{state:string;m1_order_id:string|null;m8_payment_id:string|null}>('SELECT state,m1_order_id,m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[boundIntent.intentId])).rows[0]!;
+   const committed=(await ordersPool.query<{id:string}>('SELECT id FROM tala_core_v2.orders WHERE buyer_id=$1 AND idempotency_key=$2',[buyerId,interrupted.idempotencyKey])).rows[0]!;
+   assert.ok(committed.id);
+   assert.equal(partial.m8_payment_id,null);
+   assert.equal(partial.state,failedState==='order_created'?'reserved':'order_created');
+   assert.equal(partial.m1_order_id,failedState==='order_created'?null:committed.id);
+   const before=(await paymentsPool.query<{id:string}>('SELECT id FROM tala_payments_v2.payments WHERE order_ref=$1',[committed.id])).rows;
+   assert.equal(before.length,failedState==='order_created'?0:1);
+   await delay(Math.max(0,interrupted.reviewExpires-Date.now())+100);
+   await assert.rejects(expireUncommittedDineInCheckoutLab(config,expiryHost,boundIntent.intentId),denied('DINE_IN_PENDING_RECONCILIATION_REQUIRED'));
+   const recovered=await Promise.all([cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,boundIntent.intentId),cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,boundIntent.intentId)]);
+   assert.equal(recovered.filter(x=>!x.replayed).length,1);
+   assert.ok(recovered.every(x=>x.orderId===committed.id&&x.inventoryRestored&&!x.paymentConfirmed));
+   const after=(await paymentsPool.query<{id:string;state:string;provider_ref:string|null}>('SELECT id,state,provider_ref FROM tala_payments_v2.payments WHERE order_ref=$1',[committed.id])).rows;
+   assert.equal(after.length,1);
+   assert.equal(after[0]?.state,'canceled');
+   assert.equal(after[0]?.provider_ref,null);
+   if(before.length)assert.equal(after[0]?.id,before[0]?.id);
+   assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]?.stock,20);
+   assert.equal((await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[branch.id,variant.id])).rows[0]?.quantity,20);
+   assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.cancelled'",[committed.id])).rows[0]?.n,1);
+  }
+
   await revokeLinkedCustomerAccount(config,{authenticated:true,canRevokeIdentityLinks:true},foreign.id,'owner_request');
   await assert.rejects(tables.previewTable(foreign.session,table.qrToken),denied('M11_IDENTITY_LINK_REQUIRED'));
 
