@@ -1351,13 +1351,14 @@ test('Telegram checkout preflight is fail-closed before any provider or database
 import {createTelegramDemoAccountPort} from '../adapters/telegram-demo-account-runtime.js';
 test('RC9 private account port prepares a persisted M1/M8 order and returns owned history without provider calls',{skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY'};
+ const notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL??'',max:4});
+ const flags={TALA_TELEGRAM_CUSTOMER_NOTICES_APPROVAL:'I_APPROVE_PRIVATE_CUSTOMER_M5_INBOX_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_MINIAPP_ACCOUNT_ONLY',TALA_TELEGRAM_REGISTRATION_APPROVAL:'I_APPROVE_SYNTHETIC_M4_ENROLLMENT_ONLY',TALA_TELEGRAM_PROVISION_APPROVAL:'I_APPROVE_SYNTHETIC_NEW_CUSTOMER_PROJECTION_ONLY'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>;close:()=>Promise<void>}|undefined;
  try{
   const product=await setup(f.config,4,'RC9 DEMO '+id().slice(0,8));
   const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url'),allowed=new Set(['123456789']);
-  const config={...f.config,botToken,allowed,subjectKey:randomBytes(32),emailSecret:randomBytes(32)};
+  const config={...f.config,notificationPool,botToken,allowed,subjectKey:randomBytes(32),emailSecret:randomBytes(32)};
   const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
   const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
   state=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed});
@@ -1383,7 +1384,31 @@ test('RC9 private account port prepares a persisted M1/M8 order and returns owne
   const history=await port.run(proof(),'orders');
   assert.ok('orders' in history);assert.deepEqual(history.orders.map(o=>o.orderId),[result.orderId]);
   assert.equal(history.orders[0]?.paymentStatus,'pending');
- }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),f.close()]);}
+  const {publishNotification}=await import('../../notifications/src/store.js');
+  const own=(await config.integrationPool.query<{m4_user_id:string}>('SELECT m4_user_id FROM tala_integration_v2.telegram_demo_enrollments WHERE bot_id=$1',[botId])).rows[0]!.m4_user_id;
+  const other=await customer(config);
+  const event={sourceEventId:id(),recipientId:own,app:'customer' as const,eventType:'order.confirmed' as const,resourceId:result.orderId};
+  const published=await publishNotification(notificationPool,event);
+  assert.ok(published.notification);
+  assert.equal((await publishNotification(notificationPool,event)).replayed,true);
+  const foreign=await publishNotification(notificationPool,{...event,sourceEventId:id(),recipientId:other.m4Id});
+  assert.ok(foreign.notification);
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const inbox=await port.run(proof(),'notifications');
+  assert.ok('items' in inbox);assert.equal(inbox.unreadCount,1);assert.equal(inbox.items.length,1);assert.equal(inbox.items[0]?.id,published.notification.id);
+  assert.doesNotMatch(JSON.stringify(inbox),/deepLink|recipientId|resourceId/);
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  await assert.rejects(port.run(proof(),'notification-read',undefined,foreign.notification.id),/NOTICE_NOT_FOUND/);
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const read=await port.run(proof(),'notification-read',undefined,published.notification.id);
+  assert.ok('items' in read);assert.equal(read.unreadCount,0);assert.ok(read.items[0]?.readAt);
+  await publishNotification(notificationPool,{...event,sourceEventId:id(),eventType:'order.preparing'});
+  await new Promise(resolve=>setTimeout(resolve,1600));
+  const all=await port.run(proof(),'notifications-read-all');
+  assert.ok('items' in all);assert.equal(all.unreadCount,0);
+  const foreignState=await notificationPool.query("SELECT read_at FROM tala_notifications_v2.inbox WHERE id=$1",[foreign.notification.id]);
+  assert.equal(foreignState.rows[0]?.read_at,null);
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await state?.close();await Promise.all([paymentsPool.end(),notificationPool.end(),f.close()]);}
 });
 
 import {createTelegramDemoOperatorPort} from '../adapters/telegram-demo-operator-runtime.js';
