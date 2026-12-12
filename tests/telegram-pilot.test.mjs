@@ -1808,3 +1808,22 @@ test('UX05 delivery unavailable and empty checkout do not invent totals or start
  const result=await say('a domicilio');assert.match(result.text,/no tiene entrega disponible/);assert.equal(s.catalogReview,undefined);
  assert.equal(result.reply_markup.inline_keyboard[0][0].callback_data,'checkout:pickup');
 });
+
+test('UX04 chat saves only explicit verified modifier choices and preserves selection on invalid input',async()=>{
+ const o=catalogFixture(),s={role:'customer'},digest='a'.repeat(64);
+ const port={search:async()=>[o],read:async()=>o,modifierPreview:{describe:async()=>({previewOnly:true,version:o.version,baseUnitMinor:o.priceMinor,schemaDigest:digest,groups:[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'}]}]}),preview:async input=>({previewOnly:true,cartChanged:false,commercialReady:false,stockReserved:false,paymentConfirmed:false,schemaDigest:digest,quantity:input.quantity,labels:['Salsa: Verde'],illustrativeTotalMinor:'13910'})}};
+ const say=t=>respondToPilot(t,s,{port,chatFirstCatalog:true});
+ await say('quiero tacos');assert.match((await say('personalizar opcion 1')).text,/Verde/);
+ assert.match((await say('guardar opcion 1 cantidad 2 con roja')).text,/No pude identificar/);assert.equal(s.catalogCustomBasket,undefined);
+ assert.match((await say('guardar opcion 1 cantidad 2 con verde')).text,/Guardé 2/);assert.equal(s.catalogCustomBasket[0].quantity,2);
+ assert.match((await say('mi carrito')).text,/Salsa: Verde/);
+ const saved=structuredClone(s.catalogCustomBasket);await say('guardar opcion 1 cantidad 2 con roja');assert.deepEqual(s.catalogCustomBasket,saved);
+ await say('quitar seleccion 1');assert.equal(s.catalogCustomBasket,undefined);
+});
+test('UX06 and UX07 secure navigation never invents status or grants operator access',async()=>{
+ const mini={url:'https://example.org/telegram/'},opts={mini,chatFirstCatalog:true,demoPurchaseEnabled:true};
+ const c={role:'customer'};assert.match((await respondToPilot('donde esta mi pedido',c,opts)).text,/estado actualizado/);
+ assert.match((await respondToPilot('quiero un reembolso',c,opts)).text,/No he abierto un ticket/);
+ const m={role:'merchant'};assert.match((await respondToPilot('mis pedidos',m,opts)).text,/no tengo acceso operativo/);
+ const r=await respondToPilot('mis pedidos',m,{...opts,operatorAvailable:true});assert.match(r.text,/no se cambia ningún pedido/);assert.match(r.reply_markup.inline_keyboard[0][0].web_app.url,/space=merchant/);
+});
