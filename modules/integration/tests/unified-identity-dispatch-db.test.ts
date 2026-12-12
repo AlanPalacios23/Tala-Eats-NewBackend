@@ -264,23 +264,17 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   }finally{if(priorWindowFlag===undefined)delete process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL;else process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL=priorWindowFlag;}
 
   await delay(Math.max(0,hostedReview.reviewExpires-Date.now())+100);
-  const expiredHosted=await cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,hosted.intentId);
-  assert.equal(expiredHosted.inventoryRestored,true);
-  assert.equal(expiredHosted.paymentConfirmed,false);
-  assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]?.stock,20);
-  assert.equal((await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[branch.id,variant.id])).rows[0]?.quantity,20);
-
-  // Remote-expiry evidence fixture. Persisted claim/session represents a
-  // simulated provider response; the actual dine-in executor is still disabled.
-  const remoteQuote=await tables.previewQuote(foreign.session,{sessionId:service.sessionId,cart});
-  const remoteReview={...hostedReview,idempotencyKey:uid(),reviewDigest:remoteQuote.reviewDigest,expectedTotalMinor:remoteQuote.quote.totalMinor,reviewExpires:Date.now()+12000};
-  await bindDineInCheckoutIntentLab(config,remoteReview);
-  const remoteOrder=await prepareDineInPendingCheckoutLab(config,remoteReview);
-  const window=await persistOwnedHostedWindowLab(planConfig,{...planInput,orderId:remoteOrder.orderId,paymentId:remoteOrder.paymentId});
+  await assert.rejects(cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,hosted.intentId),denied('DINE_IN_HOSTED_TERMINAL_EVIDENCE_REQUIRED'));
+  assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]?.stock,10);
+  assert.equal((await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[branch.id,variant.id])).rows[0]?.quantity,10);
+  // Reuse the existing hosted order for the simulated terminal evidence test.
+  // Direct fixture claim/session insertion is NOT an enabled dine-in executor.
+  const remoteOrder=hosted;
+  const window=(await integrationPool.query<{expires_at:Date}>('SELECT expires_at FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[hosted.intentId])).rows[0]!;
   const sessionId='cs_test_Tala'+randomBytes(12).toString('hex');
   await integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[remoteOrder.intentId]);
   await integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_sessions(intent_id,session_id) VALUES($1,$2)',[remoteOrder.intentId,sessionId]);
-  const base={object:'checkout.session',id:sessionId,livemode:false,mode:'payment',currency:'mxn',amount_total:37450,client_reference_id:remoteOrder.orderId,metadata:{order_id:remoteOrder.orderId,m8_payment_id:remoteOrder.paymentId},expires_at:Math.floor(Date.parse(window.expiresAt)/1000),payment_status:'unpaid'};
+  const base={object:'checkout.session',id:sessionId,livemode:false,mode:'payment',currency:'mxn',amount_total:37450,client_reference_id:remoteOrder.orderId,metadata:{order_id:remoteOrder.orderId,m8_payment_id:remoteOrder.paymentId},expires_at:Math.floor(window.expires_at.getTime()/1000),payment_status:'unpaid'};
   let remoteExpired=false,ambiguous=false;
   const transport:typeof fetch=async()=>Response.json({...base,status:remoteExpired?'expired':'open',payment_intent:ambiguous?'pi_TestAmbiguous123':null});
   const client=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport});
@@ -295,7 +289,6 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   remoteExpired=true;ambiguous=true;
   await assert.rejects(reconcileHostedExpiredLab(config,client,host,expiry),/EXPIRY_UNPROVEN/);
   assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]?.stock,10);
-  await delay(Math.max(0,remoteReview.reviewExpires-Date.now())+100);
   await assert.rejects(cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,remoteOrder.intentId),denied('DINE_IN_PENDING_RECONCILIATION_REQUIRED'));
   ambiguous=false;
   const reconciled=await reconcileHostedExpiredLab(config,client,host,expiry);
