@@ -24,9 +24,9 @@ const reject=():never=>{throw new IntegrationError('M11_PRICING_POLICY_MISMATCH'
  * finalization. No caller may dictate merchant commission, customer service
  * or platform split through a loose versioned JSON snapshot.
  */
-function validateSnapshot(
- raw:unknown,fulfillment:'pickup'|'delivery'|'dine_in',orderTotal:string,
- policy:typeof APPROVED_POLICY_V3|typeof APPROVED_POLICY_V4|typeof APPROVED_DINE_IN_POLICY
+function validateSnapshot<F extends 'pickup'|'delivery'|'dine_in',P extends typeof APPROVED_POLICY_V3|typeof APPROVED_POLICY_V4|typeof APPROVED_DINE_IN_POLICY>(
+ raw:unknown,fulfillment:F,orderTotal:string,
+ policy:P
 ){
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||!valid.test(orderTotal))
   reject();
