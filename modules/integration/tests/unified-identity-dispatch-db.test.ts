@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac,randomBytes,randomUUID as uid} from 'node:crypto';
 import pg from 'pg';
+import {createDineInExistingIdentityService} from '../adapters/dine-in-existing-identity.js';
+import {linkControlledCustomerAccounts} from '../adapters/order-ownership-lab.js';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
 import {createDriverIdentityBridgeLab} from '../adapters/driver-identity-bridge-lab.js';
 import {dispatchVerifiedStripeTestOrder} from '../adapters/stripe-test-dispatch-lab.js';
@@ -30,7 +32,7 @@ async function account(pool:pg.Pool,role:'merchant'|'courier'|'customer'){
 test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver accounts, revocation and guarded dispatch',{skip:!enabled,timeout:120000},async()=>{
  const usersPool=new pg.Pool({connectionString:urls.users}),ordersPool=new pg.Pool({connectionString:urls.orders}),restaurantsPool=new pg.Pool({connectionString:urls.restaurants}),integrationPool=new pg.Pool({connectionString:urls.integration}),paymentsPool=new pg.Pool({connectionString:urls.payments});
  const config={usersPool,ordersPool,restaurantsPool,integrationPool,paymentsPool,usersPasswordPepper:pepper};
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const flags={TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{close:()=>Promise<void>;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>}|undefined;
  try{
@@ -49,6 +51,24 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal(linked.filter(x=>!x.replayed).length,1);
   assert.equal((await merchant.resolveReadScope({...scope,sessionToken:owner.session})).m1RestaurantId,restaurantId);
   await assert.rejects(merchant.resolveReadScope({...scope,sessionToken:foreign.session}),denied('M11_MERCHANT_SESSION_REQUIRED'));
+  // Existing M4/M1/M6 fixture, no new order or alternate identity engine.
+  const tables=createDineInExistingIdentityService({...config,qrKey:randomBytes(32)});
+  const tableInput={...scope,label:'Mesa 10',capacity:10,operationId:uid()};
+  await assert.rejects(tables.registerTable(foreign.session,tableInput));
+  await assert.rejects(tables.registerTable(owner.session,{...tableInput,branchId:uid()}),denied('M11_MERCHANT_BRANCH_NOT_LINKED'));
+  const table=await tables.registerTable(owner.session,tableInput);
+  const service=await tables.openSession(owner.session,{...scope,tableId:table.tableId,operationId:uid()});
+  await assert.rejects(tables.previewTable(foreign.session,table.qrToken),denied('M11_IDENTITY_LINK_REQUIRED'));
+  const buyerId=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Unified LAB',$2,'customer') RETURNING id",[foreign.email,await hashPassword(password)])).rows[0]!.id;
+  await linkControlledCustomerAccounts(config,{m4SessionToken:foreign.session,m1SessionToken:await issueSession(ordersPool,buyerId)});
+  assert.equal((await tables.previewTable(foreign.session,table.qrToken)).sessionId,service.sessionId);
+  const join={qrToken:table.qrToken,confirmedSessionId:service.sessionId,operationId:uid()};
+  assert.equal((await tables.joinSession(foreign.session,join)).joined,true);
+  assert.equal((await tables.joinSession(foreign.session,join)).joined,true);
+  await assert.rejects(tables.joinSession(owner.session,join));
+  await integrationPool.query("INSERT INTO tala_integration_v2.customer_link_revocations(m4_user_id,reason) VALUES($1,'owner_request')",[foreign.id]);
+  await assert.rejects(tables.previewTable(foreign.session,table.qrToken),denied('M11_IDENTITY_LINK_REQUIRED'));
+
   await ordersPool.query('INSERT INTO tala_core_v2.driver_profiles(account_id,approved) VALUES($1,false)',[driverId]);
   const dp={m4SessionToken:courier.session,m1SessionToken:await issueSession(ordersPool,driverId)};
   await assert.rejects(driver.link(dp),denied('M11_DRIVER_NOT_APPROVED'));
@@ -88,5 +108,6 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await merchant.revoke({sessionToken:owner.session,operationId:uid()});
   await assert.rejects(readTelegramIndependentOperatorLab(tc,tm),/IDENTITY_LINK_REVOKED/);
   await assert.rejects(merchant.resolveReadScope({...scope,sessionToken:owner.session}),denied('M11_IDENTITY_LINK_REVOKED'));
+  await assert.rejects(tables.rotateQr(owner.session,{...scope,tableId:table.tableId,expectedVersion:table.version,operationId:uid()}),denied('M11_IDENTITY_LINK_REVOKED'));
  }finally{await state?.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([usersPool.end(),ordersPool.end(),restaurantsPool.end(),integrationPool.end(),paymentsPool.end()]);}
 });
