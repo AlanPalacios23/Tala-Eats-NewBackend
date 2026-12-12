@@ -355,13 +355,13 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_sessions(intent_id,session_id) VALUES($1,$2)',[paidOrder.intentId,paidSession]);
   const paidMeta={order_id:paidOrder.orderId,m8_payment_id:paidOrder.paymentId};
   const paidBase={...base,id:paidSession,client_reference_id:paidOrder.orderId,metadata:paidMeta,expires_at:Math.floor(Date.parse(paidWindow.expiresAt)/1000)};
-  const signed=(type:string,obj:unknown)=>{
+  const signProviderEvent=(type:string,obj:unknown)=>{
    const bytes=Buffer.from(JSON.stringify({id:'evt_Tala'+randomBytes(12).toString('hex'),livemode:false,type,data:{object:obj}})),ts=Math.floor(Date.now()/1000);
    return {raw:bytes,signature:'t='+ts+',v1='+createHmac('sha256',secret).update(ts+'.').update(bytes).digest('hex')};
   };
   const paidInput={intentId:paidOrder.intentId,secret,fulfillment:'dine_in' as const,
-   sessionEvent:signed('checkout.session.completed',{...paidBase,status:'complete',payment_status:'paid',payment_intent:paidPI}),
-   intentEvent:signed('payment_intent.succeeded',{object:'payment_intent',id:paidPI,livemode:false,status:'succeeded',amount:37450,amount_received:37450,currency:'mxn',metadata:paidMeta})};
+   sessionEvent:signProviderEvent('checkout.session.completed',{...paidBase,status:'complete',payment_status:'paid',payment_intent:paidPI}),
+   intentEvent:signProviderEvent('payment_intent.succeeded',{object:'payment_intent',id:paidPI,livemode:false,status:'succeeded',amount:37450,amount_received:37450,currency:'mxn',metadata:paidMeta})};
   let providerPaid=false;
   const paidClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async()=>Response.json({...paidBase,status:providerPaid?'complete':'open',payment_status:providerPaid?'paid':'unpaid',payment_intent:providerPaid?paidPI:null})});
   await assert.rejects(reconcileHostedPaidLab(config,paidClient,host,{...paidInput,intentEvent:{...paidInput.intentEvent,signature:'invalid'}}));
