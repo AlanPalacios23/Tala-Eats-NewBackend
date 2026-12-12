@@ -1,9 +1,9 @@
 // Shared Mini App visual system. Static same-origin CSS; no external assets.
 export const workspaceCSS=`
-:root{--te-accent:#d52d4a;--te-bg:var(--tg-theme-bg-color,#121212);--te-surface:var(--tg-theme-secondary-bg-color,#222);--te-text:var(--tg-theme-text-color,#fff);--te-muted:var(--tg-theme-hint-color,#aaa);--te-border:color-mix(in srgb,var(--te-text) 14%,transparent);--te-radius:20px}
-main{max-width:640px;padding: max(18px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom))}
+:root{--te-accent:var(--te-text);--te-accent-ink:var(--te-bg);--te-bg:var(--tg-theme-bg-color,#121212);--te-surface:var(--tg-theme-secondary-bg-color,#222);--te-text:var(--tg-theme-text-color,#fff);--te-muted:var(--tg-theme-hint-color,#aaa);--te-border:color-mix(in srgb,var(--te-text) 14%,transparent);--te-radius:18px}
+main{max-width:640px;padding: max(18px,env(safe-area-inset-top)) 14px max(24px,env(safe-area-inset-bottom))}
 header{padding:4px 0 14px;border-bottom:1px solid var(--te-border)}
-.brand{font-size:24px;letter-spacing:-.8px}.brand::before{background:var(--te-accent)}
+.brand{font-size:22px;letter-spacing:-.6px}.brand::before{display:none}
 .pill{font-size:11px;white-space:nowrap;border-color:var(--te-border);color:var(--te-muted)}
 h1{font-size:clamp(24px,6vw,32px);line-height:1.18;margin:20px 0 6px;letter-spacing:-.7px}
 #status{margin:0 0 18px;min-height:1.5em}
@@ -11,7 +11,7 @@ h1{font-size:clamp(24px,6vw,32px);line-height:1.18;margin:20px 0 6px;letter-spac
 .panel h2{font-size:18px;line-height:1.3;margin:0 0 12px}.panel h3{font-size:16px;line-height:1.35;margin:0 0 6px}
 button{min-height:44px;line-height:1.25;touch-action:manipulation}
 .panel button,.panel button:first-of-type{background:transparent;color:var(--te-text);border:1px solid var(--te-border);border-radius:14px;min-height:48px;box-shadow:none}
-.panel button.primary,.panel button.primary:first-of-type,.customer-flow button:not(.secondary):not(.nav-chip){background:var(--te-accent);color:#fff;border-color:transparent;font-weight:700}
+.panel button.primary,.panel button.primary:first-of-type,.customer-flow button:not(.secondary):not(.nav-chip){background:var(--te-accent);color:var(--te-accent-ink);border-color:transparent;font-weight:700}
 .panel button.secondary,.panel button.secondary:first-of-type{background:transparent;color:var(--te-text);border:1px solid var(--te-border)}
 .panel button.danger{color:var(--te-text);border-color:#d52d4a88;background:transparent}
 button:disabled{opacity:.55;cursor:default}button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--te-accent);outline-offset:3px}
@@ -36,6 +36,7 @@ button:disabled{opacity:.55;cursor:default}button:focus-visible,a:focus-visible,
 .fulfillment-modes{display:grid;grid-template-columns:1fr 1fr;gap:8px}.fulfillment-modes button,.fulfillment-modes button:first-of-type{margin:0;min-height:50px;font-weight:650}.fulfillment-modes button[aria-pressed=true]{border:2px solid var(--te-accent);background:var(--te-bg);font-weight:750}.customer-flow .workspace-section{min-width:0}
 .customer-flow .fulfillment-modes button{min-width:0;overflow-wrap:anywhere}.customer-flow[aria-busy=true] .workspace-nav{opacity:.7}
 @media(max-width:360px){main{padding-inline:12px}.panel{padding:12px}.brand{font-size:22px}.food-body{padding:9px}.food-qty{grid-template-columns:40px 1fr 40px}}
+.operator-metric{min-height:78px}.operator-summary{gap:8px}.operator-workspace .order-card{padding:12px}.operator-workspace .order-card h3{overflow-wrap:anywhere}.operator-workspace .order-card-head{align-items:center}.operator-workspace .state-tag{max-width:100%;white-space:normal}.catalog-single .food-detail-panel{grid-column:1/-1}.catalog-single .food-photo-trigger{min-width:0}.customer-flow .order-line{gap:8px}.customer-flow .order-line>*{min-width:0;overflow-wrap:anywhere}.panel button:focus-visible,summary:focus-visible{outline:2px solid var(--te-text);outline-offset:2px}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 `;
 
@@ -55,3 +56,5 @@ export const compactWorkspaceCSS=`
 export const commercialCatalogCSS=`.food-art{position:relative;overflow:hidden}.food-photo{width:100%;height:100%;position:absolute;inset:0;object-fit:cover}.food-description summary{min-height:44px;display:flex;align-items:center;font-size:13px;cursor:pointer;font-weight:650}.food-description p{overflow-wrap:anywhere;padding:0 0 8px}.food-description summary:focus-visible{outline:2px solid var(--te-accent);outline-offset:2px}`;
 
 export const restaurantDirectoryCSS=`.restaurant-directory{display:grid;gap:12px}.restaurant-directory h2{font-size:20px;margin:4px 0}.restaurant-card{background:var(--te-surface);border:1px solid var(--te-border);border-radius:18px;padding:16px;display:grid;gap:8px}.restaurant-card h3,.restaurant-card h2{font-size:18px;margin:0;overflow-wrap:anywhere}.restaurant-card button{min-height:48px}.restaurant-card .food-meta{line-height:1.45}`;
+
+// UX09 shared workspace polish, without changing existing controls or transport.

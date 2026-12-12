@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {cleanCatalogChoices,cleanCatalogCart,cleanCheckoutReview,catalogChoiceKey,catalogCartReply,rememberCatalogOffers,linkedPickupCart,cleanCustomBasket} from './catalog-cart.mjs';
 import {quoteOrder} from '../orders/pricing.ts';
 import {cleanOnboarding} from './onboarding.mjs';
+import {cleanDirectoryBranch,sponsoredBranches,restaurantCover} from './chat-directory.mjs';
 
 export function cartViewButton(mini,label='Abrir mi carrito',browse=false){
  if(!mini)return null;
@@ -10,7 +11,7 @@ export function cartViewButton(mini,label='Abrir mi carrito',browse=false){
 }
 const keyPattern=/^[a-f0-9]{12}$/;
 const revision=s=>createHash('sha256').update(JSON.stringify([s.catalogCart??[],s.catalogReview??null,s.catalogChoices??null,s.catalogCustomBasket??null])).digest('hex').slice(0,24);
-export function visualCatalogReply(reply,session,mini){
+export function visualCatalogReply(reply,session,mini,{chatFirst=false}={}){
  const choices=cleanCatalogChoices(session.catalogChoices);
  if(!mini||!choices||choices.expires<=Date.now())return reply;
  const rows=reply?.reply_markup?.inline_keyboard;
@@ -19,6 +20,11 @@ export function visualCatalogReply(reply,session,mini){
  url.searchParams.set('space','customer');url.searchParams.set('view','catalog');
  url.searchParams.set('key',catalogChoiceKey(choices));
  const qty=Number(rows[0][0].callback_data.split(':')[4]??1);url.searchParams.set('qty',String(qty));
+ if(chatFirst){
+  // Preserve exact authoritative offer labels, quantities, price basis and callback keys.
+  // The optional expanded catalog never replaces the native selection actions.
+  return {...reply,reply_markup:{inline_keyboard:[...rows,[{text:'Ver catálogo completo (opcional)',web_app:{url:url.href}}]]}};
+ }
  const restaurants=new Set(choices.offers.map(o=>o.storeId)).size;
  const budgetIntro=/^Estas opciones de prueba encajan en tu presupuesto de \$[0-9]+\.[0-9]{2} MXN:/.exec(reply.text??'')?.[0];
  return {text:(budgetIntro?budgetIntro.replace(/:$/,'.')+' Los importes del catálogo son por producto; el servicio se calcula en el carrito. ':'¡Encontré '+choices.offers.length+(choices.offers.length===1?' opción':' opciones')+(restaurants>1?' de '+restaurants+' restaurantes':'')+'! ')+(qty>1?'Ya dejé seleccionadas '+qty+' órdenes. ':'')+'Abre el catálogo para comparar precios y elegir lo que más se te antoje. 🛍️',reply_markup:{inline_keyboard:[[{text:'🍽️ Ver catálogo',web_app:{url:url.href}}]]}};
@@ -151,13 +157,13 @@ export async function runCatalogView({state,port,userId,payload,clock=Date.now,c
   }catch{return {...result,message:'No pude verificar la personalización. Revisa las opciones y vuelve a cotizar. Tu carrito sigue igual.'};}
  }
  const after=structuredClone(before);
- const safeBranch=x=>x&&typeof x.key==='string'&&/^[a-f0-9]{24}$/.test(x.key)&&typeof x.name==='string'&&x.name.trim()&&typeof x.branch==='string'&&x.branch.trim()&&x.pickup===true?{key:x.key,name:x.name.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,100),branch:x.branch.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,100),pickup:true,delivery:x.delivery===true}:null;
+ const safeBranch=cleanDirectoryBranch;
  if(action==='directory'){
   if(typeof port.directory!=='function')throw Error('INVALID_REQUEST');
   const offset=payload.offset??0;if(!Number.isSafeInteger(offset)||offset<0||offset>=300||offset%30!==0)throw Error('INVALID_REQUEST');
   const page=typeof port.directoryPage==='function'?await port.directoryPage(offset):offset===0?{restaurants:await port.directory(),nextOffset:null}:null;if(!page)throw Error('INVALID_REQUEST');const rows=page.restaurants;if(!Array.isArray(rows))throw Error('OPERATION_FAILED');
   const restaurants=rows.slice(0,30).map(safeBranch).filter(Boolean).filter((x,i,a)=>a.findIndex(y=>y.key===x.key)===i);
-  const sponsored=offset===0&&Array.isArray(page.sponsored)?page.sponsored.slice(0,10).map(safeBranch).filter(Boolean).filter((x,i,a)=>a.findIndex(y=>y.key===x.key)===i):[];
+  const sponsored=offset===0?await Promise.all(sponsoredBranches(page).map(r=>restaurantCover(port,r))):[];
   return {...current,offers:[],restaurants,...(sponsored.length?{sponsored}:{}),directoryEnabled:true,directoryOffset:offset,directoryNextOffset:Number.isSafeInteger(page.nextOffset)&&page.nextOffset>offset&&page.nextOffset<300?page.nextOffset:null,message:restaurants.length?'Elige un restaurante para ver su menú.':'No hay restaurantes disponibles para recoger por ahora.'};
  }
  if(action==='menu'){
