@@ -5,7 +5,7 @@ import pg from 'pg';
 import {linkM6VariantToM1Catalog} from '../adapters/catalog-checkout-lab.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {reserveM6BranchStock} from '../m6-extension/reservations.js';
-import {bindDineInCheckoutIntentLab,prepareDineInPendingCheckoutLab,expireUncommittedDineInCheckoutLab} from '../adapters/stripe-test-checkout-lab.js';
+import {bindDineInCheckoutIntentLab,prepareDineInPendingCheckoutLab,expireUncommittedDineInCheckoutLab,cancelExpiredUnissuedDineInCheckoutLab} from '../adapters/stripe-test-checkout-lab.js';
 import {createDineInExistingIdentityService} from '../adapters/dine-in-existing-identity.js';
 import {linkControlledCustomerAccounts,revokeLinkedCustomerAccount} from '../adapters/order-ownership-lab.js';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
@@ -38,7 +38,7 @@ async function account(pool:pg.Pool,role:'merchant'|'courier'|'customer'){
 test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver accounts, revocation and guarded dispatch',{skip:!enabled,timeout:120000},async()=>{
  const usersPool=new pg.Pool({connectionString:urls.users}),ordersPool=new pg.Pool({connectionString:urls.orders}),restaurantsPool=new pg.Pool({connectionString:urls.restaurants}),integrationPool=new pg.Pool({connectionString:urls.integration}),paymentsPool=new pg.Pool({connectionString:urls.payments});
  const config={usersPool,ordersPool,restaurantsPool,integrationPool,paymentsPool,usersPasswordPepper:pepper};
- const flags={TALA_DINE_IN_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY',TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const flags={TALA_DINE_IN_UNISSUED_CANCEL_APPROVAL:'I_APPROVE_ISOLATED_UNISSUED_DINE_IN_CANCEL_ONLY',TALA_DINE_IN_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY',TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{close:()=>Promise<void>;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>}|undefined;
  try{
@@ -110,7 +110,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]?.stock,20);
 
 
-  const reviewed={m4SessionToken:foreign.session,cart,idempotencyKey:uid(),sessionId:service.sessionId,sessionVersion:quote.session.sessionVersion,reviewDigest:quote.reviewDigest,reviewExpires:Date.now()+120000,expectedTotalMinor:quote.quote.totalMinor};
+  const reviewed={m4SessionToken:foreign.session,cart,idempotencyKey:uid(),sessionId:service.sessionId,sessionVersion:quote.session.sessionVersion,reviewDigest:quote.reviewDigest,reviewExpires:Date.now()+25000,expectedTotalMinor:quote.quote.totalMinor};
   await assert.rejects(bindDineInCheckoutIntentLab(config,{...reviewed,reviewDigest:'0'.repeat(64)}),denied('DINE_IN_REVIEW_CHANGED'));
   await assert.rejects(bindDineInCheckoutIntentLab(config,{...reviewed,sessionId:uid()}),denied('DINE_IN_SESSION_UNAVAILABLE'));
   await assert.rejects(bindDineInCheckoutIntentLab(config,{...reviewed,reviewExpires:Date.now()-1}),denied('DINE_IN_REVIEW_INVALID'));
@@ -166,6 +166,20 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[branch.id,variant.id])).rows[0]?.quantity,10);
   assert.equal((await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyerId])).rows[0]?.n,(orderCount.rows[0]?.n??0)+1);
   assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.awaiting_payment'",[prepared[0].orderId])).rows[0]?.n,1);
+
+  // Reuse the already prepared order. No additional purchase or provider call.
+  await assert.rejects(cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,prepared[0].intentId),denied('DINE_IN_REVIEW_STILL_ACTIVE'));
+  await delay(Math.max(0,reviewed.reviewExpires-Date.now())+100);
+  await assert.rejects(expireUncommittedDineInCheckoutLab(config,expiryHost,prepared[0].intentId),denied('DINE_IN_PENDING_RECONCILIATION_REQUIRED'));
+  const cancelled=await Promise.all([cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,prepared[0].intentId),cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,prepared[0].intentId)]);
+  assert.equal(cancelled.filter(x=>!x.replayed).length,1);
+  assert.ok(cancelled.every(x=>x.orderId===prepared[0].orderId&&x.status==='cancelled'&&x.inventoryRestored&&!x.paymentConfirmed));
+  const localPayment=(await paymentsPool.query<{state:string;provider_ref:string|null}>('SELECT state,provider_ref FROM tala_payments_v2.payments WHERE id=$1',[prepared[0].paymentId])).rows[0];
+  assert.deepEqual(localPayment,{state:'canceled',provider_ref:null});
+  assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]?.stock,20);
+  assert.equal((await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[branch.id,variant.id])).rows[0]?.quantity,20);
+  assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.cancelled'",[prepared[0].orderId])).rows[0]?.n,1);
+  assert.equal((await integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[prepared[0].intentId])).rows[0]?.state,'expired');
 
   await revokeLinkedCustomerAccount(config,{authenticated:true,canRevokeIdentityLinks:true},foreign.id,'owner_request');
   await assert.rejects(tables.previewTable(foreign.session,table.qrToken),denied('M11_IDENTITY_LINK_REQUIRED'));
