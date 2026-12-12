@@ -152,3 +152,20 @@ test('UX03 sponsored tiles are two-column cards with no repeated menu buttons an
  assert.ok(grid.all().some(e=>e.textContent==='Foto no disponible'));
  await grid.children[0].onclick();assert.equal(calls.at(-1).restaurantKey,sponsored[0].key);
 });
+
+
+test('UX04 product image opens details without adding, closing keeps explicit purchase controls hidden',async()=>{
+ const root=new Element('root'),status=new Element('p'),calls=[],window={};
+ const offer={index:1,name:'Tacos al pastor',restaurant:'Restaurante',branch:'Centro',label:'Orden',priceMinor:'6500',maxQuantity:4,compatible:true,description:'Descripción verificada',photo:'data:image/png;base64,iVBORw0KGgo='};
+ const fetch=async(_url,opts)=>{const p=JSON.parse(opts.body);calls.push(p);return {ok:true,json:async()=>({key:'tacos',revision:'revision',offers:[offer],cart:p.action==='add'?[{name:offer.name,restaurant:offer.restaurant,quantity:p.quantity,priceMinor:offer.priceMinor}]:[]})}};
+ runInNewContext(catalogBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl});
+ await window.TalaCatalog.mount({root,status,tg:{initData:'fixture'},key:'tacos',openAccount:()=>{}});
+ const tile=root.all().find(e=>e.className==='food-photo-trigger'),panel=root.all().find(e=>e.className==='food-detail-panel');
+ assert.equal(panel.hidden,true);assert.equal(tile.attributes['aria-expanded'],'false');
+ assert.ok(tile.all().some(e=>e.tag==='img'));
+ await tile.onclick();assert.equal(panel.hidden,false);assert.equal(tile.attributes['aria-expanded'],'true');assert.equal(calls.length,1);
+ await tile.onclick();assert.equal(panel.hidden,true);assert.equal(calls.length,1);
+ await tile.onclick();
+ await panel.all().find(e=>e.className==='food-add').onclick();
+ assert.deepEqual(calls.map(x=>x.action),['view','add']);assert.equal(calls[1].quantity,1);assert.equal(calls[1].revision,'revision');assert.equal('priceMinor' in calls[1],false);
+});
