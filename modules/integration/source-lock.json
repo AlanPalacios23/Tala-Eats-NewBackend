@@ -1,5 +1,5 @@
 {
-  "version": 10,
+  "version": 11,
   "purpose": "Unified LAB tranche 2: M1 digital handoff/refund guards, M2 scoped dispatch, M8 TEST evidence, M9 action scopes; preserve RC5 pricing and security retries.",
   "rootSource": "feat/core-v2-logistica-lab1",
   "rootTree": "43774c0f6cada4582fe4dce2d88952bcdae2afec",
@@ -9,8 +9,8 @@
       "domain": "orders",
       "source": "feat/core-v2-unified",
       "path": "src/modules/orders",
-      "tree": "e2f94be87a5f99623de3eef5fd2fa6722d447aa2",
-      "note": "Unified digital handoff and refund fence from Crece; Telegram pricing v4 unchanged. Explicit read-only receipt and kitchen projection changes in 470e2f2 and 5bcf665; frozen Crece discount and modifiers; no pricing or payment mutation. Dine-in pure policy additions: pricing.ts blob 98d17931e854d0e34e188f2f5e61880079705b59 and order-machine.ts blob d355bb23867f97f3aed26f8a45281bb7efddaabd; prior M1 tree 224043159f10e315ec41f6b98c8146b956837ae3; persisted routes remain unchanged."
+      "tree": "09eba47ca97d262816f4c3158a9bf3ef21e4bc90",
+      "note": "Unified digital handoff and refund fence from Crece; Telegram pricing v4 unchanged. Explicit read-only receipt and kitchen projection changes in 470e2f2 and 5bcf665; frozen Crece discount and modifiers; no pricing or payment mutation. Dine-in pure policy additions: pricing.ts blob 98d17931e854d0e34e188f2f5e61880079705b59 and order-machine.ts blob d355bb23867f97f3aed26f8a45281bb7efddaabd; prior M1 tree 224043159f10e315ec41f6b98c8146b956837ae3; persisted routes remain unchanged. Follow-up requires verified payment for each dine-in kitchen transition; order-machine.ts blob f39dcaaf17476a896234b958e2492d21b521e913."
     },
     {
       "id": "M2",
