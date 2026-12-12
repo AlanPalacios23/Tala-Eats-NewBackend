@@ -710,12 +710,10 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    await m.query('BEGIN');await m.query("SET LOCAL lock_timeout='3000ms'");
    const p=(await m.query<{provider:string;provider_ref:string|null;state:string;order_ref:string;customer_ref:string;currency:string;amount_cents:string}>('SELECT provider,provider_ref,state,order_ref,customer_ref,currency,amount_cents::text FROM tala_payments_v2.payments WHERE id=$1 FOR UPDATE',[paymentId])).rows[0];
    if(!p||p.provider!=='simulated_lab'||p.provider_ref!==null||!['pending','canceled'].includes(p.state)||p.order_ref!==o.id||p.customer_ref!==i.m4_customer_id||p.currency!=='MXN'||p.amount_cents!==o.total_minor)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
-   // In dine-in only, an immutable hosted method reservation without a
-   // claim/session is local evidence, not a provider operation.
-   // The coordinator lock is shared with window persistence; any future
-   // provider executor must hold it before claiming a session.
+   // M8 freezes hosted-method reservations until durable terminal evidence.
+   // Never bypass that trigger or fabricate an expired provider session.
    const method=(await m.query<{method:string}>('SELECT method FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1',[paymentId])).rows[0];
-   if(method&&(mode!=='dine_in'||method.method!=='hosted_checkout'))throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
+   if(method){if(mode==='dine_in'&&method.method==='hosted_checkout')throw new IntegrationError('DINE_IN_HOSTED_TERMINAL_EVIDENCE_REQUIRED');throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');}
    if((await m.query('SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.refunds WHERE payment_id=$1',[paymentId])).rowCount)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
    if(mode==='dine_in'&&(await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[id])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    if(mode==='dine_in'&&(await m.query('SELECT 1 FROM tala_payments_v2.verified_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.hosted_test_terminal_evidence WHERE payment_id=$1',[paymentId])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
