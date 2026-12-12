@@ -455,7 +455,15 @@ export async function reconcileStripeTestLabDelivery(config:StripeTestLabConfig,
 export async function reconcileCouponStripeTestLabPickup(config:StripeTestLabConfig&{financePool:Pool},trusted:ReconcileAuthority,intentId:string){
  couponSettlementGuard();return reconcileStripeTestLabCheckout(config,trusted,intentId,'pickup',config.financePool);
 }
-async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string,fulfillment:'pickup'|'delivery',couponFinance?:Pool){
+/** Only a persisted hosted terminal proof and M8 FundsConfirmed can advance dine-in. */
+export async function reconcileStripeTestLabDineIn(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY')throw new IntegrationError('DINE_IN_HOSTED_RECONCILIATION_DISABLED');
+ for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.paymentsPool,'tala_payments_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']] as const){
+  const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];if(d?.db!==name||d.local!==true)throw new IntegrationError('M11_LAB_ONLY');
+ }
+ return reconcileStripeTestLabCheckout(config,trusted,intentId,'dine_in');
+}
+async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string,fulfillment:'pickup'|'delivery'|'dine_in',couponFinance?:Pool){
  assertLab();
  if(trusted?.authenticated!==true||trusted.canReconcileStripeTest!==true)
   throw new IntegrationError('M11_STRIPE_RECONCILIATION_FORBIDDEN');
@@ -463,7 +471,7 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
  await Promise.all([db(config.integrationPool,'tala_integration_v2_test'),
   db(config.ordersPool,'tala_core_v2_test'),
   db(config.paymentsPool,'tala_payments_v2_test')]);
- const c=await config.integrationPool.connect();
+ const c=await config.integrationPool.connect();let destroy=false;
  try{
   const i=await byId(c,id);
   if(!i||!i.m1_order_id||!i.m8_payment_id)
@@ -490,7 +498,7 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
    // M1's 17/7 immutable snapshot must agree with the verified M8 amount.
    const coupon=row.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
    if(coupon){if(!couponFinance||fulfillment!=='pickup')throw Error('M11_CRECE_COUPON_SETTLEMENT_DISABLED');couponSettlementGuard();await checkCouponApplicationLab(c,i,row);}
-   else{if(couponFinance)throw Error('M11_CRECE_COUPON_ORDER_REQUIRED');requireApprovedV4Snapshot(row.price_snapshot,fulfillment,row.total_minor);}
+   else{if(couponFinance)throw Error('M11_CRECE_COUPON_ORDER_REQUIRED');if(fulfillment==='dine_in')requireApprovedDineInSnapshot(row.price_snapshot,row.total_minor);else requireApprovedV4Snapshot(row.price_snapshot,fulfillment,row.total_minor);}
    await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
    if(await hasStripeTestRefundFence(config.ordersPool,row.id)||p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
    const proof=p.stripeTestFacts.some(x=>
@@ -505,12 +513,27 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
     throw new IntegrationError('M11_STRIPE_INTENT_CONFLICT');
    const hold=await inspectM6StockHold(config.restaurantsPool,id);
    if(!hold||hold.state==='released'||(hold.state==='confirmed'&&hold.orderId!==row.id))throw new IntegrationError('M11_STRIPE_HOLD_UNAVAILABLE');
+   let dineInContext:{storeId:string;branchId:string;tableId:string;sessionId:string}|undefined;
+   if(fulfillment==='dine_in'){
+    if(!['payment_created','verified'].includes(current.state))throw new IntegrationError('M11_STRIPE_INTENT_CONFLICT');
+    const bound=(await c.query<{session_id:string;table_id:string;expected_total_minor:string;session_id_remote:string}>(`SELECT b.session_id,t.table_id,b.expected_total_minor::text,s.session_id AS session_id_remote FROM tala_integration_v2.dine_in_checkout_bindings b JOIN tala_integration_v2.dine_in_sessions t ON t.id=b.session_id JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=b.intent_id JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=b.intent_id AND w.payment_id=$5 WHERE b.intent_id=$1 AND b.customer_id=$2 AND b.store_id=$3 AND b.branch_id=$4 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_hosted_nonissuance n WHERE n.intent_id=b.intent_id)`,[id,i.m4_customer_id,i.store_id,i.branch_id,p.id])).rows[0];
+    if(!bound||bound.expected_total_minor!==row.total_minor)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
+    const context=await config.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_store_id=$2 AND dine_in_branch_id=$3 AND dine_in_table_id=$4 AND dine_in_session_id=$5 AND idempotency_key=$6',[row.id,i.store_id,i.branch_id,bound.table_id,bound.session_id,i.idempotency_key]);
+    const scoped=await config.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,i.store_id,i.branch_id]);
+    const terminal=await config.paymentsPool.query(`SELECT 1 FROM tala_payments_v2.hosted_test_terminal_evidence e JOIN tala_payments_v2.payments p ON p.id=e.payment_id JOIN tala_payments_v2.stripe_test_intents pi ON pi.payment_id=p.id AND pi.stripe_intent_id=p.provider_ref JOIN tala_payments_v2.stripe_test_methods m ON m.payment_id=p.id AND m.method='hosted_checkout' WHERE e.payment_id=$1 AND e.session_id=$2 AND e.terminal_state='paid' AND e.stripe_intent_id=p.provider_ref AND p.state='succeeded' AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.hosted_test_nonissuance n WHERE n.payment_id=p.id)`,[p.id,bound.session_id_remote]);
+    if(context.rowCount!==1||scoped.rowCount!==1||terminal.rowCount!==1)throw new IntegrationError('DINE_IN_HOSTED_PAID_EVIDENCE_REQUIRED');
+    const mapped=await mapping(c,{storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))});
+    const frozen=row.price_snapshot.lines as FrozenOfferLine[];
+    if(mapped.restaurantId!==row.restaurant_id||frozen.length!==hold.lines.length||mapped.links.some(link=>{const h=hold.lines.find(l=>l.variantId===link.variantId),f=frozen.find(l=>l.productId===link.productId);return !h||!f||h.quantity!==f.quantity||h.priceMinor!==f.unitMinor||h.name!==f.name;}))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    dineInContext={storeId:i.store_id,branchId:i.branch_id,tableId:bound.table_id,sessionId:bound.session_id};
+    await confirmM6BranchStock(config.restaurantsPool,id,row.id);
+   }
    const accounting=coupon&&couponFinance?await recordCouponConsumptionLab(c,couponFinance,i,row,p):undefined;
    const saved=await commitVerifiedLabStripePayment(config.ordersPool,{
     orderId:row.id,paymentId:p.id,amountCents:p.amountCents,
-    source:'stripe_test_verified_in_m8_lab'
+    source:'stripe_test_verified_in_m8_lab',...(dineInContext?{dineInContext}:{})
    });
-   await confirmM6BranchStock(config.restaurantsPool,id,row.id);
+   if(fulfillment!=='dine_in')await confirmM6BranchStock(config.restaurantsPool,id,row.id);
    await update(c,id,'verified',row.id,p.id);
    return Object.freeze({status:'received' as const,
     orderId:row.id,paymentId:p.id,verified:true as const,
@@ -518,10 +541,9 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
     inventoryHeld:true as const,livePayment:false as const,
     commercialReady:false as const,policyApproved:false as const});
   }finally{
-   await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',
-    [lock]);
+   try{await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}
   }
- }finally{c.release();}
+ }finally{c.release(destroy);}
 }
 
 /** Reconcile an already-confirmed, SINGLE full TEST refund before preparation.
