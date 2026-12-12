@@ -70,15 +70,21 @@ async function audit(c:PoolClient,order:Order,offerId:string,driverId:string,
  * offline/revoked courier holding a ready order until the 60-second TTL.
  * Keep lock order consistent: order -> offer. Only the LAB worker invokes it.
  */
-export async function expireDispatchOffers(pool:Pool,limit=20){
+export async function expireDispatchOffers(pool:Pool,limit=20,scope:DispatchScope={}){
   if(!Number.isInteger(limit)||limit<1||limit>100)throw new DispatchError('LIMIT_INVALID');
+  assertDispatchScope(scope);
+  // A restricted worker must never expire offers for another cohort.
+  if(scope.orderIds?.length===0||scope.driverIds?.length===0)return 0;
   const stripe=await stripeTestEnabled(pool);
   const ids=await pool.query<{id:string;order_id:string}>(`
     SELECT f.id,f.order_id FROM tala_core_v2.dispatch_offers f
     JOIN tala_core_v2.orders o ON o.id=f.order_id
     JOIN tala_core_v2.driver_profiles p ON p.account_id=f.driver_id
     JOIN tala_core_v2.accounts a ON a.id=p.account_id
-    WHERE f.state='offered' AND (
+    WHERE f.state='offered'
+      AND ($2::uuid[] IS NULL OR f.order_id=ANY($2::uuid[]))
+      AND ($3::uuid[] IS NULL OR f.driver_id=ANY($3::uuid[]))
+      AND (
       f.expires_at<=clock_timestamp()
       OR o.status<>'ready' OR o.fulfillment<>'delivery'
       OR NOT ${eligibleSql('o',stripe)}
@@ -88,7 +94,7 @@ export async function expireDispatchOffers(pool:Pool,limit=20){
       OR p.dispatch_heartbeat_at<clock_timestamp()-interval '90 seconds'
       OR p.presence_updated_at>f.created_at
     )
-    ORDER BY f.expires_at,f.id LIMIT $1`,[limit]);
+    ORDER BY f.expires_at,f.id LIMIT $1`,[limit,scope.orderIds??null,scope.driverIds??null]);
   let expired=0;
   for(const item of ids.rows){
     const c=await pool.connect();
@@ -134,16 +140,20 @@ export async function expireDispatchOffers(pool:Pool,limit=20){
 }
 /** Trusted scope allows one market/cohort; no arbitrary HTTP-selected scope. */
 export type DispatchScope={orderIds?:string[];driverIds?:string[]};
-/** Worker makes ONE 60-second offer, never auto-assigns an unconsenting driver. */
-export async function dispatchNext(pool:Pool,scope:DispatchScope={},retry=0):Promise<
-  {state:'offered';offerId:string;orderId:string;driverId:string;expiresAt:string}
-  |{state:'idle'|'no_driver'|'needs_review';orderId?:string}>{
+function assertDispatchScope(scope:DispatchScope){
   for(const ids of [scope.orderIds,scope.driverIds]){
     if(ids!==undefined&&(!Array.isArray(ids)||ids.length>100||
       ids.some(id=>typeof id!=='string'||!uuid.test(id))))
       throw new DispatchError('DISPATCH_SCOPE_INVALID');
   }
-  await expireDispatchOffers(pool);
+}
+/** Worker makes ONE 60-second offer, never auto-assigns an unconsenting driver. */
+export async function dispatchNext(pool:Pool,scope:DispatchScope={},retry=0):Promise<
+  {state:'offered';offerId:string;orderId:string;driverId:string;expiresAt:string}
+  |{state:'idle'|'no_driver'|'needs_review';orderId?:string}>{
+  assertDispatchScope(scope);
+  if(scope.orderIds?.length===0||scope.driverIds?.length===0)return {state:'idle'};
+  await expireDispatchOffers(pool,20,scope);
   // Stripe TEST is offered only within an explicit trusted host cohort.
   const stripe=!!scope.orderIds?.length&&!!scope.driverIds?.length&&await stripeTestEnabled(pool);
   const c=await pool.connect();
