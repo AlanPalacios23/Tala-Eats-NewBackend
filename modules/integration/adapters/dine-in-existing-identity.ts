@@ -9,7 +9,7 @@ import type {Pool} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.js';
 import {getBranchAvailability} from '../../restaurants/src/stores.js';
-import {resolveLinkedBuyer,normalizedCart,previewLinkedDineInQuote,type LinkedPickupCart,type CatalogLabConfig} from './catalog-checkout-lab.js';
+import {resolveLinkedBuyer,normalizedCart,previewLinkedDineInQuote,dineInQuoteDigest,type LinkedPickupCart,type CatalogLabConfig} from './catalog-checkout-lab.js';
 import {createDineInTableService} from '../src/dine-in-tables.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 function guard(){
@@ -67,7 +67,7 @@ export function createDineInExistingIdentityService(config:CatalogLabConfig&{qrK
    const quote=await previewLinkedDineInQuote(config,context.cart);
    const current=await tables.readCustomerSession(credential,context.session.sessionId);
    if(current.sessionVersion!==context.session.sessionVersion)throw new IntegrationError('DINE_IN_SESSION_CHANGED');
-   return {session:current,quote,checkoutAuthorized:false as const};
+   return {session:current,quote,reviewDigest:dineInQuoteDigest(current,quote),checkoutAuthorized:false as const};
   }
  });
 }
