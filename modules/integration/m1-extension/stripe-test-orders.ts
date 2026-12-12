@@ -215,7 +215,7 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
  */
 export async function commitVerifiedLabStripePayment(pool:Pool,proof:{
  orderId:string,paymentId:string,amountCents:number,
- source:'stripe_test_verified_in_m8_lab'
+ source:'stripe_test_verified_in_m8_lab',dineInContext?:DineInOrderContext
 }){
  guard();
  const orderId=validUuid(proof.orderId),paymentId=validUuid(proof.paymentId);
@@ -236,8 +236,13 @@ export async function commitVerifiedLabStripePayment(pool:Pool,proof:{
    'SELECT id,status,payment_status,payment_method,total_minor::text,version::text,fulfillment '+
    'FROM tala_core_v2.orders WHERE id=$1::uuid FOR UPDATE',[orderId]);
   const order=r.rows[0];
-  // Do not reuse a pickup/delivery payment proof until M11 verifies the dine-in binding.
-  if(order?.fulfillment==='dine_in')throw new IntegrationError('DINE_IN_PAYMENT_RECONCILIATION_DISABLED');
+  // Internal M11 port only: M8 FundsConfirmed and M6 confirmation must precede this commit.
+  if(order?.fulfillment==='dine_in'){
+   if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY'||!proof.dineInContext)throw new IntegrationError('DINE_IN_PAYMENT_RECONCILIATION_DISABLED');
+   const d=proof.dineInContext;
+   const binding=await c.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_store_id=$2 AND dine_in_branch_id=$3 AND dine_in_table_id=$4 AND dine_in_session_id=$5 AND inet_server_addr()=inet '127.0.0.1'",[orderId,validUuid(d.storeId),validUuid(d.branchId),validUuid(d.tableId),validUuid(d.sessionId)]);
+   if(binding.rowCount!==1)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
+  }else if(proof.dineInContext!==undefined)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
   if(!order||order.payment_method!=='stripe'||
      order.total_minor!==String(proof.amountCents))
    throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
@@ -269,7 +274,7 @@ export async function commitVerifiedLabStripePayment(pool:Pool,proof:{
    '(order_id,event_key,previous_status,new_status,actor_role,data) '+
    "VALUES($1::uuid,$2,'awaiting_payment','received','system',$3::jsonb)",
    [orderId,eventKey,JSON.stringify({paymentId,provider:'stripe_test',
-    verifiedIn:'m8_lab',amountCents:proof.amountCents,
+    verifiedIn:'m8_lab',amountCents:proof.amountCents,...(proof.dineInContext?{dineInContext:proof.dineInContext}:{}),
     resultVersion:change.rows[0].version})]);
   await c.query(
    'INSERT INTO tala_core_v2.outbox(aggregate_id,event_key,event_type,payload) '+
