@@ -139,6 +139,34 @@ export function createDineInTableService(config:{pool:Pool;qrKey:Buffer;auth:Aut
     return {sessionId,tableId:table.id,storeId:table.store_id,branchId:table.branch_id,joined:true as const};
    });
   });
+ },
+ /** Durable context, only for the authenticated participant of this active visit.
+  * No QR required after joining; no other customer identifiers are returned.
+  */
+ async readCustomerSession(credential:unknown,rawSessionId:string){
+  const customerId=validUuid((await auth.authenticateCustomer(credential)).customerId);
+  const sessionId=validUuid(rawSessionId);
+  return tx(pool,async c=>{
+   const row=(await c.query<{session_id:string;table_id:string;store_id:string;branch_id:string;label:string;capacity:number;version:number}>(
+    'SELECT s.id AS session_id,t.id AS table_id,s.store_id,s.branch_id,t.label,s.capacity,s.version FROM tala_integration_v2.dine_in_sessions s JOIN tala_integration_v2.dine_in_tables t ON t.id=s.table_id JOIN tala_integration_v2.dine_in_participants p ON p.session_id=s.id WHERE s.id=$1 AND p.customer_id=$2 AND s.closed_at IS NULL AND t.enabled',[sessionId,customerId])).rows[0];
+   if(!row)return fail('DINE_IN_SESSION_UNAVAILABLE');
+   return {sessionId:row.session_id,tableId:row.table_id,storeId:row.store_id,branchId:row.branch_id,label:row.label,capacity:row.capacity,sessionVersion:row.version};
+  },true);
+ },
+ /** Compact staff view: table/session and guest count, not private identities.
+  * Cursor is scoped to the requested branch; no QR secret in the projection.
+  */
+ async listStaffTables(credential:unknown,input:Scope&{limit?:number;afterTableId?:string}){
+  const s=scope(input),limit=input.limit??25,after=input.afterTableId===undefined?null:validUuid(input.afterTableId);
+  if(!Number.isSafeInteger(limit)||limit<1||limit>50)return fail('DINE_IN_PAGE_INVALID');
+  validUuid((await auth.authorizeStaff(credential,s)).actorId);
+  return tx(pool,async c=>{
+   if(after&&!(await c.query('SELECT 1 FROM tala_integration_v2.dine_in_tables WHERE id=$1 AND store_id=$2 AND branch_id=$3 AND enabled',[after,s.storeId,s.branchId])).rowCount)return fail('DINE_IN_CURSOR_INVALID');
+   const rows=(await c.query<TableRow&{session_id:string|null;session_capacity:number|null;guest_count:number}>(
+    'SELECT t.id,t.store_id,t.branch_id,t.label,t.capacity,t.version,t.enabled,s.id AS session_id,s.capacity AS session_capacity,(SELECT count(*)::int FROM tala_integration_v2.dine_in_participants p WHERE p.session_id=s.id) AS guest_count FROM tala_integration_v2.dine_in_tables t LEFT JOIN tala_integration_v2.dine_in_sessions s ON s.table_id=t.id AND s.closed_at IS NULL WHERE t.store_id=$1 AND t.branch_id=$2 AND t.enabled AND ($3::uuid IS NULL OR t.id>$3) ORDER BY t.id LIMIT $4',[s.storeId,s.branchId,after,limit+1])).rows;
+   const page=rows.slice(0,limit);
+   return {tables:page.map(r=>({...projection(r),sessionId:r.session_id,sessionCapacity:r.session_capacity,guestCount:r.guest_count})),nextCursor:rows.length>limit?page.at(-1)!.id:null};
+  },true);
  }
  // Close and order attachment must be implemented through the canonical M1
  // pending-order fence; no unsafe generic close or order creation here.
