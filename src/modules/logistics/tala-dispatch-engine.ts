@@ -73,7 +73,8 @@ async function audit(c:PoolClient,order:Order,offerId:string,driverId:string,
 export async function expireDispatchOffers(pool:Pool,limit=20,scope:DispatchScope={}){
   if(!Number.isInteger(limit)||limit<1||limit>100)throw new DispatchError('LIMIT_INVALID');
   assertDispatchScope(scope);
-  // A restricted worker must never expire offers for another cohort.
+  // Order scope owns its historical offers, including former drivers.
+  // A driver-only scope may expire only offers of those drivers.
   if(scope.orderIds?.length===0||scope.driverIds?.length===0)return 0;
   const stripe=await stripeTestEnabled(pool);
   const ids=await pool.query<{id:string;order_id:string}>(`
@@ -83,7 +84,7 @@ export async function expireDispatchOffers(pool:Pool,limit=20,scope:DispatchScop
     JOIN tala_core_v2.accounts a ON a.id=p.account_id
     WHERE f.state='offered'
       AND ($2::uuid[] IS NULL OR f.order_id=ANY($2::uuid[]))
-      AND ($3::uuid[] IS NULL OR f.driver_id=ANY($3::uuid[]))
+      AND ($2::uuid[] IS NOT NULL OR $3::uuid[] IS NULL OR f.driver_id=ANY($3::uuid[]))
       AND (
       f.expires_at<=clock_timestamp()
       OR o.status<>'ready' OR o.fulfillment<>'delivery'
