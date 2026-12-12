@@ -290,6 +290,43 @@ export async function prepareDineInPendingCheckoutLab(config:StripeTestLabConfig
  const result=await prepareStripeTestCheckout(config,input,mode,async()=>null);
  return {...result.summary,providerIssued:false as const,paymentConfirmed:false as const,checkoutAuthorized:false as const};
 }
+/** Expire only a bound review that provably never committed an M1 order.
+ * A missing M11 reference alone is NOT proof: M1 may have committed before
+ * the coordinator was interrupted. Keep the common checkout lock until all
+ * compensation is durable. No remote provider calls or payment cancellation.
+ */
+export async function expireUncommittedDineInCheckoutLab(config:StripeTestLabConfig,host:{authenticated:boolean;canExpireDineIn:boolean},intentId:string){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_EXPIRY_APPROVAL!=='I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY'||host?.authenticated!==true||host.canExpireDineIn!==true)throw new IntegrationError('DINE_IN_EXPIRY_DISABLED');
+ const id=validUuid(intentId);
+ for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test'],[config.paymentsPool,'tala_payments_v2_test']] as const){
+  const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.db!==name||d.local!==true)throw new IntegrationError('M11_LAB_ONLY');
+ }
+ const c=await config.integrationPool.connect();let lock:string|undefined,destroy=false;
+ try{
+  const first=await byId(c,id);
+  if(!first)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
+  lock=first.m1_buyer_id+'|'+first.idempotency_key;
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
+  const i=await byId(c,id);
+  const binding=(await c.query<{customer_id:string;store_id:string;branch_id:string;expired:boolean}>('SELECT customer_id,store_id,branch_id,review_expires_at<=clock_timestamp() AS expired FROM tala_integration_v2.dine_in_checkout_bindings WHERE intent_id=$1',[id])).rows[0];
+  if(!i||!binding||binding.customer_id!==i.m4_customer_id||binding.store_id!==i.store_id||binding.branch_id!==i.branch_id)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
+  if(!binding.expired)throw new IntegrationError('DINE_IN_REVIEW_STILL_ACTIVE');
+  if(!['started','reserved','expired'].includes(i.state)||i.m1_order_id||i.m8_payment_id||await m1ByKey(config.ordersPool,i.m1_buyer_id,i.idempotency_key))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+  if((await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[id])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+  const hold=await inspectM6StockHold(config.restaurantsPool,id);
+  if(hold?.state==='confirmed'||hold?.orderId||(!hold&&i.state==='reserved'))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+  if(hold?.state==='reserved')await releaseM6BranchStock(config.restaurantsPool,id);
+  await c.query('BEGIN');
+  try{
+   const changed=await c.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='expired',updated_at=clock_timestamp() WHERE intent_id=$1 AND state IN ('started','reserved','expired') AND m1_order_id IS NULL AND m8_payment_id IS NULL",[id]);
+   if(changed.rowCount!==1)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+   await c.query("INSERT INTO tala_integration_v2.stripe_test_intent_events(intent_id,event_type) VALUES($1,'stripe.expired') ON CONFLICT DO NOTHING",[id]);
+   await c.query('COMMIT');
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
+  return {intentId:id,state:'expired' as const,replayed:i.state==='expired',reservationReleased:hold!==null,paymentConfirmed:false as const,commercialReady:false as const};
+ }finally{if(lock)try{await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}c.release(destroy);}
+}
 async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:PickupInput,mode:IntentMode,
  finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false,pricing?:DeliveryPricingEvidence,placeRef?:{placeId:string;version:number},custom?:CustomOrderEvidence){
  assertLab();
