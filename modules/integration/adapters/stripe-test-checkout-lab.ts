@@ -660,7 +660,9 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    const b=(await c.query<{session_id:string;table_id:string;customer_id:string;store_id:string;branch_id:string;expected_total_minor:string;expired:boolean}>('SELECT b.session_id,s.table_id,b.customer_id,b.store_id,b.branch_id,b.expected_total_minor::text,b.review_expires_at<=clock_timestamp() AS expired FROM tala_integration_v2.dine_in_checkout_bindings b JOIN tala_integration_v2.dine_in_sessions s ON s.id=b.session_id WHERE b.intent_id=$1',[id])).rows[0];
    if(!b||b.customer_id!==i.m4_customer_id||b.store_id!==i.store_id||b.branch_id!==i.branch_id)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
    if(!b.expired)throw new IntegrationError('DINE_IN_REVIEW_STILL_ACTIVE');
-   if((await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[id])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+   // A fixed window is still local. A claim (even without a returned
+   // session) is evidence of possible remote issuance and blocks compensation.
+   if((await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[id])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    // An M1 commit may precede its M11 pointer. Recover by the canonical
    // buyer/key, never create a new order to compensate an expired review.
    const committed=await m1ByKey(config.ordersPool,i.m1_buyer_id,i.idempotency_key);
@@ -709,9 +711,9 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    const p=(await m.query<{provider:string;provider_ref:string|null;state:string;order_ref:string;customer_ref:string;currency:string;amount_cents:string}>('SELECT provider,provider_ref,state,order_ref,customer_ref,currency,amount_cents::text FROM tala_payments_v2.payments WHERE id=$1 FOR UPDATE',[paymentId])).rows[0];
    if(!p||p.provider!=='simulated_lab'||p.provider_ref!==null||!['pending','canceled'].includes(p.state)||p.order_ref!==o.id||p.customer_ref!==i.m4_customer_id||p.currency!=='MXN'||p.amount_cents!==o.total_minor)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
    // In dine-in only, an immutable hosted method reservation without a
-   // window/session/claim is local evidence, not a provider operation.
-   // The coordinator lock is shared; actual dine-in window persistence and
-   // provider execution remain disabled until their reconciliation is ready.
+   // claim/session is local evidence, not a provider operation.
+   // The coordinator lock is shared with window persistence; any future
+   // provider executor must hold it before claiming a session.
    const method=(await m.query<{method:string}>('SELECT method FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1',[paymentId])).rows[0];
    if(method&&(mode!=='dine_in'||method.method!=='hosted_checkout'))throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
    if((await m.query('SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.refunds WHERE payment_id=$1',[paymentId])).rowCount)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
