@@ -1711,3 +1711,32 @@ test('UX03 sponsor cover only uses verified same-restaurant presentation and has
  assert.equal((await restaurantCover({...port,menu:async()=>({restaurant:{...r,key:'b'.repeat(24)},offers:[o]})},r)).photo,undefined);
  assert.equal(sponsoredBranches({restaurants:[r]}).length,0);
 });
+
+
+test('UX02 verified Food-first consent enters customer home; unverified never bypasses access',async()=>{
+ const s={},access=createDemoAccessRegistry(),r={key:'a'.repeat(24),name:'Restaurante',branch:'Centro',pickup:true,delivery:false};let reads=0;
+ const port={directoryPage:async()=>{reads++;return {restaurants:[r],sponsored:[r]}},menu:async()=>null};
+ const say=t=>respondToPilot(t,s,{port,chatFirstCatalog:true,onboarding:{access,subject:123456789,chatVerified:true}});
+ await say('hola');assert.equal(reads,0);assert.equal(s.role,undefined);
+ const home=await say('onboard:accept:v2');assert.match(home.text,/Restaurantes patrocinados/);assert.equal(s.onboarding.role,'customer');assert.equal(reads,1);
+ await say('retirar aceptación');assert.deepEqual(s,{});
+ const other={},blocked=await respondToPilot('onboard:accept:v2',other,{port,chatFirstCatalog:true,onboarding:{access,subject:123456789,chatVerified:false}});
+ assert.match(blocked.text,/Cómo te gustaría/);assert.equal(other.onboarding.role,undefined);assert.equal(reads,1);
+});
+
+test('UX03 native media is transient, bounded, multipart and always retains text fallback',async()=>{
+ const {catalogMedia,sendCatalogReply}=await import('../src/modules/telegram/chat-media.mjs');
+ const o=catalogFixture(),s={role:'customer'},photo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX3sAAAAASUVORK5CYII=';
+ const port={search:async()=>[o],read:async()=>o,present:async()=>({photo})};
+ const reply=await respondToPilot('quiero tacos',s,{port,chatFirstCatalog:true});
+ assert.equal(reply.photos.length,1);assert.ok(!JSON.stringify(s).includes('data:image'));
+ const calls=[],api=async(method,body)=>{calls.push({method,body});};
+ await sendCatalogReply(api,123456789,reply);
+ assert.deepEqual(calls.map(c=>c.method),['sendMessage','sendPhoto']);assert.equal(calls[0].body.photos,undefined);assert.ok(calls[0].body.reply_markup);
+ assert.ok(calls[1].body instanceof FormData);
+ calls.length=0;await sendCatalogReply(api,123456789,{...reply,photos:[reply.photos[0],reply.photos[0]]});
+ assert.deepEqual(calls.map(c=>c.method),['sendMessage','sendMediaGroup']);assert.equal(JSON.parse(calls[1].body.get('media')).length,2);
+ calls.length=0;await sendCatalogReply(api,123456789,{...reply,photos:[{photo:'https://example.org/a.png'}]});assert.deepEqual(calls.map(c=>c.method),['sendMessage']);
+ const fetched=[];const transport=telegramApi('12345:synthetic-secret',async(url,opts)=>{fetched.push(opts);return {ok:true,json:async()=>({ok:true,result:[]})}});
+ await transport('sendPhoto',new FormData());assert.equal(fetched[0].headers,undefined);assert.ok(fetched[0].body instanceof FormData);
+});

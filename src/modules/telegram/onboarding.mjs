@@ -29,7 +29,7 @@ function accessPrompt(mini,role){
  const markup=miniAppButton(mini,role);
  return markup?{text:'Verifica tu identidad de Telegram para entrar a la demostración. Esto no crea una cuenta de TALA EATS ni te autoriza a comprar o trabajar como operador.',reply_markup:markup}:say('La verificación de acceso todavía no está disponible. No puedo habilitar la demostración hasta conectar la Mini App.');
 }
-export function onboardingReply(text,session,{mini,access,subject,chatVerified=false,hasCatalog=false,now=Date.now()}){
+export function onboardingReply(text,session,{mini,access,subject,chatVerified=false,hasCatalog=false,foodFirst=false,now=Date.now()}){
  const t=text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/^[¿¡]+|[?!.]+$/g,'').trim();
  if(t==='onboard:terms'||t==='terminos y condiciones'||t==='terminos')return {text:terms,reply_markup:buttons};
  if(t==='onboard:privacy'||t==='aviso de privacidad'||t==='privacidad')return {text:privacy,reply_markup:buttons};
@@ -40,9 +40,10 @@ export function onboardingReply(text,session,{mini,access,subject,chatVerified=f
  const accepted=cleanOnboarding(session.onboarding);
  if(!accepted)access.revoke(subject);
  if(!accepted){
-  if(t!=='onboard:accept:v2'&&t!=='acepto la demostracion')return welcome();
+  if(!['onboard:accept:v2','acepto la demostracion','acepto y comenzar','acepto los terminos y el aviso de privacidad'].includes(t))return welcome();
   for(const k of Object.keys(session))delete session[k];
   access.revoke(subject);session.onboarding={version:POLICY_VERSION,acceptedAt:now};
+  if(foodFirst&&chatVerified===true){session.onboarding.role='customer';session.role='customer';session.welcomed=true;return say('¡Listo! 😊 ¿Qué se te antoja hoy?');}
   return {text:'¡Listo! 😊 ¿Cómo te gustaría empezar? Cuéntame qué se te antoja, cuántas personas van a comer o cuánto quieres gastar.',reply_markup:roleButtons};
  }
  if(!accepted.role){
@@ -62,6 +63,6 @@ export function onboardingReply(text,session,{mini,access,subject,chatVerified=f
   return accessPrompt(mini,role);
  }
  if(chatVerified!==true&&!access.has(subject))return accessPrompt(mini,accepted.role);
- if(t==='onboard:accept:v2'||t==='acepto la demostracion')return say(chatVerified===true?'Ya aceptaste las condiciones de la demostración. ¿En qué te ayudo?':'Ya aceptaste esta versión. Tu acceso de demostración está verificado. ¿En qué te ayudo?');
+ if(['onboard:accept:v2','acepto la demostracion','acepto y comenzar','acepto los terminos y el aviso de privacidad'].includes(t))return say(chatVerified===true?'Ya aceptaste las condiciones de la demostración. ¿En qué te ayudo?':'Ya aceptaste esta versión. Tu acceso de demostración está verificado. ¿En qué te ayudo?');
  return null;
 }

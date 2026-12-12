@@ -65,11 +65,13 @@ export function parseConfig(env){
  return {token:env.TELEGRAM_BOT_TOKEN,allowed:new Set(ids)};
 }
 export function telegramApi(token,fetcher=fetch){
- const methods=new Set(['getMe','getWebhookInfo','getUpdates','sendMessage','answerCallbackQuery','sendChatAction']);
+ const methods=new Set(['getMe','getWebhookInfo','getUpdates','sendMessage','sendPhoto','sendMediaGroup','answerCallbackQuery','sendChatAction']);
  return async(method,body={})=>{
   if(!methods.has(method))throw Error('TELEGRAM_METHOD_DENIED');
+  const multipart=body instanceof FormData;
+  if(multipart!==['sendPhoto','sendMediaGroup'].includes(method))throw Error('TELEGRAM_METHOD_DENIED');
   let r,d;
-  try{r=await fetcher('https://api.telegram.org/bot'+token+'/'+method,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(method==='getUpdates'?35000:10000)});d=await r.json();}catch(e){
+  try{r=await fetcher('https://api.telegram.org/bot'+token+'/'+method,{method:'POST',redirect:'error',...(multipart?{body}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),signal:AbortSignal.timeout(method==='getUpdates'?35000:10000)});d=await r.json();}catch(e){
    const code=e?.cause?.code??e?.code;
    const safe=['ENOTFOUND','EAI_AGAIN','ETIMEDOUT','ECONNREFUSED','ECONNRESET','ENETUNREACH','EHOSTUNREACH','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_SOCKET'].includes(code)?code:e?.name==='TimeoutError'?'TIMEOUT':'UNKNOWN';
    const error=Error('TELEGRAM_NETWORK');error.networkCode=safe;throw error;

@@ -2,6 +2,7 @@ import {createDemoAccessRegistry,isWithdrawal} from '../src/modules/telegram/onb
 import {parseConfig,parseUpdate,telegramApi} from '../src/modules/telegram/pilot.mjs';
 import {createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
 import {respondToPilot} from '../src/modules/telegram/respond.mjs';
+import {sendCatalogReply} from '../src/modules/telegram/chat-media.mjs';
 import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
 import {miniAppConfig} from '../src/modules/telegram/miniapp-auth.mjs';
 import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
@@ -75,7 +76,7 @@ async function main(){
     return answer;});
     offset=u.update_id+1;
     if(!reply)continue;
-    try{await api('sendMessage',{chat_id:m.chatId,...reply});console.log('TELEGRAM_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+    try{await sendCatalogReply(api,m.chatId,reply);console.log('TELEGRAM_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
    }
    failures=0;
   }catch(e){
