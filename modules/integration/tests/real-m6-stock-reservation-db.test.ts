@@ -225,10 +225,12 @@ test('M1 native dine-in schema requires immutable table context and rejects cash
    await rejects(statement,[...params.slice(0,9),null]);
    await rejects(statement.replace("'stripe'","'cash'"),params);
    await rejects(statement.replace("'awaiting_payment'","'assigned'"),params);
+   await rejects(statement.replace("'awaiting_payment'","'ready'"),params);
    await rejects(statement,[...params.slice(0,3),JSON.stringify({...snapshot,deliveryFeeMinor:'1'}),...params.slice(4)]);
    const row=(await c.query<{id:string}>(statement,params)).rows[0]!;
    await rejects('UPDATE tala_core_v2.orders SET dine_in_session_id=$2 WHERE id=$1',[row.id,id()]);
    await rejects("UPDATE tala_core_v2.orders SET status='on_the_way' WHERE id=$1",[row.id]);
+   await rejects("UPDATE tala_core_v2.orders SET status='ready' WHERE id=$1",[row.id]);
    // This is only a schema test: discard the order, never emit a payment or event.
   }finally{await c.query('ROLLBACK').catch(()=>{});c.release();}
  }finally{await f.close();}
