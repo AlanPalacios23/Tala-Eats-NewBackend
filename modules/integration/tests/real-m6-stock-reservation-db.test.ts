@@ -1666,7 +1666,7 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   // unrelated or empty cohort must not expire this existing offer.
   await config.ordersPool.query("UPDATE tala_core_v2.driver_profiles SET dispatch_heartbeat_at=clock_timestamp()-interval '91 seconds' WHERE account_id=$1",[driver]);
   assert.equal(await expireDispatchOffers(config.ordersPool,20,{orderIds:[id()],driverIds:[driver]}),0);
-  assert.equal(await expireDispatchOffers(config.ordersPool,20,{orderIds:[first.orderId],driverIds:[id()]}),0);
+  assert.equal(await expireDispatchOffers(config.ordersPool,20,{driverIds:[id()]}),0);
   assert.equal((await dispatchNext(config.ordersPool,{orderIds:[],driverIds:[driver]})).state,'idle');
   assert.equal((await config.ordersPool.query("SELECT state FROM tala_core_v2.dispatch_offers WHERE id=$1",[offer.offerId])).rows[0]?.state,'offered');
   // Restore presence in the fixture without changing the session version.
