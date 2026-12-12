@@ -4,12 +4,12 @@ import {createHmac,randomBytes,randomUUID as uid} from 'node:crypto';
 import pg from 'pg';
 import {linkM6VariantToM1Catalog} from '../adapters/catalog-checkout-lab.js';
 import {createHostedTestClient} from '../adapters/hosted-test-client-lab.js';
-import {reconcileHostedExpiredLab} from '../adapters/hosted-paid-reconcile-lab.js';
+import {reconcileHostedExpiredLab,reconcileHostedPaidLab} from '../adapters/hosted-paid-reconcile-lab.js';
 import {prepareOwnedCheckoutPlanLab,persistOwnedHostedWindowLab} from '../adapters/owned-checkout-plan-lab.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {reserveM6BranchStock} from '../m6-extension/reservations.js';
-import {bindDineInCheckoutIntentLab,prepareDineInPendingCheckoutLab,expireUncommittedDineInCheckoutLab,cancelExpiredUnissuedDineInCheckoutLab} from '../adapters/stripe-test-checkout-lab.js';
+import {bindDineInCheckoutIntentLab,prepareDineInPendingCheckoutLab,expireUncommittedDineInCheckoutLab,cancelExpiredUnissuedDineInCheckoutLab,reconcileStripeTestLabDineIn} from '../adapters/stripe-test-checkout-lab.js';
 import {createDineInExistingIdentityService} from '../adapters/dine-in-existing-identity.js';
 import {linkControlledCustomerAccounts,revokeLinkedCustomerAccount} from '../adapters/order-ownership-lab.js';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
@@ -341,6 +341,59 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]?.stock,20);
   assert.equal((await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[branch.id,variant.id])).rows[0]?.quantity,20);
   await assert.rejects(integrationPool.query('INSERT INTO tala_integration_v2.dine_in_hosted_nonissuance(intent_id,order_id,payment_id) VALUES($1,$2,$3)',[remoteOrder.intentId,remoteOrder.orderId,remoteOrder.paymentId]),/DINE_IN_NONISSUANCE_CONFLICT/);
+
+  // Signed paid branch, using the same established visit and catalog.
+  // This fixture never calls Stripe; direct session insertion only represents
+  // the durable result of a future gated executor.
+  const paidQuote=await tables.previewQuote(foreign.session,{sessionId:service.sessionId,cart});
+  const paidReview={...hostedReview,idempotencyKey:uid(),reviewDigest:paidQuote.reviewDigest,expectedTotalMinor:paidQuote.quote.totalMinor,reviewExpires:Date.now()+15000};
+  await bindDineInCheckoutIntentLab(config,paidReview);
+  const paidOrder=await prepareDineInPendingCheckoutLab(config,paidReview);
+  const paidWindow=await persistOwnedHostedWindowLab(planConfig,{...planInput,orderId:paidOrder.orderId,paymentId:paidOrder.paymentId});
+  const paidSession='cs_test_Tala'+randomBytes(12).toString('hex'),paidPI='pi_Tala'+randomBytes(12).toString('hex');
+  await integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[paidOrder.intentId]);
+  await integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_sessions(intent_id,session_id) VALUES($1,$2)',[paidOrder.intentId,paidSession]);
+  const paidMeta={order_id:paidOrder.orderId,m8_payment_id:paidOrder.paymentId};
+  const paidBase={...base,id:paidSession,client_reference_id:paidOrder.orderId,metadata:paidMeta,expires_at:Math.floor(Date.parse(paidWindow.expiresAt)/1000)};
+  const signed=(type:string,obj:unknown)=>{
+   const bytes=Buffer.from(JSON.stringify({id:'evt_Tala'+randomBytes(12).toString('hex'),livemode:false,type,data:{object:obj}})),ts=Math.floor(Date.now()/1000);
+   return {raw:bytes,signature:'t='+ts+',v1='+createHmac('sha256',secret).update(ts+'.').update(bytes).digest('hex')};
+  };
+  const paidInput={intentId:paidOrder.intentId,secret,fulfillment:'dine_in' as const,
+   sessionEvent:signed('checkout.session.completed',{...paidBase,status:'complete',payment_status:'paid',payment_intent:paidPI}),
+   intentEvent:signed('payment_intent.succeeded',{object:'payment_intent',id:paidPI,livemode:false,status:'succeeded',amount:37450,amount_received:37450,currency:'mxn',metadata:paidMeta})};
+  let providerPaid=false;
+  const paidClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async()=>Response.json({...paidBase,status:providerPaid?'complete':'open',payment_status:providerPaid?'paid':'unpaid',payment_intent:providerPaid?paidPI:null})});
+  await assert.rejects(reconcileHostedPaidLab(config,paidClient,host,{...paidInput,intentEvent:{...paidInput.intentEvent,signature:'invalid'}}));
+  await assert.rejects(reconcileHostedPaidLab(config,paidClient,host,paidInput),/REMOTE_PROOF_REQUIRED/);
+  providerPaid=true;
+  const failedConfirmation=new Proxy(restaurantsPool,{get(target,key){
+   if(key==='connect')return async()=>{
+    const connection=await target.connect();
+    return new Proxy(connection,{get(client,member){
+     if(member==='query')return async(sql:string,args?:unknown[])=>{
+      if(sql.includes("UPDATE tala_restaurants_v2.order_stock_holds SET state='confirmed'"))throw Error('INJECTED_M6_CONFIRM_FAILURE');
+      return client.query(sql,args);
+     };
+     const value=Reflect.get(client,member,client);return typeof value==='function'?value.bind(client):value;
+    }});
+   };
+   const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
+  }});
+  await assert.rejects(reconcileHostedPaidLab({...config,restaurantsPool:failedConfirmation},paidClient,host,paidInput),/INJECTED_M6_CONFIRM_FAILURE/);
+  assert.equal((await paymentsPool.query<{state:string}>('SELECT state FROM tala_payments_v2.payments WHERE id=$1',[paidOrder.paymentId])).rows[0]?.state,'succeeded');
+  assert.equal((await ordersPool.query<{status:string}>('SELECT status FROM tala_core_v2.orders WHERE id=$1',[paidOrder.orderId])).rows[0]?.status,'awaiting_payment');
+  assert.equal((await inspectM6StockHold(restaurantsPool,paidOrder.intentId))?.state,'reserved');
+  const received=await reconcileStripeTestLabDineIn(config,{authenticated:true,canReconcileStripeTest:true},paidOrder.intentId);
+  assert.equal(received.status,'received');
+  const replay=await reconcileHostedPaidLab(config,paidClient,host,paidInput);
+  assert.equal(replay.status,'received');
+  assert.ok('replayed' in replay&&replay.replayed);
+  assert.equal((await inspectM6StockHold(restaurantsPool,paidOrder.intentId))?.state,'confirmed');
+  assert.equal((await ordersPool.query<{payment_status:string}>('SELECT payment_status FROM tala_core_v2.orders WHERE id=$1',[paidOrder.orderId])).rows[0]?.payment_status,'paid');
+  assert.equal((await paymentsPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type='FundsConfirmed.v1'",[paidOrder.paymentId])).rows[0]?.n,1);
+  assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.payment.verified.test'",[paidOrder.orderId])).rows[0]?.n,1);
+  assert.equal((await integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[paidOrder.intentId])).rows[0]?.state,'verified');
 
   await revokeLinkedCustomerAccount(config,{authenticated:true,canRevokeIdentityLinks:true},foreign.id,'owner_request');
   await assert.rejects(tables.previewTable(foreign.session,table.qrToken),denied('M11_IDENTITY_LINK_REQUIRED'));
