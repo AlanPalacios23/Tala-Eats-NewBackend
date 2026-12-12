@@ -1,6 +1,12 @@
 -- Menú Inteligente: permanent channel-neutral table/session registry.
 -- Apply only via controlled migrations; no fixtures, no payment or order writes.
 BEGIN;
+-- Release gate while M11 remains isolated; production promotion requires its own reviewed migration plan.
+DO $guard$ BEGIN
+ IF current_database() NOT IN ('tala_integration_v2_test','tala_integration_v2_lab') OR to_regclass('tala_integration_v2.branch_catalog_links') IS NULL THEN
+  RAISE EXCEPTION 'DINE_IN_MIGRATION_TARGET_DENIED';
+ END IF;
+END $guard$;
 CREATE TABLE tala_integration_v2.dine_in_tables (
  id uuid PRIMARY KEY,
  store_id uuid NOT NULL,
