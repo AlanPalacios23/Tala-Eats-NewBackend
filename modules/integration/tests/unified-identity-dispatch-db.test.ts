@@ -310,6 +310,24 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   process.env.TALA_DINE_IN_NONISSUANCE_APPROVAL='I_APPROVE_ISOLATED_DINE_IN_NONISSUANCE_ONLY';
   await assert.rejects(cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,localOrder.intentId),denied('DINE_IN_REVIEW_STILL_ACTIVE'));
   await delay(Math.max(0,localReview.reviewExpires-Date.now())+100);
+  const interruptedEvidence=new Proxy(paymentsPool,{get(target,key){
+   if(key==='connect')return async()=>{
+    const connection=await target.connect();
+    return new Proxy(connection,{get(client,member){
+     if(member==='query')return async(sql:string,args?:unknown[])=>{
+      if(sql.startsWith('INSERT INTO tala_payments_v2.hosted_test_nonissuance'))throw Error('INJECTED_NONISSUANCE_M8_FAILURE');
+      return client.query(sql,args);
+     };
+     const value=Reflect.get(client,member,client);return typeof value==='function'?value.bind(client):value;
+    }});
+   };
+   const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
+  }});
+  await assert.rejects(cancelExpiredUnissuedDineInCheckoutLab({...config,paymentsPool:interruptedEvidence},expiryHost,localOrder.intentId),/INJECTED_NONISSUANCE_M8_FAILURE/);
+  assert.equal((await integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.dine_in_hosted_nonissuance WHERE intent_id=$1',[localOrder.intentId])).rows[0]?.n,1);
+  assert.equal((await paymentsPool.query<{state:string}>('SELECT state FROM tala_payments_v2.payments WHERE id=$1',[localOrder.paymentId])).rows[0]?.state,'pending');
+  await assert.rejects(integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[localOrder.intentId]),/DINE_IN_NONISSUANCE_CONFLICT/);
+  assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]?.stock,10);
   const localCancelled=await Promise.all([cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,localOrder.intentId),cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,localOrder.intentId)]);
   assert.equal(localCancelled.filter(x=>!x.replayed).length,1);
   assert.ok(localCancelled.every(x=>x.inventoryRestored&&!x.paymentConfirmed));
