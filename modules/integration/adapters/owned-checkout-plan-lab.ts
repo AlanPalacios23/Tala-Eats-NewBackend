@@ -17,7 +17,7 @@ async function check(pool:Pool,name:string){
  if(r.rows[0]?.name!==name||r.rows[0]?.local!==true)throw Error('M13_LAB_DB_ONLY');
 }
 /** Internal shared M1/M4/M8 read contract. Channel wrapper must verify its own binding before calling. */
-export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,input:{sessionToken:string,orderId:string,paymentId:string}){
+export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,input:{sessionToken:string,orderId:string,paymentId:string,fulfillment?:'dine_in'}){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false')throw Error('M13_STRIPE_LAB_ONLY');
  const mode=input.fulfillment??'pickup';
  if(mode==='dine_in'&&(!hostedWindowEnabled()||process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY'))throw Error('DINE_IN_HOSTED_DISABLED');
