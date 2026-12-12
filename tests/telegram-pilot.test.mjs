@@ -1835,3 +1835,48 @@ test('UX06 and UX07 secure navigation never invents status or grants operator ac
  assert.match(reply.text,/entregas asignadas/);
  const denied=await respondToPilot('mi disponibilidad',s,{...opts,operatorAvailable:false});assert.match(denied.text,/cuenta operativa autorizada/);assert.equal(denied.reply_markup,undefined);assert.deepEqual(s,before);
  });
+
+
+test('UX10 integrated chat journey: consent, sponsored menu, canonical checkout, restart and withdrawal',async()=>{
+ const {cleanSession}=await import('../src/modules/telegram/pilot-state.mjs');
+ const s={},access=createDemoAccessRegistry(),o=catalogFixture(),r={key:'a'.repeat(24),name:o.storeName,branch:o.branchName,pickup:true,delivery:true};
+ let reads=0,quotes=0;
+ const port={directoryPage:async()=>{reads++;return {restaurants:[r],sponsored:[r],nextOffset:null};},menu:async key=>key===r.key?{restaurant:r,offers:[o],nextOffset:null}:null,read:async()=>o,preview:async cart=>{
+  quotes++;
+  const lines=cart.lines.map(l=>({variantId:o.variantId,expectedVersion:o.version,unitMinor:o.priceMinor,quantity:l.quantity,name:o.name+' — '+o.label}));
+  const q=quoteOrder({lines:lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  return {source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:o.storeId,branchId:o.branchId,lines,quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)]))};
+ },cartDeliveryAvailable:async()=>true};
+ const opts={port,mini:{url:'https://example.org/telegram/'},chatFirstCatalog:true,demoPurchaseEnabled:true,offlinePaymentEnabled:true,deliveryPurchaseEnabled:true,onboarding:{access,subject:123456789,chatVerified:true}};
+ const say=t=>respondToPilot(t,s,opts);
+ await say('hola');assert.equal(reads,0);assert.equal(s.role,undefined);
+ assert.match((await say('onboard:accept:v2')).text,/Restaurantes patrocinados/);
+ const menu=await say('restaurant:menu:'+r.key);assert.match(menu.text,/Tacos DEMO/);
+ const pick=menu.reply_markup.inline_keyboard[0][0].callback_data;
+ assert.match((await say(pick+':2')).text,/Agregué 2/);
+ assert.match((await say('revisar pedido')).text,/Cómo quieres recibir/);
+ const pickup=await say('checkout:pickup');assert.match(pickup.text,/139\.10/);
+ const cb=pickup.reply_markup.inline_keyboard[0][0].callback_data;
+ const confirmed=await say(cb);assert.match(confirmed.text,/No habrá cargos reales/);assert.equal(s.catalogReview.status,'confirmed');assert.ok(quotes>=2);
+ const restored=cleanSession(s,true);assert.equal(restored.catalogCart[0].quantity,2);assert.equal(restored.catalogReview,undefined);assert.equal(restored.catalogChoices,undefined);
+ assert.match((await respondToPilot(cb,restored,opts)).text,/caducó/);
+ assert.match((await say('checkout:delivery')).text,/calcular el envío/);assert.equal(s.catalogReview,undefined);
+ assert.match((await say(cb)).text,/caducó/);
+ assert.match((await say('quiero un reembolso')).text,/No he abierto un ticket/);
+ await say('retirar aceptación');assert.deepEqual(s,{});
+ const count=reads;await say('restaurant:menu:'+r.key);assert.equal(reads,count);
+});
+
+test('UX10 canonical financial boundaries and conservation of cents',()=>{
+ const pickup=items=>quoteOrder({lines:[{unitMinor:items,quantity:1}],fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+ assert.equal(pickup(10000n).serviceFeeMinor,700n);
+ assert.equal(pickup(100000n).serviceFeeMinor,2500n);
+ assert.equal(pickup(100000n).merchantCommissionMinor,17000n);
+ assert.equal(pickup(100000n).totalMinor,102500n);
+ const delivery=tipMinor=>quoteOrder({lines:[{unitMinor:100000n,quantity:1}],fulfillment:'delivery',deliveryFeeMinor:3500n,driverBaseMinor:3500n,tipMinor});
+ const a=delivery(0n),b=delivery(2000n);
+ assert.equal(b.platformGrossMinor,a.platformGrossMinor);
+ assert.equal(b.driverPayableMinor-a.driverPayableMinor,2000n);
+ for(const q of [a,b,pickup(100000n)])assert.equal(q.totalMinor,q.merchantPayableMinor+q.driverPayableMinor+q.platformGrossMinor);
+ assert.throws(()=>quoteOrder({lines:[{unitMinor:10000n,quantity:1}],fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:100n}),/PICKUP_LOGISTICS_INVALID/);
+});

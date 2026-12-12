@@ -118,3 +118,6 @@ Navegación de consulta de repartidor a su espacio seguro, sin otorgar permisos 
 
 ## Aceptación automatizada UX08/UX09 y puerta UX10
 Commit 31f6e98188e04bd30b11504d2bb9237666d24d5c: 8/8 trabajos exitosos, Telegram 105/105, M11 final 117/117. PASS_CI_LAB para navegación de consulta de repartidor, capa visual compartida y regresión automatizada. Ver [evidencias y matriz de pendientes UX08/UX09/UX10](./TELEGRAM-UX08-UX09-UX10-ACCEPTANCE.md). UX10_FULL_ACCEPTANCE=NOT_CERTIFIED; COMMERCIAL_READY=false.
+
+## UX10 — Certificación integral
+Se incorporan pruebas de recorrido y fronteras financieras; matriz de 22 criterios en [certificación integral](./TELEGRAM-UX10-INTEGRAL-CERTIFICATION.md). El cierre depende de evidencia del SHA, no solo de CI previo.
