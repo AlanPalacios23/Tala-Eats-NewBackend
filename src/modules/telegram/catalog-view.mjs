@@ -10,7 +10,7 @@ export function cartViewButton(mini,label='Abrir mi carrito',browse=false){
 }
 const keyPattern=/^[a-f0-9]{12}$/;
 const revision=s=>createHash('sha256').update(JSON.stringify([s.catalogCart??[],s.catalogReview??null,s.catalogChoices??null,s.catalogCustomBasket??null])).digest('hex').slice(0,24);
-export function visualCatalogReply(reply,session,mini){
+export function visualCatalogReply(reply,session,mini,{chatFirst=false}={}){
  const choices=cleanCatalogChoices(session.catalogChoices);
  if(!mini||!choices||choices.expires<=Date.now())return reply;
  const rows=reply?.reply_markup?.inline_keyboard;
@@ -19,6 +19,11 @@ export function visualCatalogReply(reply,session,mini){
  url.searchParams.set('space','customer');url.searchParams.set('view','catalog');
  url.searchParams.set('key',catalogChoiceKey(choices));
  const qty=Number(rows[0][0].callback_data.split(':')[4]??1);url.searchParams.set('qty',String(qty));
+ if(chatFirst){
+  // Preserve exact authoritative offer labels, quantities, price basis and callback keys.
+  // The optional expanded catalog never replaces the native selection actions.
+  return {...reply,reply_markup:{inline_keyboard:[...rows,[{text:'Ver catálogo completo (opcional)',web_app:{url:url.href}}]]}};
+ }
  const restaurants=new Set(choices.offers.map(o=>o.storeId)).size;
  const budgetIntro=/^Estas opciones de prueba encajan en tu presupuesto de \$[0-9]+\.[0-9]{2} MXN:/.exec(reply.text??'')?.[0];
  return {text:(budgetIntro?budgetIntro.replace(/:$/,'.')+' Los importes del catálogo son por producto; el servicio se calcula en el carrito. ':'¡Encontré '+choices.offers.length+(choices.offers.length===1?' opción':' opciones')+(restaurants>1?' de '+restaurants+' restaurantes':'')+'! ')+(qty>1?'Ya dejé seleccionadas '+qty+' órdenes. ':'')+'Abre el catálogo para comparar precios y elegir lo que más se te antoje. 🛍️',reply_markup:{inline_keyboard:[[{text:'🍽️ Ver catálogo',web_app:{url:url.href}}]]}};

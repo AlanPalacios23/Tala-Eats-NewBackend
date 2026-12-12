@@ -1650,3 +1650,35 @@ test('UX production-quality onboarding copy retains explicit private disclosure 
  assert.match(accepted.text,/Cuéntame qué se te antoja/);
  assert.equal(s.onboarding.version,POLICY_VERSION);
 });
+
+
+test('UX03 chat-first catalog keeps native offer choices and expanded view optional',async()=>{
+ const a=catalogFixture({name:'Tacos al pastor'}),b=catalogFixture({name:'Tacos de asada',variantId:'44444444-4444-4444-8444-444444444444'});
+ const s={role:'customer'},mini={url:'https://example.org/telegram/'};
+ const port={search:async()=>[a,b],read:async ref=>[a,b].find(x=>x.variantId===ref.variantId)};
+ const options={port,mini,visualCatalogEnabled:true,chatFirstCatalog:true};
+ const answer=await respondToPilot('quiero tacos',s,options);
+ assert.match(answer.text,/Tacos al pastor/);assert.match(answer.text,/Tacos de asada/);
+ const rows=answer.reply_markup.inline_keyboard;
+ assert.match(rows[0][0].callback_data,/^catalog:pick:1:/);assert.match(rows[1][0].callback_data,/^catalog:pick:2:/);
+ assert.equal(rows.at(-1)[0].text,'Ver catálogo completo (opcional)');
+ assert.equal(new URL(rows.at(-1)[0].web_app.url).searchParams.get('view'),'catalog');
+ assert.equal(s.catalogCart,undefined);
+ const added=await respondToPilot(rows[0][0].callback_data,s,options);assert.match(added.text,/Agregué 1/);
+ const cart=await respondToPilot('mi carrito',s,options);assert.match(cart.text,/Tacos al pastor/);assert.match(cart.text,/Total para recoger/);
+ assert.equal(cart.reply_markup.inline_keyboard.at(-1)[0].text,'Abrir vista del carrito (opcional)');
+ assert.equal(s.catalogCart[0].quantity,1);
+ const callbackCart=await respondToPilot('catalog:cart',s,options);assert.match(callbackCart.text,/Tacos al pastor/);
+ const changed=await respondToPilot('deja 2',s,options);assert.match(changed.text,/actualicé/);assert.equal(s.catalogCart[0].quantity,2);
+ s.catalogChoices.expires=Date.now()-1;
+ const stale=await respondToPilot(rows[1][0].callback_data,s,options);assert.match(stale.text,/cambió|caducaron/);assert.equal(s.catalogCart.length,1);
+});
+
+test('UX03 native catalog and cart work without a Mini App',async()=>{
+ const o=catalogFixture(),s={role:'customer'},options={chatFirstCatalog:true,visualCatalogEnabled:true,port:{search:async()=>[o],read:async()=>o}};
+ const r=await respondToPilot('quiero tacos',s,options);assert.match(r.text,/Tacos DEMO/);
+ assert.equal(r.reply_markup.inline_keyboard.length,1);
+ await respondToPilot(r.reply_markup.inline_keyboard[0][0].callback_data,s,options);
+ const cart=await respondToPilot('mi carrito',s,options);assert.match(cart.text,/Total para recoger/);
+ assert.equal(cart.reply_markup,undefined);
+});
