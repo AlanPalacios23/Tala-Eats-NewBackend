@@ -2,6 +2,7 @@ import {createDemoAccessRegistry,isWithdrawal} from '../src/modules/telegram/onb
 import {parseConfig,parseUpdate,telegramApi} from '../src/modules/telegram/pilot.mjs';
 import {createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
 import {respondToPilot} from '../src/modules/telegram/respond.mjs';
+import {sendCatalogReply} from '../src/modules/telegram/chat-media.mjs';
 import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
 import {miniAppConfig} from '../src/modules/telegram/miniapp-auth.mjs';
 import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
@@ -69,13 +70,13 @@ async function main(){
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
     const reply=await serialize(async()=>{
     const session=state.get(m.chatId);
-    const answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),visualCatalogEnabled,onboarding:{access,subject:m.chatId,chatVerified:true}});
+    const answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),deliveryPurchaseEnabled:Boolean(demoAccount?.port.deliveryPurchaseEnabled),operatorAvailable:Boolean(demoAccount?.operator),visualCatalogEnabled,chatFirstCatalog:true,onboarding:{access,subject:m.chatId,chatVerified:true}});
     // Persist before sending; if the process dies, do not apply the same mutation twice.
     try{if(!await state.commit(m.chatId,m.updateId,session,{withdrawal:isWithdrawal(m.text)}))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
     return answer;});
     offset=u.update_id+1;
     if(!reply)continue;
-    try{await api('sendMessage',{chat_id:m.chatId,...reply});console.log('TELEGRAM_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+    try{await sendCatalogReply(api,m.chatId,reply,{rich:process.env.TALA_TELEGRAM_RICH_CATALOG_APPROVAL==='I_APPROVE_PRIVATE_RICH_CATALOG_ONLY'});console.log('TELEGRAM_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
    }
    failures=0;
   }catch(e){
