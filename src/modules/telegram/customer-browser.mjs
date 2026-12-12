@@ -25,7 +25,7 @@ function customerClient(){
  window.TalaRouteDiagram=routeDiagram;
  window.TalaCustomer={async mount({root,tg,checkout,cart=[],offline,digitalDelivery=false,deliveryPurchase=false,cartDeliveryAvailable=null,purchase,backToCatalog}){
   const flow=el('div','customer-flow'),notice=el('p','muted','Consultando tu cuenta…');notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');root.append(flow);flow.append(notice);
-  let account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false,customRecovery=null,places=null,deliveryQuote=null,selectedPlace=null,deliveryStatus='',deliveryError=false,tracking=null,trackingExpires=0,orderFilter='active',selectedShortcut='',fulfillment=checkout||cartDeliveryAvailable===false?'pickup':deliveryPurchase?'delivery':'pickup';
+  let inbox=null,account=null,orders=[],paid=null,busy=false,reviewInvalid=false,authExpired=false,pendingRecovery=false,customRecovery=null,places=null,deliveryQuote=null,selectedPlace=null,deliveryStatus='',deliveryError=false,tracking=null,trackingExpires=0,orderFilter='active',selectedShortcut='',fulfillment=checkout||cartDeliveryAvailable===false?'pickup':deliveryPurchase?'delivery':'pickup';
   const mutationActions=new Set(['simulate-payment','prepare-order','delivery-simulate']);
   const refreshUntil=Date.now()+240000;
   const shortcuts=el('div','workspace-nav');shortcuts.setAttribute('role','navigation');shortcuts.setAttribute('aria-label','Mi espacio');const body=el('div');flow.append(shortcuts,body);
@@ -44,6 +44,7 @@ function customerClient(){
     if(action==='dashboard'||action==='profile'||action==='open'){
      account=d;if(Array.isArray(d.orders))orders=d.orders;
      notice.textContent=d.registered?'Tu cuenta está lista.':'Crea tu cuenta para continuar; no necesitamos datos personales reales.';
+    }else if(['notifications','notification-read','notifications-read-all'].includes(action)){inbox=d;notice.textContent='Notificaciones actualizadas.';
     }else if(action==='orders'){const next=d.orders??[];if(automatic&&JSON.stringify(next)===JSON.stringify(orders))return;orders=next;notice.textContent=automatic?'Tu pedido tiene una actualización.':'Pedidos actualizados.';}
     else if(action==='custom-recovery'){customRecovery={result:d.recovery??null};notice.textContent='Confirmación consultada. No se ejecutó ningún pago.';}
     else if(action==='tracking'){tracking=d;trackingExpires=Date.now()+Math.max(0,Math.min(90,90-(d.location?.ageSeconds??90)))*1000;const current=d;setTimeout(()=>{if(tracking===current&&root.contains(flow)&&Date.now()>=trackingExpires){tracking={...current,location:null,etaMinutes:null,routeDistanceMeters:null,routeSource:null,routeDiagram:null};render()}},Math.max(0,trackingExpires-Date.now())+20);notice.textContent='Seguimiento actualizado.';}
@@ -131,10 +132,26 @@ function customerClient(){
    }
    }
    const p=panel('Mi cuenta');p.append(el('p','',account.displayName||'Cliente de prueba'),el('p','muted',account.identityVerified===true?'Identidad verificada mediante Telegram':'Cuenta de prueba'),button('Consultar mi cuenta',()=>request(purchase?'dashboard':'profile'),true));
+   let noticePanel=null;
+   if(account.customerNoticesEnabled===true){
+    noticePanel=panel('Notificaciones');
+    noticePanel.append(el('p','muted',inbox===null?'Consulta los avisos de tu cuenta y pedidos.':inbox.unreadCount+' sin leer'),button(inbox===null?'Ver notificaciones':'Actualizar notificaciones',()=>request('notifications'),true));
+    if(inbox){
+     if(inbox.unreadCount>0)noticePanel.append(button('Marcar todas como leídas',()=>request('notifications-read-all'),true));
+     if(!inbox.items.length)noticePanel.append(el('p','muted','No tienes notificaciones.'));
+     for(const item of inbox.items){
+      const card=el('article','order-card');
+      card.append(el('h3','',item.title),el('p','',item.body),el('p','muted',(item.readAt?'Leída · ':'Sin leer · ')+new Date(item.createdAt).toLocaleString('es-MX')));
+      if(!item.readAt)card.append(button('Marcar como leída',()=>request('notification-read',{notificationId:item.id}),true));
+      noticePanel.append(card);
+     }
+     if(inbox.hasMore)noticePanel.append(el('p','muted','Se muestran los 20 avisos más recientes.'));
+    }
+   }
    // Jump within the same rendered state: never start a second purchase,
    // change roles or remount the account to navigate between sections.
    const sections=Array.from(body.children??[]);
-   const targets=[['Compra',sections.find(x=>['¿Cómo quieres recibir tu pedido?','Revisa y paga','Tu carrito','Entrega a domicilio','¿Se te antoja algo más?'].includes(x.children?.[0]?.textContent))],['Seguimiento',sections.find(x=>x.children?.[0]?.textContent==='Seguimiento del pedido')],['Pedidos',sections.find(x=>x.children?.[0]?.textContent==='Mis pedidos')],['Cuenta',p]];
+   const targets=[['Compra',sections.find(x=>['¿Cómo quieres recibir tu pedido?','Revisa y paga','Tu carrito','Entrega a domicilio','¿Se te antoja algo más?'].includes(x.children?.[0]?.textContent))],['Seguimiento',sections.find(x=>x.children?.[0]?.textContent==='Seguimiento del pedido')],['Pedidos',sections.find(x=>x.children?.[0]?.textContent==='Mis pedidos')],['Cuenta',p],['Notificaciones',noticePanel]];
    for(const [name,target] of targets){if(!target)continue;const navButton=el('button','nav-chip',name);navButton.setAttribute('aria-current',String(name===selectedShortcut));navButton.onclick=()=>{if(busy)return;selectedShortcut=name;target.scrollIntoView?.({block:'start',behavior:'auto'});for(const n of shortcuts.children)n.setAttribute('aria-current',String(n===navButton));};shortcuts.append(navButton);}
 
   }
