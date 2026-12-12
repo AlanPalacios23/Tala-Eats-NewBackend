@@ -3,7 +3,7 @@ import {hostedWindowEnabled,hostedExpiryFromHold} from './hosted-window-lab.js';
 /** Read-only bridge to existing M1/M4/M8. This is not a payment executor.
  * Do not issue a Checkout Session until M8 has a shared durable method lock,
  * reservation expiry handling and verified Checkout webhook reconciliation. */
-import type {Pool} from 'pg';
+import type {Pool,PoolClient} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
@@ -58,13 +58,28 @@ export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,i
  */
 export async function persistOwnedHostedWindowLab(config:CheckoutPlanLabConfig,input:{sessionToken:string;orderId:string;paymentId:string;fulfillment?:'dine_in'}){
  if(!hostedWindowEnabled())throw Error('M13_HOSTED_WINDOW_DISABLED');
- if(input.fulfillment==='dine_in')throw Error('DINE_IN_HOSTED_WINDOW_PERSISTENCE_DISABLED');
- const plan=await prepareOwnedCheckoutPlanLab(config,input);
+ if(input.fulfillment!=='dine_in')return persistWindow(config.integrationPool,input,await prepareOwnedCheckoutPlanLab(config,input));
+ if(process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY')throw Error('DINE_IN_HOSTED_WINDOW_PERSISTENCE_DISABLED');
+ // Initial authorized read identifies the lock; a second read under the
+ // checkout lock is authoritative. Never persist a window after cancellation.
+ const initial=await prepareOwnedCheckoutPlanLab(config,input);
+ const c=await config.integrationPool.connect();let lock:string|undefined,destroy=false;
+ try{
+  const row=(await c.query<{m1_buyer_id:string;idempotency_key:string}>('SELECT m1_buyer_id,idempotency_key FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[initial.intentId])).rows[0];
+  if(!row)throw Error('M13_HOSTED_INTENT_REQUIRED');
+  lock=row.m1_buyer_id+'|'+row.idempotency_key;
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
+  const plan=await prepareOwnedCheckoutPlanLab(config,input);
+  if(plan.intentId!==initial.intentId)throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  return await persistWindow(c,input,plan);
+ }finally{if(lock)try{await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}c.release(destroy);}
+}
+async function persistWindow(db:Pool|PoolClient,input:{orderId:string;paymentId:string},plan:Awaited<ReturnType<typeof prepareOwnedCheckoutPlanLab>>){
  const expiry=hostedExpiryFromHold(plan.holdExpiresAt);
  const params=new URLSearchParams(plan.request.body);params.set('expires_at',String(expiry));
  const fingerprint=createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,params.toString()])).digest('hex');
- await config.integrationPool.query("INSERT INTO tala_integration_v2.hosted_checkout_windows(intent_id,payment_id,request_hash,expires_at) VALUES($1::uuid,$2::uuid,$3,to_timestamp($4)) ON CONFLICT(intent_id) DO NOTHING",[plan.intentId,input.paymentId,fingerprint,expiry]);
- const row=(await config.integrationPool.query<{payment_id:string;request_hash:string;expires:number}>("SELECT payment_id,request_hash,extract(epoch from expires_at)::int AS expires FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1::uuid",[plan.intentId])).rows[0];
+ await db.query("INSERT INTO tala_integration_v2.hosted_checkout_windows(intent_id,payment_id,request_hash,expires_at) VALUES($1::uuid,$2::uuid,$3,to_timestamp($4)) ON CONFLICT(intent_id) DO NOTHING",[plan.intentId,input.paymentId,fingerprint,expiry]);
+ const row=(await db.query<{payment_id:string;request_hash:string;expires:number}>("SELECT payment_id,request_hash,extract(epoch from expires_at)::int AS expires FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1::uuid",[plan.intentId])).rows[0];
  if(!row||row.payment_id!==input.paymentId||row.request_hash!==fingerprint||row.expires!==expiry)throw Error('M13_HOSTED_WINDOW_CONFLICT');
  return {orderId:input.orderId,paymentId:input.paymentId,expiresAt:new Date(expiry*1000).toISOString(),requestHash:fingerprint,providerSessionCreated:false as const,executable:false as const,commercialReady:false as const,testOnly:true as const};
 }
