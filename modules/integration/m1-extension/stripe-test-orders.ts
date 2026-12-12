@@ -5,6 +5,7 @@
 import {createHash} from 'node:crypto';
 import type {Pool} from 'pg';
 import {normalizeDeliveryPricing,quoteWithDeliveryPricing,type DeliveryPricingEvidence} from '../adapters/delivery-tariff-lab.js';
+import {quoteOrder} from '../../../src/modules/orders/pricing.js';
 import {validateCart} from '../../../src/modules/orders/checkout.ts';
 import {readModifierGroups,schemaDigest,priceModifiers,type ModifierSelection} from '../../../src/modules/whatsapp/modifiers.ts';
 import {IntegrationError,validUuid} from '../src/events.js';
@@ -15,9 +16,10 @@ export type FrozenOfferLine={
 };
 export type CustomOrderLine={productId:string;variantId:string;baseUnitMinor:string;unitMinor:string;schemaDigest:string;selections:ModifierSelection[];labels:string[]};
 export type CustomOrderEvidence={evidenceId:string;storeId:string;branchId:string;lines:CustomOrderLine[];coupon?:CouponApplication};
+export type DineInOrderContext={storeId:string;branchId:string;tableId:string;sessionId:string};
 export type StripeLabOrderInput={
  restaurantId:string,lines:FrozenOfferLine[],idempotencyKey:string,
- fulfillment?:'pickup'|'delivery',deliveryAddress?:string,deliveryPricing?:DeliveryPricingEvidence,customization?:CustomOrderEvidence
+ fulfillment?:'pickup'|'delivery'|'dine_in',deliveryAddress?:string,deliveryPricing?:DeliveryPricingEvidence,customization?:CustomOrderEvidence,dineInContext?:DineInOrderContext
 };
 const guard=()=>{
  if(process.env.NODE_ENV==='production')
@@ -42,9 +44,17 @@ function canonical(input:StripeLabOrderInput){
  });
  const fulfillment=input.fulfillment??'pickup';
  const deliveryAddress=input.deliveryAddress?.trim();
- validateCart({restaurantId,fulfillment,...(deliveryAddress===undefined?{}:{deliveryAddress}),
-  lines:lines.map(x=>({productId:x.productId,quantity:x.quantity}))});
- const deliveryPricing=normalizeDeliveryPricing(input.deliveryPricing,fulfillment);
+ let dineInContext:DineInOrderContext|undefined;
+ if(fulfillment==='dine_in'){
+  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_M1_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY')throw new IntegrationError('DINE_IN_M1_DISABLED');
+  if(!input.dineInContext||input.deliveryAddress!==undefined||input.deliveryPricing!==undefined||input.customization!==undefined)throw new IntegrationError('DINE_IN_M1_CONTEXT_INVALID');
+  dineInContext={storeId:validUuid(input.dineInContext.storeId),branchId:validUuid(input.dineInContext.branchId),tableId:validUuid(input.dineInContext.tableId),sessionId:validUuid(input.dineInContext.sessionId)};
+ }else{
+  if(input.dineInContext!==undefined)throw new IntegrationError('DINE_IN_M1_CONTEXT_INVALID');
+  validateCart({restaurantId,fulfillment,...(deliveryAddress===undefined?{}:{deliveryAddress}),
+   lines:lines.map(x=>({productId:x.productId,quantity:x.quantity}))});
+ }
+ const deliveryPricing=fulfillment==='dine_in'?undefined:normalizeDeliveryPricing(input.deliveryPricing,fulfillment);
  const custom=input.customization;
  if(custom){
   if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY'||fulfillment!=='pickup'||!Array.isArray(custom.lines)||custom.lines.length!==lines.length)throw Error('M11_CUSTOM_ORDER_DISABLED');
@@ -52,12 +62,12 @@ function canonical(input:StripeLabOrderInput){
   if(custom.coupon&&process.env.TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_DISCOUNTED_PENDING_ORDER_ONLY')throw Error('M11_CUSTOM_ORDER_COUPON_DISABLED');
   for(const l of lines){const matches=custom.lines.filter(x=>x.productId===l.productId),x=matches[0];if(matches.length!==1||!x||!Array.isArray(x.selections)||!Array.isArray(x.labels)||x.baseUnitMinor!==l.unitMinor||!(/^[1-9][0-9]{0,8}$/.test(x.unitMinor))||!(/^[a-f0-9]{64}$/.test(x.schemaDigest)))throw Error('M11_CUSTOM_ORDER_INVALID');validUuid(x.variantId);}
  }
- return {restaurantId,lines,idempotencyKey:input.idempotencyKey,fulfillment,deliveryAddress,deliveryPricing,customization:custom};
+ return {restaurantId,lines,idempotencyKey:input.idempotencyKey,fulfillment,deliveryAddress,deliveryPricing,customization:custom,dineInContext};
 }
 const hashInput=(input:ReturnType<typeof canonical>)=>createHash('sha256')
  .update(JSON.stringify({restaurantId:input.restaurantId,
   fulfillment:input.fulfillment,paymentMethod:'stripe',lines:[...input.lines]
-  .sort((a,b)=>a.productId.localeCompare(b.productId)),...(input.fulfillment==='delivery'?{deliveryAddress:input.deliveryAddress}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{}),...(input.customization?{customization:input.customization}:{})})).digest('hex');
+  .sort((a,b)=>a.productId.localeCompare(b.productId)),...(input.fulfillment==='delivery'?{deliveryAddress:input.deliveryAddress}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{}),...(input.customization?{customization:input.customization}:{}),...(input.dineInContext?{dineInContext:input.dineInContext}:{})})).digest('hex');
 async function gated(c:{query:Pool['query']}){
  guard();
  const db=await c.query<{name:string}>('SELECT current_database() AS name');
@@ -78,6 +88,7 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
   await c.query("SET LOCAL lock_timeout='3000ms'");
   await c.query("SET LOCAL statement_timeout='12000ms'");
   await gated(c);
+  if(input.dineInContext){const local=(await c.query<{local:boolean}>("SELECT inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];if(local?.local!==true)throw new IntegrationError('M11_M1_LAB_ONLY');}
   const customer=await c.query(
    'SELECT 1 FROM tala_core_v2.accounts '+
    "WHERE id=$1::uuid AND role='customer' AND is_active=true FOR UPDATE",
@@ -131,7 +142,8 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
    if(!p.valid||String(BigInt(l.unitMinor)+p.extraMinor)!==custom.unitMinor||JSON.stringify(p.labels)!==JSON.stringify(custom.labels))throw Error('M11_CUSTOM_ORDER_PRICE_CHANGED');
    priced.push({...l,unitMinor:custom.unitMinor,baseUnitMinor:l.unitMinor,extraUnitMinor:String(p.extraMinor),modifierSchemaDigest:custom.schemaDigest,modifierSelections:custom.selections,modifierLabels:p.labels});
   }
-  const quote=quoteWithDeliveryPricing(priced.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),input.fulfillment,input.deliveryPricing);
+  const quoteLines=priced.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity}));
+  const quote=input.fulfillment==='dine_in'?quoteOrder({lines:quoteLines,fulfillment:'dine_in',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}):quoteWithDeliveryPricing(quoteLines,input.fulfillment,input.deliveryPricing);
   if(quote.totalMinor>100_000_000n)
    throw new IntegrationError('M11_STRIPE_AMOUNT_TOO_LARGE');
   const money=(n:bigint)=>n.toString();
@@ -162,12 +174,12 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
    'INSERT INTO tala_core_v2.orders ('+
    'buyer_id,restaurant_id,fulfillment,status,payment_method,'+
    'payment_status,total_minor,pricing_policy_version,price_snapshot,'+
-   'idempotency_key,request_hash,delivery_address) VALUES ('+
+   'idempotency_key,request_hash,delivery_address'+(input.dineInContext?',dine_in_store_id,dine_in_branch_id,dine_in_table_id,dine_in_session_id':'')+') VALUES ('+
    "$1::uuid,$2::uuid,$8,'awaiting_payment','stripe','pending',"+
-   '$3,$4,$5::jsonb,$6,$7,$9) RETURNING id',
+   '$3,$4,$5::jsonb,$6,$7,$9'+(input.dineInContext?',$10,$11,$12,$13':'')+') RETURNING id',
    [buyer,input.restaurantId,totalMinor,
     policyVersion,JSON.stringify(snapshot),input.idempotencyKey,
-    requestHash,input.fulfillment,input.fulfillment==='delivery'?input.deliveryAddress:null]);
+    requestHash,input.fulfillment,input.fulfillment==='delivery'?input.deliveryAddress:null,...(input.dineInContext?[input.dineInContext.storeId,input.dineInContext.branchId,input.dineInContext.tableId,input.dineInContext.sessionId]:[])]);
   const orderId=inserted.rows[0]!.id;
   for(const [i,line] of priced.entries()){
    await c.query(
@@ -220,10 +232,12 @@ export async function commitVerifiedLabStripePayment(pool:Pool,proof:{
   await c.query("SET LOCAL statement_timeout='12000ms'");
   await gated(c);
   const r=await c.query<{id:string,status:string,payment_status:string,
-   payment_method:string,total_minor:string,version:string}>(
-   'SELECT id,status,payment_status,payment_method,total_minor::text,version::text '+
+   payment_method:string,total_minor:string,version:string,fulfillment:string}>(
+   'SELECT id,status,payment_status,payment_method,total_minor::text,version::text,fulfillment '+
    'FROM tala_core_v2.orders WHERE id=$1::uuid FOR UPDATE',[orderId]);
   const order=r.rows[0];
+  // Do not reuse a pickup/delivery payment proof until M11 verifies the dine-in binding.
+  if(order?.fulfillment==='dine_in')throw new IntegrationError('DINE_IN_PAYMENT_RECONCILIATION_DISABLED');
   if(!order||order.payment_method!=='stripe'||
      order.total_minor!==String(proof.amountCents))
    throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
