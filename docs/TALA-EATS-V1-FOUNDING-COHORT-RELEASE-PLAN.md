@@ -1,4 +1,23 @@
 # TALA EATS Food — ruta acelerada a V1
+
+## DECISIÓN VIGENTE — Menú Inteligente primero (12-dic-2026, 13:22 CST)
+Alan redefine el lanzamiento: exclusivamente consumo dentro del restaurante mediante QR/chat de Telegram. Meta inicial: 10 restaurantes; los 5 repartidores pasan a la expansión Delivery. Esta sección prevalece sobre toda meta o puerta histórica de este documento que exija Pickup/Delivery/repartidores para V1. Conservar el código, datos, pruebas, acta F01 LAB y trabajo F02; no borrar ni desactivar infraestructura instalada sin plan y autorización. Pausar nuevas mejoras exclusivas de logística hasta completar V1. Propuesta de secuencia: V1.0 Menú Inteligente, V1.1 Pickup, V1.2 Delivery (numeración propuesta, no fechas comprometidas). Ride/Market/Express fuera de alcance.
+
+### Ruta crítica V1.0
+| Prioridad | Entregable y puerta de aceptación |
+|---|---|
+| P0.1 | Identidad independiente cliente y restaurante: teléfono/Telegram, M4/M1/M11 existentes, consentimiento real, revocación, recuperación, invitación y aprobación de establecimientos; aislamiento concurrente y ningún operador DEMO compartido. |
+| P0.2 | Afiliación de 10 restaurantes, sucursal/horarios, catálogo, fotos, inventario y personal autorizado M6. QR opaco por sucursal/mesa, revocable, validación contextual y confirmación de mesa; QR no concede rol ni prueba presencia física por sí solo. |
+| P0.3 | Recorrido chat-first: registro, menú de sucursal, búsqueda/recomendación, modificadores, carrito, revisión y cotización, Stripe Checkout seguro, pedido pagado verificado, recepción/aceptación/preparación/listo/servido, recibo, historial y soporte. Reusar flujo Pickup M1/M6/M11 sin confundir servicio en mesa con recogida; no crear otro motor ni requerir PIN de repartidor. Mini Apps opcionales. |
+| P0.4 | Política versionada dine-in 8% restaurante, 7% cliente con tope 2500 centavos, propinas 0%, envío 0, tarjeta únicamente. Congelar snapshot y conciliar M3/M8, Stripe TEST remoto/Connect, comisión PSP real, idempotencia, cancelaciones/reembolsos, transferencias y errores. No modificar pedidos/asientos históricos. |
+| P0.5 | Notificaciones M5 persistentes y chat, fuente de eventos verificada, deduplicación, aislamiento y preferencias; ningún aviso de pago sin evidencia. Panel administrativo, soporte, seguridad, privacidad/contratos/fiscalidad, restauración de respaldos, monitoreo y rollback. |
+| P0.6 | Beta privada por invitación con cuentas independientes, varias mesas, restaurantes concurrentes, QR inválido/revocado, doble pago, cambios de carrito y fallos de red; certificación dispositivo/Kali y autorización comercial expresa. Feature flags independientes default-deny para Pickup y Delivery en candidato V1, no modificar flags del LAB actual ni habilitar live por esta decisión. |
+
+### Fuera de la ruta crítica inicial
+Despacho/reasignación automática, presencia y GPS repartidor, cobertura de domicilios, OSRM, tarifas de envío, liquidaciones a repartidores, captación de repartidores y flujo Pickup comercial. Mantener su código y evidencia para expansión. Beneficios Crece y publicidad avanzada no esenciales se postergan sin prometer capacidades no disponibles. Las funciones de seguridad, pagos, devoluciones y operación de restaurantes siguen siendo obligatorias. COMMERCIAL_READY=false; DINE_IN_IMPLEMENTATION=PENDING; REMOTE_STRIPE_TEST=NOT_CERTIFIED; LIVE_PAYMENTS=DISABLED; NO_DEPLOYMENT_AUTHORIZED.
+
+---
+## Plan histórico anterior (referencia, subordinado a decisión vigente)
 12-dic-2026. Objetivo declarado por Alan: lanzar primera versión y captar primeros 10 restaurantes y 5 repartidores en Tala. Priorizar operación mínima comercial segura; no exigir terminar funciones de crecimiento antes de afiliación. Telegram único canal operativo, chat-first, Mini Apps auxiliares, no apps propias. Reutilizar M1–M11 y backend Node/PostgreSQL/Redis/PM2. No habilitar cobros reales, registro indiscriminado ni payouts por este documento.
 
 ## Dos carriles
