@@ -8,7 +8,7 @@ import {requireLabAccountRole} from '../../users/src/auth.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
 import {resolveLinkedBuyer,type CatalogLabConfig} from './catalog-checkout-lab.js';
-import {requireApprovedV4Snapshot} from '../src/policy-v3.js';
+import {requireApprovedV4Snapshot,requireApprovedDineInSnapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {hostedCheckoutLabRequest,type CheckoutSnapshot} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
 export type CheckoutPlanLabConfig=CatalogLabConfig&{paymentsPool:Pool,returnOrigin:string};
@@ -19,13 +19,15 @@ async function check(pool:Pool,name:string){
 /** Internal shared M1/M4/M8 read contract. Channel wrapper must verify its own binding before calling. */
 export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,input:{sessionToken:string,orderId:string,paymentId:string}){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false')throw Error('M13_STRIPE_LAB_ONLY');
+ const mode=input.fulfillment??'pickup';
+ if(mode==='dine_in'&&(!hostedWindowEnabled()||process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY'))throw Error('DINE_IN_HOSTED_DISABLED');
  await Promise.all([check(config.ordersPool,'tala_core_v2_test'),check(config.usersPool,'tala_users_v2_test'),check(config.integrationPool,'tala_integration_v2_test'),check(config.paymentsPool,'tala_payments_v2_test'),check(config.restaurantsPool,'tala_restaurants_v2_test')]);
  const actor=await requireLabAccountRole(config.usersPool,{sessionToken:input.sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
  const c=await config.integrationPool.connect();let buyer:string;
  try{buyer=await resolveLinkedBuyer(config,input.sessionToken,c);}finally{c.release();}
- const found=await config.ordersPool.query<{id:string,buyer_id:string,fulfillment:'pickup'|'delivery',status:string,payment_status:string,payment_method:string,total_minor:string,price_snapshot:Record<string,unknown>}>('SELECT id,buyer_id,fulfillment,status,payment_status,payment_method,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1::uuid AND buyer_id=$2::uuid',[input.orderId,buyer]);
+ const found=await config.ordersPool.query<{id:string,buyer_id:string,fulfillment:'pickup'|'delivery'|'dine_in',status:string,payment_status:string,payment_method:string,total_minor:string,price_snapshot:Record<string,unknown>}>('SELECT id,buyer_id,fulfillment,status,payment_status,payment_method,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1::uuid AND buyer_id=$2::uuid',[input.orderId,buyer]);
  const row=found.rows[0];
- if(!row||row.payment_method!=='stripe'||row.fulfillment!=='pickup'||row.status!=='awaiting_payment'||row.payment_status!=='pending')throw Error('M13_ORDER_NOT_ELIGIBLE');
+ if(!row||row.payment_method!=='stripe'||row.fulfillment!==mode||row.status!=='awaiting_payment'||row.payment_status!=='pending')throw Error('M13_ORDER_NOT_ELIGIBLE');
  const p=await readM8TestPayment(config.paymentsPool,{actorId:actor.userId,canReadPayments:true},input.paymentId);
  if(p.orderRef!==row.id||p.customerRef!==actor.userId||p.provider!=='simulated_lab'||p.state!=='pending'||p.currency!=='MXN'||String(p.amountCents)!==row.total_minor||p.stripeTestFacts.length)throw Error('M13_PAYMENT_MISMATCH');
  const existing=await config.paymentsPool.query('SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=$1::uuid',[p.id]);
@@ -34,12 +36,19 @@ export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,i
  if(method.rowCount!==1)throw Error('M13_HOSTED_METHOD_REQUIRED');
  const intent=(await config.integrationPool.query<{intent_id:string;store_id:string;branch_id:string}>("SELECT intent_id,store_id,branch_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_order_id=$1::uuid AND m8_payment_id=$2::uuid AND m4_customer_id=$3::uuid AND m1_buyer_id=$4::uuid AND state='payment_created'",[row.id,p.id,actor.userId,buyer])).rows[0];
  if(!intent)throw Error('M13_HOSTED_INTENT_REQUIRED');
+ if(mode==='dine_in'){
+  const binding=(await config.integrationPool.query<{session_id:string;table_id:string;expected_total_minor:string;review_valid:boolean}>(`SELECT b.session_id,s.table_id,b.expected_total_minor::text,b.review_expires_at>clock_timestamp() AS review_valid FROM tala_integration_v2.dine_in_checkout_bindings b JOIN tala_integration_v2.dine_in_sessions s ON s.id=b.session_id JOIN tala_integration_v2.dine_in_tables t ON t.id=s.table_id JOIN tala_integration_v2.dine_in_participants p ON p.session_id=s.id AND p.customer_id=b.customer_id WHERE b.intent_id=$1 AND b.customer_id=$2 AND b.store_id=$3 AND b.branch_id=$4 AND s.closed_at IS NULL AND t.enabled`,[intent.intent_id,actor.userId,intent.store_id,intent.branch_id])).rows[0];
+  if(!binding||!binding.review_valid||binding.expected_total_minor!==row.total_minor)throw Error('DINE_IN_INTENT_BINDING_REQUIRED');
+  const match=await config.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_store_id=$2 AND dine_in_branch_id=$3 AND dine_in_table_id=$4 AND dine_in_session_id=$5',[row.id,intent.store_id,intent.branch_id,binding.table_id,binding.session_id]);
+  if(match.rowCount!==1)throw Error('DINE_IN_INTENT_BINDING_REQUIRED');
+ }
  const hold=await inspectM6StockHold(config.restaurantsPool,intent.intent_id);
  if(!hold||hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now())throw Error('M13_HOSTED_HOLD_EXPIRED_OR_INVALID');
- const verified=requireApprovedV4Snapshot(row.price_snapshot,'pickup',row.total_minor);
+ if(mode==='dine_in')hostedExpiryFromHold(hold.expiresAt);
+ const verified=mode==='dine_in'?requireApprovedDineInSnapshot(row.price_snapshot,row.total_minor):requireApprovedV4Snapshot(row.price_snapshot,'pickup',row.total_minor);
  await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
  const lines=(row.price_snapshot.lines as {unitMinor:string,quantity:number}[]).map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity}));
- const snapshot:CheckoutSnapshot={orderId:row.id,paymentId:p.id,policyVersion:verified.policyVersion,totalMinor:verified.totalMinor,quote:{lines,fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}};
+ const snapshot:CheckoutSnapshot={orderId:row.id,paymentId:p.id,policyVersion:verified.policyVersion,totalMinor:verified.totalMinor,quote:{lines,fulfillment:mode,deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}};
  const request=hostedCheckoutLabRequest(snapshot,config.returnOrigin);
  return {snapshot,request,holdExpiresAt:hold.expiresAt,intentId:intent.intent_id,executable:false as const,commercialReady:false as const};
 }
@@ -47,8 +56,9 @@ export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,i
  * Persist a fingerprint and a fixed deadline so later host retries cannot
  * silently change the request or extend the inventory reservation.
  */
-export async function persistOwnedHostedWindowLab(config:CheckoutPlanLabConfig,input:{sessionToken:string;orderId:string;paymentId:string}){
+export async function persistOwnedHostedWindowLab(config:CheckoutPlanLabConfig,input:{sessionToken:string;orderId:string;paymentId:string;fulfillment?:'dine_in'}){
  if(!hostedWindowEnabled())throw Error('M13_HOSTED_WINDOW_DISABLED');
+ if(input.fulfillment==='dine_in')throw Error('DINE_IN_HOSTED_WINDOW_PERSISTENCE_DISABLED');
  const plan=await prepareOwnedCheckoutPlanLab(config,input);
  const expiry=hostedExpiryFromHold(plan.holdExpiresAt);
  const params=new URLSearchParams(plan.request.body);params.set('expires_at',String(expiry));
