@@ -66,7 +66,7 @@ async function holdLock<T>(config:StripeTestLabConfig,token:string,key:string,
  work:(c:PoolClient,buyerId:string,m4Id:string)=>Promise<T>):Promise<T>{
  assertLab();
  const c=await config.integrationPool.connect();
- let lockName:string|null=null;
+ let lockName:string|null=null,destroy=false;
  try{
   await dbClient(c,'tala_integration_v2_test');
   const buyerId=await resolveLinkedBuyer(config,token,c);
@@ -83,8 +83,8 @@ async function holdLock<T>(config:StripeTestLabConfig,token:string,key:string,
   if(lockName!==null)try{
    await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',
     [lockName]);
-  }catch{}
-  c.release();
+  }catch{destroy=true;}
+  c.release(destroy);
  }
 }
 async function byKey(c:PoolClient,buyerId:string,key:string){
@@ -316,6 +316,10 @@ export async function expireUncommittedDineInCheckoutLab(config:StripeTestLabCon
   if((await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[id])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
   const hold=await inspectM6StockHold(config.restaurantsPool,id);
   if(hold?.state==='confirmed'||hold?.orderId||(!hold&&i.state==='reserved'))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+  if(hold){
+   const scoped=await config.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,i.store_id,i.branch_id]);
+   if(scoped.rowCount!==1)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+  }
   if(hold?.state==='reserved')await releaseM6BranchStock(config.restaurantsPool,id);
   await c.query('BEGIN');
   try{
@@ -674,6 +678,14 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
   const hold=await inspectM6StockHold(config.restaurantsPool,id);
   if(!hold||hold.state==='confirmed'||(hold.state==='released'&&o.status!=='cancelled'))throw Error('M11_CUSTOM_UNPAID_HOLD_INVALID');
   if(mode==='dine_in'){
+   const scoped=await config.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,i.store_id,i.branch_id]);
+   if(scoped.rowCount!==1||hold.orderId!==null)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+   const mapped=await mapping(c,{storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))});
+   const frozen=o.price_snapshot.lines as FrozenOfferLine[];
+   if(mapped.restaurantId!==o.restaurant_id||frozen.length!==hold.lines.length||mapped.links.some(link=>{
+    const h=hold.lines.find(l=>l.variantId===link.variantId),f=frozen.find(l=>l.productId===link.productId);
+    return !h||!f||h.quantity!==f.quantity||h.priceMinor!==f.unitMinor||h.name!==f.name;
+   }))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    if(await hasStripeTestRefundFence(config.ordersPool,o.id))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    // Repair missing references only after verifying the frozen order, hold,
    // identity and amount. Use the same M8 creation key as checkout so a
