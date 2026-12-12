@@ -78,16 +78,16 @@ export function createTelegramDemoAccountPort(config:Config,credentialKey:Buffer
      const bridge=createTelegramAuthenticatedCustomCheckoutLab({...config,...purchase,...custom},credentialKey);
      if(action==='custom-recovery')return {recovery:await bridge.recoverLatest(proof),testOnly:true,commercialReady:false};
      if(!customRequest)throw Error('TELEGRAM_CUSTOM_UI_DISABLED');
-     if(action==='custom-quote')return bridge.preview(proof,customRequest.input);
+     if(action==='custom-quote')return await bridge.preview(proof,customRequest.input);
      if(!customRequest.review||!customRequest.operationId)throw Error('TELEGRAM_CUSTOM_UI_REVIEW_REQUIRED');
      const confirmed=await bridge.confirm(proof,customRequest.input,customRequest.review,customRequest.operationId);
      if(action==='custom-confirm')return confirmed;
      if(action!=='custom-simulate'||confirmed.evidenceId!==customRequest.evidenceId||confirmed.expired)throw Error('TELEGRAM_CUSTOM_UI_REVIEW_REQUIRED');
-     return bridge.simulate(proof,confirmed.evidenceId);
+     return await bridge.simulate(proof,confirmed.evidenceId);
     }
     if(action==='notifications'||action==='notification-read'||action==='notifications-read-all'){
      if(!config.notificationPool)throw Error('TELEGRAM_CUSTOMER_NOTICES_DISABLED');
-     return telegramCustomerNoticesLab({...config,notificationPool:config.notificationPool},proof,action==='notifications'?'list':action==='notification-read'?'read':'read-all',action==='notification-read'?orderId:undefined);
+     return await telegramCustomerNoticesLab({...config,notificationPool:config.notificationPool},proof,action==='notifications'?'list':action==='notification-read'?'read':'read-all',action==='notification-read'?orderId:undefined);
     }
     if(action==='orders')return await listTelegramBuyerReceiptsLab(config,proof);
     if(action==='dashboard'){const history=purchase?await listTelegramBuyerReceiptsLab(config,proof):{orders:[]};return {registered:true,displayName:space.profile.displayName,identityVerified:space.profile.identityVerified,accountLinked:space.profile.accountLinked,customerNoticesEnabled:noticesReady(),orders:history.orders,customRecoveryEnabled:customReady(),testOnly:true,commercialReady:false};}
