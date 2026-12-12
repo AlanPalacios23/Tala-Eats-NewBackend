@@ -70,6 +70,17 @@ test('dine-in permanent registry admits 20 concurrent guests, rejects excess and
   const restored=await restarted.previewTable(winner.customerId,rotated.qrToken);
   assert.equal(restored.sessionId,session.sessionId);
   assert.equal(restored.sessionCapacity,20);
+  const context=await restarted.readCustomerSession(winner.customerId,session.sessionId);
+  assert.equal(context.tableId,table.tableId);
+  const loser=attempts[results.findIndex(x=>x.status==='rejected')]!;
+  await assert.rejects(restarted.readCustomerSession(loser.customerId,session.sessionId),/SESSION_UNAVAILABLE/);
+  const staffPage=await restarted.listStaffTables(staff,s);
+  assert.equal(staffPage.tables.length,1);
+  assert.equal(staffPage.tables[0]?.guestCount,20);
+  assert.equal(staffPage.tables[0]?.sessionId,session.sessionId);
+  assert.equal(Object.hasOwn(staffPage.tables[0]!,'qrToken'),false);
+  assert.equal(Object.hasOwn(staffPage.tables[0]!,'customerId'),false);
+  await assert.rejects(restarted.listStaffTables(staff,other),/STAFF_FORBIDDEN/);
   assert.equal((await restarted.joinSession(winner.customerId,{qrToken:rotated.qrToken,confirmedSessionId:session.sessionId,operationId:id()})).joined,true);
  }finally{await pool.end();}
 });
