@@ -1,0 +1,144 @@
+/** Channel-neutral table/session service. M1 remains the sole order owner.
+ * Internal trusted host only. Auth ports MUST resolve real authenticated M4
+ * identities and current M6 branch permissions; never accept chat-provided actor IDs.
+ * No synthetic data, external sends, order or monetary writes.
+ */
+import {createHash,createHmac,randomUUID} from 'node:crypto';
+import type {Pool,PoolClient} from 'pg';
+import {validUuid,IntegrationError} from './events.js';
+type Scope={storeId:string;branchId:string};
+type AuthPorts={
+ authorizeStaff:(credential:unknown,scope:Scope)=>Promise<{actorId:string}>;
+ authenticateCustomer:(credential:unknown)=>Promise<{customerId:string}>;
+};
+type TableRow={id:string;store_id:string;branch_id:string;label:string;capacity:number;version:number;enabled:boolean};
+type SessionRow={id:string;capacity:number;version:number};
+const fail=(code:string):never=>{throw new IntegrationError(code);};
+const hash=(s:string)=>createHash('sha256').update(s,'utf8').digest('hex');
+const tableLabel=(v:unknown)=>{
+ if(typeof v!=='string'||v.trim().length<1||v.trim().length>80||/[\p{Cc}\p{Cf}]/u.test(v))return fail('DINE_IN_LABEL_INVALID');
+ return v.trim().normalize('NFC');
+};
+const scope=(s:Scope):Scope=>({storeId:validUuid(s.storeId),branchId:validUuid(s.branchId)});
+const capacity=(n:unknown):number=>{
+ if(typeof n!=='number'||!Number.isInteger(n)||n<1||n>200)return fail('DINE_IN_CAPACITY_INVALID');
+ return n;
+};
+export function dineInQrDigest(token:unknown):string{
+ if(typeof token!=='string'||!/^t1_[A-Za-z0-9_-]{43}$/.test(token))return fail('DINE_IN_QR_INVALID');
+ return hash(token);
+}
+export function issueDineInQrToken(key:Buffer,actorId:string,operationId:string,branch:Scope):string{
+ if(!Buffer.isBuffer(key)||key.length!==32)return fail('DINE_IN_QR_KEY_INVALID');
+ const s=scope(branch);
+ return 't1_'+createHmac('sha256',key).update(JSON.stringify(['dine-in-qr:v1',validUuid(actorId),validUuid(operationId),s.storeId,s.branchId])).digest('base64url');
+}
+async function tx<T>(pool:Pool,work:(c:PoolClient)=>Promise<T>,readOnly=false):Promise<T>{
+ const c=await pool.connect();
+ try{
+  await c.query(readOnly?'BEGIN READ ONLY':'BEGIN');
+  await c.query("SET LOCAL statement_timeout='8000ms'");
+  await c.query("SET LOCAL lock_timeout='3000ms'");
+  const result=await work(c);await c.query('COMMIT');return result;
+ }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+}
+async function once<T extends Record<string,unknown>>(c:PoolClient,actor:string,operation:string,request:unknown,work:()=>Promise<T>):Promise<T>{
+ const fingerprint=hash(JSON.stringify(request));
+ await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,936))',[actor+':'+operation]);
+ const prior=(await c.query<{request_digest:string;result:T}>('SELECT request_digest,result FROM tala_integration_v2.dine_in_operations WHERE actor_id=$1 AND operation_id=$2',[actor,operation])).rows[0];
+ if(prior){if(prior.request_digest!==fingerprint)return fail('DINE_IN_IDEMPOTENCY_CONFLICT');return prior.result;}
+ const result=await work();
+ await c.query('INSERT INTO tala_integration_v2.dine_in_operations(actor_id,operation_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)',[actor,operation,fingerprint,JSON.stringify(result)]);
+ return result;
+}
+const projection=(r:TableRow)=>({tableId:r.id,storeId:r.store_id,branchId:r.branch_id,label:r.label,capacity:r.capacity,version:r.version,enabled:r.enabled});
+async function staffTable(c:PoolClient,s:Scope,id:string){
+ const t=(await c.query<TableRow>('SELECT * FROM tala_integration_v2.dine_in_tables WHERE id=$1 AND store_id=$2 AND branch_id=$3 FOR UPDATE',[id,s.storeId,s.branchId])).rows[0];
+ if(!t||!t.enabled)return fail('DINE_IN_TABLE_UNAVAILABLE');return t;
+}
+async function qrTable(c:PoolClient,digest:string,lock:boolean){
+ const t=(await c.query<TableRow>('SELECT * FROM tala_integration_v2.dine_in_tables WHERE qr_digest=$1 AND enabled'+(lock?' FOR UPDATE':''),[digest])).rows[0];
+ if(!t)return fail('DINE_IN_TABLE_UNAVAILABLE');return t;
+}
+async function activeSession(c:PoolClient,tableId:string){
+ return (await c.query<SessionRow>('SELECT id,capacity,version FROM tala_integration_v2.dine_in_sessions WHERE table_id=$1 AND closed_at IS NULL',[tableId])).rows[0];
+}
+export function createDineInTableService(config:{pool:Pool;qrKey:Buffer;auth:AuthPorts}){
+ if(!Buffer.isBuffer(config.qrKey)||config.qrKey.length!==32||typeof config.auth?.authorizeStaff!=='function'||typeof config.auth?.authenticateCustomer!=='function')return fail('DINE_IN_CONFIG_INVALID');
+ const {pool,auth}=config,key=Buffer.from(config.qrKey);
+ return Object.freeze({
+ async registerTable(credential:unknown,input:Scope&{operationId:string;label:string;capacity:number}){
+  const s=scope(input),op=validUuid(input.operationId),label=tableLabel(input.label),seats=capacity(input.capacity);
+  const actor=validUuid((await auth.authorizeStaff(credential,s)).actorId);
+  const token=issueDineInQrToken(key,actor,op,s),digest=dineInQrDigest(token);
+  return tx(pool,async c=>{
+   const result=await once(c,actor,op,['register-table',s,label,seats,digest],async()=>{
+    const row=(await c.query<TableRow>('INSERT INTO tala_integration_v2.dine_in_tables(id,store_id,branch_id,label,capacity,qr_digest) VALUES($1,$2,$3,$4,$5,$6) RETURNING *',[randomUUID(),s.storeId,s.branchId,label,seats,digest])).rows[0];
+    if(!row)return fail('DINE_IN_TABLE_UNAVAILABLE');return projection(row);
+   });
+   const current=await staffTable(c,s,result.tableId);
+   // A historical operation must not disclose a revoked QR.
+   const match=await c.query('SELECT 1 FROM tala_integration_v2.dine_in_tables WHERE id=$1 AND qr_digest=$2',[current.id,digest]);
+   if(!match.rowCount)return fail('DINE_IN_QR_REVOKED');
+   return {...projection(current),qrToken:token};
+  });
+ },
+ async rotateQr(credential:unknown,input:Scope&{operationId:string;tableId:string;expectedVersion:number}){
+  const s=scope(input),id=validUuid(input.tableId),op=validUuid(input.operationId);
+  if(!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<1)return fail('DINE_IN_VERSION_INVALID');
+  const actor=validUuid((await auth.authorizeStaff(credential,s)).actorId);
+  const token=issueDineInQrToken(key,actor,op,s),digest=dineInQrDigest(token);
+  return tx(pool,async c=>{
+   await once(c,actor,op,['rotate-qr',s,id,input.expectedVersion,digest],async()=>{
+    const current=await staffTable(c,s,id);
+    if(current.version!==input.expectedVersion)return fail('DINE_IN_VERSION_CONFLICT');
+    await c.query('UPDATE tala_integration_v2.dine_in_tables SET qr_digest=$2,version=version+1 WHERE id=$1',[id,digest]);
+    return {tableId:id};
+   });
+   const current=await staffTable(c,s,id);
+   if(!(await c.query('SELECT 1 FROM tala_integration_v2.dine_in_tables WHERE id=$1 AND qr_digest=$2',[id,digest])).rowCount)return fail('DINE_IN_QR_REVOKED');
+   return {...projection(current),qrToken:token};
+  });
+ },
+ async openSession(credential:unknown,input:Scope&{tableId:string;operationId:string}){
+  const s=scope(input),id=validUuid(input.tableId),op=validUuid(input.operationId);
+  const actor=validUuid((await auth.authorizeStaff(credential,s)).actorId);
+  return tx(pool,c=>once(c,actor,op,['open-session',s,id],async()=>{
+   const table=await staffTable(c,s,id);
+   if(await activeSession(c,id))return fail('DINE_IN_SESSION_ALREADY_OPEN');
+   const sessionId=randomUUID();
+   await c.query('INSERT INTO tala_integration_v2.dine_in_sessions(id,store_id,branch_id,table_id,capacity,opened_by) VALUES($1,$2,$3,$4,$5,$6)',[sessionId,s.storeId,s.branchId,id,table.capacity,actor]);
+   return {sessionId,tableId:id,capacity:table.capacity};
+  }));
+ },
+ // QR is only a locator, never proof of physical presence or role.
+ async previewTable(credential:unknown,token:string){
+  validUuid((await auth.authenticateCustomer(credential)).customerId);
+  const digest=dineInQrDigest(token);
+  return tx(pool,async c=>{
+   const table=await qrTable(c,digest,false),session=await activeSession(c,table.id);
+   return {...projection(table),sessionId:session?.id??null,sessionCapacity:session?.capacity??null};
+  },true);
+ },
+ async joinSession(credential:unknown,input:{qrToken:string;confirmedSessionId:string;operationId:string}){
+  const actor=validUuid((await auth.authenticateCustomer(credential)).customerId);
+  const digest=dineInQrDigest(input.qrToken),sessionId=validUuid(input.confirmedSessionId),op=validUuid(input.operationId);
+  return tx(pool,async c=>{
+   // Serializes all joins and session changes for this table across processes.
+   const table=await qrTable(c,digest,true),session=await activeSession(c,table.id);
+   if(!session||session.id!==sessionId)return fail('DINE_IN_SESSION_CHANGED');
+   return once(c,actor,op,['join-session',table.id,sessionId,digest],async()=>{
+    const prior=await c.query('SELECT 1 FROM tala_integration_v2.dine_in_participants WHERE session_id=$1 AND customer_id=$2',[sessionId,actor]);
+    if(!prior.rowCount){
+     const count=(await c.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.dine_in_participants WHERE session_id=$1',[sessionId])).rows[0]?.n;
+     if(count===undefined||count>=session.capacity)return fail('DINE_IN_SESSION_FULL');
+     await c.query('INSERT INTO tala_integration_v2.dine_in_participants(session_id,customer_id) VALUES($1,$2)',[sessionId,actor]);
+    }
+    return {sessionId,tableId:table.id,storeId:table.store_id,branchId:table.branch_id,joined:true as const};
+   });
+  });
+ }
+ // Close and order attachment must be implemented through the canonical M1
+ // pending-order fence; no unsafe generic close or order creation here.
+ });
+}
