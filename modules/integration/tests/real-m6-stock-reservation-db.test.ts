@@ -49,6 +49,7 @@ import {startStripeTestLabPickup,reconcileStripeTestLabPickup}
 import {hashPassword,issueSession}
  from '../../../src/modules/orders/lab-auth.ts';
 import {OrderServiceError} from '../../../src/modules/orders/checkout.ts';
+import {createLabM1StripeAwaitingPayment,commitVerifiedLabStripePayment,type StripeLabOrderInput} from '../m1-extension/stripe-test-orders.js';
 
 const urls={
  integration:process.env.INTEGRATION_CI_URL??'',
@@ -233,6 +234,27 @@ test('M1 native dine-in schema requires immutable table context and rejects cash
    await rejects("UPDATE tala_core_v2.orders SET status='ready' WHERE id=$1",[row.id]);
    // This is only a schema test: discard the order, never emit a payment or event.
   }finally{await c.query('ROLLBACK').catch(()=>{});c.release();}
+  // Exercise the existing M1 pending writer itself. This is its internal
+  // domain contract fixture, not evidence of M11 membership or checkout.
+  const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY'};
+  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+  Object.assign(process.env,flags);
+  try{
+   const input:StripeLabOrderInput={restaurantId:s.restaurantId,fulfillment:'dine_in',idempotencyKey:id(),dineInContext:{storeId:s.storeId,branchId:s.branchId,tableId:id(),sessionId:id()},lines:[{productId:s.m1ProductId,name:'Mesa schema — 500 g',quantity:10,unitMinor:'3500'}]};
+   delete process.env.TALA_DINE_IN_M1_APPROVAL;
+   await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input),isError('DINE_IN_M1_DISABLED'));
+   process.env.TALA_DINE_IN_M1_APPROVAL=flags.TALA_DINE_IN_M1_APPROVAL;
+   await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,{...input,dineInContext:undefined}),isError('DINE_IN_M1_CONTEXT_INVALID'));
+   const results=await Promise.all([createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input),createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input)]);
+   assert.equal(results[0].orderId,results[1].orderId);
+   assert.equal(results.filter(x=>!x.replayed).length,1);
+   assert.equal(results[0].totalMinor,'37450');
+   const stored=(await f.config.ordersPool.query<{fulfillment:string;status:string;payment_status:string;dine_in_session_id:string}>('SELECT fulfillment,status,payment_status,dine_in_session_id FROM tala_core_v2.orders WHERE id=$1',[results[0].orderId])).rows[0]!;
+   assert.deepEqual(stored,{fulfillment:'dine_in',status:'awaiting_payment',payment_status:'pending',dine_in_session_id:input.dineInContext!.sessionId});
+   await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,{...input,dineInContext:{...input.dineInContext!,sessionId:id()}}),isError('M11_STRIPE_ORDER_IDEMPOTENCY_CONFLICT'));
+   await assert.rejects(commitVerifiedLabStripePayment(f.config.ordersPool,{orderId:results[0].orderId,paymentId:id(),amountCents:37450,source:'stripe_test_verified_in_m8_lab'}),isError('DINE_IN_PAYMENT_RECONCILIATION_DISABLED'));
+   assert.deepEqual(await physical(f.config,s),{m6:20,m1:10});
+  }finally{for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
  }finally{await f.close();}
 });
 
