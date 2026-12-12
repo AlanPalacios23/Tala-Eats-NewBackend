@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {createHmac,randomBytes,randomUUID as uid} from 'node:crypto';
 import pg from 'pg';
 import {linkM6VariantToM1Catalog} from '../adapters/catalog-checkout-lab.js';
-import {bindDineInCheckoutIntentLab,prepareDineInPendingCheckoutLab} from '../adapters/stripe-test-checkout-lab.js';
+import {setTimeout as delay} from 'node:timers/promises';
+import {reserveM6BranchStock} from '../m6-extension/reservations.js';
+import {bindDineInCheckoutIntentLab,prepareDineInPendingCheckoutLab,expireUncommittedDineInCheckoutLab} from '../adapters/stripe-test-checkout-lab.js';
 import {createDineInExistingIdentityService} from '../adapters/dine-in-existing-identity.js';
 import {linkControlledCustomerAccounts,revokeLinkedCustomerAccount} from '../adapters/order-ownership-lab.js';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
@@ -36,7 +38,7 @@ async function account(pool:pg.Pool,role:'merchant'|'courier'|'customer'){
 test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver accounts, revocation and guarded dispatch',{skip:!enabled,timeout:120000},async()=>{
  const usersPool=new pg.Pool({connectionString:urls.users}),ordersPool=new pg.Pool({connectionString:urls.orders}),restaurantsPool=new pg.Pool({connectionString:urls.restaurants}),integrationPool=new pg.Pool({connectionString:urls.integration}),paymentsPool=new pg.Pool({connectionString:urls.payments});
  const config={usersPool,ordersPool,restaurantsPool,integrationPool,paymentsPool,usersPasswordPepper:pepper};
- const flags={TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const flags={TALA_DINE_IN_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY',TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{close:()=>Promise<void>;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>}|undefined;
  try{
@@ -123,6 +125,23 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyerId])).rows[0]?.n,orderCount.rows[0]?.n);
   assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]?.stock,20);
 
+  // Expire a review interrupted before M1 commit; use existing catalog and session.
+  const expiring={...reviewed,idempotencyKey:uid(),reviewExpires:Date.now()+5000};
+  const provisional=await bindDineInCheckoutIntentLab(config,expiring);
+  const expiryHost={authenticated:true,canExpireDineIn:true};
+  await assert.rejects(expireUncommittedDineInCheckoutLab(config,{...expiryHost,canExpireDineIn:false},provisional.intentId),denied('DINE_IN_EXPIRY_DISABLED'));
+  await assert.rejects(expireUncommittedDineInCheckoutLab(config,expiryHost,provisional.intentId),denied('DINE_IN_REVIEW_STILL_ACTIVE'));
+  await reserveM6BranchStock(restaurantsPool,{holdId:provisional.intentId,...scope,fulfillment:'dine_in',lines:[{variantId:variant.id,quantity:10,expectedVersion:2,expectedName:'Platillo LAB — Porción',expectedPriceMinor:'3500'}]});
+  assert.equal((await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[branch.id,variant.id])).rows[0]?.quantity,10);
+  // Simulate interruption after M6 commit but before M11 state update.
+  await delay(Math.max(0,expiring.reviewExpires-Date.now())+100);
+  const expired=await Promise.all([expireUncommittedDineInCheckoutLab(config,expiryHost,provisional.intentId),expireUncommittedDineInCheckoutLab(config,expiryHost,provisional.intentId)]);
+  assert.equal(expired.filter(x=>!x.replayed).length,1);
+  assert.ok(expired.every(x=>x.state==='expired'&&x.reservationReleased&&!x.paymentConfirmed));
+  assert.equal((await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[branch.id,variant.id])).rows[0]?.quantity,20);
+  assert.equal((await integrationPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_integration_v2.stripe_test_intent_events WHERE intent_id=$1 AND event_type='stripe.expired'",[provisional.intentId])).rows[0]?.n,1);
+  await assert.rejects(prepareDineInPendingCheckoutLab(config,expiring),denied('DINE_IN_REVIEW_INVALID'));
+  await assert.rejects(bindDineInCheckoutIntentLab(config,{...expiring,reviewExpires:Date.now()+30000}),denied('M11_STRIPE_IDEMPOTENCY_CONFLICT'));
   await assert.rejects(prepareDineInPendingCheckoutLab(config,{...reviewed,idempotencyKey:uid()}),denied('DINE_IN_INTENT_BINDING_REQUIRED'));
   // Inject a failure after M1 has committed but before M8 creates its record.
   const failingPayments=new Proxy(paymentsPool,{get(target,key){
