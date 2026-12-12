@@ -109,3 +109,6 @@ PASS_CI_LAB para el commit 69809b37fb7d30079d4429aa15dd1dc5f588d1b4. 102/102 pru
 
 ## UX04/06/07 — Incremento conversacional
 UX04: selección de modificadores por opción vigente y nombres exactos del esquema M6, cantidad explícita, relectura, cotización validada y selección durable mediante el mismo basket existente. Consulta y eliminación por chat; no mezcla carritos, no variantes con distintas personalizaciones de la misma línea (se reemplaza selección), no infiere ingredientes ni alergias; checkout personalizado sigue en acceso seguro. UX06: navegación de seguimiento e incidencias, sin inventar estado, ticket, devolución ni cancelación. UX07: navegación a restaurante con operador configurado; el panel sigue validando autoridad y transiciones, no se concede permiso por rol de chat. CI pendiente, no cierre definitivo ni despliegue.
+
+## Validación del incremento UX04/UX06/UX07
+Commit funcional 482416de8ec1c0c64d5baea2facb063d422d3c87: 8/8 trabajos exitosos; Telegram 104/104 y suite final M11 117/117. Ver [matriz de aceptación](./TELEGRAM-UX04-UX06-UX07-ACCEPTANCE.md). PASS_CI_LAB en el alcance implementado de UX04 y navegación segura UX06/UX07. Requisitos restantes y aceptación de dispositivo continúan abiertos; COMMERCIAL_READY=false.
