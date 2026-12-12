@@ -172,6 +172,68 @@ async function record(c:CatalogLabConfig,holdId:string){
   state:intent.rows[0]?.state,orderId:intent.rows[0]?.m1_order_id};
 }
 
+test('dine-in extends existing stock holds with distinct fingerprints, concurrency and compensation; no order or payment created',
+ {skip:!enabled,timeout:120000},async()=>{
+ const f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,flags);
+ try{
+  const s=await setup(f.config,20,'Platillo mesa');
+  const input:ReserveInput={holdId:id(),storeId:s.storeId,branchId:s.branchId,fulfillment:'dine_in',
+   lines:[{variantId:s.variantId,quantity:15,expectedVersion:2,expectedPriceMinor:'3500',expectedName:'Platillo mesa — 500 g'}]};
+  delete process.env.TALA_DINE_IN_STOCK_APPROVAL;
+  await assert.rejects(reserveM6BranchStock(f.config.restaurantsPool,input),isError('DINE_IN_STOCK_DISABLED'));
+  process.env.TALA_DINE_IN_STOCK_APPROVAL=flags.TALA_DINE_IN_STOCK_APPROVAL;
+  const candidates=[input,{...input,holdId:id()}];
+  const outcomes=await Promise.allSettled(candidates.map(x=>reserveM6BranchStock(f.config.restaurantsPool,x)));
+  assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);
+  const loser=outcomes.find(x=>x.status==='rejected');
+  assert.ok(loser&&isError('M11_HOLD_OUT_OF_STOCK')(loser.reason));
+  const winner=candidates[outcomes.findIndex(x=>x.status==='fulfilled')]!;
+  assert.equal((await reserveM6BranchStock(f.config.restaurantsPool,winner)).replayed,true);
+  await assert.rejects(reserveM6BranchStock(f.config.restaurantsPool,{...winner,fulfillment:'pickup'}),isError('M11_HOLD_IDEMPOTENCY_CONFLICT'));
+  assert.deepEqual(await physical(f.config,s),{m6:5,m1:20});
+  // No M1 order has been written; release the single provisional hold.
+  await releaseM6BranchStock(f.config.restaurantsPool,winner.holdId);
+  await releaseM6BranchStock(f.config.restaurantsPool,winner.holdId);
+  assert.deepEqual(await physical(f.config,s),{m6:20,m1:20});
+ }finally{
+  for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await f.close();
+ }
+});
+
+test('M1 native dine-in schema requires immutable table context and rejects cash or driver states',
+ {skip:!enabled,timeout:120000},async()=>{
+ const f=fixture();
+ try{
+  const s=await setup(f.config,20,'Mesa schema'),buyer=await customer(f.config);
+  const c=await f.config.ordersPool.connect();
+  try{
+   await c.query('BEGIN');
+   const policy='dine-in-2026-12-v1-17pct-7pct-cap2500';
+   const snapshot={fulfillment:'dine_in',policyVersion:policy,deliveryFeeMinor:'0',driverPayableMinor:'0',tipMinor:'0',totalMinor:'3745'};
+   const params=[buyer.buyerId,s.restaurantId,policy,JSON.stringify(snapshot),id(),randomBytes(32).toString('hex'),s.storeId,s.branchId,id(),id()];
+   const statement="INSERT INTO tala_core_v2.orders(buyer_id,restaurant_id,fulfillment,status,payment_method,payment_status,total_minor,pricing_policy_version,price_snapshot,idempotency_key,request_hash,dine_in_store_id,dine_in_branch_id,dine_in_table_id,dine_in_session_id) VALUES($1,$2,'dine_in','awaiting_payment','stripe','pending',3745,$3,$4::jsonb,$5,$6,$7,$8,$9,$10) RETURNING id";
+   const rejects=async(sql:string,args:unknown[])=>{
+    await c.query('SAVEPOINT invalid_dine_in');
+    await assert.rejects(c.query(sql,args),(e:unknown)=>typeof e==='object'&&e!==null&&'code' in e&&e.code==='23514');
+    await c.query('ROLLBACK TO SAVEPOINT invalid_dine_in');
+    await c.query('RELEASE SAVEPOINT invalid_dine_in');
+   };
+   await rejects(statement,[...params.slice(0,9),null]);
+   await rejects(statement.replace("'stripe'","'cash'"),params);
+   await rejects(statement.replace("'awaiting_payment'","'assigned'"),params);
+   await rejects(statement,[...params.slice(0,3),JSON.stringify({...snapshot,deliveryFeeMinor:'1'}),...params.slice(4)]);
+   const row=(await c.query<{id:string}>(statement,params)).rows[0]!;
+   await rejects('UPDATE tala_core_v2.orders SET dine_in_session_id=$2 WHERE id=$1',[row.id,id()]);
+   await rejects("UPDATE tala_core_v2.orders SET status='on_the_way' WHERE id=$1",[row.id]);
+   // This is only a schema test: discard the order, never emit a payment or event.
+  }finally{await c.query('ROLLBACK').catch(()=>{});c.release();}
+ }finally{await f.close();}
+});
+
 test('LAB6 M6 authoritative branch reservation + real M1 order commit, sequential stock and exact replay',
  {skip:!enabled,timeout:120000},async()=>{
  const f=fixture();
