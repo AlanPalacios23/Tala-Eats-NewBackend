@@ -9,7 +9,7 @@ import type {Pool} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.js';
 import {getBranchAvailability} from '../../restaurants/src/stores.js';
-import {resolveLinkedBuyer,normalizedCart,type LinkedPickupCart,type CatalogLabConfig} from './catalog-checkout-lab.js';
+import {resolveLinkedBuyer,normalizedCart,previewLinkedDineInQuote,type LinkedPickupCart,type CatalogLabConfig} from './catalog-checkout-lab.js';
 import {createDineInTableService} from '../src/dine-in-tables.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 function guard(){
@@ -48,18 +48,26 @@ export function createDineInExistingIdentityService(config:CatalogLabConfig&{qrK
    return {customerId:validUuid(actor.userId)};
   }
  }});
- return Object.freeze({...tables,
+ const checkoutContext=async(credential:unknown,input:{sessionId:string;cart:LinkedPickupCart})=>{
   /** Read-only preflight. Canonical cart normalization and live M6 opening
    * hours are reused; this is NOT a quote, stock hold, payment or order.
    * A future checkout must revalidate membership and acquire a session fence.
    */
-  async resolveCheckoutContext(credential:unknown,input:{sessionId:string;cart:LinkedPickupCart}){
+
    const cart=normalizedCart(input.cart);
    const session=await tables.readCustomerSession(credential,input.sessionId);
    if(cart.storeId!==session.storeId||cart.branchId!==session.branchId)throw new IntegrationError('DINE_IN_CART_SCOPE_MISMATCH');
    const availability=await getBranchAvailability(config.restaurantsPool,{storeId:session.storeId,branchId:session.branchId});
    if(!availability.isOpen)throw new IntegrationError('DINE_IN_BRANCH_CLOSED');
    return {session,cart,fulfillment:'dine_in' as const,checkoutAuthorized:false as const};
+ };
+ return Object.freeze({...tables,resolveCheckoutContext:checkoutContext,
+  async previewQuote(credential:unknown,input:{sessionId:string;cart:LinkedPickupCart}){
+   const context=await checkoutContext(credential,input);
+   const quote=await previewLinkedDineInQuote(config,context.cart);
+   const current=await tables.readCustomerSession(credential,context.session.sessionId);
+   if(current.sessionVersion!==context.session.sessionVersion)throw new IntegrationError('DINE_IN_SESSION_CHANGED');
+   return {session:current,quote,checkoutAuthorized:false as const};
   }
  });
 }
