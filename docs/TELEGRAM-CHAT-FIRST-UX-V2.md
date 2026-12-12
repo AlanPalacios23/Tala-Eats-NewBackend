@@ -115,3 +115,6 @@ Commit funcional 482416de8ec1c0c64d5baea2facb063d422d3c87: 8/8 trabajos exitosos
 
 ## UX08/UX09 — Incremento inicial
 Navegación de consulta de repartidor a su espacio seguro, sin otorgar permisos por selección de rol. Reutiliza la interfaz existente. Sistema visual compartido monocromático, contraste adaptable, tarjetas compactas, foco visible y ajustes de catálogo. No se alteran operaciones de entrega ni ubicación. CI y aceptación en dispositivo pendientes; no se considera rediseño integral cerrado.
+
+## Aceptación automatizada UX08/UX09 y puerta UX10
+Commit 31f6e98188e04bd30b11504d2bb9237666d24d5c: 8/8 trabajos exitosos, Telegram 105/105, M11 final 117/117. PASS_CI_LAB para navegación de consulta de repartidor, capa visual compartida y regresión automatizada. Ver [evidencias y matriz de pendientes UX08/UX09/UX10](./TELEGRAM-UX08-UX09-UX10-ACCEPTANCE.md). UX10_FULL_ACCEPTANCE=NOT_CERTIFIED; COMMERCIAL_READY=false.
