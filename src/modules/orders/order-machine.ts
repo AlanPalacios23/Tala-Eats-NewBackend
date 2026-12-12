@@ -63,6 +63,10 @@ export function transitionOrder(input: TransitionInput): OrderStatus {
   if (!allowed) throw new OrderTransitionError('TRANSITION_FORBIDDEN');
   if (!allowed.includes(input.actor)) throw new OrderTransitionError('ACTOR_FORBIDDEN');
 
+  if (input.fulfillment === 'dine_in' && ['received','confirmed','preparing','ready','delivered'].includes(input.target) && input.paymentVerified !== true) {
+    throw new OrderTransitionError('PAYMENT_VERIFICATION_REQUIRED');
+  }
+
   if (input.target === 'cancelled' && input.cancellationCleared !== true) {
     throw new OrderTransitionError('CANCELLATION_COMPENSATION_REQUIRED');
   }
