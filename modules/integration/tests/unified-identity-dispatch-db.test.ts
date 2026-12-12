@@ -228,7 +228,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
 
   // Hosted preflight only: existing session and catalog, no Stripe network request.
   const hostedQuote=await tables.previewQuote(foreign.session,{sessionId:service.sessionId,cart});
-  const hostedReview={...reviewed,idempotencyKey:uid(),reviewDigest:hostedQuote.reviewDigest,expectedTotalMinor:hostedQuote.quote.totalMinor,reviewExpires:Date.now()+8000,hosted:true as const};
+  const hostedReview={...reviewed,idempotencyKey:uid(),reviewDigest:hostedQuote.reviewDigest,expectedTotalMinor:hostedQuote.quote.totalMinor,reviewExpires:Date.now()+12000,hosted:true as const};
   const hostedIntent=await bindDineInCheckoutIntentLab(config,hostedReview);
   const {hosted:omittedHosted,...ordinaryReview}=hostedReview;
   assert.equal(omittedHosted,true);
@@ -246,7 +246,21 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal(plan.snapshot.totalMinor,'37450');
   assert.equal(new URLSearchParams(plan.request.body).get('line_items[0][price_data][unit_amount]'),'37450');
   assert.equal(plan.executable,false);
-  await assert.rejects(persistOwnedHostedWindowLab(planConfig,planInput),/DINE_IN_HOSTED_WINDOW_PERSISTENCE_DISABLED/);
+  const priorWindowFlag=process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL;
+  delete process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL;
+  try{
+   await assert.rejects(persistOwnedHostedWindowLab(planConfig,planInput),/DINE_IN_HOSTED_WINDOW_PERSISTENCE_DISABLED/);
+   process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL='I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY';
+   const windows=await Promise.all([persistOwnedHostedWindowLab(planConfig,planInput),persistOwnedHostedWindowLab(planConfig,planInput)]);
+   assert.deepEqual(windows[0],windows[1]);
+   assert.equal(windows[0].providerSessionCreated,false);
+   assert.equal(windows[0].executable,false);
+   assert.equal(Date.parse(windows[0].expiresAt),Math.floor(Date.parse(longHold!.expiresAt)/1000)*1000-300000);
+   await assert.rejects(persistOwnedHostedWindowLab({...planConfig,returnOrigin:'https://other.example.test'},planInput),/M13_HOSTED_WINDOW_CONFLICT/);
+   assert.equal((await integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[hosted.intentId])).rows[0]?.n,1);
+   assert.equal((await integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[hosted.intentId])).rows[0]?.n,0);
+  }finally{if(priorWindowFlag===undefined)delete process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL;else process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL=priorWindowFlag;}
+
   await delay(Math.max(0,hostedReview.reviewExpires-Date.now())+100);
   const expiredHosted=await cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,hosted.intentId);
   assert.equal(expiredHosted.inventoryRestored,true);
