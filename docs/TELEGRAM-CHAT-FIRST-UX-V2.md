@@ -103,3 +103,6 @@ Estado: PASS_CI_LAB para el alcance implementado, con commit funcional 73423fb30
 
 ## UX05 — Checkout y pagos: primer incremento
 Checkout:start / revisar pedido ofrece recogida o domicilio, sin cotizar hasta elegir modalidad. Recogida reutiliza catalogCartReply y revisión M6/M1; confirmación vinculada a carrito, versión, precio y expiración; revalida al continuar. Domicilio invalida revisión de recogida, consulta disponibilidad del restaurante y dirige al acceso seguro existente para destino y cotización canónica; sin inventar tarifa. Pago sigue limitado a tarjeta y al entorno privado: solo se prepara o simula mediante el flujo autorizado existente, nunca se cobra ni se declara pagado desde el chat. El registro y catálogo PASS-CI_LAB del commit 73423fb se conservan como evidencia histórica. Pendientes: domicilio y personalización íntegramente conversacionales, Stripe TEST remoto certificado, recuperación y aceptación real. El nuevo incremento requiere CI.
+
+## UX03/UX05 — regresión y cierre de alcance funcional
+PASS_CI_LAB para el commit 69809b37fb7d30079d4429aa15dd1dc5f588d1b4. 102/102 pruebas de Telegram; detalle de resultados y límites en [aceptación UX03/UX05](./TELEGRAM-UX03-UX05-ACCEPTANCE.md).
