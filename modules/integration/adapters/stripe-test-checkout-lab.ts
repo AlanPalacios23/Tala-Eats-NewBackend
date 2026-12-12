@@ -25,7 +25,7 @@ import {cancelFullyRefundedStripeTestOrder,reserveStripeTestRefundFence,hasStrip
 import {reserveM6BranchStock,inspectM6StockHold,releaseCancelledStripeTestHold,releaseM6BranchStock,
  confirmM6BranchStock,type ReserveLine}
  from '../m6-extension/reservations.js';
-import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Checkout,normalizeLinkedDeliveryAddress,
+import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Checkout,normalizeLinkedDeliveryAddress,previewLinkedDineInQuote,dineInQuoteDigest,
  type CatalogLabConfig,type LinkedPickupCart,type LinkedFulfillment} from './catalog-checkout-lab.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 import {resolveCoveredDeliveryAddress,type CoveredLocationConfig} from './inventory-checkout-lab.js';
@@ -43,11 +43,12 @@ const assertLab=()=>{
 };
 const validKey=(s:unknown):s is string=>
  typeof s==='string'&&/^[a-zA-Z0-9_.:-]{16,128}$/.test(s);
-const cartDigest=(c:LinkedPickupCart,mode:LinkedFulfillment,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence)=>createHash('sha256')
+type IntentMode=LinkedFulfillment|{fulfillment:'dine_in';sessionId:string;sessionVersion:number;reviewDigest:string;reviewExpires:number};
+const cartDigest=(c:LinkedPickupCart,mode:IntentMode,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence)=>createHash('sha256')
  .update(JSON.stringify({
   storeId:c.storeId,branchId:c.branchId,
   lines:[...c.lines].sort((a,b)=>a.variantId.localeCompare(b.variantId)),
-  paymentMethod:'stripe_test',fulfillment:mode.fulfillment,...(mode.fulfillment==='delivery'?{deliveryAddress:mode.deliveryAddress}:{}) ,...(pricing?{deliveryPricing:pricing}:{}),...(custom?{customization:custom}:{})
+  paymentMethod:'stripe_test',fulfillment:mode.fulfillment,...(mode.fulfillment==='delivery'?{deliveryAddress:mode.deliveryAddress}:{}) ,...(pricing?{deliveryPricing:pricing}:{}),...(custom?{customization:custom}:{}),...(mode.fulfillment==='dine_in'?{dineIn:mode}:{})
  })).digest('hex');
 async function db(pool:Pool,dbname:string){
  assertLab();
@@ -114,7 +115,7 @@ async function update(c:PoolClient,intentId:string,state:string,
  await event(c,intentId,state);
 }
 async function ensure(c:PoolClient,cart:LinkedPickupCart,
- buyerId:string,m4Id:string,key:string,mode:LinkedFulfillment,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence){
+ buyerId:string,m4Id:string,key:string,mode:IntentMode,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence){
  const cash=await c.query('SELECT 1 FROM tala_integration_v2.inventory_checkout_intents WHERE buyer_m1_id=$1 AND idempotency_key=$2',[buyerId,key]);
  if(cash.rowCount)throw new IntegrationError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT');
  const digest=cartDigest(cart,mode,pricing,custom);
@@ -221,6 +222,53 @@ export async function prepareCustomizedStripeTestLabPickup(config:StripeTestLabC
  const custom:CustomOrderEvidence={evidenceId:receipt.evidenceId,storeId:s.storeId,branchId:s.branchId,lines:s.lines.map(l=>({productId:l.productId,variantId:l.variantId,baseUnitMinor:l.baseUnitMinor,unitMinor:l.unitMinor,schemaDigest:l.schemaDigest,selections:l.selections,labels:l.labels})),...(coupon?{coupon}:{})};
  const result=await prepareStripeTestCheckout(config,{m4SessionToken:input.m4SessionToken,cart,idempotencyKey:'custom-review-'+receipt.evidenceId,expectedTotalMinor:s.finalTotalMinor,reviewExpires:Date.parse(receipt.expiresAt)},{fulfillment:'pickup'},async()=>({providerSessionCreated:false as const}),false,undefined,undefined,custom);
  return {...result.summary,providerSessionCreated:false as const,paymentConfirmed:false as const,customizationEvidenceId:receipt.evidenceId};
+}
+/** Internal preparation only: atomically bind the EXISTING checkout intent
+ * to an active table participant and exact reviewed quote, before any stock
+ * or payment operation. The host must obtain explicit customer confirmation.
+ * No provider call, order creation, stock hold, or authorization to charge.
+ */
+export async function bindDineInCheckoutIntentLab(config:StripeTestLabConfig,input:{
+ m4SessionToken:string;cart:LinkedPickupCart;idempotencyKey:string;sessionId:string;
+ sessionVersion:number;reviewDigest:string;reviewExpires:number;expectedTotalMinor:string
+}){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_INTENT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY')throw new IntegrationError('DINE_IN_INTENT_DISABLED');
+ const cart=normalizedCart(input.cart),sessionId=validUuid(input.sessionId);
+ if(!validKey(input.idempotencyKey)||!Number.isSafeInteger(input.sessionVersion)||input.sessionVersion<1||
+  !/^[a-f0-9]{64}$/.test(input.reviewDigest)||!Number.isSafeInteger(input.reviewExpires)||input.reviewExpires<=Date.now()||
+  input.reviewExpires>Date.now()+300000||!/^[1-9][0-9]{0,8}$/.test(input.expectedTotalMinor)||BigInt(input.expectedTotalMinor)>100000000n)
+  throw new IntegrationError('DINE_IN_REVIEW_INVALID');
+ const targets:[[Pool,string],[Pool,string],[Pool,string],[Pool,string]]=[
+  [config.integrationPool,'tala_integration_v2_test'],[config.usersPool,'tala_users_v2_test'],
+  [config.ordersPool,'tala_core_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']];
+ await Promise.all(targets.map(async([pool,name])=>{
+  const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.db!==name||d.local!==true)throw new IntegrationError('M11_LAB_ONLY');
+ }));
+ return holdLock(config,input.m4SessionToken,input.idempotencyKey,async(c,buyerId,m4Id)=>{
+  await c.query('BEGIN');
+  try{
+   await c.query("SET LOCAL lock_timeout='3000ms'");
+   await c.query("SET LOCAL statement_timeout='12000ms'");
+   // Common table lock: future close operations must acquire this lock
+   // before checking the nonterminal intents for the visit.
+   const table=(await c.query<{id:string}>('SELECT t.id FROM tala_integration_v2.dine_in_tables t JOIN tala_integration_v2.dine_in_sessions s ON s.table_id=t.id WHERE s.id=$1 AND t.store_id=$2 AND t.branch_id=$3 FOR UPDATE OF t',[sessionId,cart.storeId,cart.branchId])).rows[0];
+   if(!table)throw new IntegrationError('DINE_IN_SESSION_UNAVAILABLE');
+   const membership=(await c.query<{version:number}>('SELECT s.version FROM tala_integration_v2.dine_in_sessions s JOIN tala_integration_v2.dine_in_participants p ON p.session_id=s.id JOIN tala_integration_v2.dine_in_tables t ON t.id=s.table_id WHERE s.id=$1 AND s.store_id=$2 AND s.branch_id=$3 AND p.customer_id=$4 AND s.closed_at IS NULL AND t.enabled',[sessionId,cart.storeId,cart.branchId,m4Id])).rows[0];
+   if(!membership||membership.version!==input.sessionVersion)throw new IntegrationError('DINE_IN_SESSION_UNAVAILABLE');
+   if(await resolveLinkedBuyer(config,input.m4SessionToken,c)!==buyerId)throw new IntegrationError('M11_IDENTITY_LINK_REQUIRED');
+   const quote=await previewLinkedDineInQuote(config,cart);
+   if(quote.totalMinor!==input.expectedTotalMinor||dineInQuoteDigest({sessionId,sessionVersion:membership.version},quote)!==input.reviewDigest||input.reviewExpires<=Date.now())throw new IntegrationError('DINE_IN_REVIEW_CHANGED');
+   const mode:IntentMode={fulfillment:'dine_in',sessionId,sessionVersion:membership.version,reviewDigest:input.reviewDigest,reviewExpires:input.reviewExpires};
+   const intent=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode);
+   if(intent.state!=='started'||intent.m1_order_id||intent.m8_payment_id)throw new IntegrationError('DINE_IN_INTENT_NOT_PREPARABLE');
+   await c.query('INSERT INTO tala_integration_v2.dine_in_checkout_bindings(intent_id,session_id,customer_id,store_id,branch_id,review_digest,expected_total_minor,review_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(intent_id) DO NOTHING',[intent.intent_id,sessionId,m4Id,cart.storeId,cart.branchId,input.reviewDigest,input.expectedTotalMinor,new Date(input.reviewExpires)]);
+   const bound=(await c.query<{ok:boolean}>('SELECT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings WHERE intent_id=$1 AND session_id=$2 AND customer_id=$3 AND store_id=$4 AND branch_id=$5 AND review_digest=$6 AND expected_total_minor=$7 AND review_expires_at=$8) AS ok',[intent.intent_id,sessionId,m4Id,cart.storeId,cart.branchId,input.reviewDigest,input.expectedTotalMinor,new Date(input.reviewExpires)])).rows[0];
+   if(bound?.ok!==true)throw new IntegrationError('DINE_IN_INTENT_BINDING_CONFLICT');
+   await c.query('COMMIT');
+   return {intentId:intent.intent_id,sessionId,totalMinor:quote.totalMinor,checkoutAuthorized:false as const,stockReserved:false as const,paymentCreated:false as const};
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
+ });
 }
 async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:PickupInput,mode:LinkedFulfillment,
  finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false,pricing?:DeliveryPricingEvidence,placeRef?:{placeId:string;version:number},custom?:CustomOrderEvidence){
