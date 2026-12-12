@@ -11,11 +11,12 @@ import {pilotJourney,pilotOperatorJourney,demoBudgetReply} from './food-journey.
 import {catalogCartReply,cleanCheckoutReview} from './catalog-cart.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
+import {chatDirectoryReply} from './chat-directory.mjs';
 export async function respondToPilot(text,session,{port,assistant,mini,onboarding,demoAccountEnabled=false,demoPurchaseEnabled=false,offlinePaymentEnabled=false,visualCatalogEnabled=false,chatFirstCatalog=false}={}){
  const present=reply=>visualCatalogEnabled?visualCatalogReply(reply,session,mini,{chatFirst:chatFirstCatalog}):reply;
  const optionalCart=reply=>{const extra=cartViewButton(mini,'Abrir vista del carrito (opcional)');return extra?{...reply,reply_markup:{inline_keyboard:[...(reply.reply_markup?.inline_keyboard??[]),...extra.inline_keyboard]}}:reply;};
  const customerHome=()=>({inline_keyboard:[...cartViewButton(mini,session.catalogCart?.length?'Continuar mi carrito':'Explorar catálogo').inline_keyboard,...miniAppButton(mini,'customer').inline_keyboard]});
- if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply){if(visualCatalogEnabled&&mini&&session.onboarding?.role==='customer'&&navigationRequest(text)==='customer'&&reply.reply_markup?.inline_keyboard?.some(row=>row.some(b=>b.web_app)))return {text:'¡Bienvenido a TALA EATS! 😊 ¿Qué se te antoja hoy? Puedes pedirme comida directamente por aquí. Si prefieres, también tienes el catálogo y tu cuenta como opciones adicionales.',reply_markup:customerHome()};return reply;}}
+ if(onboarding){const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port)});if(reply){if(chatFirstCatalog&&onboarding.chatVerified===true&&session.onboarding?.role==='customer'&&navigationRequest(text)==='customer'&&!session.catalogCart?.length&&!session.catalogCustomBasket?.length&&!session.journey){const directory=await chatDirectoryReply(text,session,port,{home:true});if(directory)return directory;}if(visualCatalogEnabled&&mini&&session.onboarding?.role==='customer'&&navigationRequest(text)==='customer'&&reply.reply_markup?.inline_keyboard?.some(row=>row.some(b=>b.web_app)))return {text:'¡Bienvenido a TALA EATS! 😊 ¿Qué se te antoja hoy? Puedes pedirme comida directamente por aquí. Si prefieres, también tienes el catálogo y tu cuenta como opciones adicionales.',reply_markup:customerHome()};return reply;}}
  const demoActions=new Map([['demo:menu','menu'],['demo:cart','carrito'],['demo:review','revisar carrito'],['demo:status','seguimiento']]);
  const demoAction=demoActions.get(text);
  if(/^catalog:pick:[1-8]:[a-f0-9]{12}(?::(?:[1-9]|10))?$/.test(text)){
@@ -39,6 +40,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
  }
  if(demoAction){if(session.role!=='customer'||!session.journey)return {text:'Esta acción pertenece a una demostración anterior. Cuéntame qué necesitas ahora.'};text=demoAction;}
  const t=normalizeCustomerText(text);
+ if(chatFirstCatalog&&session.role==='customer'&&!session.journey){const greet=/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)$/.test(t)&&!session.catalogCart?.length&&!session.catalogCustomBasket?.length;const directory=await chatDirectoryReply(text,session,port,{home:greet});if(directory)return directory;}
  if(!chatFirstCatalog&&visualCatalogEnabled&&mini&&typeof port?.directory==='function'&&session.role==='customer'&&!session.journey&&/^(?:restaurantes|ver restaurantes|que restaurantes hay|que restaurantes tienen)$/.test(t))return {text:'¡Claro! Explora los restaurantes disponibles y abre el menú del que más se te antoje.',reply_markup:cartViewButton(mini,'Explorar restaurantes',true)};
  if(visualCatalogEnabled&&mini&&session.role==='customer'&&!session.journey&&/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)$/.test(t))return {text:session.catalogCart?.length?'¡Hola de nuevo! 😊 Dejaste productos en tu carrito. ¿Continuamos o prefieres buscar algo más?':'¡Hola! 😊 ¿Qué se te antoja hoy? Puedes pedirme un platillo o explorar el catálogo.',reply_markup:customerHome()};
  if(chatFirstCatalog&&port&&session.role==='customer'&&!session.journey&&/^(?:mi carrito|ver mi carrito|ver carrito|abrir mi carrito|abrir carrito|carrito|quiero ver mi carrito|cuanto llevo)$/.test(t)){

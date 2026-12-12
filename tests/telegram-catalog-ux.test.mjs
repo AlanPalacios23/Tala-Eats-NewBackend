@@ -137,3 +137,18 @@ test('custom payment interruption or stale revision blocks further purchase in t
   await find('Consultar mis pedidos').onclick();assert.equal(opened,1);
  }
 });
+
+
+test('UX03 sponsored tiles are two-column cards with no repeated menu buttons and only six placements',async()=>{
+ const root=new Element('root'),status=new Element('p'),calls=[],window={};
+ const sponsored=Array.from({length:8},(_,i)=>({key:String(i+1).repeat(24),name:'Restaurante '+(i+1),branch:'Centro',pickup:true,delivery:false,...(i===0?{photo:'data:image/png;base64,iVBORw0KGgo=',photoLabel:'Tacos'}:{})}));
+ const fetch=async(_url,opts)=>{const p=JSON.parse(opts.body);calls.push(p);return {ok:true,json:async()=>({key:'cart',revision:'revision',offers:[],cart:[],directoryEnabled:true,...(p.action==='directory'?{restaurants:[],sponsored}:{})})}};
+ runInNewContext(catalogBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout:()=>1,clearTimeout:()=>{},Intl});
+ await window.TalaCatalog.mount({root,status,tg:{initData:'fixture'},key:'cart',openAccount:()=>{}});
+ await root.all().find(e=>e.textContent==='Ver restaurantes').onclick();
+ const grid=root.all().find(e=>e.className==='sponsor-grid');assert.ok(grid);assert.equal(grid.children.length,6);
+ assert.ok(grid.children.every(e=>e.tag==='button'&&e.className==='restaurant-tile'&&!e.children.some(c=>c.tag==='button')));
+ assert.ok(grid.all().some(e=>e.tag==='img'&&e.alt==='Fotografía de Tacos'));
+ assert.ok(grid.all().some(e=>e.textContent==='Foto no disponible'));
+ await grid.children[0].onclick();assert.equal(calls.at(-1).restaurantKey,sponsored[0].key);
+});

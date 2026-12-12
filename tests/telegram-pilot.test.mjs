@@ -1682,3 +1682,32 @@ test('UX03 native catalog and cart work without a Mini App',async()=>{
  const cart=await respondToPilot('mi carrito',s,options);assert.match(cart.text,/Total para recoger/);
  assert.equal(cart.reply_markup,undefined);
 });
+
+
+test('UX03 native sponsored directory caps active ads at six and opens a menu by name without a Mini App',async()=>{
+ const restaurants=Array.from({length:8},(_,i)=>({key:(i+1).toString(16).repeat(24),name:'Restaurante '+(i+1),branch:'Centro',pickup:true,delivery:false}));
+ const organic={key:'f'.repeat(24),name:'Orgánico',branch:'Centro',pickup:true,delivery:false};
+ const s={role:'customer'},o=catalogFixture();
+ const port={directoryPage:async()=>({restaurants:[organic,...restaurants],sponsored:restaurants,nextOffset:null}),menu:async key=>key===restaurants[0].key?{restaurant:restaurants[0],offers:[o],nextOffset:null}:null,read:async()=>o};
+ const options={port,chatFirstCatalog:true};
+ const home=await respondToPilot('hola',s,options);
+ assert.match(home.text,/Restaurantes patrocinados/);
+ assert.equal(home.text.split('\n').filter(l=>l.endsWith(' · Patrocinado')).length,6);
+ assert.match(home.text,/Más restaurantes/);assert.doesNotMatch(home.text,/Orgánico.*Patrocinado/);assert.equal(home.reply_markup,undefined);
+ const menu=await respondToPilot('ver menú de Restaurante 1',s,options);
+ assert.match(menu.text,/Tacos DEMO/);assert.match(menu.reply_markup.inline_keyboard[0][0].callback_data,/^catalog:pick:/);
+ const added=await respondToPilot(menu.reply_markup.inline_keyboard[0][0].callback_data,s,options);assert.match(added.text,/Agregué/);
+ const saved=structuredClone(s.catalogCart);
+ const missing=await respondToPilot('ver menú de restaurante inexistente',s,options);assert.match(missing.text,/No encontré/);assert.deepEqual(s.catalogCart,saved);
+});
+
+test('UX03 sponsor cover only uses verified same-restaurant presentation and has a safe fallback',async()=>{
+ const {restaurantCover,sponsoredBranches}=await import('../src/modules/telegram/chat-directory.mjs');
+ const o=catalogFixture(),r={key:'a'.repeat(24),name:o.storeName,branch:o.branchName,pickup:true,delivery:false};
+ const photo='data:image/png;base64,iVBORw0KGgo=';
+ const port={menu:async()=>({restaurant:r,offers:[o]}),present:async()=>({photo})};
+ assert.equal((await restaurantCover(port,r)).photo,photo);
+ assert.equal((await restaurantCover({...port,present:async()=>({photo:'https://example.org/photo.png'})},r)).photo,undefined);
+ assert.equal((await restaurantCover({...port,menu:async()=>({restaurant:{...r,key:'b'.repeat(24)},offers:[o]})},r)).photo,undefined);
+ assert.equal(sponsoredBranches({restaurants:[r]}).length,0);
+});
