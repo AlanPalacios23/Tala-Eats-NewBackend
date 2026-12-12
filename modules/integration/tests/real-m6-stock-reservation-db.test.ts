@@ -244,7 +244,9 @@ test('M1 native dine-in schema requires immutable table context and rejects cash
    delete process.env.TALA_DINE_IN_M1_APPROVAL;
    await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input),isError('DINE_IN_M1_DISABLED'));
    process.env.TALA_DINE_IN_M1_APPROVAL=flags.TALA_DINE_IN_M1_APPROVAL;
-   await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,{...input,dineInContext:undefined}),isError('DINE_IN_M1_CONTEXT_INVALID'));
+   const {dineInContext: omittedContext,...withoutContext}=input;
+   assert.ok(omittedContext);
+   await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,withoutContext),isError('DINE_IN_M1_CONTEXT_INVALID'));
    const results=await Promise.all([createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input),createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input)]);
    assert.equal(results[0].orderId,results[1].orderId);
    assert.equal(results.filter(x=>!x.replayed).length,1);
