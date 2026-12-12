@@ -48,3 +48,6 @@ UX10_FULL_ACCEPTANCE=NOT_CERTIFIED
 DEVICE_ACCEPTANCE=NOT_RUN
 REMOTE_STRIPE_TEST=NOT_CERTIFIED
 COMMERCIAL_READY=false
+
+## Evidencia UX10 — CI completado
+Commit funcional 1029a4253fa21c0681e8bcfe5dfa1a101e7fc0da: 8/8 trabajos exitosos; Telegram 107/107 y M11 final 117/117, sin fallos. Nuevas pruebas UX10 integradas y financieras PASS. Runs: [Telegram](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48932450719), [Core](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48932450726), [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/48932450801). UX10_NEW_REGRESSION=PASS_CI_LAB; UX10_FULL_ACCEPTANCE=NOT_CERTIFIED. Preparación de despliegue privado en [runbook](./KALI-TELEGRAM-UX-V2-RELEASE-CANDIDATE.md); preflight real pendiente.
