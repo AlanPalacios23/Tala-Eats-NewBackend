@@ -4,6 +4,7 @@ import {createHmac,randomBytes,randomUUID as uid} from 'node:crypto';
 import pg from 'pg';
 import {linkM6VariantToM1Catalog} from '../adapters/catalog-checkout-lab.js';
 import {createDineInHostedSessionLab} from '../adapters/telegram-hosted-session-lab.js';
+import {listDineInHostedRecoveryLab} from '../adapters/hosted-recovery-queue-lab.js';
 import {createHostedTestClient} from '../adapters/hosted-test-client-lab.js';
 import {reconcileHostedExpiredLab,reconcileHostedPaidLab} from '../adapters/hosted-paid-reconcile-lab.js';
 import {prepareOwnedCheckoutPlanLab,persistOwnedHostedWindowLab} from '../adapters/owned-checkout-plan-lab.js';
@@ -441,6 +442,11 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   }});
   await assert.rejects(createDineInHostedSessionLab(planConfig,lateClient,executeHost,{sessionToken:foreign.session,orderId:lateOrder.orderId,paymentId:lateOrder.paymentId}),/NETWORK_UNCERTAIN/);
   await delay(Math.max(0,lateReview.reviewExpires-Date.now())+100);
+  await assert.rejects(listDineInHostedRecoveryLab(integrationPool,{authenticated:true}),/RECOVERY_DISABLED/);
+  await assert.rejects(listDineInHostedRecoveryLab(integrationPool,host,{limit:101}),/RECOVERY_LIMIT/);
+  const unresolved=await listDineInHostedRecoveryLab(integrationPool,host);
+  const candidate=unresolved.items.find(x=>x.intentId===lateOrder.intentId);
+  assert.deepEqual(candidate,{intentId:lateOrder.intentId,sessionId:null,reviewExpired:true,windowExpired:false,action:'await_signed_session_evidence',paymentConfirmed:false});
   const lateInput={intentId:lateOrder.intentId,secret,fulfillment:'dine_in' as const,
    sessionEvent:signProviderEvent('checkout.session.completed',lateBase),
    intentEvent:signProviderEvent('payment_intent.succeeded',{object:'payment_intent',id:latePI,livemode:false,status:'succeeded',amount:lateTotal,amount_received:lateTotal,currency:'mxn',metadata:lateMeta})};
@@ -452,6 +458,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   const lateReplay=await reconcileHostedPaidLab(config,lateClient,host,lateInput);
   assert.ok('replayed' in lateReplay&&lateReplay.replayed);
   assert.equal(latePosts,1);assert.equal(lateGets,3);
+  assert.ok(!(await listDineInHostedRecoveryLab(integrationPool,host)).items.some(x=>x.intentId===lateOrder.intentId));
   assert.equal((await integrationPool.query<{session_id:string}>('SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[lateOrder.intentId])).rows[0]?.session_id,lateSession);
   assert.equal((await inspectM6StockHold(restaurantsPool,lateOrder.intentId))?.state,'confirmed');
   assert.equal((await paymentsPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type='FundsConfirmed.v1'",[lateOrder.paymentId])).rows[0]?.n,1);
