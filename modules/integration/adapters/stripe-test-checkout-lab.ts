@@ -713,10 +713,30 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    // M8 freezes hosted-method reservations until durable terminal evidence.
    // Never bypass that trigger or fabricate an expired provider session.
    const method=(await m.query<{method:string}>('SELECT method FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1',[paymentId])).rows[0];
-   if(method){if(mode==='dine_in'&&method.method==='hosted_checkout')throw new IntegrationError('DINE_IN_HOSTED_TERMINAL_EVIDENCE_REQUIRED');throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');}
+   const localHosted=mode==='dine_in'&&method?.method==='hosted_checkout';
+   if(method&&!localHosted)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
+   if(localHosted&&process.env.TALA_DINE_IN_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_NONISSUANCE_ONLY')throw new IntegrationError('DINE_IN_HOSTED_TERMINAL_EVIDENCE_REQUIRED');
    if((await m.query('SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.refunds WHERE payment_id=$1',[paymentId])).rowCount)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
    if(mode==='dine_in'&&(await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[id])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    if(mode==='dine_in'&&(await m.query('SELECT 1 FROM tala_payments_v2.verified_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.hosted_test_terminal_evidence WHERE payment_id=$1',[paymentId])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+   if(localHosted){
+    // M11 decision commits first. Its trigger excludes any provider claim.
+    // A crash after this commit is safe: replay the same immutable decision.
+    let fence=(await c.query<{order_id:string;payment_id:string}>('SELECT order_id,payment_id FROM tala_integration_v2.dine_in_hosted_nonissuance WHERE intent_id=$1',[id])).rows[0];
+    if(!fence){
+     if(p.state!=='pending')throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+     await c.query('INSERT INTO tala_integration_v2.dine_in_hosted_nonissuance(intent_id,order_id,payment_id) VALUES($1,$2,$3)',[id,o.id,paymentId]);
+     fence=(await c.query<{order_id:string;payment_id:string}>('SELECT order_id,payment_id FROM tala_integration_v2.dine_in_hosted_nonissuance WHERE intent_id=$1',[id])).rows[0];
+    }
+    if(fence?.order_id!==o.id||fence.payment_id!==paymentId)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    let evidence=(await m.query<{intent_id:string;order_id:string}>('SELECT intent_id,order_id FROM tala_payments_v2.hosted_test_nonissuance WHERE payment_id=$1',[paymentId])).rows[0];
+    if(!evidence){
+     if(p.state!=='pending')throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+     await m.query('INSERT INTO tala_payments_v2.hosted_test_nonissuance(payment_id,intent_id,order_id) VALUES($1,$2,$3)',[paymentId,id,o.id]);
+     evidence=(await m.query<{intent_id:string;order_id:string}>('SELECT intent_id,order_id FROM tala_payments_v2.hosted_test_nonissuance WHERE payment_id=$1',[paymentId])).rows[0];
+    }
+    if(evidence?.intent_id!==id||evidence.order_id!==o.id)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+   }
    if(p.state==='pending')await m.query("UPDATE tala_payments_v2.payments SET state='canceled',version=version+1,updated_at=clock_timestamp() WHERE id=$1",[paymentId]);
    await m.query('COMMIT');
   }catch(e){await m.query('ROLLBACK').catch(()=>{});throw e;}finally{m.release();}
