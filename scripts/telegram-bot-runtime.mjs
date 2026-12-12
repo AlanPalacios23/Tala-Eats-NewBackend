@@ -70,7 +70,7 @@ async function main(){
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
     const reply=await serialize(async()=>{
     const session=state.get(m.chatId);
-    const answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),visualCatalogEnabled,chatFirstCatalog:true,onboarding:{access,subject:m.chatId,chatVerified:true}});
+    const answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),deliveryPurchaseEnabled:Boolean(demoAccount?.port.deliveryPurchaseEnabled),visualCatalogEnabled,chatFirstCatalog:true,onboarding:{access,subject:m.chatId,chatVerified:true}});
     // Persist before sending; if the process dies, do not apply the same mutation twice.
     try{if(!await state.commit(m.chatId,m.updateId,session,{withdrawal:isWithdrawal(m.text)}))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
     return answer;});

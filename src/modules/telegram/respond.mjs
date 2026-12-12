@@ -13,11 +13,13 @@ import {catalogReply} from './catalog-reader.mjs';
 import {miniAppButton} from './miniapp-auth.mjs';
 import {chatDirectoryReply} from './chat-directory.mjs';
 import {catalogMedia} from './chat-media.mjs';
-export async function respondToPilot(text,session,{port,assistant,mini,onboarding,demoAccountEnabled=false,demoPurchaseEnabled=false,offlinePaymentEnabled=false,visualCatalogEnabled=false,chatFirstCatalog=false}={}){
+import {chatCheckoutReply} from './chat-checkout.mjs';
+export async function respondToPilot(text,session,{port,assistant,mini,onboarding,demoAccountEnabled=false,demoPurchaseEnabled=false,offlinePaymentEnabled=false,deliveryPurchaseEnabled=false,visualCatalogEnabled=false,chatFirstCatalog=false}={}){
  const present=async reply=>{const answer=visualCatalogEnabled?visualCatalogReply(reply,session,mini,{chatFirst:chatFirstCatalog}):reply;return chatFirstCatalog?catalogMedia(answer,session,port):answer;};
  const optionalCart=reply=>{const extra=cartViewButton(mini,'Abrir vista del carrito (opcional)');return extra?{...reply,reply_markup:{inline_keyboard:[...(reply.reply_markup?.inline_keyboard??[]),...extra.inline_keyboard]}}:reply;};
  const customerHome=()=>({inline_keyboard:[...cartViewButton(mini,session.catalogCart?.length?'Continuar mi carrito':'Explorar catálogo').inline_keyboard,...miniAppButton(mini,'customer').inline_keyboard]});
  if(onboarding){const firstConsent=!session.onboarding;const reply=onboardingReply(text,session,{mini,...onboarding,hasCatalog:Boolean(port),foodFirst:chatFirstCatalog});if(reply){if(chatFirstCatalog&&onboarding.chatVerified===true&&session.onboarding?.role==='customer'&&(firstConsent||navigationRequest(text)==='customer')&&!session.catalogCart?.length&&!session.catalogCustomBasket?.length&&!session.journey){const directory=await chatDirectoryReply(text,session,port,{home:true,media:true});if(directory)return directory;}if(visualCatalogEnabled&&mini&&session.onboarding?.role==='customer'&&navigationRequest(text)==='customer'&&reply.reply_markup?.inline_keyboard?.some(row=>row.some(b=>b.web_app)))return {text:'¡Bienvenido a TALA EATS! 😊 ¿Qué se te antoja hoy? Puedes pedirme comida directamente por aquí. Si prefieres, también tienes el catálogo y tu cuenta como opciones adicionales.',reply_markup:customerHome()};return reply;}}
+ if(chatFirstCatalog){const checkout=await chatCheckoutReply(text,session,{port,mini,demoPurchaseEnabled,offlinePaymentEnabled,deliveryPurchaseEnabled});if(checkout)return checkout;}
  const demoActions=new Map([['demo:menu','menu'],['demo:cart','carrito'],['demo:review','revisar carrito'],['demo:status','seguimiento']]);
  const demoAction=demoActions.get(text);
  if(/^catalog:pick:[1-8]:[a-f0-9]{12}(?::(?:[1-9]|10))?$/.test(text)){

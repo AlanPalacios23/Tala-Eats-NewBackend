@@ -1775,3 +1775,36 @@ test('UX03 restaurant link rechecks availability and is denied without consent',
  assert.match((await respondToPilot(cb,s,opts)).text,/Tacos DEMO/);
  active=false;assert.match((await respondToPilot(cb,s,opts)).text,/No encontré/);
 });
+
+
+test('UX05 checkout chooses fulfillment, verifies pickup review and never charges or claims payment',async()=>{
+ const o=catalogFixture(),s={role:'customer'},mini={url:'https://example.org/telegram/'};
+ let reads=0,current=o;
+ const port={search:async()=>[o],read:async()=>{reads++;return current;},preview:async cart=>{
+  const lines=cart.lines.map(l=>({variantId:o.variantId,expectedVersion:o.version,unitMinor:o.priceMinor,quantity:l.quantity,name:o.name+' — '+o.label}));
+  const q=quoteOrder({lines:lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  return {source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:o.storeId,branchId:o.branchId,lines,quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)]))};
+ },cartDeliveryAvailable:async()=>true};
+ const opts={port,mini,chatFirstCatalog:true,demoPurchaseEnabled:true,offlinePaymentEnabled:true,deliveryPurchaseEnabled:true};
+ const say=t=>respondToPilot(t,s,opts);
+ await say('quiero tacos');await say('quiero dos del primero');
+ const start=await say('checkout:start');assert.match(start.text,/Cómo quieres recibir/);assert.equal(s.catalogReview,undefined);
+ const pickup=await say('checkout:pickup');assert.match(pickup.text,/139\.10/);assert.match(pickup.text,/Modalidad: recoger/);
+ const cb=pickup.reply_markup.inline_keyboard[0][0].callback_data;
+ assert.match(cb,/^catalog:confirm:/);assert.equal(s.catalogReview.status,'reviewed');
+ const confirm=await say(cb);assert.match(confirm.text,/simulación de pago/);assert.match(confirm.text,/No habrá cargos reales/);assert.equal(s.catalogReview.status,'confirmed');
+ const delivery=await say('checkout:delivery');assert.match(delivery.text,/cotizar|calcular el envío/);assert.equal(s.catalogReview,undefined);assert.equal(s.catalogCart.length,1);
+ const stale=await say(cb);assert.match(stale.text,/caducó/);assert.equal(s.catalogReview,undefined);
+ const pay=await say('pagar');assert.match(pay.text,/Antes de pagar/);
+ await say('checkout:pickup');await say('sí, confirmo');
+ current={...o,version:2};const changed=await say('pagar');assert.match(changed.text,/cambió/);assert.equal(s.catalogReview,undefined);assert.ok(reads>2);
+});
+
+test('UX05 delivery unavailable and empty checkout do not invent totals or start purchases',async()=>{
+ const o=catalogFixture(),s={role:'customer'},port={search:async()=>[o],read:async()=>o,cartDeliveryAvailable:async()=>false};
+ const say=t=>respondToPilot(t,s,{port,chatFirstCatalog:true,deliveryPurchaseEnabled:true});
+ assert.match((await say('checkout:start')).text,/vacío/);
+ await say('quiero tacos');await say('quiero dos del primero');
+ const result=await say('a domicilio');assert.match(result.text,/no tiene entrega disponible/);assert.equal(s.catalogReview,undefined);
+ assert.equal(result.reply_markup.inline_keyboard[0][0].callback_data,'checkout:pickup');
+});
