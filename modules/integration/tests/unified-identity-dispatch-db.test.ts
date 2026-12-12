@@ -10,6 +10,7 @@ import {dispatchVerifiedStripeTestOrder} from '../adapters/stripe-test-dispatch-
 import {registerCredentialedPendingUser,loginLabUser} from '../../users/src/auth.js';
 import {issueLabEmailChallenge,verifyLabEmailChallenge} from '../../users/src/store.js';
 import {hashPassword,issueSession} from '../../../src/modules/orders/lab-auth.js';
+import {createProduct,createVariant} from '../../restaurants/src/catalog.js';
 import {createStore,createBranch,setBranchHours,changeStoreStatus} from '../../restaurants/src/stores.js';
 import {IntegrationError} from '../src/events.js';
 import {linkTelegramIndependentOperatorLab,readTelegramIndependentOperatorLab} from '../adapters/telegram-operator-lab.js';
@@ -77,7 +78,9 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await assert.rejects(tables.listStaffTables(foreign.session,scope));
   await assert.rejects(tables.listStaffTables(owner.session,{...scope,afterTableId:uid()}),denied('DINE_IN_CURSOR_INVALID'));
   // Only context validation: the existing cart shape, no quote or stock write.
-  const cart={...scope,lines:[{variantId:uid(),quantity:10,expectedVariantVersion:1}]};
+  const product=await createProduct(restaurantsPool,{actorId:owner.id},{storeId:store.id,operationId:uid(),name:'Platillo LAB',category:'Comida'});
+  const variant=await createVariant(restaurantsPool,{actorId:owner.id},{storeId:store.id,productId:product.id,operationId:uid(),label:'Porción',priceCents:3500,stockQuantity:20,trackStock:true});
+  const cart={...scope,lines:[{variantId:variant.id,quantity:10,expectedVariantVersion:1}]};
   await assert.rejects(tables.resolveCheckoutContext(foreign.session,{sessionId:service.sessionId,cart:{...cart,branchId:uid()}}),denied('DINE_IN_CART_SCOPE_MISMATCH'));
   await assert.rejects(tables.resolveCheckoutContext(foreign.session,{sessionId:service.sessionId,cart}),denied('DINE_IN_BRANCH_CLOSED'));
   await setBranchHours(restaurantsPool,{actorId:owner.id},{...scope,expectedVersion:1,days:Array.from({length:7},(_,weekday)=>({weekday,closed:false,openMinute:0,closeMinute:1440}))});
