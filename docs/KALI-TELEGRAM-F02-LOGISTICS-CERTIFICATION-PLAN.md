@@ -21,3 +21,6 @@ Inicio 12-dic-2026. F01_CLOSED_PASS (alcance LAB), acta KALI-TELEGRAM-F01-FINANC
 - Próximos gaps de revisión: vencimientos cuando no hay ready dentro del ciclo, recuperación de asignación Stripe TEST (actual helper cash-only), expiración/revocación de GPS, continuidad de presencia y despliegue persistente. No inferir que están resueltos.
 
 COMMERCIAL_READY=false; REMOTE_STRIPE_TEST=NOT_CERTIFIED; PAYOUTS=DISABLED.
+
+## CI inicial y corrección de alcance
+1e4da7d: Orders FAIL en tests/tala-dispatch-engine.test.mjs:269 (reasignación a standby tras sesión antigua, oferta idle), M11/RC3 FAIL M11_SNAPSHOT_DRIFT:M2; no desplegar. Refinamiento 779efdd: si orderIds explícito, la expiración se limita a esos pedidos, incluidos conductores anteriores para permitir reasignación; si solo driverIds, limita a esos conductores. Alcance vacío no-op. Test ajustado a driver-only ajeno, conserva regresión de reasignación original. a022ba3 actualiza exclusivamente pin M2 a f5fb9db18fbc9498609ef97e220f87c2858b6bf5, árbol obtenido aplicando blob a8693b3e al árbol anterior 244fd043; no deshabilita verificación de snapshots ni modifica otros módulos. Nueva CI pendiente. Auditor histórico independiente read-only, no depende del nuevo dispatch. No atribuir PASS a corrección hasta resultados.
