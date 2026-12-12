@@ -6,12 +6,13 @@
  * zero tip commission and no additional fixed service fee.
  */
 export const PRICING_POLICY_VERSION = 'pilot-2026-12-v4-17pct-7pct-cap2500';
+export const DINE_IN_PRICING_POLICY_VERSION = 'dine-in-2026-12-v1-17pct-7pct-cap2500';
 export const SERVICE_FEE_CAP_MINOR = 2_500n;
 
 type Line = { unitMinor: bigint; quantity: number };
 export type QuoteInput = {
   lines: readonly Line[];
-  fulfillment: 'pickup' | 'delivery';
+  fulfillment: 'pickup' | 'delivery' | 'dine_in';
   deliveryFeeMinor: bigint;
   driverBaseMinor: bigint;
   tipMinor: bigint;
@@ -33,6 +34,7 @@ const validMinor = (n: bigint) => n >= 0n && n <= 100_000_000_00n;
 const bps = (base: bigint, pct: bigint) => (base * pct + 5_000n) / 10_000n;
 
 export function quoteOrder(input: QuoteInput): Quote {
+  if (!['pickup','delivery','dine_in'].includes(input.fulfillment)) throw Error('FULFILLMENT_INVALID');
   if (input.lines.length === 0 || input.lines.length > 100) throw Error('LINES_INVALID');
   let items = 0n;
   for (const line of input.lines) {
@@ -46,6 +48,11 @@ export function quoteOrder(input: QuoteInput): Quote {
   if (input.fulfillment === 'pickup' &&
     (input.deliveryFeeMinor !== 0n || input.driverBaseMinor !== 0n || input.tipMinor !== 0n)) {
     throw Error('PICKUP_LOGISTICS_INVALID');
+  }
+  if (input.fulfillment === 'dine_in' &&
+    (input.deliveryFeeMinor !== 0n || input.driverBaseMinor !== 0n || input.tipMinor !== 0n)) {
+    // Tips stay disabled until the merchant/staff beneficiary is certified.
+    throw Error('DINE_IN_LOGISTICS_OR_TIP_INVALID');
   }
   if (input.fulfillment === 'delivery' &&
     (input.deliveryFeeMinor === 0n || input.driverBaseMinor === 0n)) {
@@ -62,7 +69,7 @@ export function quoteOrder(input: QuoteInput): Quote {
   const platform = total - merchant - driver;
   if (!validMinor(total) || !validMinor(driver) || !validMinor(platform)) throw Error('TOTAL_INVALID');
   return {
-    policyVersion: PRICING_POLICY_VERSION,
+    policyVersion: input.fulfillment === 'dine_in' ? DINE_IN_PRICING_POLICY_VERSION : PRICING_POLICY_VERSION,
     itemsMinor: items,
     merchantCommissionMinor: commission,
     merchantPayableMinor: merchant,
