@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac,randomBytes,randomUUID as uid} from 'node:crypto';
 import pg from 'pg';
+import {linkM6VariantToM1Catalog} from '../adapters/catalog-checkout-lab.js';
 import {createDineInExistingIdentityService} from '../adapters/dine-in-existing-identity.js';
 import {linkControlledCustomerAccounts,revokeLinkedCustomerAccount} from '../adapters/order-ownership-lab.js';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
@@ -89,6 +90,19 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal(checkout.fulfillment,'dine_in');
   assert.equal(checkout.checkoutAuthorized,false);
   assert.deepEqual(checkout.cart,cart);
+  const m1ProductId=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.catalog_products(restaurant_id,name,price_minor,stock,is_available) VALUES($1,'Platillo LAB — Porción',3500,20,true) RETURNING id",[restaurantId])).rows[0]!.id;
+  await linkM6VariantToM1Catalog(config,{authenticated:true,canLinkCatalog:true},{...scope,variantId:variant.id,m1RestaurantId:restaurantId,m1ProductId});
+  const orderCount=await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyerId]);
+  const quote=await tables.previewQuote(foreign.session,{sessionId:service.sessionId,cart});
+  assert.equal(quote.quote.itemsMinor,'35000');
+  assert.equal(quote.quote.serviceFeeMinor,'2450');
+  assert.equal(quote.quote.totalMinor,'37450');
+  assert.equal(quote.quote.stockReserved,false);
+  assert.equal(quote.checkoutAuthorized,false);
+  await assert.rejects(tables.previewQuote(foreign.session,{sessionId:service.sessionId,cart:{...cart,lines:[{...cart.lines[0]!,quantity:21}]}}),denied('M11_M6_OFFER_UNAVAILABLE'));
+  assert.equal((await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyerId])).rows[0]?.n,orderCount.rows[0]?.n);
+  assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]?.stock,20);
+
 
   await revokeLinkedCustomerAccount(config,{authenticated:true,canRevokeIdentityLinks:true},foreign.id,'owner_request');
   await assert.rejects(tables.previewTable(foreign.session,table.qrToken),denied('M11_IDENTITY_LINK_REQUIRED'));
