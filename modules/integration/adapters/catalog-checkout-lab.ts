@@ -12,6 +12,7 @@ import {readAuthenticatedProfile,readMyIdentityRole}
 import {createCashOrder,previewCart,type CreateInput}
  from '../../../src/modules/orders/checkout.ts';
 import {IntegrationError,validUuid} from '../src/events.js';
+import {quoteOrder} from '../../../src/modules/orders/pricing.js';
 
 export type CatalogQuoteLabConfig={integrationPool:Pool,restaurantsPool:Pool,ordersPool:Pool};
 export type CatalogLabConfig=CatalogQuoteLabConfig&{usersPool:Pool,usersPasswordPepper:Buffer};
@@ -115,9 +116,11 @@ async function m1Product(pool:Pool,restaurantId:string,productId:string):
 async function checkedOffer(config:CatalogQuoteLabConfig,input:{
  storeId:string,branchId:string,variantId:string,m1RestaurantId:string,
  m1ProductId:string,quantity:number,expectedVariantVersion?:number
-},at:Date,fulfillment:'pickup'|'delivery'='pickup'){
+},at:Date,fulfillment:'pickup'|'delivery'|'dine_in'='pickup'){
  const availability=await getBranchAvailability(config.restaurantsPool,{
   storeId:input.storeId,branchId:input.branchId,at});
+ if(fulfillment==='dine_in'&&!availability.isOpen)
+  throw new IntegrationError('M11_BRANCH_NOT_OPEN_FOR_DINE_IN');
  if(fulfillment==='pickup'&&!availability.pickupAvailable)
   throw new IntegrationError('M11_BRANCH_NOT_OPEN_FOR_PICKUP');
  if(fulfillment==='delivery'&&!availability.deliveryAvailable)
@@ -233,8 +236,8 @@ async function mappedLines(config:CatalogQuoteLabConfig,cart:LinkedPickupCart,
  });
  return {restaurantId,lines};
 }
-async function previewInTransaction(config:CatalogQuoteLabConfig,
- cart:LinkedPickupCart,c:PoolClient,mode:LinkedFulfillment={fulfillment:'pickup'}){
+async function verifiedCatalogLines(config:CatalogQuoteLabConfig,
+ cart:LinkedPickupCart,c:PoolClient,fulfillment:'pickup'|'delivery'|'dine_in'){
  const mapped=await mappedLines(config,cart,c);
  // M6 prices and stock are read first; M1 independently validates its
  // own saved price/stock and calculates the ORIGINAL M1 pricing policy.
@@ -245,8 +248,13 @@ async function previewInTransaction(config:CatalogQuoteLabConfig,
    branchId:cart.branchId,variantId:line.variantId,
    m1RestaurantId:line.m1RestaurantId,m1ProductId:line.m1ProductId,
    quantity:line.quantity,expectedVariantVersion:line.expectedVariantVersion},
-   at,mode.fulfillment));
+   at,fulfillment));
  }
+ return {mapped,verified};
+}
+async function previewInTransaction(config:CatalogQuoteLabConfig,
+ cart:LinkedPickupCart,c:PoolClient,mode:LinkedFulfillment={fulfillment:'pickup'}){
+ const {mapped,verified}=await verifiedCatalogLines(config,cart,c,mode.fulfillment);
  const m1Cart={restaurantId:mapped.restaurantId,
   ...mode,
   lines:verified.map(x=>({productId:x.productId,quantity:x.quantity}))};
@@ -283,6 +291,22 @@ export async function previewLinkedM6M1Checkout(config:CatalogQuoteLabConfig,inp
    source:'real_m6_and_m1_read_contracts' as const,
    pricingPolicyApproved:false as const,commercialReady:false as const,
    m6StockReserved:false as const,paymentConfirmed:false as const});
+ },true);
+}
+/** Internal read-only dine-in quote: same mapped M6/M1 offers and canonical
+ * integer pricing. Only call from an authenticated session adapter.
+ * Does not reserve stock, freeze a purchase or authorize payment.
+ */
+export async function previewLinkedDineInQuote(config:CatalogQuoteLabConfig,input:LinkedPickupCart){
+ noProduction();quoteConfigGuard(config);
+ const cart=normalizedCart(input);
+ await Promise.all([dbGate(config.ordersPool,allowedDatabases.orders),dbGate(config.restaurantsPool,allowedDatabases.restaurants)]);
+ return gated(config.integrationPool,async c=>{
+  const {verified}=await verifiedCatalogLines(config,cart,c,'dine_in');
+  const q=quoteOrder({fulfillment:'dine_in',lines:verified.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  return {policyVersion:q.policyVersion,itemsMinor:String(q.itemsMinor),serviceFeeMinor:String(q.serviceFeeMinor),deliveryFeeMinor:String(q.deliveryFeeMinor),tipMinor:String(q.tipMinor),totalMinor:String(q.totalMinor),
+   lines:verified.map(x=>({variantId:x.variantId,name:x.name,quantity:x.quantity,unitMinor:x.unitMinor,expectedVariantVersion:x.expectedVersion})),
+   stockReserved:false as const,paymentAuthorized:false as const,commercialReady:false as const};
  },true);
 }
 export async function resolveLinkedBuyer(config:Pick<CatalogLabConfig,'usersPool'|'ordersPool'|'usersPasswordPepper'>,
