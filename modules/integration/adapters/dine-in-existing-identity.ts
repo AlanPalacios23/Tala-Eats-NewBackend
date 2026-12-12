@@ -1,0 +1,50 @@
+/** Connect the permanent dine-in registry to existing M4/M1/M6/M11 authority.
+ * Internal host only. Session credentials must be obtained by the trusted host,
+ * never from chat text. Current legacy identity bridges remain isolated.
+ * The merchant bridge verifies ownership and active branch membership; it does
+ * not grant general mutation permissions. Only the new table operations below
+ * are enabled by this explicit opt-in.
+ */
+import type {Pool} from 'pg';
+import {requireLabAccountRole} from '../../users/src/auth.js';
+import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.js';
+import {resolveLinkedBuyer,type CatalogLabConfig} from './catalog-checkout-lab.js';
+import {createDineInTableService} from '../src/dine-in-tables.js';
+import {IntegrationError,validUuid} from '../src/events.js';
+function guard(){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_TABLES_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY')
+  throw new IntegrationError('DINE_IN_IDENTITY_DISABLED');
+}
+function token(credential:unknown):string{
+ if(typeof credential!=='string'||credential.length<16||credential.length>512)throw new IntegrationError('DINE_IN_SESSION_REQUIRED');
+ return credential;
+}
+async function local(pool:Pool,name:string){
+ const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+ if(d?.db!==name||d.local!==true)throw new IntegrationError('DINE_IN_DB_ONLY');
+}
+export function createDineInExistingIdentityService(config:CatalogLabConfig&{qrKey:Buffer}){
+ guard();
+ const merchant=createMerchantIdentityBridgeLab(config);
+ async function boundary(){
+  guard();
+  await Promise.all([local(config.integrationPool,'tala_integration_v2_test'),local(config.usersPool,'tala_users_v2_test'),local(config.ordersPool,'tala_core_v2_test'),local(config.restaurantsPool,'tala_restaurants_v2_test')]);
+ }
+ return createDineInTableService({pool:config.integrationPool,qrKey:config.qrKey,auth:{
+  async authorizeStaff(credential,scope){
+   await boundary();
+   const sessionToken=token(credential);
+   const actor=await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['merchant']});
+   await merchant.resolveReadScope({...scope,sessionToken});
+   return {actorId:validUuid(actor.userId)};
+  },
+  async authenticateCustomer(credential){
+   await boundary();
+   const sessionToken=token(credential);
+   const actor=await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
+   const c=await config.integrationPool.connect();
+   try{await resolveLinkedBuyer(config,sessionToken,c);}finally{c.release();}
+   return {customerId:validUuid(actor.userId)};
+  }
+ }});
+}
