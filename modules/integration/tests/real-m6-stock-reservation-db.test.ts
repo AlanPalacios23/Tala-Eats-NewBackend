@@ -1741,8 +1741,45 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   const auditAuth={authenticated:true,canAuditHeldFinance:true};
   const missing=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);
   assert.equal(missing.entries[0]?.reason,'M3_ALLOCATION_MISSING');
+  // Fault injected only into the CI adapter, after the M3 allocation
+  // transaction commits and before the driver claim opens its transaction.
+  // All real DB reads and the first write use the original pool.
+  let financeConnects=0;
+  const partiallyUnavailableFinance=new Proxy(financePool,{
+   get(target,key){
+    if(key==='connect')return async()=>{
+     if(++financeConnects===2)throw Error('CI_DRIVER_CLAIM_UNAVAILABLE');
+     return target.connect();
+    };
+    const value=Reflect.get(target,key,target);
+    return typeof value==='function'?value.bind(target):value;
+   }
+  });
+  const recoveryFlag=process.env.TALA_DELIVERY_WORKER_APPROVAL;
+  let originalJournalId:string|undefined;
+  try{
+   process.env.TALA_DELIVERY_WORKER_APPROVAL='I_APPROVE_SYNTHETIC_DELIVERY_REPLAY_ONLY';
+   const auth={authenticated:true,canRunDeliveryWorker:true};
+   const failed=await runVerifiedDeliveryWorkerTick({...downstream,financePool:partiallyUnavailableFinance},auth,[first.orderId]);
+   assert.equal(failed.results[0]?.state,'retry');
+   assert.equal(financeConnects,2);
+   const partial=await financePool.query<{id:string}>("SELECT id FROM tala_finance_v2.journals WHERE order_id=$1 AND kind='allocation_held'",[first.orderId]);
+   assert.equal(partial.rowCount,1);originalJournalId=partial.rows[0]!.id;
+   assert.equal((await financePool.query('SELECT 1 FROM tala_finance_v2.driver_held_claims WHERE order_id=$1',[first.orderId])).rowCount,0);
+   const beforeRetry=await auditCompletedDeliveryFinance(downstream,auditAuth,[first.orderId]);
+   assert.equal(beforeRetry.matched,0);
+   // Recover using a fresh tick, no PIN replay or new order.
+   const recovered=await runVerifiedDeliveryWorkerTick(downstream,auth,[first.orderId]);
+   assert.equal(recovered.results[0]?.state,'completed');
+   const stored=await financePool.query<{id:string}>("SELECT id FROM tala_finance_v2.journals WHERE order_id=$1 AND kind='allocation_held'",[first.orderId]);
+   assert.equal(stored.rowCount,1);assert.equal(stored.rows[0]!.id,originalJournalId);
+   assert.equal((await financePool.query('SELECT 1 FROM tala_finance_v2.driver_held_claims WHERE order_id=$1 AND original_journal_id=$2',[first.orderId,originalJournalId])).rowCount,1);
+   const terminal=await config.ordersPool.query("SELECT status,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.delivered') AS events FROM tala_core_v2.orders WHERE id=$1",[first.orderId]);
+   assert.deepEqual(terminal.rows[0],{status:'delivered',events:1});
+  }finally{if(recoveryFlag===undefined)delete process.env.TALA_DELIVERY_WORKER_APPROVAL;else process.env.TALA_DELIVERY_WORKER_APPROVAL=recoveryFlag;}
   const posted=await connectCompletedStripeTestDelivery(downstream,authority,first.orderId);
-  assert.equal(posted.paymentMethod,'stripe');assert.equal(posted.journalReplayed,false);assert.equal(posted.driverClaimReplayed,false);
+  assert.equal(posted.paymentMethod,'stripe');assert.equal(posted.journalReplayed,true);assert.equal(posted.driverClaimReplayed,true);
+  assert.equal(posted.journalId,originalJournalId);
   assert.equal(posted.merchantPendingMinor,'2905');assert.equal(posted.driverPendingMinor,'3200');
   assert.equal(posted.withdrawable,false);assert.equal(posted.externalTransfersEnabled,false);
   delete process.env.TALA_TELEGRAM_FINANCE_APPROVAL;
@@ -1759,8 +1796,8 @@ test('RC25L uses canonical M2 for verified Stripe TEST cohort, no cash collectio
   await assert.rejects(readTelegramOperatorBalanceLab(balanceConfig,merchantProof),/LINK_DENIED/);
   await revokeTelegramOperatorLab(merchantConfig,merchantProof);
   await assert.rejects(readTelegramOperatorBalanceLab(merchantConfig,merchantProof),/LINK_DENIED/);
-  assert.equal('delivered' in posted.notification&&posted.notification.delivered,true);
-  assert.equal('delivered' in posted.analytics&&posted.analytics.delivered,true);
+  const recoveredConsumers=await downstream.integrationPool.query<{consumer:string;state:string}>("SELECT consumer,state FROM tala_integration_v2.deliveries WHERE event_id=$1 AND consumer IN ('analytics','notifications') ORDER BY consumer",[posted.eventId]);
+  assert.deepEqual(recoveredConsumers.rows,[{consumer:'analytics',state:'delivered'},{consumer:'notifications',state:'delivered'}]);
   const replay=await connectCompletedStripeTestDelivery(downstream,authority,first.orderId);
   assert.equal(replay.journalId,posted.journalId);assert.equal(replay.driverClaimId,posted.driverClaimId);
   assert.equal(replay.duplicateEvent,true);assert.equal(replay.journalReplayed,true);assert.equal(replay.driverClaimReplayed,true);
