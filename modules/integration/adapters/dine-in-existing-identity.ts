@@ -8,7 +8,8 @@
 import type {Pool} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.js';
-import {resolveLinkedBuyer,type CatalogLabConfig} from './catalog-checkout-lab.js';
+import {getBranchAvailability} from '../../restaurants/src/stores.js';
+import {resolveLinkedBuyer,normalizedCart,type LinkedPickupCart,type CatalogLabConfig} from './catalog-checkout-lab.js';
 import {createDineInTableService} from '../src/dine-in-tables.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 function guard(){
@@ -30,7 +31,7 @@ export function createDineInExistingIdentityService(config:CatalogLabConfig&{qrK
   guard();
   await Promise.all([local(config.integrationPool,'tala_integration_v2_test'),local(config.usersPool,'tala_users_v2_test'),local(config.ordersPool,'tala_core_v2_test'),local(config.restaurantsPool,'tala_restaurants_v2_test')]);
  }
- return createDineInTableService({pool:config.integrationPool,qrKey:config.qrKey,auth:{
+ const tables=createDineInTableService({pool:config.integrationPool,qrKey:config.qrKey,auth:{
   async authorizeStaff(credential,scope){
    await boundary();
    const sessionToken=token(credential);
@@ -47,4 +48,18 @@ export function createDineInExistingIdentityService(config:CatalogLabConfig&{qrK
    return {customerId:validUuid(actor.userId)};
   }
  }});
+ return Object.freeze({...tables,
+  /** Read-only preflight. Canonical cart normalization and live M6 opening
+   * hours are reused; this is NOT a quote, stock hold, payment or order.
+   * A future checkout must revalidate membership and acquire a session fence.
+   */
+  async resolveCheckoutContext(credential:unknown,input:{sessionId:string;cart:LinkedPickupCart}){
+   const cart=normalizedCart(input.cart);
+   const session=await tables.readCustomerSession(credential,input.sessionId);
+   if(cart.storeId!==session.storeId||cart.branchId!==session.branchId)throw new IntegrationError('DINE_IN_CART_SCOPE_MISMATCH');
+   const availability=await getBranchAvailability(config.restaurantsPool,{storeId:session.storeId,branchId:session.branchId});
+   if(!availability.isOpen)throw new IntegrationError('DINE_IN_BRANCH_CLOSED');
+   return {session,cart,fulfillment:'dine_in' as const,checkoutAuthorized:false as const};
+  }
+ });
 }
