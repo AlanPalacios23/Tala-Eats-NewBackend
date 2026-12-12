@@ -1,5 +1,5 @@
 {
-  "version": 8,
+  "version": 9,
   "purpose": "Unified LAB tranche 2: M1 digital handoff/refund guards, M2 scoped dispatch, M8 TEST evidence, M9 action scopes; preserve RC5 pricing and security retries.",
   "rootSource": "feat/core-v2-logistica-lab1",
   "rootTree": "43774c0f6cada4582fe4dce2d88952bcdae2afec",
@@ -17,8 +17,8 @@
       "domain": "logistics",
       "source": "feat/core-v2-unified",
       "path": "src/modules/logistics",
-      "tree": "244fd043475d02bad82f6a407a0c5ce53bfb8f24",
-      "note": "Exact Crece source tree; isolated TEST only."
+      "tree": "f5fb9db18fbc9498609ef97e220f87c2858b6bf5",
+      "note": "F02 explicit source correction: expiry constrained to authorized order cohort (including former drivers for reassignment), driver-only fallback, empty scope no-op. Only tala-dispatch-engine.ts changed from pinned tree 244fd043; source hash computed from old tree and exact new blob a8693b3e5fc307abcf638a6a64886b48da176ef8; original guards preserved."
     },
     {
       "id": "M3",
