@@ -9,7 +9,7 @@ import {requireApprovedDineInSnapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
 import {verifyM8TestSignature,ingestM8StripeTestWebhook} from './m8-test-boundary.js';
-import {reconcileStripeTestLabPickup,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
+import {reconcileStripeTestLabPickup,reconcileStripeTestLabDineIn,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {cancelExpiredHostedLabOrder} from '../m1-extension/stripe-test-orders.js';
 import {inspectM6StockHold,releaseM6BranchStock} from '../m6-extension/reservations.js';
 const object=(v:unknown):Record<string,unknown>=>{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('M13_HOSTED_EVENT_INVALID');return v as Record<string,unknown>;};
@@ -24,17 +24,28 @@ async function local(pool:Pool,name:string){
  const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
  if(d?.db!==name||d.local!==true)throw Error('M13_HOSTED_DB_ONLY');
 }
-export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:ReturnType<typeof createHostedTestClient>,host:{authenticated?:boolean;canReconcileHostedTest?:boolean},input:{intentId:string;secret:string;sessionEvent:Signed;intentEvent:Signed}){
+export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:ReturnType<typeof createHostedTestClient>,host:{authenticated?:boolean;canReconcileHostedTest?:boolean},input:{intentId:string;secret:string;sessionEvent:Signed;intentEvent:Signed;fulfillment?:'dine_in'}){
  assertHostedExecutor();
  if(process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('M13_HOSTED_RECONCILE_DISABLED');
+ const mode=input.fulfillment??'pickup';
+ if(mode==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY')throw Error('DINE_IN_HOSTED_RECONCILIATION_DISABLED');
  const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent),pi=await signedEvent(input.secret,input.intentEvent);
  if(e.type!=='checkout.session.completed'||e.o.object!=='checkout.session'||e.o.status!=='complete'||e.o.payment_status!=='paid'||pi.type!=='payment_intent.succeeded'||pi.o.object!=='payment_intent'||pi.o.status!=='succeeded')throw Error('M13_HOSTED_EVENT_INVALID');
  await Promise.all([local(c.integrationPool,'tala_integration_v2_test'),local(c.ordersPool,'tala_core_v2_test'),local(c.paymentsPool,'tala_payments_v2_test'),local(c.restaurantsPool,'tala_restaurants_v2_test')]);
- const row=(await c.integrationPool.query<{session_id:string;expires:number;m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;state:string}>(`SELECT s.session_id,extract(epoch from w.expires_at)::int AS expires,i.m1_order_id,i.m8_payment_id,i.m4_customer_id,i.m1_buyer_id,i.state FROM tala_integration_v2.hosted_checkout_sessions s JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=s.intent_id JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=s.intent_id WHERE i.intent_id=$1 AND i.state IN ('payment_created','verified')`,[id])).rows[0];
+ const row=(await c.integrationPool.query<{session_id:string;expires:number;m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;state:string;store_id:string;branch_id:string;idempotency_key:string}>(`SELECT s.session_id,extract(epoch from w.expires_at)::int AS expires,i.m1_order_id,i.m8_payment_id,i.m4_customer_id,i.m1_buyer_id,i.state,i.store_id,i.branch_id,i.idempotency_key FROM tala_integration_v2.hosted_checkout_sessions s JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=s.intent_id JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=s.intent_id WHERE i.intent_id=$1 AND i.state IN ('payment_created','verified')`,[id])).rows[0];
  if(!row)throw Error('M13_HOSTED_SESSION_NOT_BOUND');
- const order=(await c.ordersPool.query<{total_minor:string;status:string;buyer_id:string;payment_method:string;fulfillment:string}>("SELECT total_minor::text,status,buyer_id,payment_method,fulfillment FROM tala_core_v2.orders WHERE id=$1",[row.m1_order_id])).rows[0];
+ const order=(await c.ordersPool.query<{total_minor:string;status:string;buyer_id:string;payment_method:string;fulfillment:string;price_snapshot:Record<string,unknown>}>("SELECT total_minor::text,status,buyer_id,payment_method,fulfillment,price_snapshot FROM tala_core_v2.orders WHERE id=$1",[row.m1_order_id])).rows[0];
  const hold=await inspectM6StockHold(c.restaurantsPool,id);
- if(!order||order.buyer_id!==row.m1_buyer_id||order.payment_method!=='stripe'||order.fulfillment!=='pickup'||!hold||hold.state==='released')throw Error('M13_HOSTED_ORDER_INVALID');
+ if(!order||order.buyer_id!==row.m1_buyer_id||order.payment_method!=='stripe'||order.fulfillment!==mode||!hold||hold.state==='released')throw Error('M13_HOSTED_ORDER_INVALID');
+ if(mode==='dine_in'){
+  const binding=(await c.integrationPool.query<{session_id:string;table_id:string;expected_total_minor:string}>(`SELECT b.session_id,t.table_id,b.expected_total_minor::text FROM tala_integration_v2.dine_in_checkout_bindings b JOIN tala_integration_v2.dine_in_sessions t ON t.id=b.session_id WHERE b.intent_id=$1 AND b.customer_id=$2 AND b.store_id=$3 AND b.branch_id=$4 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_hosted_nonissuance n WHERE n.intent_id=b.intent_id)`,[id,row.m4_customer_id,row.store_id,row.branch_id])).rows[0];
+  if(!binding||binding.expected_total_minor!==order.total_minor)throw Error('DINE_IN_INTENT_BINDING_REQUIRED');
+  const context=await c.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_store_id=$2 AND dine_in_branch_id=$3 AND dine_in_table_id=$4 AND dine_in_session_id=$5 AND idempotency_key=$6',[row.m1_order_id,row.store_id,row.branch_id,binding.table_id,binding.session_id,row.idempotency_key]);
+  const stock=await c.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,row.store_id,row.branch_id]);
+  if(context.rowCount!==1||stock.rowCount!==1||(hold.state==='confirmed'&&hold.orderId!==row.m1_order_id))throw Error('DINE_IN_INTENT_BINDING_REQUIRED');
+  requireApprovedDineInSnapshot(order.price_snapshot,order.total_minor);
+  await assertStoredM1OrderLines(c.ordersPool,row.m1_order_id,order.price_snapshot);
+ }
  const expected={orderId:row.m1_order_id,paymentId:row.m8_payment_id,totalMinor:order.total_minor,expires:row.expires};
  const meta=object(e.o.metadata),pim=object(pi.o.metadata),intentId=pi.o.id;
  if(typeof intentId!=='string'||!/^pi_[A-Za-z0-9]{4,128}$/.test(intentId)||e.o.id!==row.session_id||e.o.client_reference_id!==expected.orderId||meta.order_id!==expected.orderId||meta.m8_payment_id!==expected.paymentId||e.o.mode!=='payment'||e.o.currency!=='mxn'||e.o.amount_total!==Number(expected.totalMinor)||e.o.expires_at!==expected.expires||e.o.payment_intent!==intentId||pi.o.currency!=='mxn'||pi.o.amount!==Number(expected.totalMinor)||pi.o.amount_received!==Number(expected.totalMinor)||pim.order_id!==expected.orderId||pim.m8_payment_id!==expected.paymentId)throw Error('M13_HOSTED_EVENT_MISMATCH');
@@ -45,6 +56,11 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
   await db.query('BEGIN');await db.query("SET LOCAL lock_timeout='3000ms'");await db.query("SET LOCAL statement_timeout='10000ms'");
   const payment=(await db.query<{provider:string;state:string;provider_ref:string|null;amount_cents:string;currency:string;order_ref:string;customer_ref:string}>(`SELECT provider,state,provider_ref,amount_cents::text,currency,order_ref,customer_ref FROM tala_payments_v2.payments WHERE id=$1 FOR UPDATE`,[expected.paymentId])).rows[0];
   if(!payment||payment.amount_cents!==expected.totalMinor||payment.order_ref!==expected.orderId||payment.customer_ref!==row.m4_customer_id||payment.currency!=='MXN')throw Error('M13_HOSTED_PAYMENT_MISMATCH');
+  if(mode==='dine_in'){
+   const method=await db.query("SELECT 1 FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1 AND method='hosted_checkout'",[expected.paymentId]);
+   const conflict=await db.query('SELECT 1 FROM tala_payments_v2.hosted_test_nonissuance WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.refunds WHERE payment_id=$1',[expected.paymentId]);
+   if(method.rowCount!==1||conflict.rowCount)throw Error('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+  }
   const prior=(await db.query<{session_id:string;event_id:string;event_hash:string;terminal_state:string;stripe_intent_id:string}>(`SELECT session_id,event_id,event_hash,terminal_state,stripe_intent_id FROM tala_payments_v2.hosted_test_terminal_evidence WHERE payment_id=$1`,[expected.paymentId])).rows[0];
   if(prior){
    if(prior.session_id!==row.session_id||prior.event_id!==e.id||prior.event_hash!==e.hash||prior.terminal_state!=='paid'||prior.stripe_intent_id!==intentId||payment.provider!=='stripe_test'||payment.provider_ref!==intentId)throw Error('M13_HOSTED_EVIDENCE_CONFLICT');
@@ -60,7 +76,7 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
  // Replay after interruption uses the exact signed PI event; the existing M8
  // handler owns the durable FundsConfirmed fact and M11 owns M1/M6 reconciliation.
  await ingestM8StripeTestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature);
- return reconcileStripeTestLabPickup(c,{authenticated:true,canReconcileStripeTest:true},id);
+ return mode==='dine_in'?reconcileStripeTestLabDineIn(c,{authenticated:true,canReconcileStripeTest:true},id):reconcileStripeTestLabPickup(c,{authenticated:true,canReconcileStripeTest:true},id);
 }
 
 /** Expired and independently verified unpaid with NO PI. Other outcomes
