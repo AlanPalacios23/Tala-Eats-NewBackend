@@ -11,7 +11,7 @@ CREATE TABLE tala_payments_v2.hosted_test_nonissuance(
 );
 CREATE FUNCTION tala_payments_v2.guard_hosted_nonissuance() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- PERFORM 1 FROM tala_payments_v2.payments WHERE id=NEW.payment_id AND order_ref=NEW.order_id::text AND state='pending' AND provider='simulated_lab' AND provider_ref IS NULL FOR UPDATE;
+ PERFORM 1 FROM tala_payments_v2.payments WHERE id=NEW.payment_id AND order_ref::text=NEW.order_id::text AND state='pending' AND provider='simulated_lab' AND provider_ref IS NULL FOR UPDATE;
  IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_methods WHERE payment_id=NEW.payment_id AND method='hosted_checkout')
  OR EXISTS(SELECT 1 FROM tala_payments_v2.hosted_test_terminal_evidence WHERE payment_id=NEW.payment_id)
  OR EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=NEW.payment_id)
