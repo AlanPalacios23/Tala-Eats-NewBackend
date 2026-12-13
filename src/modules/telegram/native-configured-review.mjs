@@ -10,6 +10,7 @@ export function configuredReviewIntent(raw){
  if(t==='mi comprobante de mesa')return {kind:'receipt'};
  if(t==='recuperar mi carrito')return {kind:'restore'};
  if(t==='mi pedido de mesa')return {kind:'status'};
+ if(t==='recuperar enlace de pago')return {kind:'recoverCheckout'};
  const refund=t.match(/^confirmar reembolso ([a-f0-9]{8})$/);
  if(refund)return {kind:'refund',code:refund[1]};
 
@@ -41,6 +42,14 @@ export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now(
  if(typeof port.previewReview!=='function')return {text:'La revisión de personalizaciones no está habilitada en este entorno.'};
  const visitId=port.visit.sessionId;
  const keyboard=label=>({keyboard:[[{text:label}],[{text:'Ver revision de mesa'}]],resize_keyboard:true,one_time_keyboard:true});
+ if(action.kind==='recoverCheckout'){
+  if(typeof port.recoverCheckout!=='function')return {text:'La recuperación del enlace no está disponible.'};
+  try{
+   await port.assertVisit();const result=await port.recoverCheckout();const url=new URL(result.url);
+   if(url.protocol!=='https:'||url.hostname!=='checkout.stripe.com'||url.port||url.username||url.password||!url.pathname.startsWith('/c/pay/cs_test_')||result.paymentConfirmed!==false||result.testOnly!==true)throw Error('CHECKOUT_TEST_LINK_INVALID');
+   return {text:'Recuperé el enlace de tu misma compra Stripe TEST. El pago todavía requiere verificación. No utilices una tarjeta real.\n'+url.href,protect_content:true,link_preview_options:{is_disabled:true},reply_markup:keyboard('Mi pedido de mesa')};
+  }catch{return {text:'No hay un enlace abierto que pueda recuperar con seguridad. Consulta Mi pedido de mesa; no inicies otra compra mientras el pago siga pendiente.',reply_markup:keyboard('Mi pedido de mesa')};}
+ }
  if(action.kind==='restore'){
   if(typeof port.restore!=='function')return {text:'La recuperación del carrito no está disponible.'};
   try{
@@ -69,6 +78,7 @@ export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now(
   const text='Pedido '+row.id.slice(0,8)+' · '+money(row.total_minor)+' MXN\n'+(statuses[row.status]??'En revisión')+(row.payment_status==='refunded'?' · Reembolso confirmado':'');
   if(row.status!=='received'||row.payment_status!=='paid'){
    const buttons=[[{text:'Mi pedido de mesa'}]];
+   if(row.status==='awaiting_payment'&&typeof port.recoverCheckout==='function')buttons.push([{text:'Recuperar enlace de pago'}]);
    if(['paid','refunded'].includes(row.payment_status))buttons.push([{text:'Mi comprobante de mesa'}]);
    if(row.status==='cancelled'&&row.payment_status==='failed')buttons.push([{text:'Recuperar mi carrito'}]);
    return {text,reply_markup:{keyboard:buttons,resize_keyboard:true,one_time_keyboard:true}};
