@@ -187,3 +187,25 @@ test('custom draft requires explicit save after quote and can be reopened and re
  await nativeSelectionReply('Quitar personalizacion 1 '+session.nativeCartEdit.code,session,p,5,now);
  assert.equal(writes,2);assert.equal(customLines.length,0);
 });
+
+test('configured chat review binds explicit confirmation to displayed price, visit and expiry',async()=>{
+ const {nativeConfiguredReviewReply}=await import('../src/modules/telegram/native-configured-review.mjs');
+ const session={},digest='a'.repeat(64),quote={lines:[{name:'Taco',quantity:1,unitMinor:'4000',labels:['Salsa: Verde']}],itemsMinor:'4000',serviceFeeMinor:'280',totalMinor:'4280'};
+ let freezes=0,approvals=0;
+ const p=port({previewReview:async()=>({...quote,draftDigest:digest,requiredApprovals:2}),freezeReview:async x=>{assert.equal(x.expectedDraftDigest,digest);freezes++;return {reviewComplete:false,approvedCount:1,requiredApprovals:2};},readActiveReview:async()=>({reviewId:sessionId,draftDigest:digest,mode:'group',expiresAt:new Date(now+60000).toISOString(),quote,ownApproved:false,approvedCount:1,requiredApprovals:2}),approveReview:async x=>{assert.equal(x.reviewId,sessionId);assert.equal(x.expectedDraftDigest,digest);approvals++;return {reviewComplete:true,approvedCount:2,requiredApprovals:2};}});
+ const opened=await nativeConfiguredReviewReply('Revisar la mesa',session,p,now);
+ assert.match(opened.text,/\$42\.80/);assert.match(opened.text,/Salsa: Verde/);assert.equal(freezes,0);
+ const confirm=opened.reply_markup.keyboard[0][0].text;
+ assert.match((await nativeConfiguredReviewReply(confirm,session,{...p,visit:{...p.visit,sessionId:branchId}},now)).text,/no está vigente/);
+ assert.equal(freezes,0);
+ assert.match((await nativeConfiguredReviewReply(confirm,session,p,now+120001)).text,/no está vigente/);
+ assert.equal(freezes,0);
+ await nativeConfiguredReviewReply('Revisar la mesa',session,p,now);
+ await nativeConfiguredReviewReply('Confirmar revision '+session.nativeConfiguredReview.code,session,p,now);
+ assert.equal(freezes,1);
+ const active=await nativeConfiguredReviewReply('Ver revision de mesa',session,p,now);
+ assert.match(active.text,/1\/2/);
+ const approved=await nativeConfiguredReviewReply(active.reply_markup.keyboard[0][0].text,session,p,now);
+ assert.match(approved.text,/2\/2/);assert.match(approved.text,/No se creó pedido/);assert.equal(approvals,1);
+ assert.equal(session.nativeConfiguredReview,undefined);
+});
