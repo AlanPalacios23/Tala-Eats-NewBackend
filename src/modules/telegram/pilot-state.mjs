@@ -1,6 +1,7 @@
 // Single-worker private pilot storage. No raw messages, names, phone numbers or credentials.
 import {cleanRecommendationPreference} from './recommendations.mjs';
 import {cleanOnboarding} from './onboarding.mjs';
+import {cleanNativeMenuPage} from './native-menu.mjs';
 import {createHmac,randomUUID} from 'node:crypto';
 import {openSync,closeSync,fsyncSync,writeFileSync,readFileSync,lstatSync,renameSync,unlinkSync,constants} from 'node:fs';
 import {cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket} from './catalog-cart.mjs';
@@ -19,6 +20,7 @@ export function cleanSession(s,restore=false){
  const recommendation=cleanRecommendationPreference(s.recommendation);if(recommendation)out.recommendation=recommendation;
  const consent=cleanOnboarding(s.onboarding);if(consent)out.onboarding=consent;
  if(roles.has(s.role))out.role=s.role;
+ const menu=cleanNativeMenuPage(s.nativeMenuPage);if(consent?.role==='customer'&&menu)out.nativeMenuPage=menu;
  if(s.welcomed===true)out.welcomed=true;
  // QR payload is not kept on disk; only bounded semantic state.
  if(plain(s.food)&&foods.has(s.food.food)){
