@@ -69,8 +69,8 @@ export async function createDineInStaffHandler(config,port,refunds){
    if(typeof sessionToken!=='string'||sessionToken.length>512)return send(403,'{}');
    const scope={storeId,branchId};
    if(action==='list'){
-    const queue=await merchant.listDineInKitchenOrders({sessionToken,...scope,limit:50});
-    const registry=await tables.listStaffTables(sessionToken,{...scope,limit:50});
+    const queue=await merchant.listDineInKitchenOrders({sessionToken,...scope,limit:50,...(input.afterOrderId===undefined?{}:{afterOrderId:input.afterOrderId})});
+    const registry=await tables.listStaffTables(sessionToken,{...scope,limit:50,...(input.afterTableId===undefined?{}:{afterTableId:input.afterTableId})});
     const orders=[];
     for(const order of queue.orders){
      const refund=order.status==='received'?await inspectRefund(order.orderId):null;
@@ -86,7 +86,7 @@ export async function createDineInStaffHandler(config,port,refunds){
    }
    if(action==='refund-retry'||action==='refund-reviewed'){
     const {orderId}=input;
-    const queue=await merchant.listDineInKitchenOrders({sessionToken,...scope,limit:50});
+    const queue=await merchant.listDineInKitchenOrders({sessionToken,...scope,limit:1,orderId});
     if(!queue.orders.some(o=>o.orderId===orderId&&o.status==='received'))return send(403,'{}');
     const info=await inspectRefund(orderId);
     if(action==='refund-retry'&&info?.state==='retry')await refunds(info.intent.intent_id);
@@ -110,6 +110,7 @@ export async function createDineInStaffHandler(config,port,refunds){
    const messages={
     DINE_IN_CLOSE_PENDING_ORDER:'La mesa todavía tiene pedidos o pagos pendientes.',
     DINE_IN_CLOSE_PENDING_CHECKOUT:'La mesa todavía tiene un pago en proceso.',
+     DINE_IN_CLOSE_PENDING_COMPENSATION:'El reembolso está confirmado, pero aún falta restaurar el inventario. La mesa permanece abierta.',
     DINE_IN_VERSION_CONFLICT:'La mesa cambió. Actualiza la vista.',
     M11_MERCHANT_REFUND_IN_PROGRESS:'El pedido tiene un reembolso pendiente de resolver.'
    };

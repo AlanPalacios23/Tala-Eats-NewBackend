@@ -29,8 +29,22 @@ function button(parent,label,action,input){
  }));
 }
 
+const pages={orders:[null],tables:[null]};
+function resetPages(){pages.orders=[null];pages.tables=[null];}
+function pager(parent,key,next){
+ const nav=append(parent,'nav','');
+ const move=direction=>run(async()=>{
+  const previous=[...pages[key]];
+  if(direction==='next')pages[key].push(next);else pages[key].pop();
+  try{await refresh();}catch(error){pages[key]=previous;throw error;}
+ });
+ if(pages[key].length>1){const b=append(nav,'button','Anterior');b.addEventListener('click',()=>move('previous'));}
+ append(nav,'span',' Página '+pages[key].length+' ');
+ if(next){const b=append(nav,'button','Siguiente');b.addEventListener('click',()=>move('next'));}
+}
 async function refresh(){
- const data=await command('list');
+ const afterOrderId=pages.orders.at(-1),afterTableId=pages.tables.at(-1);
+ const data=await command('list',{...(afterOrderId?{afterOrderId}:{}),...(afterTableId?{afterTableId}:{})});
  orders.replaceChildren();
  tables.replaceChildren();
  append(orders,'h2','Comandas');
@@ -50,6 +64,7 @@ async function refresh(){
   else if(order.refund==='pending')append(card,'p','Reembolso pendiente de conciliación.');
   else if(next)button(card,next[1],'advance',{orderId:order.orderId,tableId:order.tableId,sessionId:order.sessionId,expectedVersion:order.version,target:next[0]});
  }
+ pager(orders,'orders',data.nextOrderCursor);
  append(tables,'h2','Mesas');
  for(const table of data.tables){
   const row=append(tables,'article','');
@@ -57,7 +72,7 @@ async function refresh(){
   if(table.sessionId)button(row,'Cerrar mesa','close',{tableId:table.tableId,sessionId:table.sessionId,expectedVersion:table.sessionVersion});
   else button(row,'Abrir visita','open',{tableId:table.tableId});
  }
- if(data.truncated||data.nextCursor)append(tables,'p','La lista muestra hasta las primeras 50 comandas y mesas.');
+ pager(tables,'tables',data.nextCursor);
 }
 
 let busy=false;
@@ -69,4 +84,4 @@ async function run(work){
  catch(error){status.textContent=error.message;}
  finally{busy=false;}
 }
-form.addEventListener('submit',event=>{event.preventDefault();run(refresh);});
+form.addEventListener('submit',event=>{event.preventDefault();if(busy)return;resetPages();run(refresh);});
