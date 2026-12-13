@@ -72,9 +72,11 @@ export async function createDineInStaffHandler(config,port,refunds,hostedClient)
     const queue=await merchant.listDineInKitchenOrders({sessionToken,...scope,limit:50,...(input.afterOrderId===undefined?{}:{afterOrderId:input.afterOrderId})});
     const registry=await tables.listStaffTables(sessionToken,{...scope,limit:50,...(input.afterTableId===undefined?{}:{afterTableId:input.afterTableId})});
     const orders=[];
+    const labels=queue.orders.length?(await config.integrationPool.query('SELECT id,label FROM tala_integration_v2.dine_in_tables WHERE store_id=$1 AND branch_id=$2 AND id=ANY($3::uuid[])',[scope.storeId,scope.branchId,[...new Set(queue.orders.map(o=>o.tableId))]])).rows:[];
+    const labelById=new Map(labels.map(t=>[t.id,t.label]));
     for(const order of queue.orders){
      const refund=order.status==='received'?await inspectRefund(order.orderId):null;
-     orders.push({...order,refund:refund?.state});
+     orders.push({...order,tableLabel:labelById.get(order.tableId),refund:refund?.state});
     }
     return send(200,JSON.stringify({...queue,...registry,orders}));
    }
@@ -137,9 +139,11 @@ export async function createDineInStaffHandler(config,port,refunds,hostedClient)
     DINE_IN_CLOSE_PENDING_CHECKOUT:'La mesa todavía tiene un pago en proceso.',
      DINE_IN_CLOSE_PENDING_COMPENSATION:'El reembolso está confirmado, pero aún falta restaurar el inventario. La mesa permanece abierta.',
     DINE_IN_VERSION_CONFLICT:'La mesa cambió. Actualiza la vista.',
-    M11_MERCHANT_REFUND_IN_PROGRESS:'El pedido tiene un reembolso pendiente de resolver.'
+    M11_MERCHANT_REFUND_IN_PROGRESS:'El pedido tiene un reembolso pendiente de resolver.',
+    M13_HOSTED_EVENT_MISMATCH:'La evidencia Stripe no coincide con la compra. El pedido permanece bloqueado para revisión.',
+    M13_HOSTED_NETWORK_UNCERTAIN:'No fue posible consultar Stripe TEST. No se cambió ningún pago ni inventario.'
    };
-   send(409,JSON.stringify({message:messages[error?.code]??'No se pudo completar la operación. Verifica tu sesión, sucursal y estado del pedido.'}));
+   send(409,JSON.stringify({message:messages[error?.code??error?.message]??'No se pudo completar la operación. Verifica tu sesión, sucursal y estado del pedido.'}));
   }
  };
 }

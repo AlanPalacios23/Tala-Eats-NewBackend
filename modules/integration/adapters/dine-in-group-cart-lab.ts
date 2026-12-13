@@ -627,7 +627,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
      checkoutAuthorized:false as const,stockReserved:false as const,testOnly:true as const,commercialReady:false as const};
    });
   },
-  /** Explicit payer opens one immutable review for this visit, for two minutes.
+  /** Explicit payer opens an immutable review: two minutes individually, four as a group.
    * Group approval is not a checkout grant; no participant is charged. */
   async freezeReview(credential:string,input:{sessionId:string;operationId:string;mode:ReviewMode;expectedDraftDigest:string}){
    reviewGate();const id=validUuid(input.sessionId),op=validUuid(input.operationId),mode=modeCheck(input.mode);

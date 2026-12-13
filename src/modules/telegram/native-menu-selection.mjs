@@ -75,13 +75,13 @@ async function showOwnCart(session,port,now){
   if(!name){try{name=cleanOffer(await port.read({...port.visit,variantId:l.variantId}))?.name;}catch{/* unavailable catalog */}}
   name??='Producto '+(i+1)+' (requiere revisión)';
   labels.push((i+1)+'. '+l.quantity+' × '+name);
-  keyboard.push([{text:'Editar '+(i+1),callback_data:'native:edit:'+(i+1)+':'+code},{text:'Quitar '+(i+1),callback_data:'native:remove:'+(i+1)+':'+code}]);
+  keyboard.push([{text:'Editar '+(i+1),callback_data:'native:edit:'+(i+1)+':'+code},...(edit.lines.length>45?[]:[{text:'Quitar '+(i+1),callback_data:'native:remove:'+(i+1)+':'+code}])]);
  }
  const custom=(own.customLines??[]).map((l,i)=>(i+1)+'. '+l.quantity+' × '+l.name+' ('+l.labels.join(', ')+')');
  if(custom.length){let estimate=null;try{if(typeof port.previewConfigured==='function')estimate=await port.previewConfigured();}catch{/* stored selections remain visible */}
  if(estimate&&estimate.ownVersion!==edit.ownVersion)throw Error('DINE_IN_MENU_CART_CHANGED');
  const totals=estimate?'\nTu total estimado: '+money(estimate.ownQuote?.totalMinor??0)+' MXN\nTotal estimado de la mesa: '+money(estimate.groupTotalMinor)+' MXN.':'\nNo hay cotización vigente.';
- await port.assertVisit();return {text:'Personalizaciones guardadas:\n'+custom.join('\n')+'\nProductos sin personalización:\n'+(labels.join('\n')||'Ninguno')+totals+'\nRevisa la selección completa antes de confirmar.',reply_markup:{keyboard:[...edit.lines.map((_,i)=>[{text:'Editar '+(i+1)+' '+code},{text:'Quitar '+(i+1)+' '+code}]),...custom.map((_,i)=>[{text:'Quitar personalizacion '+(i+1)+' '+code}]),...(typeof port.previewReview==='function'?[[{text:'Revisar mi selección'},{text:'Revisar la mesa'}],[{text:'Ver revisión de mesa'}]]:[]),...(typeof port.restore==='function'?[[{text:'Recuperar mi carrito'}]]:[]),[{text:'Ver menú'}]],resize_keyboard:true,one_time_keyboard:true}};}
+ await port.assertVisit();return {text:'Personalizaciones guardadas:\n'+custom.join('\n')+'\nProductos sin personalización:\n'+(labels.join('\n')||'Ninguno')+totals+'\nRevisa la selección completa antes de confirmar.',reply_markup:{keyboard:[...edit.lines.map((_,i)=>[{text:'Editar '+(i+1)+' '+code},...(edit.lines.length>45?[]:[{text:'Quitar '+(i+1)+' '+code}])]),...custom.map((_,i)=>[{text:'Quitar personalizacion '+(i+1)+' '+code}]),...(typeof port.previewReview==='function'?[[{text:'Revisar mi selección'},{text:'Revisar la mesa'}],[{text:'Ver revisión de mesa'}]]:[]),...(typeof port.restore==='function'?[[{text:'Recuperar mi carrito'}]]:[]),[{text:'Ver menú'}]],resize_keyboard:true,one_time_keyboard:true}};}
  if(typeof port.previewReview==='function'&&edit.lines.length){
   keyboard.unshift([{text:'Revisar mi selección',callback_data:'native:review:1:'+code},{text:'Revisar la mesa',callback_data:'native:review:2:'+code}],
    [{text:'Ver revisión de mesa',callback_data:'native:review:3:'+code}]);

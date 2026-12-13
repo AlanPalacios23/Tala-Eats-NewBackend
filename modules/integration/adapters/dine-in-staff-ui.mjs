@@ -83,7 +83,7 @@ async function refresh(){
  for(const order of data.orders){
   const card=append(orders,'article','');
   const table=data.tables.find(table=>table.tableId===order.tableId);
-  append(card,'h3',(table?.label??order.tableId.slice(0,8))+' · '+order.orderId.slice(0,8));
+  append(card,'h3',(order.tableLabel??table?.label??order.tableId.slice(0,8))+' · '+order.orderId.slice(0,8));
   const items=append(card,'ul','');
   for(const line of order.lines)
    append(items,'li',line.quantity+' × '+line.name+(line.modifierLabels?.length?' · '+line.modifierLabels.join(', '):''));
