@@ -482,7 +482,7 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
    if(input.expectedTotalMinor!==undefined&&payable!==input.expectedTotalMinor)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
    const order=await createLabM1StripeAwaitingPayment(
     config.ordersPool,buyerId,{restaurantId:mapped.restaurantId,
-     lines:frozen,idempotencyKey:input.idempotencyKey,...(mode.fulfillment==='dine_in'?{fulfillment:'dine_in' as const,dineInContext:tableContext!}:mode),...(pricing?{deliveryPricing:pricing}:{}),...(custom?{customization:custom}:{})});
+     lines:frozen,idempotencyKey:input.idempotencyKey,...(mode.fulfillment==='dine_in'?{fulfillment:'dine_in' as const,dineInContext:tableContext!,dineInVariantRefs:mapped.links.map(x=>({productId:x.productId,variantId:x.variantId}))}:mode),...(pricing?{deliveryPricing:pricing}:{}),...(custom?{customization:custom}:{})});
    if(order.totalMinor!==payable)throw new IntegrationError('M11_STRIPE_REVIEW_TOTAL_CHANGED');
    if(order.status==='cancelled')throw new IntegrationError('M11_STRIPE_ORDER_CANCELLED');
    if(await hasStripeTestRefundFence(config.ordersPool,order.orderId))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
