@@ -174,7 +174,7 @@ export function createTelegramContactRegistrationLab(config){
     await c.query('DELETE FROM tala_integration_v2.telegram_contact_requests WHERE bot_id=$1 AND subject_hash=$2',[botId,subject]);
     await c.query('INSERT INTO tala_integration_v2.telegram_contact_revocations(bot_id,subject_hash) SELECT bot_id,subject_hash FROM tala_integration_v2.telegram_contact_bindings WHERE bot_id=$1 AND subject_hash=$2 ON CONFLICT DO NOTHING',[botId,subject]);
     const b=(await c.query('SELECT registration_id FROM tala_integration_v2.telegram_contact_bindings WHERE bot_id=$1 AND subject_hash=$2',[botId,subject])).rows[0];
-    if(b){const link=await nativeLink(c,b.registration_id);if(link)await c.query("INSERT INTO tala_integration_v2.customer_link_revocations(m4_user_id,reason) VALUES($1,'owner_request') ON CONFLICT DO NOTHING",[b.registration_id]);}
+    if(b){const link=(await c.query("SELECT 1 FROM tala_integration_v2.customer_identity_links WHERE m4_user_id=$1 AND proof_method='native_telegram_projection_lab' AND telegram_registration_id=$1",[b.registration_id])).rowCount;if(link===1)await c.query("INSERT INTO tala_integration_v2.customer_link_revocations(m4_user_id,reason) VALUES($1,'owner_request') ON CONFLICT DO NOTHING",[b.registration_id]);}
     return {revoked:true,authenticated:false,accountCreated:false};
    });
   }
