@@ -9,8 +9,8 @@
       "domain": "orders",
       "source": "feat/core-v2-unified",
       "path": "src/modules/orders",
-      "tree": "c34be0bc0139e485bd9b42131eed9ffe33ea50a4",
-      "note": "Unified digital handoff and refund fence from Crece; Telegram pricing v4 unchanged. Explicit read-only receipt and kitchen projection changes in 470e2f2 and 5bcf665; frozen Crece discount and modifiers; no pricing or payment mutation. Dine-in pure policy additions: pricing.ts blob 98d17931e854d0e34e188f2f5e61880079705b59 and order-machine.ts blob d355bb23867f97f3aed26f8a45281bb7efddaabd; prior M1 tree 224043159f10e315ec41f6b98c8146b956837ae3; persisted routes remain unchanged. Follow-up requires verified payment for each dine-in kitchen transition; order-machine.ts blob f39dcaaf17476a896234b958e2492d21b521e913. The table staff may release the specific TEST refund fence only after M8 records a signed terminal failure."
+      "tree": "e2d1f5ddf7ca25a7927a2a196e86bae47e245364",
+      "note": "Unified digital handoff and refund fence from Crece; Telegram pricing v4 unchanged. Explicit read-only receipt and kitchen projection changes in 470e2f2 and 5bcf665; frozen Crece discount and modifiers; no pricing or payment mutation. Dine-in pure policy additions: pricing.ts blob 98d17931e854d0e34e188f2f5e61880079705b59 and order-machine.ts blob d355bb23867f97f3aed26f8a45281bb7efddaabd; prior M1 tree 224043159f10e315ec41f6b98c8146b956837ae3; persisted routes remain unchanged. Follow-up requires verified payment for each dine-in kitchen transition; order-machine.ts blob f39dcaaf17476a896234b958e2492d21b521e913. The table staff may release the specific TEST refund fence only after M8 records a signed terminal failure. Explicit receipt projection for configured dine-in, bound to immutable line_number, exact stored amounts and labels; previous tree c34be0bc0139e485bd9b42131eed9ffe33ea50a4."
     },
     {
       "id": "M2",

@@ -320,3 +320,18 @@ test('frozen order modifier labels are tied to the stored product, quantity and 
  assert.throws(()=>frozenOrderModifierLabels(snapshot,{...line,productId:randomUUID()}),/RECEIPT_UNAVAILABLE/);
  assert.throws(()=>frozenOrderModifierLabels({...snapshot,lines:[...snapshot.lines,...snapshot.lines]},line),/RECEIPT_UNAVAILABLE/);
 });
+
+test('dine-in receipt preserves distinct frozen configurations for the same product and rejects inconsistent lines',async()=>{
+ const id=randomUUID(),buyer=randomUUID(),productId=randomUUID(),otherId=randomUUID();
+ const rows=[{productId,name:'Tacos',quantity:1,unitMinor:'4000',lineNumber:1},{productId,name:'Tacos',quantity:1,unitMinor:'4000',lineNumber:2},{productId:otherId,name:'Agua',quantity:1,unitMinor:'1000',lineNumber:3}];
+ const frozen=[{...rows[0],configurationId:'a'.repeat(64),modifierLabels:['Salsa: Verde'],modifierSelections:[{private:true}]},{...rows[1],configurationId:'b'.repeat(64),modifierLabels:['Salsa: Roja']},rows[2]];
+ const row={id,status:'delivered',payment_method:'stripe',payment_status:'paid',currency:'MXN',fulfillment:'dine_in',total_minor:'9630',pricing_policy_version:'fixture',price_snapshot:{fulfillment:'dine_in',itemsMinor:'9000',serviceFeeMinor:'630',deliveryFeeMinor:'0',tipMinor:'0',totalMinor:'9630',merchantPayableMinor:'7470',dineInConfiguredReview:{reviewId:randomUUID(),draftDigest:'c'.repeat(64),expectedTotalMinor:'9630'},lines:frozen},lines:rows};
+ const pool={query:async(sql,args)=>{assert.match(sql,/o\.buyer_id=\$2::uuid/);assert.deepEqual(args,[id,buyer]);return {rows:[row]};}};
+ const receipt=await readBuyerReceipt(pool,buyer,id);
+ assert.deepEqual(receipt.lines.map(x=>x.modifierLabels),[['Salsa: Verde'],['Salsa: Roja'],undefined]);
+ for(const key of ['configurationId','modifierSelections','lineNumber','merchantPayableMinor','dineInConfiguredReview'])assert.ok(!JSON.stringify(receipt).includes(key));
+ const original=structuredClone(row);
+ for(const mutate of [r=>r.lines[0].lineNumber=2,r=>r.lines[1].unitMinor='3999',r=>r.price_snapshot.lines.pop(),r=>r.price_snapshot.lines[0].modifierLabels=[123],r=>r.price_snapshot.dineInConfiguredReview.expectedTotalMinor='1',r=>r.fulfillment='pickup']){
+  Object.assign(row,structuredClone(original));mutate(row);await assert.rejects(readBuyerReceipt(pool,buyer,id),/RECEIPT_UNAVAILABLE/);
+ }
+});

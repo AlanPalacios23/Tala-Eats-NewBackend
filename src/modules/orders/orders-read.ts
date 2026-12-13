@@ -94,13 +94,13 @@ export async function readBuyerReceipt(
     id:string;status:string;payment_method:string;payment_status:string;
     currency:string;fulfillment:string;total_minor:string;pricing_policy_version:string;
     price_snapshot:Record<string,unknown>;
-    lines:{productId:string;name:string;quantity:number;unitMinor:string}[];
+    lines:{productId:string;name:string;quantity:number;unitMinor:string;lineNumber:number}[];
   }>(`
     SELECT o.id,o.status,o.payment_method,o.payment_status,o.currency,
       o.fulfillment,o.total_minor,o.pricing_policy_version,o.price_snapshot,
       COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
-          'productId',l.product_id,'name',l.product_name_snapshot,'quantity',l.quantity,
+          'productId',l.product_id,'name',l.product_name_snapshot,'quantity',l.quantity,'lineNumber',l.line_number,
           'unitMinor',l.unit_minor::text
         ) ORDER BY l.line_number)
         FROM tala_core_v2.order_lines l WHERE l.order_id=o.id
@@ -117,8 +117,35 @@ export async function readBuyerReceipt(
     !row.lines.every(line=>Number.isSafeInteger(line.quantity)&&
       line.quantity>0&&isMinor(line.unitMinor)))
     throw new OrderServiceError('RECEIPT_UNAVAILABLE');
-  const lines=row.lines.map(line=>{
-    const modifierLabels=frozenOrderModifierLabels(snapshot,line);
+  const configured=snapshot.dineInConfiguredReview;
+  if(configured!==undefined){
+    const marker=configured as Record<string,unknown>|null;
+    if(row.fulfillment!=='dine_in'||row.payment_method!=='stripe'||row.currency!=='MXN'||
+      snapshot.fulfillment!=='dine_in'||snapshot.customizationEvidenceId!==undefined||
+      !marker||typeof marker!=='object'||Array.isArray(marker)||
+      typeof marker.reviewId!=='string'||!uuid.test(marker.reviewId)||
+      typeof marker.draftDigest!=='string'||!(/^[a-f0-9]{64}$/).test(marker.draftDigest)||
+      marker.expectedTotalMinor!==row.total_minor||snapshot.totalMinor!==row.total_minor||
+      !Array.isArray(snapshot.lines)||snapshot.lines.length!==row.lines.length)
+      throw new OrderServiceError('RECEIPT_UNAVAILABLE');
+  }
+  const lines=row.lines.map((line,index)=>{
+    let modifierLabels:string[]|undefined;
+    if(configured!==undefined){
+      const frozen=(snapshot.lines as Record<string,unknown>[])[index];
+      if(line.lineNumber!==index+1||!line.productId||!uuid.test(line.productId)||
+        !frozen||frozen.productId!==line.productId||frozen.name!==line.name||
+        frozen.quantity!==line.quantity||frozen.unitMinor!==line.unitMinor)
+        throw new OrderServiceError('RECEIPT_UNAVAILABLE');
+      if(frozen.configurationId!==undefined){
+        if(typeof frozen.configurationId!=='string'||!(/^[a-f0-9]{64}$/).test(frozen.configurationId)||
+          !Array.isArray(frozen.modifierLabels)||frozen.modifierLabels.length>64||
+          !frozen.modifierLabels.every((x:unknown)=>typeof x==='string'&&x.length>0&&x.length<=200))
+          throw new OrderServiceError('RECEIPT_UNAVAILABLE');
+        modifierLabels=[...frozen.modifierLabels];
+      }else if(frozen.modifierLabels!==undefined||frozen.modifierSelections!==undefined)
+        throw new OrderServiceError('RECEIPT_UNAVAILABLE');
+    }else modifierLabels=frozenOrderModifierLabels(snapshot,line);
     return {name:line.name,quantity:line.quantity,unitMinor:line.unitMinor,
       lineTotalMinor:(BigInt(line.unitMinor)*BigInt(line.quantity)).toString(),
       ...(modifierLabels?.length?{modifierLabels}:{})};
