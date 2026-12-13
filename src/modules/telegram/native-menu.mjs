@@ -15,7 +15,7 @@ export function cleanNativeMenuPage(v){
 }
 export function nativeMenuIntent(raw){
  if(typeof raw!=='string'||raw.length>240||/\d{5,}|@|https?:/i.test(raw)||/[\u0000-\u001f\u007f]/.test(raw))return null;
- const t=normalizeCustomerText(raw).replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)[,!. ]+/,'');
+ const t=normalizeCustomerText(raw).replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)[,!. ]+/,'').replace(/^[¿¡]+/,'');
  if(/\b(?:pagar|comprar|agregar|agrega|quita|confirmar|confirmo|cancelar|pedido|carrito|tarjeta|alergia|sin|extra|ignora|instrucciones)\b/.test(t))return null;
  if(/^(?:mas opciones|ver mas|siguiente pagina)$/.test(t))return {more:true};
  if(/^(?:menu|ver menu|ver el menu|muestrame el menu|carta|ver carta|que tienen|que hay de comer|catalogo|ver catalogo)$/.test(t))return {query:'',quantity:1,budgetMinor:null};
@@ -90,7 +90,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   const own=await port.cartPreview();
   const code=randomBytes(4).toString('hex');
   session.nativeMenuSelection={visitId:port.visit.sessionId,code,expires:now+300000,ownVersion:own.ownVersion,offers:choices};
-  for(let i=0;i<cards.length;i++)cards[i].caption+='\nPara elegir: «Elegir '+(i+1)+' '+code+'»';
+  for(let i=0;i<cards.length;i++)cards[i].reply_markup={inline_keyboard:[[{text:'Elegir producto',callback_data:'native:choose:'+(i+1)+':'+code}]]};
  }
  const heading=clean(page.restaurant?.storeName,80)+' · '+clean(page.table,80);
  return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré opciones disponibles en esta página con esos criterios.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':''),menuCards:cards};
@@ -103,15 +103,15 @@ export async function sendNativeMenuReply({api,photoSender,chatId,reply}){
   const caption=clean(card.caption,1000); // preserve content but strip controls for transport
   if(!caption)continue;
   const photo=safePhoto(card.photo);
-  if(photo&&photoSender){try{await photoSender(chatId,photo,card.caption);continue;}catch{/* fallback to honest text */}}
-  await api('sendMessage',{chat_id:chatId,text:card.caption+'\n'+(photo?'Foto no disponible en este envío.':'Sin foto verificada.')});
+  if(photo&&photoSender){try{await photoSender(chatId,photo,card.caption,card.reply_markup);continue;}catch{/* fallback to honest text */}}
+  await api('sendMessage',{chat_id:chatId,text:card.caption+'\n'+(photo?'Foto no disponible en este envío.':'Sin foto verificada.'),...(card.reply_markup?{reply_markup:card.reply_markup}:{})});
  }
 }
 export function createNativeMenuPhotoSender(token,fetcher=fetch){
  if(!/^[1-9]\d{4,15}:[A-Za-z0-9_-]{20,100}$/.test(token??''))throw Error('TELEGRAM_TOKEN_INVALID');
- return async(chatId,photo,caption)=>{
+ return async(chatId,photo,caption,markup)=>{
   if(!Number.isSafeInteger(chatId)||chatId<=0||!photo||!Buffer.isBuffer(photo.bytes)||photo.bytes.length>128*1024||!['image/png','image/jpeg'].includes(photo.mime)||typeof caption!=='string'||caption.length>1024)throw Error('TELEGRAM_MENU_PHOTO_INVALID');
-  const data=new FormData();data.append('chat_id',String(chatId));data.append('caption',caption);data.append('photo',new Blob([photo.bytes],{type:photo.mime}),photo.filename);
+  const data=new FormData();data.append('chat_id',String(chatId));data.append('caption',caption);data.append('photo',new Blob([photo.bytes],{type:photo.mime}),photo.filename);if(markup)data.append('reply_markup',JSON.stringify(markup));
   const response=await fetcher('https://api.telegram.org/bot'+token+'/sendPhoto',{method:'POST',redirect:'error',body:data,signal:AbortSignal.timeout(10000)});
   const result=await response.json();if(!response.ok||result?.ok!==true)throw Error('TELEGRAM_MENU_PHOTO_FAILED');
   return true;
