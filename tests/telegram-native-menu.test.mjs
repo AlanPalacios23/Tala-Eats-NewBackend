@@ -170,3 +170,20 @@ test('mixed suggestions for 30 people respect per-variant inventory, canonical t
  assert.match(reply.text,/No se agregaron productos/);
  assert.equal(reply.menuCards.length,0);
 });
+
+test('custom draft requires explicit save after quote and can be reopened and removed',async()=>{
+ const {nativeSelectionReply}=await import('../src/modules/telegram/native-menu-selection.mjs');
+ const session={};let version=0,customLines=[],writes=0;
+ const digest='a'.repeat(64),configurationId='b'.repeat(64);
+ const p=port({readOwnDraft:async()=>({ownVersion:version,ownLines:[],customLines}),cartPreview:async()=>{if(customLines.length)throw Error('DINE_IN_CUSTOM_DRAFT_NOT_EXECUTABLE');return {ownVersion:version,ownLines:[],ownQuote:null,quote:null};},cartReplace:async()=>{throw Error('unexpected write');},describeModifiers:async()=>({version:1,baseUnitMinor:'3500',schemaDigest:digest,groups:[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'500'}]}]}),previewModifiers:async()=>({previewOnly:true,schemaDigest:digest,version:1,baseUnitMinor:'3500',quantity:1,labels:['Salsa: Verde'],illustrativeTotalMinor:'4280'}),saveCustomization:async x=>{assert.equal(x.expectedVersion,version);assert.equal(x.line.expectedTotalMinor,'4280');customLines=[{configurationId,quantity:1,name:offer.name,labels:['Salsa: Verde']}];version++;writes++;},removeCustomization:async x=>{assert.equal(x.expectedVersion,version);assert.equal(x.configurationId,configurationId);customLines=[];version++;writes++;}});
+ await nativeMenuReply('Menú',session,p,null,now);
+ const code=session.nativeMenuSelection.code;
+ await nativeSelectionReply('Elegir 1 '+code,session,p,1,now);
+ const preview=await nativeSelectionReply('Personalizar 1 '+code+' cantidad 1 opciones 1',session,p,2,now);
+ assert.match(preview.text,/\$42\.80/);assert.equal(writes,0);
+ const saved=await nativeSelectionReply(preview.reply_markup.keyboard[0][0].text,session,p,3,now);
+ assert.match(saved.text,/Guardé/);assert.equal(writes,1);
+ assert.match((await nativeSelectionReply('Mi carrito',session,p,4,now)).text,/Salsa: Verde/);
+ await nativeSelectionReply('Quitar personalizacion 1 '+session.nativeCartEdit.code,session,p,5,now);
+ assert.equal(writes,2);assert.equal(customLines.length,0);
+});
