@@ -33,6 +33,17 @@ export function createHostedTestClient(options:{apiKey:string;transport?:typeof 
    if((raw as Record<string,unknown>).expires_at!==expires)throw Error('M13_HOSTED_EXPIRY_MISMATCH');
    return result;
   },
+  /** Only for an already persisted, owner-authorized Checkout session. */
+  async readOpenLink(sessionId:string,snapshot:CheckoutSnapshot,expires:number){
+   if(!sessionPattern.test(sessionId)||!Number.isSafeInteger(expires)||expires<=Math.floor(Date.now()/1000))throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+   const raw=await request('GET','/'+encodeURIComponent(sessionId));
+   const verified=verifyCheckoutLabResponse(raw,snapshot);
+   const r=raw as Record<string,unknown>;
+   if(verified.sessionId!==sessionId||r.expires_at!==expires||r.payment_intent!==null||expires<=Math.floor(Date.now()/1000))throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+   const url=new URL(verified.url);
+   if(!url.pathname.split('/').includes(sessionId))throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+   return {url:url.href,sessionId,expiresAt:new Date(expires*1000).toISOString(),paymentConfirmed:false as const,testOnly:true as const};
+  },
   async retrieve(sessionId:string,expected:{orderId:string;paymentId:string;totalMinor:string;expires:number}){
    if(!sessionPattern.test(sessionId))throw Error('M13_HOSTED_SESSION_INVALID');
    const raw=await request('GET','/'+encodeURIComponent(sessionId));
