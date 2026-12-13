@@ -3,16 +3,14 @@ on:
   push:
     branches:
       - 'release/core-v2-rc3-canonical-preprod'
-      - 'feat/core-v2-unified'
   pull_request:
-    paths:
-      - 'release/**'
-      - 'scripts/verify-core-v2-preprod.mjs'
-      - 'tests/release-gates.test.mjs'
-      - 'modules/integration/**'
-      - '.github/workflows/core-v2-rc3-preprod-gate.yml'
-      - 'docs/CORE-V2-RC3-CANONICAL.md'
   workflow_dispatch:
+# Keep only the current candidate per PR and workflow. Superseded runs
+# cannot certify the current commit; all four full suites still execute.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:

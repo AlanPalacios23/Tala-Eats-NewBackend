@@ -1,19 +1,15 @@
 name: M11 Integracion — assembled ten-module staging LAB
 on:
   push:
-    branches: ['feat/core-v2-integracion-monolito-m11', 'feat/core-v2-unified']
+    branches: ['feat/core-v2-integracion-monolito-m11']
   pull_request:
-    paths:
-      - 'src/**'
-      - 'migrations/**'
-      - 'scripts/ci-native-postgres.sh'
-      - 'modules/**'
-      - 'package.json'
-      - 'tsconfig.json'
-      - '.github/workflows/module11-integrated-ci.yml'
-      - 'docs/MODULO11-**'
-      - 'docs/CORE-V2-INTEGRACION-**'
   workflow_dispatch:
+# Keep only the current candidate per PR and workflow. Superseded runs
+# cannot certify the current commit; all four full suites still execute.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:

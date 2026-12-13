@@ -1,29 +1,13 @@
 name: Telegram Food pilot
 on:
-  push:
-    branches: ['feat/core-v2-unified']
   workflow_dispatch:
   pull_request:
-    paths:
-      - 'src/modules/telegram/**'
-      - 'modules/integration/adapters/telegram-catalog-runtime.ts'
-      - 'modules/integration/adapters/telegram-pg-state.mjs'
-      - 'modules/integration/migrations/009_telegram_pilot_state_lab.sql'
-      - 'modules/integration/tests/telegram-pg-state.test.mjs'
-      - 'modules/integration/adapters/catalog-checkout-lab.ts'
-      - 'modules/integration/adapters/telegram-identity-lab.ts'
-      - 'modules/integration/adapters/telegram-checkout-plan-lab.ts'
-      - 'modules/integration/adapters/owned-checkout-plan-lab.ts'
-      - 'modules/integration/migrations/008_telegram_customer_links_lab.sql'
-      - 'src/modules/whatsapp/intelligence.ts'
-      - 'src/modules/whatsapp/service-guidance.ts'
-      - 'scripts/telegram-bot-runtime.mjs'
-      - 'tests/telegram-pilot.test.mjs'
-      - 'deploy/kali-telegram-bot.sh'
-      - 'deploy/kali-telegram-lab.sh'
-      - 'modules/integration/adapters/telegram-demo-catalog-seed.ts'
-      - 'modules/integration/scripts/telegram-demo-catalog-bootstrap.ts'
-      - '.github/workflows/telegram-food-pilot.yml'
+# Keep only the current candidate per PR and workflow. Superseded runs
+# cannot certify the current commit; all four full suites still execute.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:

@@ -2,9 +2,15 @@ name: TALA EATS CORE v2 - Pedidos
 
 on:
   push:
-    branches: [main, 'feat/**']
+    branches: [main, 'feat/**', '!feat/core-v2-unified']
   pull_request:
   workflow_dispatch:
+
+# Keep only the current candidate per PR and workflow. Superseded runs
+# cannot certify the current commit; all four full suites still execute.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
