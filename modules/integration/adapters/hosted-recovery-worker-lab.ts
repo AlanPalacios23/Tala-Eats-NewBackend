@@ -5,7 +5,7 @@
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
 import {listDineInHostedRecoveryLab} from './hosted-recovery-queue-lab.js';
 import {reconcileHostedPaidLab,reconcileHostedExpiredLab} from './hosted-paid-reconcile-lab.js';
-import {expireUncommittedDineInCheckoutLab,cancelExpiredUnissuedDineInCheckoutLab,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
+import {expireUncommittedDineInCheckoutLab,cancelExpiredUnissuedDineInCheckoutLab,reconcileFullStripeTestCancellation,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {recordCompletedDineInHeldLab} from './completed-digital-pickup-finance-lab.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 import type {Pool} from 'pg';
@@ -104,13 +104,43 @@ export async function tickDineInMaintenanceLab(o:{config:StripeTestLabConfig&{fi
  result.nextOrderCursor=served.length>limit?result.nextOrderCursor:null;
  return result;
 }
+/** Recover locally verified full refunds; never issue a new refund or infer
+ * success from a missing response. Rotate over fenced orders and let the
+ * existing reconciliation port verify M8 facts and restore M1/M6. */
+export async function tickDineInRefundRecoveryLab(o:Options,afterOrderId?:string){
+ assertWorker(o);
+ const c=o.config,limit=o.limit??25;
+ if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('DINE_IN_REFUND_RECOVERY_LIMIT');
+ if(o.signal?.aborted)return {failed:0,nextCursor:afterOrderId??null};
+ const rows=(await c.ordersPool.query<{id:string}>(`SELECT o.id FROM tala_core_v2.orders o WHERE o.fulfillment='dine_in' AND o.payment_method='stripe'
+  AND ((o.status='received' AND o.payment_status='paid') OR (o.status='cancelled' AND o.payment_status='refunded'))
+  AND EXISTS(SELECT 1 FROM tala_core_v2.outbox f WHERE f.aggregate_id=o.id AND f.event_type='order.refund.requested.test'
+    AND NOT EXISTS(SELECT 1 FROM tala_core_v2.outbox r WHERE r.aggregate_id=f.aggregate_id AND r.event_type='order.dine_in.refund.failed.reviewed.test' AND r.payload->>'operationId'=f.payload->>'operationId'))
+  AND ($1::uuid IS NULL OR o.id>$1::uuid) ORDER BY o.id LIMIT $2`,[afterOrderId??null,limit+1])).rows;
+ let failed=0,nextCursor:string|null=afterOrderId??null;
+ for(const item of rows.slice(0,limit)){
+  if(o.signal?.aborted)return {failed,nextCursor};
+  try{
+   const binding=(await c.integrationPool.query<{intent_id:string;m8_payment_id:string}>(`SELECT i.intent_id,i.m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.dine_in_checkout_bindings b USING(intent_id) WHERE i.m1_order_id=$1 AND i.state='verified'`,[item.id])).rows;
+   if(binding.length!==1)throw Error('DINE_IN_REFUND_BINDING_REQUIRED');
+   const intent=binding[0]!;
+   const evidence=await c.paymentsPool.query(`SELECT 1 FROM tala_payments_v2.refunds r JOIN tala_payments_v2.stripe_test_facts f ON f.refund_id=r.id AND f.payment_id=r.payment_id AND f.fact_type='ProviderRefundConfirmed.v1' WHERE r.payment_id=$1 AND r.state='succeeded'`,[intent.m8_payment_id]);
+   if(evidence.rowCount===1){
+    const restored=await c.restaurantsPool.query("SELECT 1 FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=$1 AND event_type='inventory.released'",[intent.intent_id]);
+    if(!restored.rowCount)await reconcileFullStripeTestCancellation(c,{authenticated:true,canReconcileStripeTest:true},intent.intent_id);
+   }else if(evidence.rowCount!==0)throw Error('DINE_IN_REFUND_EVIDENCE_CONFLICT');
+  }catch{failed++;}
+  nextCursor=item.id;
+ }
+ return {failed,nextCursor:rows.length>limit?nextCursor:null};
+}
 /** Reuse the approved nonoverlapping scheduler. Cursor rotates through
  * unresolved claims even when some have no evidence yet. Restart is safe:
  * durable claims remain in M11 and reconciliation is idempotent.
  */
 export async function runDineInHostedRecoveryWorkerLab(o:Options&{intervalMs:number;signal:AbortSignal;onFailure?:()=>void}){
  assertWorker(o);
- let cursor:string|undefined,localCursor:string|undefined,orderCursor:string|undefined;
+ let cursor:string|undefined,localCursor:string|undefined,orderCursor:string|undefined,refundCursor:string|undefined;
  return runLabTickLoop({intervalMs:o.intervalMs,signal:o.signal,...(o.onFailure?{onFailure:o.onFailure}:{}),tick:async()=>{
   const result=await tickDineInHostedRecoveryLab(o,cursor);
   cursor=result.nextCursor??undefined;
@@ -118,6 +148,8 @@ export async function runDineInHostedRecoveryWorkerLab(o:Options&{intervalMs:num
   if(o.maintenance&&!o.signal.aborted){
    const local=await tickDineInMaintenanceLab({config:{...o.config,financePool:o.maintenance.financePool},host:o.host,signal:o.signal,...(o.limit?{limit:o.limit}:{}),...(localCursor?{afterIntentId:localCursor}:{}),...(orderCursor?{afterOrderId:orderCursor}:{})});
    localCursor=local.nextIntentCursor??undefined;orderCursor=local.nextOrderCursor??undefined;failures+=local.failed;
+   const refunds=await tickDineInRefundRecoveryLab(o,refundCursor);
+   refundCursor=refunds.nextCursor??undefined;failures+=refunds.failed;
   }
   if(failures)try{o.onFailure?.();}catch{/* no private data in logs */}
  }});
