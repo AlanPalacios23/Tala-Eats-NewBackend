@@ -56,7 +56,8 @@ export const MENU_DIGITAL_FLAGS=Object.freeze({
   "TALA_DINE_IN_KITCHEN_APPROVAL": "I_APPROVE_ISOLATED_DINE_IN_KITCHEN_ONLY",
   "TALA_TELEGRAM_STATE_APPROVAL": "I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY",
   "TALA_TELEGRAM_APPROVAL": "I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE",
-  "TALA_TELEGRAM_CATALOG_APPROVAL": "I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY"
+  "TALA_TELEGRAM_CATALOG_APPROVAL": "I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY",
+  "TALA_TELEGRAM_QUOTE_APPROVAL": "I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY"
 });
 export const MENU_DIGITAL_DATABASES=Object.freeze({
  TELEGRAM_STATE_DB_URL:'tala_integration_v2_test',
@@ -72,6 +73,7 @@ export function inspectMenuDigitalConfig(env){
  const check=(key,valid)=>{let ok=false;try{ok=Boolean(valid(env[key]));}catch{}checks.push({key,status:ok?'MATCH':env[key]?'INVALID':'MISSING'});};
  for(const [key,db] of Object.entries(MENU_DIGITAL_DATABASES))check(key,value=>{const u=new URL(value);return u.protocol==='postgresql:'&&u.hostname==='127.0.0.1'&&u.port==='15465'&&u.pathname==='/'+db&&u.username==='tala_telegram_lab'&&Boolean(u.password)&&!u.search&&!u.hash;});
  for(const key of ['TELEGRAM_NATIVE_PHONE_KEY','TELEGRAM_NATIVE_M4_PEPPER','TELEGRAM_DINE_IN_QR_KEY'])check(key,v=>/^[a-f0-9]{64}$/.test(v??''));
+ check('TELEGRAM_MEDIA_ROOT',v=>typeof v==='string'&&v.startsWith('/')&&!v.includes('..'));
  check('TELEGRAM_BOT_TOKEN',v=>/^\d{5,16}:[A-Za-z0-9_-]{20,100}$/.test(v??''));
  check('TELEGRAM_TESTER_IDS',v=>{const ids=(v??'').split(',');return ids.length>=1&&ids.length<=20&&new Set(ids).size===ids.length&&ids.every(id=>/^[1-9]\d{0,15}$/.test(id)&&Number.isSafeInteger(Number(id)));});
  check('TELEGRAM_CONFIGURED_STRIPE_TEST_KEY',v=>/^sk_test_[A-Za-z0-9_]{12,}$/.test(v??''));

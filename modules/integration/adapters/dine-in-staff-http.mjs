@@ -58,7 +58,7 @@ export async function createDineInStaffHandler(config,port,refunds,hostedClient)
   };
   if(req.headers.host!=='127.0.0.1:'+port)return send(404,'{}');
   if(req.method==='GET'&&req.url==='/mesa/personal.js')return send(200,script,'application/javascript; charset=utf-8');
-  if(req.method==='GET'&&req.url==='/mesa/personal')return send(200,`<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cocina · Tala Eats</title><script src="/mesa/personal.js" defer></script><main><h1>Cocina y mesas</h1><form><label>Sesión de personal <input type="password" name="token" autocomplete="off" required></label> <label>Restaurante <input name="store" required></label> <label>Sucursal <input name="branch" required></label> <button>Actualizar</button></form><p role="status"></p><section id="orders"></section><section id="tables"></section></main></html>`,'text/html; charset=utf-8');
+  if(req.method==='GET'&&req.url==='/mesa/personal')return send(200,`<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cocina · Tala Eats</title><script src="/mesa/personal.js" defer></script><main><h1>Cocina y mesas</h1><form><label>Sesión de personal <input type="password" name="token" autocomplete="off" required></label> <label>Restaurante <input name="store" required></label> <label>Sucursal <input name="branch" required></label> <button>Actualizar</button></form><p role="status"></p><section id="qr-result" aria-live="polite"></section><section id="orders"></section><section id="tables"></section></main></html>`,'text/html; charset=utf-8');
   if(req.method!=='POST'||req.url!=='/mesa/personal'||req.headers.origin!=='http://127.0.0.1:'+port||req.headers['content-type']!=='application/json')return send(404,'{}');
   try{
    let size=0;
@@ -123,6 +123,14 @@ export async function createDineInStaffHandler(config,port,refunds,hostedClient)
     }
     else return send(409,JSON.stringify({message:'El reembolso cambió. Actualiza la comanda.'}));
     return send(200,'{}');
+   }
+   if(action==='register-table'||action==='rotate-qr'){
+    if(!/^[A-Za-z0-9_]{5,32}$/.test(config.botUsername??''))return send(409,JSON.stringify({message:'No se verificó el usuario del bot.'}));
+    const operationId=input.operationId;
+    const result=action==='register-table'
+     ?await tables.registerTable(sessionToken,{...scope,operationId,label:input.label,capacity:input.capacity})
+     :await tables.rotateQr(sessionToken,{...scope,operationId,tableId,expectedVersion:input.expectedVersion});
+    return send(200,JSON.stringify({tableId:result.tableId,label:result.label,version:result.version,qrLink:'https://t.me/'+config.botUsername+'?start='+result.qrToken}));
    }
    if(action==='open'){
     const next=await tables.openSession(sessionToken,{...scope,operationId,tableId});

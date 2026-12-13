@@ -28,7 +28,7 @@ async function main(){
  const state=pgStateRequested?await (await import('../modules/integration/adapters/telegram-pg-state.mjs')).openTelegramPostgresState(process.env,{botId:me.id,token,allowed}):openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
  const nativeRequested=Boolean(process.env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL||process.env.TELEGRAM_NATIVE_PHONE_KEY||process.env.TELEGRAM_NATIVE_M4_PEPPER);
  if(nativeRequested&&!pgStateRequested)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');
- const nativeIdentity=nativeRequested?await (await import('../modules/integration/adapters/telegram-native-identity-runtime.mjs')).openTelegramNativeIdentityLab(process.env,{token,allowed}):null;
+ const nativeIdentity=nativeRequested?await (await import('../modules/integration/adapters/telegram-native-identity-runtime.mjs')).openTelegramNativeIdentityLab(process.env,{token,allowed,botUsername:me.username}):null;
  if(process.env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL&&!nativeIdentity?.menu)throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
  if(process.env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL&&!nativeIdentity?.tableChat)throw Error('TELEGRAM_DINE_IN_QR_DISABLED');
  if(process.env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL&&!nativeIdentity?.menu)throw Error('TELEGRAM_DINE_IN_CART_DISABLED');
@@ -168,9 +168,10 @@ async function main(){
   }catch(e){
    failures++;
    console.error('TELEGRAM_POLL_FAILED '+safeError(e));
-   if(e.message==='TELEGRAM_STATE_COMMIT_FAILED'||e.message==='TELEGRAM_HTTP_409'||e.message==='TELEGRAM_HTTP_401'||failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
+   if(['TELEGRAM_STATE_COMMIT_FAILED','TELEGRAM_HTTP_409','TELEGRAM_HTTP_401'].includes(e.message))throw e;
+    if(failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
    if(running)await sleep(Math.min(30000,1000*2**Math.min(failures,5)));
   }
  }}finally{if(noticeTimer)clearInterval(noticeTimer);await noticeRun;server?.close();await demoAccount?.close();await nativeIdentity?.close();await catalog?.close();await state.close?.();}
 }
-main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(1);});
+main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(['TELEGRAM_STATE_COMMIT_FAILED','TELEGRAM_HTTP_409','TELEGRAM_HTTP_401','TELEGRAM_EXISTING_WEBHOOK','TELEGRAM_BOT_INVALID'].includes(e?.message)?78:1);});

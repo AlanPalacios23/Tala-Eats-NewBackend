@@ -132,7 +132,14 @@ case "${1:---help}" in
   if grep -Eq '^TELEGRAM_(CATALOG|STATE)_DB_URL=' "$CFG"; then
     export NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false
   fi
-  pm2 start "$TSX" --name "$APP" --interpreter none --no-autorestart --kill-timeout 40000 --cwd "$ROOT" -- --no-experimental-strip-types --env-file="$CFG" "$ROOT/scripts/telegram-bot-runtime.mjs"
+  if grep -Eq '^TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL=' "$CFG"; then
+    node --env-file="$CFG" --input-type=module -e 'import {inspectMenuDigitalConfig} from "./scripts/telegram-menu-digital-config.mjs"; const r=inspectMenuDigitalConfig(process.env); console.log(JSON.stringify(r)); if(!r.ready)process.exit(1)' || fail MENU_DIGITAL_CONFIG_INCOMPLETE
+  fi
+  if [[ "${3:-}" == I_APPROVE_BOUNDED_PRIVATE_PILOT_RESTART ]]; then
+    pm2 start "$ROOT/deploy/telegram-pilot.ecosystem.config.cjs" --only "$APP"
+  else
+    pm2 start "$TSX" --name "$APP" --interpreter none --no-autorestart --kill-timeout 40000 --cwd "$ROOT" -- --no-experimental-strip-types --env-file="$CFG" "$ROOT/scripts/telegram-bot-runtime.mjs"
+  fi
   echo TELEGRAM_START_REQUESTED_CHECK_LOGS
   ;;
  --status)
@@ -142,5 +149,5 @@ case "${1:---help}" in
  --stop)
   PM2_HOME="$PM2DIR" pm2 delete "$APP"
   ;;
- *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --configure-miniapp | --configure-catalog I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY | --configure-quote I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY | --configure-state I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY | --check | --check-catalog | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE | --status | --stop';;
+ *) echo 'Usage: --configure | --configure-groq I_APPROVE_SYNTHETIC_TELEGRAM_TEXT_ONLY | --configure-miniapp | --configure-catalog I_APPROVE_SYNTHETIC_LOCAL_M6_READ_ONLY | --configure-quote I_APPROVE_SYNTHETIC_M6_M1_QUOTE_READ_ONLY | --configure-state I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY | --check | --check-catalog | --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE [I_APPROVE_BOUNDED_PRIVATE_PILOT_RESTART] | --status | --stop';;
 esac

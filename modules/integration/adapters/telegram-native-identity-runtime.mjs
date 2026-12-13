@@ -43,7 +43,7 @@ export function createNativeIdentityChatHandler(config,port=createTelegramContac
   }
  };
 }
-export async function openTelegramNativeIdentityLab(env,{token,allowed}){
+export async function openTelegramNativeIdentityLab(env,{token,allowed,botUsername}){
  if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CHAT_ONLY'||env.TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CONTACT_REGISTRATION_ONLY'||env.TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_NATIVE_IDENTITY_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_PHONE_KEY??'')||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_M4_PEPPER??''))throw Error('TELEGRAM_NATIVE_CHAT_DISABLED');
  const pools=[];
  let settlement=null;
@@ -86,7 +86,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
     const financePool=await connect(env.TELEGRAM_DEMO_FINANCE_DB_URL,'tala_finance_v2_test');
     const {openTableSettlement}=await import('./dine-in-telegram-settlement.mjs');
     const qrKey=env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY'&&/^[a-f0-9]{64}$/.test(env.TELEGRAM_DINE_IN_QR_KEY??'')?Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex'):undefined;
-    settlement=await openTableSettlement({...menuConfig,financePool,qrKey},client,{
+    settlement=await openTableSettlement({...menuConfig,financePool,qrKey,botUsername},client,{
      secret:env.TALA_DINE_IN_STRIPE_TEST_SIGNING_SECRET,apiKey:env.TELEGRAM_CONFIGURED_STRIPE_TEST_KEY,
      port:Number(env.TALA_DINE_IN_STRIPE_TEST_PORT)
     });

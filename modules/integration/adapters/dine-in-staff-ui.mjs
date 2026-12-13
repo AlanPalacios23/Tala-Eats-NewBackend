@@ -2,6 +2,10 @@ const form=document.querySelector('form');
 const status=document.querySelector('[role=status]');
 const orders=document.querySelector('#orders');
 const tables=document.querySelector('#tables');
+const qrResult=document.querySelector('#qr-result');
+let pendingQr=null;
+function showQr(result){qrResult.replaceChildren();append(qrResult,'h2','Enlace para QR · '+result.label);const field=append(qrResult,'textarea','');field.readOnly=true;field.rows=3;field.cols=24;field.value=result.qrLink;field.setAttribute('aria-label','Enlace de acceso a mesa');append(qrResult,'p','Guarda este enlace para generar el QR de la mesa. Al renovar el código, el anterior deja de funcionar.');}
+async function qrCommand(action,input){const key=JSON.stringify([action,input]);if(pendingQr?.key!==key)pendingQr={key,operationId:crypto.randomUUID()};const result=await command(action,{...input,operationId:pendingQr.operationId});pendingQr=null;showQr(result);await refresh();}
 
 function append(parent,tag,text){
  const element=document.createElement(tag);
@@ -95,11 +99,17 @@ async function refresh(){
  }
  pager(orders,'orders',data.nextOrderCursor);
  append(tables,'h2','Mesas');
+ const registration=append(tables,'section','');
+ const label=append(registration,'label','Nombre de mesa '),name=append(label,'input','');name.maxLength=80;name.required=true;
+ const seatsLabel=append(registration,'label',' Capacidad '),seats=append(seatsLabel,'input','');seats.type='number';seats.min='1';seats.max='200';seats.value='10';
+ const create=append(registration,'button','Registrar mesa');
+ create.addEventListener('click',()=>run(()=>qrCommand('register-table',{label:name.value,capacity:Number(seats.value)})));
  for(const table of data.tables){
   const row=append(tables,'article','');
   append(row,'p',table.label+' · '+(table.sessionId?table.guestCount+' comensales':'Disponible'));
   if(table.sessionId){button(row,'Cerrar mesa','close',{tableId:table.tableId,sessionId:table.sessionId,expectedVersion:table.sessionVersion});paymentRecovery(row,table);}
   else button(row,'Abrir visita','open',{tableId:table.tableId});
+  const rotate=append(row,'button','Renovar código QR');rotate.addEventListener('click',()=>run(async()=>{if(!window.confirm('¿Invalidar el QR anterior y generar otro?'))return;await qrCommand('rotate-qr',{tableId:table.tableId,expectedVersion:table.version});}));
  }
  pager(tables,'tables',data.nextCursor);
 }
@@ -113,4 +123,4 @@ async function run(work){
  catch(error){status.textContent=error.message;}
  finally{busy=false;}
 }
-form.addEventListener('submit',event=>{event.preventDefault();if(busy)return;resetPages();run(refresh);});
+form.addEventListener('submit',event=>{event.preventDefault();if(busy)return;resetPages();pendingQr=null;qrResult.replaceChildren();run(refresh);});
