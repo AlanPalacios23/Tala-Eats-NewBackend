@@ -15,12 +15,13 @@ export function cleanNativeMenuPage(v){
 }
 export function nativeMenuIntent(raw){
  if(typeof raw!=='string'||raw.length>240||/\d{5,}|@|https?:/i.test(raw)||/[\u0000-\u001f\u007f]/.test(raw))return null;
- const t=normalizeCustomerText(raw);
+ const t=normalizeCustomerText(raw).replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)[,!. ]+/,'');
  if(/\b(?:pagar|comprar|agregar|agrega|quita|confirmar|confirmo|cancelar|pedido|carrito|tarjeta|alergia|sin|extra|ignora|instrucciones)\b/.test(t))return null;
  if(/^(?:mas opciones|ver mas|siguiente pagina)$/.test(t))return {more:true};
  if(/^(?:menu|ver menu|ver el menu|muestrame el menu|carta|ver carta|que tienen|que hay de comer|catalogo|ver catalogo)$/.test(t))return {query:'',quantity:1,budgetMinor:null};
- const budget=t.match(/\b(?:presupuesto(?: de)?|tengo|hasta|maximo|no mas de)\s*\$?(\d{1,4})(?:\s*(?:pesos|mxn))?(?=$|[ ,])/);
- const people=t.match(/\bpara\s+([1-9]|1\d|20)\s+(?:personas|comensales)\b/);
+ const budget=t.match(/\b(?:presupuesto(?: de)?|tengo|tenemos|hasta|maximo|no mas de)\s*\$?(\d{1,4})(?:\s*(?:pesos|mxn))?(?=$|[ ,])/);
+ const people=t.match(/\b(?:para|somos)\s+([1-9]|1\d|20)\s+(?:personas|comensales)\b/);
+ if(/\b(?:para|somos)\s+(?:2[1-9]|[3-9]\d|\d{3})\s+(?:personas|comensales)\b/.test(t))return {invalidGroup:true};
  const food=t.match(/\b(tacos al pastor|tacos de asada|tacos de birria|tacos?|hamburguesas?|quesadillas?|pizza|birria|pozole|enchiladas?|tortas?|sushi|pollo|burritos?|tamales?|ensaladas?|bebidas?|postres?|entradas?)\b/)?.[0];
  const recommendation=/\b(?:recomiendame|recomiendas|tengo hambre|no se que comer|opciones economicas)\b/.test(t);
  if(budget||people||recommendation){
@@ -28,6 +29,7 @@ export function nativeMenuIntent(raw){
   if(limit!==null&&(limit<100||limit>1000000))return {invalidBudget:true};
   return {query:food??'',quantity:people?Number(people[1]):1,budgetMinor:limit,assist:recommendation&&!food};
  }
+ if(food&&/^que .+ (?:tienen|hay|ofrecen)$/.test(t))return {query:food,quantity:1,budgetMinor:null};
  const explicit=t.match(/^(?:busca|buscar|muestrame|ver|ensename)\s+([\p{L}\p{N} ,'-]{2,80})$/u)?.[1];
  if(explicit&&queryOK(explicit))return {query:explicit,quantity:1,budgetMinor:null};
  const intent=naturalFoodIntent(t);
@@ -50,6 +52,7 @@ function safePhoto(v){
 export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
  const intent=nativeMenuIntent(raw);
  if(!intent)return null;
+ if(intent.invalidGroup)return {text:'Por ahora puedo estimar hasta 20 unidades por opción. Para grupos mayores, podemos consultar el menú y dividir la selección.'};
  if(intent.invalidBudget)return {text:'Indícame un presupuesto de prueba entre $1 y $10,000 MXN.'};
  let query=intent.query,quantity=intent.quantity,budgetMinor=intent.budgetMinor,offset=0;
  if(intent.more){
