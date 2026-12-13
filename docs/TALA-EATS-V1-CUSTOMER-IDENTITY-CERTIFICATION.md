@@ -21,14 +21,15 @@ Las pruebas de integración en unified-identity-dispatch-db.test.ts verifican:
 7. Revocación idempotente y bloqueo de acceso posterior.
 8. Pruebas de regresión de pedidos, piloto Telegram, RC3 y ensayo de migración/restauración PostgreSQL 16/18.
 
-## Evidencia CI al corte inicial
+## Evidencia CI al corte de esta sesión
 | Revisión | Pedidos | Telegram | RC3 | M11 |
 |---|---|---|---|---|
+| b553e86a329b24130ab4eef318d391cca1f40c69 | PASS 49072248061 | PASS 49072248035 | PASS 49072248096 | PASS 49072248071 |
 | 7d94da30f3db1d89ddd26385f495855aeb3812d1 | PASS 49072385577 | PASS 49072385574 | PASS 49072385569 | En ejecución 49072385682 |
 | efa749234ea2d619ac2a4440d16397e6b1e9b8f6 | PASS 49072442905 | PASS 49072442877 | PASS 49072442956 | En ejecución 49072442897 |
 | 4999a0702627f75720d8ef18a27ef6c91551fad3 | Pendiente | Pendiente | Pendiente | Pendiente |
 
-Ensayos M11 de upgrade privado PG16/18 de 7d94da3: jobs 150948703020 / 150948702868 PASS. No confundir con aprobación de la suite M11 completa. No declarar registro PASS integral hasta resultado de la revisión relevante.
+Ensayos M11 de upgrade privado PG16/18 de 7d94da3: jobs 150948703020 / 150948702868 PASS. No confundir con aprobación de la suite M11 completa. El núcleo M4/M1/M11 de registro independiente (incluyendo fixture 7050dd3) queda PASS en b553e86: 4/4 suites y ensayo PostgreSQL 16/18. Job 150948271747: fixture unified M4/M1/M6/M11 aprobado y M11_COMMERCIAL_NO_GO_ENFORCED. Las ampliaciones de chat/mesa de 7d94da3 y 4999a07 deben certificar su propia revisión; este PASS no las cubre.
 
 ## Condiciones de ejecución
 Solo NODE_ENV=test, CORE_V2_INTEGRATION_RUNTIME=isolated-lab, CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false, TALA_TELEGRAM_NATIVE_CHAT_APPROVAL=I_APPROVE_SYNTHETIC_NATIVE_CHAT_ONLY, TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL=I_APPROVE_SYNTHETIC_NATIVE_CONTACT_REGISTRATION_ONLY, TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL=I_APPROVE_SYNTHETIC_TELEGRAM_NATIVE_IDENTITY_ONLY. DB loopback TEST, allowlist privada, clave telefónica y pepper M4 independientes, custodia segura; no activar en el bot actual ni incluir valores secretos en documentación. El modo DEMO de cuenta debe estar deshabilitado. El modo aislado acepta exclusivamente NANP ficticios 555-0100 a 0199; no intentar registrar contactos reales en este entorno.
