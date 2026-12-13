@@ -74,6 +74,8 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
    const {selectionIntent,nativeSelectionReply}=await import('../../../src/modules/telegram/native-menu-selection.mjs');
    const groupEnabled=Boolean(env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL);
    if(groupEnabled&&(env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_CART_ONLY'||env.TALA_DINE_IN_GROUP_CART_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_CART_ONLY'||env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY'))throw Error('TELEGRAM_DINE_IN_CART_DISABLED');
+   const customDraft=Boolean(env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL);
+   if(customDraft&&(!groupEnabled||env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CUSTOM_DRAFT_ONLY'))throw Error('TELEGRAM_DINE_IN_CUSTOM_DRAFT_DISABLED');
    const group=groupEnabled?(await import('./dine-in-group-cart-lab.ts')).createDineInGroupCartLab(menuConfig):null;
    const modifierFactory=groupEnabled?(await import('./telegram-modifier-preview-lab.ts')).createTelegramModifierPreviewLab:null;
    if(env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL){
@@ -86,7 +88,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
    menu={matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text))),async handle(update,session,assistant){
     try{return await registration.withCustomer(update,async sessionToken=>{
      const base=await scoped.forCustomer(sessionToken);
-     const port=group?{...base,cartPreview:()=>group.preview(sessionToken,base.visit.sessionId),readOwnDraft:()=>group.readOwnDraft(sessionToken,base.visit.sessionId),cartReplace:input=>group.replaceOwn(sessionToken,{...input,sessionId:base.visit.sessionId}),describeModifiers:ref=>modifierFactory(config.ordersPool,base,'dine_in').describe(ref),previewModifiers:input=>modifierFactory(config.ordersPool,base,'dine_in').preview(input)}:base;
+     const port=group?{...base,cartPreview:()=>group.preview(sessionToken,base.visit.sessionId),readOwnDraft:()=>group.readOwnDraft(sessionToken,base.visit.sessionId),cartReplace:input=>group.replaceOwn(sessionToken,{...input,sessionId:base.visit.sessionId}),describeModifiers:ref=>modifierFactory(config.ordersPool,base,'dine_in').describe(ref),previewModifiers:input=>modifierFactory(config.ordersPool,base,'dine_in').preview(input),...(customDraft?{saveCustomization:input=>group.saveOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId}),removeCustomization:input=>group.removeOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId})}:{})}:base;
      return selectionIntent(update.message.text)?nativeSelectionReply(update.message.text,session,port,update.update_id):nativeMenuReply(update.message.text,session,port,assistant);
     });}
     catch(e){
