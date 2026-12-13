@@ -1,0 +1,106 @@
+// Native, read-only menu cards. All facts originate in M6, never Groq.
+import {normalizeCustomerText} from './customer-intents.mjs';
+import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
+import {quoteOrder} from '../orders/pricing.ts';
+import {cleanOffer} from './catalog-cart.mjs';
+const money=n=>{n=BigInt(n);return '$'+n/100n+'.'+String(n%100n).padStart(2,'0');};
+const clean=(s,n)=>typeof s==='string'?s.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,n):'';
+const queryOK=q=>typeof q==='string'&&q.length<=80&&(q===''||/^[\p{L}\p{N} ,'-]{2,80}$/u.test(q));
+const uuid=/^[a-f0-9-]{36}$/;
+export function cleanNativeMenuPage(v){
+ if(!v||!uuid.test(v.visitId??'')||!queryOK(v.query)||!Number.isSafeInteger(v.nextOffset)||v.nextOffset<1||v.nextOffset>5000||!Number.isSafeInteger(v.expires)||!Number.isSafeInteger(v.quantity)||v.quantity<1||v.quantity>20||!(v.budgetMinor===null||Number.isSafeInteger(v.budgetMinor)&&v.budgetMinor>=100&&v.budgetMinor<=1000000))return null;
+ return {visitId:v.visitId,query:v.query,nextOffset:v.nextOffset,expires:v.expires,quantity:v.quantity,budgetMinor:v.budgetMinor};
+}
+export function nativeMenuIntent(raw){
+ if(typeof raw!=='string'||raw.length>240||/[\u0000-\u001f\u007f]/.test(raw))return null;
+ const t=normalizeCustomerText(raw);
+ if(/\b(?:pagar|comprar|agregar|agrega|quita|confirmar|confirmo|cancelar|pedido|carrito|tarjeta|alergia|sin|extra|ignora|instrucciones)\b/.test(t))return null;
+ if(/^(?:mas opciones|ver mas|siguiente pagina)$/.test(t))return {more:true};
+ if(/^(?:menu|ver menu|ver el menu|muestrame el menu|carta|ver carta|que tienen|que hay de comer|catalogo|ver catalogo)$/.test(t))return {query:'',quantity:1,budgetMinor:null};
+ const budget=t.match(/\b(?:presupuesto(?: de)?|tengo|hasta|maximo|no mas de)\s*\$?(\d{1,4})(?:\s*(?:pesos|mxn))?(?=$|[ ,])/);
+ const people=t.match(/\bpara\s+([1-9]|1\d|20)\s+(?:personas|comensales)\b/);
+ const food=t.match(/\b(tacos al pastor|tacos de asada|tacos de birria|tacos?|hamburguesas?|quesadillas?|pizza|birria|pozole|enchiladas?|tortas?|sushi|pollo|burritos?|tamales?|ensaladas?|bebidas?|postres?|entradas?)\b/)?.[0];
+ const recommendation=/\b(?:recomiendame|recomiendas|tengo hambre|no se que comer|opciones economicas)\b/.test(t);
+ if(budget||people||recommendation){
+  const limit=budget?Number(budget[1])*100:null;
+  if(limit!==null&&(limit<100||limit>1000000))return {invalidBudget:true};
+  return {query:food??'',quantity:people?Number(people[1]):1,budgetMinor:limit,assist:recommendation&&!food};
+ }
+ const explicit=t.match(/^(?:busca|buscar|muestrame|ver|ensename)\s+([\p{L}\p{N} ,'-]{2,80})$/u)?.[1];
+ if(explicit&&queryOK(explicit))return {query:explicit,quantity:1,budgetMinor:null};
+ const intent=naturalFoodIntent(t);
+ if(intent?.kind==='search'&&queryOK(intent.query))return {query:intent.query==='comida'?'':intent.query,quantity:1,budgetMinor:null,assist:intent.query==='comida'};
+ if(intent?.kind==='discover')return {query:'',quantity:1,budgetMinor:null};
+ if(food&&/^(?:tacos?|hamburguesas?|quesadillas?|pizza|birria|pozole|enchiladas?|tortas?|sushi|pollo|burritos?|tamales?|ensaladas?|bebidas?|postres?|entradas?)$/.test(t))return {query:t,quantity:1,budgetMinor:null};
+ return null;
+}
+const allowedHints=new Set(['tacos','tacos al pastor','tacos de asada','tacos de birria','hamburguesa','pizza','quesadilla','torta','pozole','pollo','burrito','ensalada','enchiladas','tamales','sushi']);
+const stable=(a,b)=>b&&['storeId','branchId','variantId','name','label','storeName','branchName','version','priceMinor'].every(k=>a[k]===b[k]);
+function safePhoto(v){
+ if(typeof v!=='string'||v.length>175000)return null;
+ const m=v.match(/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/);
+ if(!m)return null;
+ const bytes=Buffer.from(m[2],'base64');
+ if(bytes.length<12||bytes.length>128*1024||bytes.toString('base64')!==m[2])return null;
+ const valid=m[1]==='png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):bytes[0]===255&&bytes[1]===216&&bytes[2]===255&&bytes.at(-2)===255&&bytes.at(-1)===217;
+ return valid?{bytes,mime:'image/'+m[1],filename:'producto.'+(m[1]==='png'?'png':'jpg')}:null;
+}
+export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
+ const intent=nativeMenuIntent(raw);
+ if(!intent)return null;
+ if(intent.invalidBudget)return {text:'Indícame un presupuesto de prueba entre $1 y $10,000 MXN.'};
+ let query=intent.query,quantity=intent.quantity,budgetMinor=intent.budgetMinor,offset=0;
+ if(intent.more){
+  const prior=cleanNativeMenuPage(session.nativeMenuPage);
+  if(!prior||prior.visitId!==port.visit.sessionId||prior.expires<=now){delete session.nativeMenuPage;return {text:'Esa página ya caducó. Pídeme el menú para consultar las opciones actuales.'};}
+  ({query,quantity,budgetMinor}=prior);offset=prior.nextOffset;
+ }else if(intent.assist&&assistant&&budgetMinor===null&&quantity===1){
+  // Model chooses a bounded food query only; no IDs, menus, contact or prices.
+  const hint=await assistant(raw,{role:'customer'},{catalogConnected:true}).catch(()=>null);
+  if(hint?.intent==='search'&&allowedHints.has(hint.query))query=hint.query;
+ }
+ delete session.nativeMenuPage;
+ const page=await port.page(query,offset);
+ if(!page||!Array.isArray(page.offers))throw Error('TELEGRAM_NATIVE_MENU_INVALID');
+ const cards=[];
+ for(const rawOffer of page.offers.slice(0,6)){
+  const o=cleanOffer(rawOffer);
+  if(!o||o.storeId!==port.visit.storeId||o.branchId!==port.visit.branchId)continue;
+  const fresh=cleanOffer(await port.read(o));if(!stable(o,fresh)||fresh.tracked&&fresh.stock<quantity)continue;
+  const total=quoteOrder({lines:[{unitMinor:BigInt(o.priceMinor),quantity}],fulfillment:'dine_in',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}).totalMinor;
+  if(budgetMinor!==null&&total>BigInt(budgetMinor))continue;
+  const p=await port.present(o);
+  // Presentation may fail closed; never attach unverified image or stale price.
+  const current=cleanOffer(await port.read(o));
+  if(!stable(o,current)||current.tracked&&current.stock<quantity)continue;
+  const caption=[o.name+' — '+o.label,money(o.priceMinor)+' MXN por unidad',clean(p?.category,60),clean(p?.description,240),quantity>1||budgetMinor!==null?'Estimado '+quantity+' unidad(es), servicio incluido: '+money(total)+' MXN':null].filter(Boolean).join('\n');
+  cards.push({caption,photo:safePhoto(p?.photo)?p.photo:null});
+ }
+ await port.assertVisit();
+ const hasNext=Number.isSafeInteger(page.nextOffset)&&page.nextOffset>offset&&page.nextOffset<=5000;
+ if(hasNext)session.nativeMenuPage={visitId:port.visit.sessionId,query,nextOffset:page.nextOffset,expires:now+300000,quantity,budgetMinor};
+ const heading=clean(page.restaurant?.storeName,80)+' · '+clean(page.table,80);
+ return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré opciones disponibles en esta página con esos criterios.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':''),menuCards:cards};
+}
+export async function sendNativeMenuReply({api,photoSender,chatId,reply}){
+ // Only this host-owned rendering path can upload bounded verified local bytes.
+ const {menuCards,...header}=reply;
+ await api('sendMessage',{chat_id:chatId,...header});
+ for(const card of (Array.isArray(menuCards)?menuCards.slice(0,6):[])){
+  const caption=clean(card.caption,1000); // preserve content but strip controls for transport
+  if(!caption)continue;
+  const photo=safePhoto(card.photo);
+  if(photo&&photoSender){try{await photoSender(chatId,photo,card.caption);continue;}catch{/* fallback to honest text */}}
+  await api('sendMessage',{chat_id:chatId,text:card.caption+'\n'+(photo?'Foto no disponible en este envío.':'Sin foto verificada.')});
+ }
+}
+export function createNativeMenuPhotoSender(token,fetcher=fetch){
+ if(!/^[1-9]\d{4,15}:[A-Za-z0-9_-]{20,100}$/.test(token??''))throw Error('TELEGRAM_TOKEN_INVALID');
+ return async(chatId,photo,caption)=>{
+  if(!Number.isSafeInteger(chatId)||chatId<=0||!photo||!Buffer.isBuffer(photo.bytes)||photo.bytes.length>128*1024||!['image/png','image/jpeg'].includes(photo.mime)||typeof caption!=='string'||caption.length>1024)throw Error('TELEGRAM_MENU_PHOTO_INVALID');
+  const data=new FormData();data.append('chat_id',String(chatId));data.append('caption',caption);data.append('photo',new Blob([photo.bytes],{type:photo.mime}),photo.filename);
+  const response=await fetcher('https://api.telegram.org/bot'+token+'/sendPhoto',{method:'POST',redirect:'error',body:data,signal:AbortSignal.timeout(10000)});
+  const result=await response.json();if(!response.ok||result?.ok!==true)throw Error('TELEGRAM_MENU_PHOTO_FAILED');
+  return true;
+ };
+}
