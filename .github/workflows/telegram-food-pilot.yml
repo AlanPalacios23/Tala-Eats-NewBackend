@@ -1,5 +1,7 @@
 name: Telegram Food pilot
 on:
+  push:
+    branches: ['codex/menu-digital']
   workflow_dispatch:
   pull_request:
 # Keep only the current candidate per PR and workflow. Superseded runs

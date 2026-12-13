@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - 'release/core-v2-rc3-canonical-preprod'
+      - 'codex/menu-digital'
   pull_request:
   workflow_dispatch:
 # Keep only the current candidate per PR and workflow. Superseded runs

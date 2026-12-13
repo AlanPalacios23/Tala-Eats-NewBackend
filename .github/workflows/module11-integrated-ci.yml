@@ -1,7 +1,7 @@
 name: M11 Integracion — assembled ten-module staging LAB
 on:
   push:
-    branches: ['feat/core-v2-integracion-monolito-m11']
+    branches: ['feat/core-v2-integracion-monolito-m11', 'codex/menu-digital']
   pull_request:
   workflow_dispatch:
 # Keep only the current candidate per PR and workflow. Superseded runs
@@ -15,8 +15,10 @@ permissions:
 jobs:
   isolated-composed-core:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
+      TALA_CI_PG_MAJOR: ${{ github.ref == 'refs/heads/codex/menu-digital' && '18' || '16' }}
+      CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED: 'false'
       PG_CI_URL: postgresql://integration_ci:integration_ci_local_only@127.0.0.1:15451/tala_core_v2_test
       CORE_V2_INTEGRATION_RUNTIME: isolated-lab
       CORE_V2_INTEGRATION_WRITES_ENABLED: 'false'
@@ -28,8 +30,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Start isolated native PostgreSQL 16
-        run: bash scripts/ci-native-postgres.sh 15451 integration_ci integration_ci_local_only
+      - name: Start isolated native PostgreSQL
+        run: bash scripts/ci-native-postgres.sh 15451 integration_ci integration_ci_local_only "$TALA_CI_PG_MAJOR"
       - name: Prove the ten source trees are immutable pinned copies
         run: node modules/integration/scripts/verify-snapshots.mjs
       - name: Install source packages and M11 without lifecycle scripts
@@ -51,7 +53,7 @@ jobs:
             echo 'M11 reached into another domain internal implementation'
             exit 1
           fi
-      - name: Create ten disposable databases on ONE PostgreSQL 16 server
+      - name: Create ten disposable databases on ONE isolated PostgreSQL server
         run: |
           set -Eeuo pipefail
           declare -A DATABASE=(
