@@ -1,0 +1,115 @@
+import {readFile} from 'node:fs/promises';
+import {createHash,randomUUID} from 'node:crypto';
+import {requireLabAccountRole} from '../../users/src/auth.ts';
+import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.ts';
+import {createDineInExistingIdentityService} from './dine-in-existing-identity.ts';
+
+export async function createDineInStaffHandler(config,port,refunds){
+ async function refundState(orderId){
+  return (await config.integrationPool.query(`SELECT i.intent_id,i.m8_payment_id,i.m1_buyer_id,i.idempotency_key
+   FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.dine_in_checkout_bindings b USING(intent_id)
+   WHERE i.m1_order_id=$1 AND i.state='verified'`,[orderId])).rows[0];
+ }
+ async function inspectRefund(orderId){
+  const intent=await refundState(orderId);
+  if(!intent)return null;
+  const fence=(await config.ordersPool.query(`SELECT f.payload->>'operationId' AS operation
+   FROM tala_core_v2.outbox f WHERE f.aggregate_id=$1 AND f.event_type='order.refund.requested.test'
+    AND NOT EXISTS (SELECT 1 FROM tala_core_v2.outbox r WHERE r.aggregate_id=f.aggregate_id
+     AND r.event_type='order.dine_in.refund.failed.reviewed.test' AND r.payload->>'operationId'=f.payload->>'operationId')`,[orderId])).rows[0];
+  if(!fence)return null;
+  const evidence=await config.paymentsPool.query(`SELECT r.id,r.state,r.provider_ref,
+    EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_events e WHERE e.refund_id=r.id
+     AND e.payment_id=r.payment_id AND e.outcome='applied' AND e.kind IN ('refund.created','refund.updated','refund.failed')) AS signed
+   FROM tala_payments_v2.refunds r WHERE r.payment_id=$1`,[intent.m8_payment_id]);
+  const row=evidence.rows[0];
+  return {intent,operation:fence.operation,refundId:row?.id,
+   state:evidence.rowCount>1?'pending':row?.state==='failed'&&row.signed&&row.provider_ref?'failed':row?.provider_ref?'pending':'retry'};
+ }
+ async function releaseFailed(orderId,info,actorId){
+  const integration=await config.integrationPool.connect();
+  try{
+   await integration.query('BEGIN');
+   await integration.query('SELECT pg_advisory_xact_lock(hashtextextended($1,7651))',[info.intent.m1_buyer_id+'|'+info.intent.idempotency_key]);
+   const current=await inspectRefund(orderId);
+   if(current?.state!=='failed'||current.operation!==info.operation)throw Error('REFUND_REVIEW_UNAVAILABLE');
+   const orders=await config.ordersPool.connect();
+   try{
+    await orders.query('BEGIN');
+    const row=await orders.query(`UPDATE tala_core_v2.orders SET version=version+1,updated_at=now()
+     WHERE id=$1 AND buyer_id=$2 AND fulfillment='dine_in' AND status='received' AND payment_status='paid' RETURNING version`,[orderId,info.intent.m1_buyer_id]);
+    if(!row.rowCount)throw Error('REFUND_REVIEW_UNAVAILABLE');
+    const key=createHash('sha256').update('dine-in-reviewed-refund|'+orderId+'|'+current.operation).digest('hex');
+    await orders.query(`INSERT INTO tala_core_v2.outbox(aggregate_id,event_key,event_type,payload)
+     VALUES($1,$2,'order.dine_in.refund.failed.reviewed.test',$3)`,[orderId,key,JSON.stringify({orderId,operationId:current.operation,refundId:current.refundId,reviewedBy:actorId,testOnly:true})]);
+    await orders.query('COMMIT');
+   }catch(error){await orders.query('ROLLBACK');throw error;}finally{orders.release();}
+   await integration.query('COMMIT');
+  }catch(error){await integration.query('ROLLBACK');throw error;}finally{integration.release();}
+ }
+ const merchant=createMerchantIdentityBridgeLab(config);
+ const tables=createDineInExistingIdentityService(config);
+ const script=await readFile(new URL('./dine-in-staff-ui.mjs',import.meta.url));
+ return async(req,res)=>{
+  const send=(code,body,type='application/json; charset=utf-8')=>{
+   res.writeHead(code,{'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+    'Content-Security-Policy':"default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"});
+   res.end(body);
+  };
+  if(req.headers.host!=='127.0.0.1:'+port)return send(404,'{}');
+  if(req.method==='GET'&&req.url==='/mesa/personal.js')return send(200,script,'application/javascript; charset=utf-8');
+  if(req.method==='GET'&&req.url==='/mesa/personal')return send(200,`<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cocina · Tala Eats</title><script src="/mesa/personal.js" defer></script><main><h1>Cocina y mesas</h1><form><label>Sesión de personal <input type="password" name="token" autocomplete="off" required></label> <label>Restaurante <input name="store" required></label> <label>Sucursal <input name="branch" required></label> <button>Actualizar</button></form><p role="status"></p><section id="orders"></section><section id="tables"></section></main></html>`,'text/html; charset=utf-8');
+  if(req.method!=='POST'||req.url!=='/mesa/personal'||req.headers.origin!=='http://127.0.0.1:'+port||req.headers['content-type']!=='application/json')return send(404,'{}');
+  try{
+   let size=0;
+   const chunks=[];
+   for await(const chunk of req){size+=chunk.length;if(size>4096)return send(413,'{}');chunks.push(chunk);}
+   const input=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+   const {sessionToken,storeId,branchId,action,tableId,sessionId}=input;
+   if(typeof sessionToken!=='string'||sessionToken.length>512)return send(403,'{}');
+   const scope={storeId,branchId};
+   if(action==='list'){
+    const queue=await merchant.listDineInKitchenOrders({sessionToken,...scope,limit:50});
+    const registry=await tables.listStaffTables(sessionToken,{...scope,limit:50});
+    const orders=[];
+    for(const order of queue.orders){
+     const refund=order.status==='received'?await inspectRefund(order.orderId):null;
+     orders.push({...order,refund:refund?.state});
+    }
+    return send(200,JSON.stringify({...queue,...registry,orders}));
+   }
+   const operationId=randomUUID();
+   if(action==='advance'){
+    const {orderId,target,expectedVersion}=input;
+    const next=await merchant.advanceDineInKitchenOrder({...scope,sessionToken,operationId,tableId,sessionId,orderId,target,expectedVersion});
+    return send(200,JSON.stringify(next));
+   }
+   if(action==='refund-retry'||action==='refund-reviewed'){
+    const {orderId}=input;
+    const queue=await merchant.listDineInKitchenOrders({sessionToken,...scope,limit:50});
+    if(!queue.orders.some(o=>o.orderId===orderId&&o.status==='received'))return send(403,'{}');
+    const info=await inspectRefund(orderId);
+    if(action==='refund-retry'&&info?.state==='retry')await refunds(info.intent.intent_id);
+    else if(action==='refund-reviewed'&&info?.state==='failed'){
+     const actor=await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['merchant']});
+     await releaseFailed(orderId,info,actor.userId);
+    }
+    else return send(409,JSON.stringify({message:'El reembolso cambió. Actualiza la comanda.'}));
+    return send(200,'{}');
+   }
+   if(action==='close'){
+    const next=await tables.closeSession(sessionToken,{...scope,operationId,tableId,sessionId,expectedVersion:input.expectedVersion});
+    return send(200,JSON.stringify(next));
+   }
+   send(400,'{}');
+  }catch(error){
+   const messages={
+    DINE_IN_CLOSE_PENDING_ORDER:'La mesa todavía tiene pedidos o pagos pendientes.',
+    DINE_IN_CLOSE_PENDING_CHECKOUT:'La mesa todavía tiene un pago en proceso.',
+    DINE_IN_VERSION_CONFLICT:'La mesa cambió. Actualiza la vista.',
+    M11_MERCHANT_REFUND_IN_PROGRESS:'El pedido tiene un reembolso pendiente de resolver.'
+   };
+   send(409,JSON.stringify({message:messages[error?.code]??'No se pudo completar la operación. Verifica tu sesión, sucursal y estado del pedido.'}));
+  }
+ };
+}

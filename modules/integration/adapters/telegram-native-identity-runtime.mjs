@@ -85,7 +85,8 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
     const planConfig={...menuConfig,returnOrigin:returnOrigin.origin};
     const financePool=await connect(env.TELEGRAM_DEMO_FINANCE_DB_URL,'tala_finance_v2_test');
     const {openTableSettlement}=await import('./dine-in-telegram-settlement.mjs');
-    settlement=await openTableSettlement({...menuConfig,financePool},client,{
+    const qrKey=env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY'&&/^[a-f0-9]{64}$/.test(env.TELEGRAM_DINE_IN_QR_KEY??'')?Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex'):undefined;
+    settlement=await openTableSettlement({...menuConfig,financePool,qrKey},client,{
      secret:env.TALA_DINE_IN_STRIPE_TEST_SIGNING_SECRET,apiKey:env.TELEGRAM_CONFIGURED_STRIPE_TEST_KEY,
      port:Number(env.TALA_DINE_IN_STRIPE_TEST_PORT)
     });
@@ -120,7 +121,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
    }
    const scoped=createTelegramDineInMenuLab(menuConfig,reader);
    const {selectionIntent,nativeSelectionReply}=await import('../../../src/modules/telegram/native-menu-selection.mjs');
-   const {configuredReviewIntent,nativeConfiguredReviewReply}=await import('../../../src/modules/telegram/native-configured-review.mjs');
+   const {configuredReviewIntent,nativeConfiguredReviewReply,tableReceiptReply}=await import('../../../src/modules/telegram/native-configured-review.mjs');
    const groupEnabled=Boolean(env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL);
    if(groupEnabled&&(env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_CART_ONLY'||env.TALA_DINE_IN_GROUP_CART_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_CART_ONLY'||env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY'))throw Error('TELEGRAM_DINE_IN_CART_DISABLED');
    const customDraft=Boolean(env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL);
@@ -138,6 +139,8 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
    }
    menu={hostedTest:Boolean(checkout),matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text)||configuredReviewIntent(update?.message?.text))),async handle(update,session,assistant){
     try{return await registration.withCustomer(update,async sessionToken=>{
+     if(configuredReviewIntent(update.message.text)?.kind==='receipt')
+      return tableReceiptReply(settlement?await settlement.order(sessionToken,null):null);
      const base=await scoped.forCustomer(sessionToken);
      const port=group?{...base,cartPreview:()=>group.preview(sessionToken,base.visit.sessionId),readOwnDraft:()=>group.readOwnDraft(sessionToken,base.visit.sessionId),cartReplace:input=>group.replaceOwn(sessionToken,{...input,sessionId:base.visit.sessionId}),describeModifiers:ref=>modifierFactory(config.ordersPool,base,'dine_in').describe(ref),previewModifiers:input=>modifierFactory(config.ordersPool,base,'dine_in').preview(input),...(customDraft?{previewConfigured:()=>group.previewConfiguredDraft(sessionToken,base.visit.sessionId),saveCustomization:input=>group.saveOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId}),removeCustomization:input=>group.removeOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId})}:{})}:base;
      const sessionId=base.visit.sessionId;
@@ -145,7 +148,8 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
       ...port,
       ...(checkout?{
        checkoutReview:input=>checkout(group,sessionToken,sessionId,input),
-       order:confirmId=>settlement.order(sessionToken,sessionId,confirmId)
+       order:confirmId=>settlement.order(sessionToken,sessionId,confirmId),
+       restore:()=>settlement.restore(group,sessionToken,sessionId)
       }:{}),
       previewReview:mode=>group.previewChatReview(sessionToken,sessionId,mode),
       freezeReview:input=>(input.plain?group.freezeReview:group.freezeConfiguredReview)(sessionToken,{...input,sessionId}),
@@ -164,6 +168,36 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
     }
    }};
   }
-  return {handle:createNativeIdentityChatHandler(config,registration),matches:update=>Boolean(update?.message?.contact||nativeIdentityAction(update?.message?.text)),menu,tableChat,close};
+  const notifyTableOrders=settlement?async send=>{
+   const messages={received:'El pago de mesa fue confirmado. Cocina recibió tu pedido.',
+    confirmed:'Cocina confirmó tu pedido.',preparing:'Están preparando tu pedido.',
+    ready:'Tu pedido está listo para servir.',delivered:'Tu pedido fue servido. Escribe «Mi comprobante de mesa» para ver el desglose.',
+    cancelled:'Tu pedido de mesa se canceló.'};
+   for(const recipient of allowed){
+    try{
+     await registration.withNoticeRecipient(Number(recipient),async(db,customerId,buyer)=>{
+      const intents=(await db.query(`SELECT i.intent_id,i.m1_order_id FROM tala_integration_v2.stripe_test_checkout_intents i
+       JOIN tala_integration_v2.dine_in_checkout_bindings b USING(intent_id)
+       WHERE i.m4_customer_id=$1 AND i.m1_buyer_id=$2 AND b.customer_id=$1
+       AND i.state IN ('verified','expired') AND i.created_at>now()-interval '1 day'
+       ORDER BY i.created_at DESC LIMIT 25`,[customerId,buyer])).rows;
+      for(const intent of intents){
+       const order=(await config.ordersPool.query(`SELECT o.status,o.payment_status FROM tala_core_v2.orders o
+        JOIN tala_core_v2.accounts a ON a.id=o.buyer_id AND a.role='customer' AND a.is_active
+        WHERE o.id=$1 AND o.buyer_id=$2 AND o.fulfillment='dine_in'`,[intent.m1_order_id,buyer])).rows[0];
+       if(!order||!Object.hasOwn(messages,order.status))continue;
+       const marked=await db.query(`INSERT INTO tala_integration_v2.dine_in_telegram_notices(intent_id,status)
+        VALUES($1,$2) ON CONFLICT DO NOTHING`,[intent.intent_id,order.status]);
+       if(marked.rowCount)await send(Number(recipient),{text:messages[order.status]+
+        (order.payment_status==='refunded'?' Stripe TEST confirmó el reembolso total.':'')+'\nPedido '+intent.m1_order_id.slice(0,8)});
+      }
+     });
+    }catch(error){
+     if(!['TELEGRAM_CURRENT_CONSENT_REQUIRED','TELEGRAM_NATIVE_CONTACT_REQUIRED','TELEGRAM_NATIVE_ACCOUNT_REQUIRED'].includes(error?.message))
+      console.error('TELEGRAM_TABLE_NOTICE_RETRY');
+    }
+   }
+  }:null;
+  return {notifyTableOrders,handle:createNativeIdentityChatHandler(config,registration),matches:update=>Boolean(update?.message?.contact||nativeIdentityAction(update?.message?.text)),menu,tableChat,close};
  }catch(e){await close();throw e;}
 }

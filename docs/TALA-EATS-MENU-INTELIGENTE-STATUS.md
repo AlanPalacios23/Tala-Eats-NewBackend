@@ -322,3 +322,10 @@ El carrito individual y el de mesa reutilizan la revisión ordinaria si todas la
 - El buzón cifra los eventos de checkout y pago durante la vigencia de la firma (cinco minutos). Si falta evidencia o la conciliación sigue pendiente responde 503 para solicitar reenvío. Si se agota esa ventana, se necesita una entrega con firma vigente de cada evento faltante. El worker comprueba el estado remoto antes de entregar la comanda a cocina.
 
 Desarrollo sin ejecutar pruebas ni desplegar. Pendientes de verificación externa la configuración del reenvío de eventos, Stripe TEST y Kali TEST. COMMERCIAL_READY=false.
+
+### Operación del restaurante y cierre de la visita
+
+- La vista de cocina queda en `http://127.0.0.1:<puerto>/mesa/personal` cuando el perfil de QR y checkout de mesa está activo. Usa la sesión M4 del personal y los identificadores del restaurante y la sucursal. Para acceder desde otro equipo, usar el túnel SSH del entorno TEST. Mantener esta ruta fuera del proxy público. El cierre comprueba la versión de la visita y bloquea la liberación si quedan órdenes o pagos pendientes.
+- En el proxy de retorno de Stripe, reenviar únicamente `/checkout/resultado` y `/checkout/cancelado` al receptor local. La pantalla dirige al cliente a Telegram para conocer el estado confirmado.
+- Aplicar también la migración `048_dine_in_telegram_notices.sql`. El bot avisa el estado vigente del pedido reciente a su pagador vinculado, con consentimiento vigente. El comprobante privado usa el desglose guardado y está disponible después del cierre de la mesa. **Recuperar mi carrito** permite recuperar una aportación ordinaria vencida, con la aprobación de restauración existente.
+- Si el envío del reembolso quedó interrumpido, cocina puede reintentar la misma solicitud. Si Stripe TEST confirmó el fallo, cocina puede reanudar el pedido pagado mediante una revisión explícita. Una solicitud pendiente o ambigua conserva el bloqueo.

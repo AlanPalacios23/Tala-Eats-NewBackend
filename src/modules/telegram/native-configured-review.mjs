@@ -7,6 +7,8 @@ const money=x=>{const n=BigInt(x);return '$'+n/100n+'.'+String(n%100n).padStart(
 export function configuredReviewIntent(raw){
  if(typeof raw!=='string'||raw.length>100)return null;
  const t=normalizeCustomerText(raw);
+ if(t==='mi comprobante de mesa')return {kind:'receipt'};
+ if(t==='recuperar mi carrito')return {kind:'restore'};
  if(t==='mi pedido de mesa')return {kind:'status'};
  const refund=t.match(/^confirmar reembolso ([a-f0-9]{8})$/);
  if(refund)return {kind:'refund',code:refund[1]};
@@ -40,6 +42,13 @@ export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now(
  if(typeof port.previewReview!=='function')return {text:'La revisión de personalizaciones no está habilitada en este entorno.'};
  const visitId=port.visit.sessionId;
  const keyboard=label=>({keyboard:[[{text:label}],[{text:'Ver revision de mesa'}]],resize_keyboard:true,one_time_keyboard:true});
+ if(action.kind==='restore'){
+  if(typeof port.restore!=='function')return {text:'La recuperación del carrito no está disponible.'};
+  try{
+   const restored=await port.restore();
+   return {text:restored?'Tu selección está disponible en Mi carrito.':'No encontré una selección vencida para recuperar. Revisa Mi carrito.',reply_markup:keyboard('Mi carrito')};
+  }catch{return {text:'No pude recuperar la selección. Tu carrito actual se conservó.',reply_markup:keyboard('Mi carrito')};}
+ }
  if(action.kind==='status'||action.kind==='refund'){
   if(typeof port.order!=='function')return {text:'La consulta de pagos no está habilitada.'};
   await port.assertVisit();
@@ -55,10 +64,16 @@ export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now(
   delete session.nativeTableRefund;
   const row=await port.order();
   if(!row)return {text:'No tienes pedidos como pagador en esta visita.'};
+  if(row.refund==='reviewed')return {text:'El reembolso fue rechazado y el restaurante reanudó el pedido. Consulta su estado en Mi pedido de mesa.',reply_markup:keyboard('Mi pedido de mesa')};
   if(row.refund)return {text:row.refund==='failed'?'Stripe TEST rechazó el reembolso. El pedido necesita revisión del personal.':'Reembolso total en proceso. La preparación está bloqueada.',reply_markup:keyboard('Mi pedido de mesa')};
   const statuses={awaiting_payment:'En espera de pago',received:'Pago confirmado, recibido por cocina',confirmed:'Confirmado por cocina',preparing:'En preparación',ready:'Listo para servir',delivered:'Servido',cancelled:'Cancelado'};
   const text='Pedido '+row.id.slice(0,8)+' · '+money(row.total_minor)+' MXN\n'+(statuses[row.status]??'En revisión')+(row.payment_status==='refunded'?' · Reembolso confirmado':'');
-  if(row.status!=='received'||row.payment_status!=='paid')return {text,reply_markup:keyboard('Mi pedido de mesa')};
+  if(row.status!=='received'||row.payment_status!=='paid'){
+   const buttons=[[{text:'Mi pedido de mesa'}]];
+   if(['paid','refunded'].includes(row.payment_status))buttons.push([{text:'Mi comprobante de mesa'}]);
+   if(row.status==='cancelled'&&row.payment_status==='failed')buttons.push([{text:'Recuperar mi carrito'}]);
+   return {text,reply_markup:{keyboard:buttons,resize_keyboard:true,one_time_keyboard:true}};
+  }
   const code=randomBytes(4).toString('hex');
   session.nativeTableRefund={visitId,orderId:row.id,code,expires:now+120000};
   return {text:text+'\nAntes de que cocina confirme puedes cancelar el pedido completo y solicitar el reembolso total.',reply_markup:{keyboard:[[{text:'Mi pedido de mesa'}],[{text:'Confirmar reembolso '+code}]],resize_keyboard:true,one_time_keyboard:true}};
@@ -104,4 +119,16 @@ export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now(
  const result=action.kind==='freeze'?await port.freezeReview({operationId:pending.operationId,mode:pending.mode,expectedDraftDigest:pending.digest,...(pending.plain?{plain:true}:{})}):await port.approveReview({reviewId:pending.operationId,expectedDraftDigest:pending.digest,...(pending.plain?{plain:true}:{})});
  delete session.nativeConfiguredReview;
  return {text:'Revisión '+(result.reviewComplete?'completa':'pendiente de otras aprobaciones')+' de prueba. '+result.approvedCount+'/'+result.requiredApprovals+' aprobaciones. No se creó pedido ni se realizó cobro.',reply_markup:{keyboard:[[{text:'Ver revision de mesa'}],[{text:'Mi carrito'}]],resize_keyboard:true,one_time_keyboard:true}};
+}
+
+export function tableReceiptReply(receipt){
+ if(!receipt||!['paid','refunded'].includes(receipt.paymentStatus))
+  return {text:'Todavía no hay un comprobante de pago verificado para tu último pedido de mesa.'};
+ const lines=receipt.lines.map(line=>line.quantity+' × '+line.name+
+  (line.modifierLabels?.length?' ('+line.modifierLabels.join(', ')+')':'')+' · '+money(line.lineTotalMinor));
+ const footer=['Productos '+money(receipt.itemsMinor),'Servicio '+money(receipt.serviceFeeMinor),
+  'Total '+money(receipt.totalMinor)+' MXN',receipt.paymentStatus==='refunded'?'Reembolso total confirmado':'Pago de prueba confirmado'].join('\n');
+ const title='Comprobante de prueba '+receipt.orderId.slice(0,8);
+ const detail=lines.join('\n');
+ return {text:title+'\n'+(detail.length<=3000?detail+'\n':'')+footer,protect_content:true};
 }

@@ -46,6 +46,12 @@ async function main(){
  const visualCatalogEnabled=Boolean(demoAccount&&catalog?.port&&typeof state.commitCatalog==='function');
  const server=mini?createMiniAppServer({token,allowed,state,access,serialize,mini,notify:demoAccount?.port.offlinePaymentEnabled&&allowed.size===1?async(chatId,message)=>{await api('sendMessage',{chat_id:chatId,...message});console.log('TELEGRAM_PRIVATE_NOTICE_SENT');}:undefined,catalogPort:visualCatalogEnabled?catalog.port:undefined,...(demoAccount?{demoAccount:{port:demoAccount.port,operator:demoAccount.operator,origin:new URL(mini.url).origin}}:{})}):null;
  if(server){server.requestTimeout=10000;server.headersTimeout=5000;await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(mini.port,'127.0.0.1',resolve);});console.log('TELEGRAM_MINIAPP_LOOPBACK=READY');}
+ let noticeRun=null;
+ const noticeTimer=nativeIdentity?.notifyTableOrders?setInterval(()=>{
+  if(noticeRun)return;
+  noticeRun=nativeIdentity.notifyTableOrders((id,message)=>api('sendMessage',{chat_id:id,...message}))
+   .catch(()=>console.error('TELEGRAM_TABLE_NOTICE_RETRY')).finally(()=>{noticeRun=null;});
+ },10000):null;
  const started=Math.floor(Date.now()/1000);
  const stop=()=>{running=false;server?.close();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
  console.log('TELEGRAM_PRIVATE_PILOT=READY; COMMERCE=DISABLED');
@@ -165,6 +171,6 @@ async function main(){
    if(e.message==='TELEGRAM_STATE_COMMIT_FAILED'||e.message==='TELEGRAM_HTTP_409'||e.message==='TELEGRAM_HTTP_401'||failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
    if(running)await sleep(Math.min(30000,1000*2**Math.min(failures,5)));
   }
- }}finally{server?.close();await demoAccount?.close();await nativeIdentity?.close();await catalog?.close();await state.close?.();}
+ }}finally{if(noticeTimer)clearInterval(noticeTimer);await noticeRun;server?.close();await demoAccount?.close();await nativeIdentity?.close();await catalog?.close();await state.close?.();}
 }
 main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(1);});

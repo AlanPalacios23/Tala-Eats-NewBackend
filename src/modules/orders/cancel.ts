@@ -132,7 +132,7 @@ async function cancelOrder(pool:Pool,cmd:CancelCommand,refund?:RefundProof):Prom
  * A failed/uncertain provider result remains fenced for manual review.
  */
 export async function hasStripeTestRefundFence(c:Pool|PoolClient,orderId:string){
- const r=await c.query("SELECT 1 FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.refund.requested.test'",[orderId]);
+ const r=await c.query("SELECT 1 FROM tala_core_v2.outbox f WHERE f.aggregate_id=$1 AND f.event_type='order.refund.requested.test' AND NOT EXISTS (SELECT 1 FROM tala_core_v2.outbox r WHERE r.aggregate_id=f.aggregate_id AND r.event_type='order.dine_in.refund.failed.reviewed.test' AND r.payload->>'operationId'=f.payload->>'operationId')",[orderId]);
  return !!r.rowCount;
 }
 export async function reserveStripeTestRefundFence(pool:Pool,input:{orderId:string;buyerId:string;paymentId:string;operationId:string;amountCents:number}){

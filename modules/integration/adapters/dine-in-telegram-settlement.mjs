@@ -5,6 +5,7 @@ import {verifyM8TestSignature,ingestM8StripeTestWebhook,createM8StripeTestClient
 import {createCipheriv,createDecipheriv,randomBytes,hkdfSync} from 'node:crypto';
 import {runDineInHostedRecoveryWorkerLab} from './hosted-recovery-worker-lab.ts';
 import {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation} from './stripe-test-checkout-lab.ts';
+import {readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
 import {resolveLinkedBuyer} from './catalog-checkout-lab.ts';
 import {requireLabAccountRole} from '../../users/src/auth.ts';
 import {assertHostedExecutor} from './hosted-test-client-lab.ts';
@@ -40,6 +41,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
  const key=hkdfSync('sha256',secret,'tala-eats','dine-in-inbox-v1',32);
  const pool=c.integrationPool;
  await pool.query('SELECT intent_id FROM tala_integration_v2.table_signed_inbox LIMIT 0');
+ await pool.query('SELECT intent_id FROM tala_integration_v2.dine_in_telegram_notices LIMIT 0');
  async function readEvidence({intentId}){
   const rows=(await pool.query(`SELECT kind,event_id,sealed FROM tala_integration_v2.table_signed_inbox
    WHERE intent_id=$1 AND expires_at>clock_timestamp()`,[intentId])).rows;
@@ -98,8 +100,16 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
   }
   return 503;
  }
+ const staff=c.qrKey?await (await import('./dine-in-staff-http.mjs')).createDineInStaffHandler(c,port,intentId=>requestFullStripeTestCancellation(c,refunds,host,intentId)):null;
  const server=createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
   const reply=code=>{res.writeHead(code,{'Cache-Control':'no-store'});res.end();};
+  const path=(req.url??'').split('?')[0];
+  if(staff&&path.startsWith('/mesa/'))return staff(req,res);
+  if(req.method==='GET'&&['/checkout/resultado','/checkout/cancelado'].includes(path)){
+   const message=path.endsWith('cancelado')?'Saliste de Stripe. Consulta tu pedido de mesa en Telegram para conocer su estado.':'Stripe terminó la sesión. El estado aparecerá en Telegram después de verificar el pago.';
+   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"});
+   return res.end('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Pago de mesa</title><main><h1>Pago de mesa</h1><p>'+message+'</p></main></html>');
+  }
   if(req.method!=='POST'||req.url!=='/stripe/test/mesa')return reply(404);
   const signature=req.headers['stripe-signature'];
   if(typeof signature!=='string')return reply(400);
@@ -123,12 +133,12 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
    enabled();
    const actor=await requireLabAccountRole(c.usersPool,{sessionToken,secret:c.usersPasswordPepper,allowedRoles:['customer']});
    const db=await c.integrationPool.connect();
-   let intent;
+   let intent,buyer;
    try{
-    const buyer=await resolveLinkedBuyer(c,sessionToken,db);
-    intent=(await db.query(`SELECT i.intent_id,i.m1_order_id,i.m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents i
+    buyer=await resolveLinkedBuyer(c,sessionToken,db);
+    intent=(await db.query(`SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,b.session_id FROM tala_integration_v2.stripe_test_checkout_intents i
      JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id
-     WHERE i.m1_buyer_id=$1 AND i.m4_customer_id=$2 AND b.customer_id=$2 AND b.session_id=$3
+     WHERE i.m1_buyer_id=$1 AND i.m4_customer_id=$2 AND b.customer_id=$2 AND ($3::uuid IS NULL OR b.session_id=$3)
      AND i.m1_order_id IS NOT NULL AND ($4::uuid IS NULL OR i.m1_order_id=$4)
      ORDER BY i.created_at DESC,i.intent_id DESC LIMIT 1`,[buyer,actor.userId,sessionId,confirmId??null])).rows[0];
    }finally{db.release();}
@@ -137,7 +147,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
     return null;
    }
    const row=(await c.ordersPool.query(`SELECT id,status,payment_status,total_minor::text FROM tala_core_v2.orders
-    WHERE id=$1 AND dine_in_session_id=$2 AND fulfillment='dine_in'`,[intent.m1_order_id,sessionId])).rows[0];
+    WHERE id=$1 AND dine_in_session_id=$2 AND fulfillment='dine_in'`,[intent.m1_order_id,intent.session_id])).rows[0];
    if(confirmId){
     if(row?.id!==confirmId||row.status!=='received'||row.payment_status!=='paid')throw Error('DINE_IN_REFUND_UNAVAILABLE');
     await requestFullStripeTestCancellation(c,refunds,host,intent.intent_id);
@@ -147,9 +157,23 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
      FROM tala_payments_v2.refunds r LEFT JOIN tala_payments_v2.stripe_test_refunds s ON s.refund_id=r.id
      WHERE r.payment_id=$1 ORDER BY r.created_at DESC LIMIT 1`,[intent.m8_payment_id]);
     const last=refund.rows[0];
-    if(last?.sent||last?.state==='failed')row.refund=last.state;
+    if(last?.sent||last?.state==='failed'){
+     const resolution=await c.ordersPool.query(`SELECT 1 FROM tala_core_v2.outbox
+      WHERE aggregate_id=$1 AND event_type='order.dine_in.refund.failed.reviewed.test'`,[row.id]);
+     row.refund=resolution.rowCount?'reviewed':last.state;
+    }
    }
+   if(row&&sessionId===null)return readBuyerReceipt(c.ordersPool,buyer,row.id);
    return row;
+  },
+  async restore(group,sessionToken,sessionId){
+   const actor=await requireLabAccountRole(c.usersPool,{sessionToken,secret:c.usersPasswordPepper,allowedRoles:['customer']});
+   const row=(await pool.query(`SELECT d.review_id FROM tala_integration_v2.dine_in_group_consumed_lines d
+    JOIN tala_integration_v2.dine_in_group_checkout_claims g USING(review_id)
+    JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=g.intent_id
+    WHERE d.session_id=$1 AND d.customer_id=$2 AND i.state='expired' AND i.idempotency_key='group-review-'||d.review_id
+    ORDER BY i.created_at DESC LIMIT 1`,[sessionId,actor.userId])).rows[0];
+   return row?group.restoreOwnExpired(sessionToken,{sessionId,reviewId:row.review_id},c.paymentsPool):null;
   },
   async close(){
    clearInterval(timer);

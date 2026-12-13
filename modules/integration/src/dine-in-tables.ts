@@ -164,10 +164,10 @@ export function createDineInTableService(config:{pool:Pool;qrKey:Buffer;auth:Aut
   validUuid((await auth.authorizeStaff(credential,s)).actorId);
   return tx(pool,async c=>{
    if(after&&!(await c.query('SELECT 1 FROM tala_integration_v2.dine_in_tables WHERE id=$1 AND store_id=$2 AND branch_id=$3 AND enabled',[after,s.storeId,s.branchId])).rowCount)return fail('DINE_IN_CURSOR_INVALID');
-   const rows=(await c.query<TableRow&{session_id:string|null;session_capacity:number|null;guest_count:number}>(
-    'SELECT t.id,t.store_id,t.branch_id,t.label,t.capacity,t.version,t.enabled,s.id AS session_id,s.capacity AS session_capacity,(SELECT count(*)::int FROM tala_integration_v2.dine_in_participants p WHERE p.session_id=s.id) AS guest_count FROM tala_integration_v2.dine_in_tables t LEFT JOIN tala_integration_v2.dine_in_sessions s ON s.table_id=t.id AND s.closed_at IS NULL WHERE t.store_id=$1 AND t.branch_id=$2 AND t.enabled AND ($3::uuid IS NULL OR t.id>$3) ORDER BY t.id LIMIT $4',[s.storeId,s.branchId,after,limit+1])).rows;
+   const rows=(await c.query<TableRow&{session_id:string|null;session_capacity:number|null;session_version:number|null;guest_count:number}>(
+    'SELECT t.id,t.store_id,t.branch_id,t.label,t.capacity,t.version,t.enabled,s.id AS session_id,s.capacity AS session_capacity,s.version AS session_version,(SELECT count(*)::int FROM tala_integration_v2.dine_in_participants p WHERE p.session_id=s.id) AS guest_count FROM tala_integration_v2.dine_in_tables t LEFT JOIN tala_integration_v2.dine_in_sessions s ON s.table_id=t.id AND s.closed_at IS NULL WHERE t.store_id=$1 AND t.branch_id=$2 AND t.enabled AND ($3::uuid IS NULL OR t.id>$3) ORDER BY t.id LIMIT $4',[s.storeId,s.branchId,after,limit+1])).rows;
    const page=rows.slice(0,limit);
-   return {tables:page.map(r=>({...projection(r),sessionId:r.session_id,sessionCapacity:r.session_capacity,guestCount:r.guest_count})),nextCursor:rows.length>limit?page.at(-1)!.id:null};
+   return {tables:page.map(r=>({...projection(r),sessionId:r.session_id,sessionCapacity:r.session_capacity,sessionVersion:r.session_version,guestCount:r.guest_count})),nextCursor:rows.length>limit?page.at(-1)!.id:null};
   },true);
  }
  ,

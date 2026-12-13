@@ -27,7 +27,11 @@ export function createTelegramContactRegistrationLab(config){
   return f.id;
  }
  async function tx(update,work){
-  guard();const userId=sender(update);
+  return withSubject(sender(update),work);
+ }
+ async function withSubject(userId,work){
+  guard();
+  if(!Number.isSafeInteger(userId)||!admitted.has(String(userId)))deny('TELEGRAM_CONTACT_REGISTRATION_DENIED');
   const subjectHash=hash(key,'tala.customer.telegram.v1',botId+':'+userId);
   const consentSubject=createHmac('sha256',botToken).update('tala-pilot:'+userId).digest('hex');
   const c=await pool.connect();
@@ -148,6 +152,15 @@ export function createTelegramContactRegistrationLab(config){
   /** A fresh trusted private message is the channel credential. No phone
    * number or UUID from text can select an account. The M4 token is scoped
    * to an awaited internal operation and never returned to the chat. */
+  async withNoticeRecipient(userId,work){
+   nativeGate();
+   return withSubject(userId,async(c,_host,subject)=>{
+    const customerId=await binding(c,subject);
+    const link=await nativeLink(c,customerId);
+    if(!link)deny('TELEGRAM_NATIVE_ACCOUNT_REQUIRED');
+    return work(c,customerId,link.m1_customer_id);
+   });
+  },
   async withCustomer(update,work){
    nativeGate();
    if(typeof work!=='function'||update?.message?.contact)deny('TELEGRAM_NATIVE_ACCOUNT_DENIED');
