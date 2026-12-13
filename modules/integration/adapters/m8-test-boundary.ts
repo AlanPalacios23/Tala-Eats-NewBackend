@@ -98,3 +98,17 @@ export async function verifyM8TestSignature(secret:string,raw:Buffer,signature:s
  const source=await m8<{verifyStripeTestSignature:(secret:string,raw:Buffer,header:string)=>void}>('stripe-test-webhook');
  source.verifyStripeTestSignature(secret,raw,signature);
 }
+function assertReceivedEvidence(receivedAt:number){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_DURABLE_INBOX_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY'||!Number.isSafeInteger(receivedAt)||receivedAt<0||receivedAt>Date.now())throw Error('M8_DURABLE_EVIDENCE_DENIED');
+}
+/** Only the authenticated private inbox host supplies this time. */
+export async function verifyReceivedM8TestSignature(secret:string,raw:Buffer,signature:string,receivedAt:number){
+ assertReceivedEvidence(receivedAt);
+ const source=await m8<{verifyStripeTestSignature:(secret:string,raw:Buffer,header:string,now:number)=>void}>('stripe-test-webhook');
+ source.verifyStripeTestSignature(secret,raw,signature,receivedAt);
+}
+export async function ingestReceivedM8TestWebhook(pool:Pool,secret:string,raw:Buffer,signature:string,receivedAt:number):Promise<M8WebhookOutcome>{
+ assertReceivedEvidence(receivedAt);
+ const source=await m8<{ingestReceivedStripeTestWebhook:(pool:Pool,secret:string,raw:Buffer,signature:string,receivedAt:number)=>Promise<M8WebhookOutcome>}>('stripe-test-webhook');
+ return source.ingestReceivedStripeTestWebhook(pool,secret,raw,signature,receivedAt);
+}
