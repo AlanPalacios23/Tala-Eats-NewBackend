@@ -69,6 +69,40 @@ export function createHostedTestClient(options:{apiKey:string;transport?:typeof 
    if(sessionIds.size>1||paymentIntentIds.size>1||events.some(e=>e.type==='checkout.session.completed')&&events.some(e=>e.type==='checkout.session.expired'))throw Error('M13_HOSTED_EVENT_MISMATCH');
    return {events,scanComplete:!hasMore&&retainedFrom<=expected.created,requiresSignedRedelivery:true as const,paymentConfirmed:false as const,testOnly:true as const};
   },
+  /** Recover a lost creation response via authenticated GET, never a fresh POST.
+   * Require a complete bounded scan and exact immutable local references.
+   * Terminal sessions remain subject to signed webhook reconciliation. */
+  async findClaimedOpenSession(snapshot:CheckoutSnapshot,expires:number,claimedAt:number){
+   assertHostedExecutor();
+   if(process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY')throw Error('DINE_IN_HOSTED_RECOVERY_DISABLED');
+   const now=Math.floor(Date.now()/1000);
+   if(!Number.isSafeInteger(claimedAt)||claimedAt<=0||claimedAt>now||!Number.isSafeInteger(expires)||expires<=now||expires-claimedAt>86400)throw Error('M13_HOSTED_RECOVERY_INVALID');
+   let after:string|undefined,hasMore=true,found:string|undefined;
+   const lower=Math.max(0,claimedAt-300);
+   for(let index=0;index<4&&hasMore;index++){
+    const params=new URLSearchParams({'created[gte]':String(lower),'created[lte]':String(now),limit:'5',...(after?{starting_after:after}:{})});
+    const raw=await request('GET','?'+params.toString());
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('M13_HOSTED_RESPONSE_INVALID');
+    const page=raw as {object?:unknown;data?:unknown;has_more?:unknown};
+    if(page.object!=='list'||!Array.isArray(page.data)||page.data.length>5||typeof page.has_more!=='boolean'||(page.has_more&&!page.data.length))throw Error('M13_HOSTED_RESPONSE_INVALID');
+    hasMore=page.has_more;
+    for(const session of page.data){
+     if(!session||session.object!=='checkout.session'||session.livemode!==false||!sessionPattern.test(session.id??'')||!Number.isSafeInteger(session.created)||session.created<lower||session.created>now)throw Error('M13_HOSTED_RESPONSE_INVALID');
+     const meta=session.metadata;
+     if(meta?.order_id!==snapshot.orderId||meta?.m8_payment_id!==snapshot.paymentId)continue;
+     if(session.client_reference_id!==snapshot.orderId||session.mode!=='payment'||session.currency!=='mxn'||session.amount_total!==Number(snapshot.totalMinor)||session.expires_at!==expires)throw Error('M13_HOSTED_EVENT_MISMATCH');
+     if(found&&found!==session.id)throw Error('M13_HOSTED_SESSION_CONFLICT');
+     // No URL or monetary state can be inferred for a terminal session.
+     if(session.status!=='open'||session.payment_status!=='unpaid'||session.payment_intent!==null)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+     found=session.id;
+    }
+    const next=page.data.at(-1)?.id;
+    if(hasMore&&(!next||next===after))throw Error('M13_HOSTED_RESPONSE_INVALID');
+    after=next;
+   }
+   if(hasMore||!found)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+   return found;
+  },
   async create(snapshot:CheckoutSnapshot,requestBody:string,expires:number){
    const body=new URLSearchParams(requestBody);
    const success=body.get('success_url');if(!success)throw Error('M13_HOSTED_REQUEST_INVALID');

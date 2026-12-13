@@ -38,3 +38,24 @@ test('Stripe TEST diagnostic returns only scoped event references; absence is ne
   mode='conflict';await assert.rejects(client.findRecoveryEvents(expected),/EVENT_MISMATCH/);
  }finally{for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+test('lost Checkout response recovery uses bounded GET and denies absent, terminal, mismatched or ambiguous sessions',async()=>{
+ const {createHostedTestClient}=await import('../adapters/hosted-test-client-lab.js');
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY'};
+ const previous=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const now=Math.floor(Date.now()/1000),expires=now+1000,claimed=now-1000;
+  const snapshot={orderId:'00000000-0000-4000-8000-000000000001',paymentId:'00000000-0000-4000-8000-000000000002',totalMinor:'3745'} as Parameters<ReturnType<typeof createHostedTestClient>['findClaimedOpenSession']>[0];
+  const match={object:'checkout.session',id:'cs_test_Recovery123',created:claimed,livemode:false,client_reference_id:snapshot.orderId,metadata:{order_id:snapshot.orderId,m8_payment_id:snapshot.paymentId},mode:'payment',currency:'mxn',amount_total:3745,expires_at:expires,status:'open',payment_status:'unpaid',payment_intent:null};
+  const other={...match,id:'cs_test_Unrelated123',metadata:{order_id:'other',m8_payment_id:'other'}};
+  let pages:unknown[][]=[[other],[match]],calls=0;
+  const client=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(url,init)=>{
+   assert.equal(init?.method,'GET');const u=new URL(String(url));assert.equal(u.pathname,'/v1/checkout/sessions');assert.equal(u.searchParams.get('created[gte]'),String(claimed-300));const data=pages[calls++]??[];return Response.json({object:'list',data,has_more:calls<pages.length});
+  }});
+  assert.equal(await client.findClaimedOpenSession(snapshot,expires,claimed),match.id);assert.equal(calls,2);
+  for(const rows of [[],[{...match,status:'complete'}],[{...match,amount_total:1}],[match,{...match,id:'cs_test_Duplicate123'}]]){
+   pages=[rows];calls=0;await assert.rejects(client.findClaimedOpenSession(snapshot,expires,claimed));
+  }
+  pages=[[other],[other],[other],[other],[match]];calls=0;await assert.rejects(client.findClaimedOpenSession(snapshot,expires,claimed));
+ }finally{for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});

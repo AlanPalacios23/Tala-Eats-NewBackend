@@ -93,17 +93,26 @@ export async function recoverNativeDineInHostedLinkLab(c:CheckoutPlanLabConfig,c
   if(!locked)throw Error('M13_HOSTED_BUSY');
   const plan=await prepareRecoveredDineInPlanLab(c,input);
   if(plan.intentId!==initial.intentId)throw Error('M13_HOSTED_WINDOW_CONFLICT');
-  const row=(await db.query<{request_hash:string;expires:number;session_id:string|null}>(`SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id FROM tala_integration_v2.hosted_checkout_windows w JOIN tala_integration_v2.hosted_checkout_claims q USING(intent_id) LEFT JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id) WHERE w.intent_id=$1 AND w.payment_id=$2`,[plan.intentId,p.paymentId])).rows[0];
+  const row=(await db.query<{request_hash:string;expires:number;session_id:string|null;claimed_at:number}>(`SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id,floor(extract(epoch from q.created_at))::int AS claimed_at FROM tala_integration_v2.hosted_checkout_windows w JOIN tala_integration_v2.hosted_checkout_claims q USING(intent_id) LEFT JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id) WHERE w.intent_id=$1 AND w.payment_id=$2`,[plan.intentId,p.paymentId])).rows[0];
   if(!row)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
   const body=new URLSearchParams(plan.request.body);body.set('expires_at',String(row.expires));
   const digest=createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex');
   if(digest!==row.request_hash||row.expires+300!==Math.floor(Date.parse(plan.holdExpiresAt)/1000))throw Error('M13_HOSTED_WINDOW_CONFLICT');
   let sessionId=row.session_id;
   if(!sessionId){
-   if(row.expires-Math.floor(Date.now()/1000)<1800)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
-   const replay=await executeBoundHostedSession(db,client,p,plan);
-   if(replay.status!=='open')throw Error('M13_HOSTED_LINK_UNAVAILABLE');
-   sessionId=replay.sessionId;
+   if(row.expires-Math.floor(Date.now()/1000)<1800){
+    const recovered=await client.findClaimedOpenSession(plan.snapshot,row.expires,row.claimed_at);
+    // Independently retrieve and validate the exact open session before binding.
+    await client.readOpenLink(recovered,plan.snapshot,row.expires);
+    await db.query("INSERT INTO tala_integration_v2.hosted_checkout_sessions(intent_id,session_id) VALUES($1,$2) ON CONFLICT(intent_id) DO NOTHING",[plan.intentId,recovered]);
+    const saved=(await db.query<{session_id:string}>("SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1",[plan.intentId])).rows[0];
+    if(saved?.session_id!==recovered)throw Error('M13_HOSTED_SESSION_CONFLICT');
+    sessionId=recovered;
+   }else{
+    const replay=await executeBoundHostedSession(db,client,p,plan);
+    if(replay.status!=='open')throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+    sessionId=replay.sessionId;
+   }
   }
   const result=await client.readOpenLink(sessionId,plan.snapshot,row.expires);
   const current=await prepareRecoveredDineInPlanLab(c,input);
