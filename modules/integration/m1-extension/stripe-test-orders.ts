@@ -166,6 +166,7 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
   }
   const quoteLines=priced.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity}));
   const quote=input.fulfillment==='dine_in'?quoteOrder({lines:quoteLines,fulfillment:'dine_in',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}):quoteWithDeliveryPricing(quoteLines,input.fulfillment,input.deliveryPricing);
+  if(input.dineInConfigured&&String(quote.totalMinor)!==input.dineInConfigured.expectedTotalMinor)throw new IntegrationError('DINE_IN_CONFIGURED_M1_PRICE_CHANGED');
   if(quote.totalMinor>100_000_000n)
    throw new IntegrationError('M11_STRIPE_AMOUNT_TOO_LARGE');
   const money=(n:bigint)=>n.toString();
@@ -179,7 +180,7 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
    driverPayableMinor:money(quote.driverPayableMinor),
    tipMinor:money(quote.tipMinor),totalMinor:money(quote.totalMinor),
    platformGrossMinor:money(quote.platformGrossMinor),
-   lines:priced,...(input.dineInConfigured?{dineInConfiguredReview:{reviewId:input.dineInConfigured.reviewId,draftDigest:input.dineInConfigured.draftDigest}}:{}),...(input.customization?{customizationEvidenceId:input.customization.evidenceId}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{})
+   lines:priced,...(input.dineInConfigured?{dineInConfiguredReview:{reviewId:input.dineInConfigured.reviewId,draftDigest:input.dineInConfigured.draftDigest,expectedTotalMinor:input.dineInConfigured.expectedTotalMinor}}:{}),...(input.customization?{customizationEvidenceId:input.customization.evidenceId}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{})
   };
   const snapshot=input.customization?.coupon?buildCouponOrderSnapshot(baseSnapshot,input.customization.coupon):baseSnapshot;
   const totalMinor=input.customization?.coupon?.customerTotalMinor??money(quote.totalMinor);
@@ -254,10 +255,11 @@ export async function commitVerifiedLabStripePayment(pool:Pool,proof:{
   await c.query("SET LOCAL statement_timeout='12000ms'");
   await gated(c);
   const r=await c.query<{id:string,status:string,payment_status:string,
-   payment_method:string,total_minor:string,version:string,fulfillment:string}>(
-   'SELECT id,status,payment_status,payment_method,total_minor::text,version::text,fulfillment '+
+   payment_method:string,total_minor:string,version:string,fulfillment:string,price_snapshot:Record<string,unknown>}>(
+   'SELECT id,status,payment_status,payment_method,total_minor::text,version::text,fulfillment,price_snapshot '+
    'FROM tala_core_v2.orders WHERE id=$1::uuid FOR UPDATE',[orderId]);
   const order=r.rows[0];
+  if(order?.price_snapshot?.dineInConfiguredReview!==undefined)throw new IntegrationError('DINE_IN_CONFIGURED_SETTLEMENT_DISABLED');
   // Internal M11 port only: M8 FundsConfirmed and M6 confirmation must precede this commit.
   if(order?.fulfillment==='dine_in'){
    if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY'||!proof.dineInContext)throw new IntegrationError('DINE_IN_PAYMENT_RECONCILIATION_DISABLED');
