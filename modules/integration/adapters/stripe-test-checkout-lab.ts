@@ -281,6 +281,33 @@ export async function bindDineInCheckoutIntentLab(config:StripeTestLabConfig,inp
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
  });
 }
+/** Host-only explicit group checkout. Derive all financial inputs from the
+ * immutable review and existing quote engine; never trust chat totals.
+ * Binding and contribution consumption commit together before stock/payment.
+ */
+export async function bindReviewedGroupCheckoutLab(config:StripeTestLabConfig,input:{m4SessionToken:string;sessionId:string;reviewId:string;confirmed:true}){
+ groupCheckoutGate();
+ if(input.confirmed!==true)throw new IntegrationError('DINE_IN_GROUP_CHECKOUT_CONFIRMATION_REQUIRED');
+ const reviewId=validUuid(input.reviewId),sessionId=validUuid(input.sessionId);
+ const targets:[Pool,string][]=[[config.integrationPool,'tala_integration_v2_test'],[config.usersPool,'tala_users_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']];
+ await Promise.all(targets.map(async([pool,name])=>{
+  const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.db!==name||d.local!==true)throw new IntegrationError('M11_LAB_ONLY');
+ }));
+ const profile=await readAuthenticatedProfile(config.usersPool,{sessionToken:input.m4SessionToken,secret:config.usersPasswordPepper}).catch(()=>null);
+ if(!profile)throw new IntegrationError('M11_IDENTITY_NOT_AUTHENTICATED');
+ const payer=validUuid(profile.id);
+ const row=(await config.integrationPool.query<{store_id:string;branch_id:string;version:number;expires_at:Date;snapshot:{lines:LinkedPickupCart['lines'];quote:{totalMinor:string}}}>(`SELECT s.store_id,s.branch_id,s.version,r.expires_at,r.snapshot FROM tala_integration_v2.dine_in_group_reviews r
+ JOIN tala_integration_v2.dine_in_sessions s ON s.id=r.session_id
+ WHERE r.review_id=$1 AND r.session_id=$2 AND r.payer_id=$3 AND r.expires_at>clock_timestamp() AND s.closed_at IS NULL`,[reviewId,sessionId,payer])).rows[0];
+ if(!row)throw new IntegrationError('DINE_IN_GROUP_REVIEW_UNAVAILABLE');
+ const cart=normalizedCart({storeId:row.store_id,branchId:row.branch_id,lines:row.snapshot.lines});
+ const quote=await previewLinkedDineInQuote(config,cart);
+ if(quote.totalMinor!==row.snapshot.quote.totalMinor)throw new IntegrationError('DINE_IN_GROUP_REVIEW_CHANGED');
+ const plan={cart,idempotencyKey:'group-review-'+reviewId,sessionId,sessionVersion:row.version,reviewDigest:dineInQuoteDigest({sessionId,sessionVersion:row.version},quote),reviewExpires:new Date(row.expires_at).getTime(),expectedTotalMinor:quote.totalMinor,hosted:true as const};
+ const bound=await bindDineInCheckoutIntentLab(config,{...plan,m4SessionToken:input.m4SessionToken,groupReviewId:reviewId});
+ return {...bound,reviewId,plan,commercialReady:false as const,testOnly:true as const};
+}
 /** Complete local preparation of a previously bound intent. No provider
  * request or client secret: hosted checkout and verified settlement are separate gates.
  * Retry with the exact reviewed request while it remains valid; expired or
