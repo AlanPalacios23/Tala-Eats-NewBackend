@@ -1,4 +1,4 @@
-// Explicit review of a configured draft. Never invokes checkout or payment.
+// Explicit review and optional authorized hosted TEST handoff; never confirms payment.
 import {randomUUID,randomBytes} from 'node:crypto';
 import {normalizeCustomerText} from './customer-intents.mjs';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -10,11 +10,13 @@ export function configuredReviewIntent(raw){
  if(/^(?:revisar mi seleccion|revisar mi personalizacion)$/.test(t))return {kind:'preview',mode:'individual'};
  if(/^(?:revisar la mesa|revisar seleccion grupal)$/.test(t))return {kind:'preview',mode:'group'};
  if(t==='ver revision de mesa')return {kind:'read'};
+ const pay=t.match(/^pagar prueba ([a-f0-9]{8})$/);
+ if(pay)return {kind:'checkout',code:pay[1]};
  const m=t.match(/^(confirmar|aprobar) revision ([a-f0-9]{8})$/);
  return m?{kind:m[1]==='confirmar'?'freeze':'approve',code:m[2]}:null;
 }
 export function cleanConfiguredReviewState(v){
- if(!v||!uuid.test(v.visitId??'')||!uuid.test(v.operationId??'')||!hex.test(v.digest??'')||!/^[a-f0-9]{8}$/.test(v.code??'')||!Number.isSafeInteger(v.expires)||!['individual','group'].includes(v.mode)||!['freeze','approve'].includes(v.kind))return null;
+ if(!v||!uuid.test(v.visitId??'')||!uuid.test(v.operationId??'')||!hex.test(v.digest??'')||!/^[a-f0-9]{8}$/.test(v.code??'')||!Number.isSafeInteger(v.expires)||!['individual','group'].includes(v.mode)||!['freeze','approve','checkout'].includes(v.kind))return null;
  return {visitId:v.visitId,operationId:v.operationId,digest:v.digest,code:v.code,expires:v.expires,mode:v.mode,kind:v.kind};
 }
 function describe(q){
@@ -30,6 +32,17 @@ export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now(
  if(typeof port.previewReview!=='function')return {text:'La revisión de personalizaciones no está habilitada en este entorno.'};
  const visitId=port.visit.sessionId;
  const keyboard=label=>({keyboard:[[{text:label}],[{text:'Ver revision de mesa'}]],resize_keyboard:true,one_time_keyboard:true});
+ if(action.kind==='checkout'){
+  const pending=cleanConfiguredReviewState(session.nativeConfiguredReview);
+  if(typeof port.checkoutReview!=='function'||!pending||pending.kind!=='checkout'||pending.visitId!==visitId||pending.code!==action.code||pending.expires<=now)return {text:'La confirmación de compra de prueba ya no está vigente. Consulta tu revisión.'};
+  try{
+   await port.assertVisit();
+   const result=await port.checkoutReview({reviewId:pending.operationId,expectedDraftDigest:pending.digest,confirmed:true});
+   const url=new URL(result.url);
+   if(url.protocol!=='https:'||url.hostname!=='checkout.stripe.com'||url.port||url.username||url.password||!url.pathname.startsWith('/c/pay/cs_test_')||result.paymentConfirmed!==false||result.testOnly!==true)throw Error('CHECKOUT_TEST_LINK_INVALID');
+   return {text:'Tu enlace de Stripe TEST está listo. El pedido sigue pendiente hasta verificar el pago. No utilices una tarjeta real.\n'+url.href,reply_markup:keyboard('Pagar prueba '+pending.code)};
+  }catch{return {text:'No pude confirmar el enlace de prueba. No inicies otra compra. Puedes reintentar esta misma operación mientras siga vigente.',reply_markup:keyboard('Pagar prueba '+pending.code)};}
+ }
  if(action.kind==='preview'){
   delete session.nativeConfiguredReview;
   const p=await port.previewReview(action.mode);
@@ -40,6 +53,8 @@ export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now(
   return {text:'Revisión de prueba '+(action.mode==='group'?'de toda la mesa':'de tu selección')+':\n'+text+'\nConfirmar solo congela esta revisión durante dos minutos. No autoriza pagos.',reply_markup:keyboard('Confirmar revision '+code)};
  }
  if(action.kind==='read'){
+  const existing=cleanConfiguredReviewState(session.nativeConfiguredReview);
+  if(existing?.kind==='checkout'&&existing.visitId===visitId&&existing.expires>now&&typeof port.checkoutReview==='function')return {text:'Tienes una confirmación de compra de prueba vigente. Puedes continuar con la misma operación.',reply_markup:keyboard('Pagar prueba '+existing.code)};
   delete session.nativeConfiguredReview;
   const row=await port.readActiveReview();
   if(!row)return {text:'No tienes una revisión personalizada activa.'};
@@ -47,8 +62,10 @@ export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now(
   if(!text)return {text:'La revisión es demasiado extensa para aprobar en este chat. No se ha cobrado.'};
   const expires=Date.parse(row.expiresAt),code=randomBytes(4).toString('hex');
   if(expires<=now)return {text:'La revisión caducó.'};
-  if(!row.ownApproved)session.nativeConfiguredReview={visitId,operationId:row.reviewId,digest:row.draftDigest,mode:row.mode,code,expires,kind:'approve'};
-  return {text:'Revisión de prueba:\n'+text+'\nAprobaciones: '+row.approvedCount+'/'+row.requiredApprovals+'. No autoriza pagos.',...(!row.ownApproved?{reply_markup:keyboard('Aprobar revision '+code)}:{})};
+  const checkout=row.isPayer===true&&row.reviewComplete===true&&typeof port.checkoutReview==='function';
+  if(checkout)session.nativeConfiguredReview={visitId,operationId:row.reviewId,digest:row.draftDigest,mode:row.mode,code,expires,kind:'checkout'};
+  else if(!row.ownApproved)session.nativeConfiguredReview={visitId,operationId:row.reviewId,digest:row.draftDigest,mode:row.mode,code,expires,kind:'approve'};
+  return {text:'Revisión de prueba:\n'+text+'\nAprobaciones: '+row.approvedCount+'/'+row.requiredApprovals+'. No se ha realizado ningún pago.',...(checkout?{reply_markup:keyboard('Pagar prueba '+code)}:!row.ownApproved?{reply_markup:keyboard('Aprobar revision '+code)}:{})};
  }
  const pending=cleanConfiguredReviewState(session.nativeConfiguredReview);
  if(!pending||pending.visitId!==visitId||pending.kind!==action.kind||pending.code!==action.code||pending.expires<=now)return {text:'La confirmación ya no está vigente. Consulta la revisión nuevamente.'};

@@ -209,3 +209,33 @@ test('configured chat review binds explicit confirmation to displayed price, vis
  assert.match(approved.text,/2\/2/);assert.match(approved.text,/No se creó pedido/);assert.equal(approvals,1);
  assert.equal(session.nativeConfiguredReview,undefined);
 });
+
+test('configured chat checkout is payer-only, explicitly confirmed and retryable without claiming paid',async()=>{
+ const {nativeConfiguredReviewReply,cleanConfiguredReviewState}=await import('../src/modules/telegram/native-configured-review.mjs');
+ const digest='c'.repeat(64),quote={lines:[{name:'Taco',quantity:1,unitMinor:'4000',labels:['Salsa: Verde']}],itemsMinor:'4000',serviceFeeMinor:'280',totalMinor:'4280'};
+ let payer=false,complete=true,calls=0;
+ const session={};
+ const p=port({previewReview:async()=>({...quote,draftDigest:digest}),readActiveReview:async()=>({reviewId:sessionId,draftDigest:digest,mode:'group',expiresAt:new Date(now+60000).toISOString(),quote,ownApproved:true,isPayer:payer,reviewComplete:complete,approvedCount:2,requiredApprovals:2}),checkoutReview:async input=>{
+  calls++;assert.deepEqual(input,{reviewId:sessionId,expectedDraftDigest:digest,confirmed:true});
+  if(calls===1)throw Error('network uncertain');
+  return {url:'https://checkout.stripe.com/c/pay/cs_test_Configured123',paymentConfirmed:false,testOnly:true};
+ }});
+ assert.equal((await nativeConfiguredReviewReply('Ver revision de mesa',session,p,now)).reply_markup,undefined);
+ payer=true;complete=false;
+ assert.equal((await nativeConfiguredReviewReply('Ver revision de mesa',session,p,now)).reply_markup,undefined);
+ complete=true;
+ const review=await nativeConfiguredReviewReply('Ver revision de mesa',session,p,now);
+ const confirmation=review.reply_markup.keyboard[0][0].text;
+ assert.match(confirmation,/^Pagar prueba /);assert.equal(calls,0);
+ assert.equal(cleanConfiguredReviewState(session.nativeConfiguredReview).kind,'checkout');
+ assert.match((await nativeConfiguredReviewReply(confirmation,session,{...p,visit:{...p.visit,sessionId:branchId}},now)).text,/no está vigente/);
+ assert.equal(calls,0);
+ assert.match((await nativeConfiguredReviewReply(confirmation,session,p,now)).text,/No inicies otra compra/);
+ assert.equal((await nativeConfiguredReviewReply('Ver revision de mesa',session,p,now)).reply_markup.keyboard[0][0].text,confirmation);
+ const result=await nativeConfiguredReviewReply(confirmation,session,p,now);
+ assert.match(result.text,/checkout\.stripe\.com\/c\/pay\/cs_test_/);assert.match(result.text,/pendiente/);
+ assert.equal(calls,2);
+ const malicious=await nativeConfiguredReviewReply(confirmation,session,{...p,checkoutReview:async()=>({url:'https://example.test/c/pay/cs_test_Configured123',paymentConfirmed:false,testOnly:true})},now);
+ assert.doesNotMatch(malicious.text,/example\.test/);
+ assert.match((await nativeConfiguredReviewReply(confirmation,session,p,now+60001)).text,/no está vigente/);
+});

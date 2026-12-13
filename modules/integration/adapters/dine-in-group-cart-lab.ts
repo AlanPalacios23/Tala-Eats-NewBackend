@@ -273,7 +273,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
    return transaction(credential,id,null,async(c,actor,scope,version)=>{
     const buyer=await resolveLinkedBuyer(config,credential,c);
     type Plan=Awaited<ReturnType<typeof configuredPlan>>;
-    const prior=(await c.query<{intent_id:string;state:string;m8_payment_id:string|null;request_hash:string;plan_digest:string;plan:Plan;review_digest:string;expected_total_minor:string}>(`SELECT i.intent_id,i.state,i.m8_payment_id,i.request_hash,p.plan_digest,p.plan,b.review_digest,b.expected_total_minor::text
+    const prior=(await c.query<{intent_id:string;state:string;m1_order_id:string|null;m8_payment_id:string|null;request_hash:string;plan_digest:string;plan:Plan;review_digest:string;expected_total_minor:string}>(`SELECT i.intent_id,i.state,i.m1_order_id,i.m8_payment_id,i.request_hash,p.plan_digest,p.plan,b.review_digest,b.expected_total_minor::text
       FROM tala_integration_v2.dine_in_configured_intent_plans p JOIN tala_integration_v2.dine_in_group_reviews r ON r.review_id=p.review_id
       JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=p.intent_id
       JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id
@@ -281,7 +281,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     if(prior){
      if(prior.review_digest!==input.expectedDraftDigest||prior.plan.evidence.draftDigest!==input.expectedDraftDigest||prior.plan.evidence.expectedTotalMinor!==prior.expected_total_minor||prior.plan_digest!==planDigest(prior.plan)||prior.request_hash!==planDigest(['configured-intent:v1',buyer,actor,key,prior.plan_digest]))return fail('DINE_IN_CONFIGURED_BIND_CONFLICT');
      const hold=await inspectM6StockHold(config.restaurantsPool,prior.intent_id);
-     return {intentId:prior.intent_id,reviewId:rid,state:prior.state,plan:prior.plan,replayed:true,checkoutAuthorized:false as const,stockReserved:hold?.state==='reserved'&&Date.parse(hold.expiresAt)>Date.now(),paymentCreated:prior.m8_payment_id!==null};
+     return {intentId:prior.intent_id,reviewId:rid,state:prior.state,plan:prior.plan,replayed:true,checkoutAuthorized:false as const,stockReserved:hold?.state==='reserved'&&Date.parse(hold.expiresAt)>Date.now(),paymentCreated:prior.m8_payment_id!==null,orderId:prior.m1_order_id,paymentId:prior.m8_payment_id};
     }
     const plan=await configuredPlan(c,actor,scope,version,id,rid,input.expectedDraftDigest);
     const checksum=planDigest(plan),requestHash=planDigest(['configured-intent:v1',buyer,actor,key,checksum]);
@@ -294,7 +294,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     await c.query('INSERT INTO tala_integration_v2.dine_in_checkout_bindings(intent_id,session_id,customer_id,store_id,branch_id,review_digest,expected_total_minor,review_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[intent.intent_id,id,actor,scope.storeId,scope.branchId,input.expectedDraftDigest,plan.evidence.expectedTotalMinor,new Date(plan.reviewExpires)]);
     await c.query('INSERT INTO tala_integration_v2.dine_in_group_checkout_claims(review_id,intent_id) VALUES($1,$2)',[rid,intent.intent_id]);
     await c.query('INSERT INTO tala_integration_v2.dine_in_configured_intent_plans(intent_id,review_id,plan_digest,plan) VALUES($1,$2,$3,$4::jsonb)',[intent.intent_id,rid,checksum,JSON.stringify(plan)]);
-    return {intentId:intent.intent_id,reviewId:rid,state:'started',plan,replayed:false,checkoutAuthorized:false as const,stockReserved:false as const,paymentCreated:false as const};
+    return {intentId:intent.intent_id,reviewId:rid,state:'started',plan,replayed:false,checkoutAuthorized:false as const,stockReserved:false as const,paymentCreated:false as const,orderId:null,paymentId:null};
    },key);
   },
   /** Reserve only the immutable plan's base inventory using the existing M6
