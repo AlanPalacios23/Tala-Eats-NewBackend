@@ -14,7 +14,7 @@ import {createCashOrder,previewCart,type CreateInput}
  from '../../../src/modules/orders/checkout.ts';
 import {IntegrationError,validUuid} from '../src/events.js';
 import {quoteOrder} from '../../../src/modules/orders/pricing.js';
-import {readModifierGroups} from '../../../src/modules/whatsapp/modifiers.ts';
+import {readModifierGroups,schemaDigest,applyModifierGroup,priceModifiers,type ModifierSelection,type ModifierState} from '../../../src/modules/whatsapp/modifiers.ts';
 
 export type CatalogQuoteLabConfig={integrationPool:Pool,restaurantsPool:Pool,ordersPool:Pool};
 export type CatalogLabConfig=CatalogQuoteLabConfig&{usersPool:Pool,usersPasswordPepper:Buffer};
@@ -316,6 +316,54 @@ export async function assertPlainDineInCatalogLab(config:CatalogQuoteLabConfig,i
   }
   await c.query('COMMIT');
  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+}
+/** Advisory quote for mixed draft only. No checkout authority. Caller holds
+ * existing table lock and has verified participant identity. Base inventory
+ * is checked once per variant across all distinct configurations. */
+export type ConfiguredDraftLine=LinkedCartLine&{configuration?:{schemaDigest:string;selections:ModifierSelection[];baseUnitMinor:string;unitMinor:string;labels:string[]}};
+export async function previewDineInConfiguredDraftLab(config:CatalogQuoteLabConfig,c:PoolClient,scope:{storeId:string;branchId:string},lines:ConfiguredDraftLine[]){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CUSTOM_DRAFT_ONLY')throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_DISABLED');
+ if(!Array.isArray(lines)||lines.length<1||lines.length>500)throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_INVALID');
+ const base=new Map<string,LinkedCartLine>();
+ for(const l of lines){
+  const row=normalizedCart({...scope,lines:[{variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.expectedVariantVersion}]}).lines[0]!;
+  const old=base.get(row.variantId);
+  if(old&&old.expectedVariantVersion!==row.expectedVariantVersion)throw new IntegrationError('DINE_IN_GROUP_VARIANT_CHANGED');
+  const quantity=(old?.quantity??0)+row.quantity;
+  if(quantity>100)throw new IntegrationError('DINE_IN_GROUP_QUANTITY_LIMIT');
+  base.set(row.variantId,{...row,quantity});
+ }
+ const cart=normalizedCart({...scope,lines:[...base.values()]});
+ const {verified}=await verifiedCatalogLines(config,cart,c,'dine_in');
+ const db=await config.ordersPool.connect();
+ try{
+  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  await db.query("SET LOCAL statement_timeout='8000ms'");
+  const schemas=new Map<string,Awaited<ReturnType<typeof readModifierGroups>>>();
+  for(const v of verified)schemas.set(v.variantId,await readModifierGroups(db,{...scope,variantId:v.variantId}));
+  const priced=lines.map(l=>{
+   const v=verified.find(x=>x.variantId===l.variantId)!;
+   const groups=schemas.get(l.variantId)!;
+   if(!l.configuration){
+    if(groups.length)throw new IntegrationError('DINE_IN_MODIFIER_CHECKOUT_NOT_SUPPORTED');
+    return {variantId:l.variantId,name:v.name,quantity:l.quantity,unitMinor:v.unitMinor,labels:[] as string[]};
+   }
+   const x=l.configuration;
+   if(!groups.length||x.schemaDigest!==schemaDigest(groups)||x.baseUnitMinor!==v.unitMinor||!Array.isArray(x.selections)||x.selections.length>8)throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_SCHEMA_CHANGED');
+   let state:ModifierState|undefined;
+   const seen=new Set<string>();
+   for(const selection of x.selections){
+    if(seen.has(selection.groupId))throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_INVALID');
+    seen.add(selection.groupId);state=applyModifierGroup(groups,state,selection.groupId,selection.optionIds);
+   }
+   const price=priceModifiers(groups,state),unit=String(BigInt(v.unitMinor)+price.extraMinor);
+   if(!price.valid||unit!==x.unitMinor||JSON.stringify(price.labels)!==JSON.stringify(x.labels))throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_PRICE_CHANGED');
+   return {variantId:l.variantId,name:v.name,quantity:l.quantity,unitMinor:unit,labels:price.labels};
+  });
+  const q=quoteOrder({fulfillment:'dine_in',lines:priced.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  await db.query('COMMIT');
+  return {policyVersion:q.policyVersion,itemsMinor:String(q.itemsMinor),serviceFeeMinor:String(q.serviceFeeMinor),totalMinor:String(q.totalMinor),lines:priced,previewOnly:true as const,checkoutAuthorized:false as const,stockReserved:false as const,paymentAuthorized:false as const,commercialReady:false as const};
+ }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
 }
 export async function previewLinkedDineInQuote(config:CatalogQuoteLabConfig,input:LinkedPickupCart){
  noProduction();quoteConfigGuard(config);
