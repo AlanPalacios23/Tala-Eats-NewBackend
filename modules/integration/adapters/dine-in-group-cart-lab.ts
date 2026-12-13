@@ -154,6 +154,15 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     return {...result,replayed:false};
    });
   },
+  /** Owner-only draft read, even when a price or stock change prevents a quote.
+   * No group/customer identifiers and no permission to bypass review fences. */
+  async readOwnDraft(credential:string,sessionId:string){
+   const id=validUuid(sessionId);
+   return transaction(credential,id,null,async(c,actor,scope)=>{
+    const own=(await read(c,id)).find(r=>r.customer_id===actor);
+    return {sessionId:id,ownVersion:own?.version??0,ownLines:canonicalLines(scope,own?.lines??[]),checkoutAuthorized:false as const};
+   });
+  },
   async preview(credential:string,sessionId:string){
    const id=validUuid(sessionId);
    return transaction(credential,id,null,async(c,actor,scope,version)=>{
