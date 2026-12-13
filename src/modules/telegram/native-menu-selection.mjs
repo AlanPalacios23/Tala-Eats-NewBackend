@@ -72,7 +72,10 @@ async function showOwnCart(session,port,now){
   keyboard.push([{text:'Editar '+(i+1),callback_data:'native:edit:'+(i+1)+':'+code},{text:'Quitar '+(i+1),callback_data:'native:remove:'+(i+1)+':'+code}]);
  }
  const custom=(own.customLines??[]).map((l,i)=>(i+1)+'. '+l.quantity+' × '+l.name+' ('+l.labels.join(', ')+')');
- if(custom.length){await port.assertVisit();return {text:'Personalizaciones guardadas, no cobrables todavía:\n'+custom.join('\n').slice(0,2300)+'\nProductos sin personalización guardados: '+edit.lines.length+'. No hay total de compra confirmado. Quita las personalizaciones antes de editar o revisar el carrito normal.',reply_markup:{keyboard:[...custom.map((_,i)=>[{text:'Quitar personalizacion '+(i+1)+' '+code}]),[{text:'Ver menú'}]],resize_keyboard:true,one_time_keyboard:true}};}
+ if(custom.length){let estimate=null;try{if(typeof port.previewConfigured==='function')estimate=await port.previewConfigured();}catch{/* stored selections remain visible */}
+ if(estimate&&estimate.ownVersion!==edit.ownVersion)throw Error('DINE_IN_MENU_CART_CHANGED');
+ const totals=estimate?'\nTu total estimado: '+money(estimate.ownQuote?.totalMinor??0)+' MXN\nTotal estimado de la mesa: '+money(estimate.groupTotalMinor)+' MXN.':'\nNo hay cotización vigente.';
+ await port.assertVisit();return {text:'Personalizaciones guardadas, no cobrables todavía:\n'+custom.join('\n').slice(0,2300)+'\nProductos sin personalización guardados: '+edit.lines.length+totals+'\nNo hay total de compra confirmado. Quita las personalizaciones antes de editar o revisar el carrito normal.',reply_markup:{keyboard:[...custom.map((_,i)=>[{text:'Quitar personalizacion '+(i+1)+' '+code}]),[{text:'Ver menú'}]],resize_keyboard:true,one_time_keyboard:true}};}
  await port.assertVisit();
  return {text:(quote?cartText(quote):'Tu carrito requiere una nueva cotización. No hay total confirmado.')+(labels.length?'\n\nTus productos:\n'+labels.join('\n').slice(0,1800):''),...(keyboard.length?{reply_markup:{inline_keyboard:keyboard}}:{})};
 }
