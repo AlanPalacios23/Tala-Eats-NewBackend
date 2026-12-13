@@ -32,6 +32,7 @@ import {IntegrationError,validUuid} from '../src/events.js';
 import {resolveCoveredDeliveryAddress,type CoveredLocationConfig} from './inventory-checkout-lab.js';
 import {requireApprovedV4Snapshot,requireApprovedDineInSnapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
+import {groupCheckoutGate,verifyGroupCheckoutClaimLab,consumeGroupCheckoutClaimLab} from './dine-in-group-cart-lab.js';
 
 export type StripeTestLabConfig=CatalogLabConfig&{paymentsPool:Pool};
 type Intent={intent_id:string,m4_customer_id:string,m1_buyer_id:string,
@@ -233,11 +234,14 @@ export async function prepareCustomizedStripeTestLabPickup(config:StripeTestLabC
  */
 export async function bindDineInCheckoutIntentLab(config:StripeTestLabConfig,input:{
  m4SessionToken:string;cart:LinkedPickupCart;idempotencyKey:string;sessionId:string;
- sessionVersion:number;reviewDigest:string;reviewExpires:number;expectedTotalMinor:string;hosted?:true
+ sessionVersion:number;reviewDigest:string;reviewExpires:number;expectedTotalMinor:string;hosted?:true;groupReviewId?:string
 }){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_INTENT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY')throw new IntegrationError('DINE_IN_INTENT_DISABLED');
  if(input.hosted!==undefined&&(input.hosted!==true||!hostedWindowEnabled()||process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY'))throw new IntegrationError('DINE_IN_HOSTED_DISABLED');
  const cart=normalizedCart(input.cart),sessionId=validUuid(input.sessionId);
+ const groupReviewId=input.groupReviewId===undefined?null:validUuid(input.groupReviewId);
+ if(groupReviewId){groupCheckoutGate();if(input.hosted!==true||input.idempotencyKey!=='group-review-'+groupReviewId)throw new IntegrationError('DINE_IN_GROUP_REVIEW_INVALID');}
+ else if(input.idempotencyKey.startsWith('group-review-'))throw new IntegrationError('DINE_IN_GROUP_REVIEW_INVALID');
  if(!validKey(input.idempotencyKey)||!Number.isSafeInteger(input.sessionVersion)||input.sessionVersion<1||
   !/^[a-f0-9]{64}$/.test(input.reviewDigest)||!Number.isSafeInteger(input.reviewExpires)||input.reviewExpires<=Date.now()||
   input.reviewExpires>Date.now()+300000||!/^[1-9][0-9]{0,8}$/.test(input.expectedTotalMinor)||BigInt(input.expectedTotalMinor)>100000000n)
@@ -264,11 +268,14 @@ export async function bindDineInCheckoutIntentLab(config:StripeTestLabConfig,inp
    const quote=await previewLinkedDineInQuote(config,cart);
    if(quote.totalMinor!==input.expectedTotalMinor||dineInQuoteDigest({sessionId,sessionVersion:membership.version},quote)!==input.reviewDigest||input.reviewExpires<=Date.now())throw new IntegrationError('DINE_IN_REVIEW_CHANGED');
    const mode:IntentMode={fulfillment:'dine_in',sessionId,sessionVersion:membership.version,reviewDigest:input.reviewDigest,reviewExpires:input.reviewExpires,...(input.hosted===true?{hosted:true as const}:{})};
+   const groupClaim=groupReviewId?await verifyGroupCheckoutClaimLab(c,{reviewId:groupReviewId,sessionId,payerId:m4Id,scope:{storeId:cart.storeId,branchId:cart.branchId},sessionVersion:membership.version,cartLines:cart.lines,quote,reviewExpires:input.reviewExpires,idempotencyKey:input.idempotencyKey}):null;
    const intent=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode);
+   if(groupClaim?.intentId&&groupClaim.intentId!==intent.intent_id)throw new IntegrationError('DINE_IN_GROUP_CLAIM_CONFLICT');
    if(intent.state!=='started'||intent.m1_order_id||intent.m8_payment_id)throw new IntegrationError('DINE_IN_INTENT_NOT_PREPARABLE');
    await c.query('INSERT INTO tala_integration_v2.dine_in_checkout_bindings(intent_id,session_id,customer_id,store_id,branch_id,review_digest,expected_total_minor,review_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(intent_id) DO NOTHING',[intent.intent_id,sessionId,m4Id,cart.storeId,cart.branchId,input.reviewDigest,input.expectedTotalMinor,new Date(input.reviewExpires)]);
    const bound=(await c.query<{ok:boolean}>('SELECT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings WHERE intent_id=$1 AND session_id=$2 AND customer_id=$3 AND store_id=$4 AND branch_id=$5 AND review_digest=$6 AND expected_total_minor=$7 AND review_expires_at=$8) AS ok',[intent.intent_id,sessionId,m4Id,cart.storeId,cart.branchId,input.reviewDigest,input.expectedTotalMinor,new Date(input.reviewExpires)])).rows[0];
    if(bound?.ok!==true)throw new IntegrationError('DINE_IN_INTENT_BINDING_CONFLICT');
+   if(groupReviewId&&groupClaim&&!groupClaim.intentId)await consumeGroupCheckoutClaimLab(c,{reviewId:groupReviewId,intentId:intent.intent_id,sessionId,required:groupClaim.required});
    await c.query('COMMIT');
    return {intentId:intent.intent_id,sessionId,totalMinor:quote.totalMinor,checkoutAuthorized:false as const,stockReserved:false as const,paymentCreated:false as const};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
