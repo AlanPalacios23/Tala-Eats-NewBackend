@@ -22,7 +22,7 @@ type OwnedInput={sessionToken:string,orderId:string,paymentId:string,fulfillment
 export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,input:OwnedInput){
  return preparePlan(config,input,false);
 }
-/** Separate read-only contract for a session already attached to a durable claim. */
+/** Separate read-only plan for an existing durable provider claim. */
 export async function prepareRecoveredDineInPlanLab(config:CheckoutPlanLabConfig,input:OwnedInput&{fulfillment:'dine_in'}){
  return preparePlan(config,input,true);
 }
@@ -52,7 +52,6 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
   if(recovering){
    const issued=await config.integrationPool.query(`SELECT 1 FROM tala_integration_v2.hosted_checkout_windows w
     JOIN tala_integration_v2.hosted_checkout_claims q USING(intent_id)
-    JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id)
     WHERE w.intent_id=$1 AND w.payment_id=$2 AND w.expires_at>clock_timestamp()`,[intent.intent_id,p.id]);
    if(issued.rowCount!==1)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
   }
