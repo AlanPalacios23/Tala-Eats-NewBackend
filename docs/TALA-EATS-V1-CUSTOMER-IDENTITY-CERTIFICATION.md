@@ -1,0 +1,41 @@
+# TALA EATS V1 — Acta de aceptación de registro nativo Telegram
+Fecha: 12-dic-2026 (CST). PR #27, rama feat/core-v2-unified.
+## Alcance
+Registro e identificación de clientes exclusivamente en candidato aislado TEST. Sin Mini App obligatoria, correo verificable ni contraseña introducida por el usuario. No se autoriza LIVE, altas públicas, contactos reales, comercio, cambios de la instancia Kali instalada ni recuperación automática por teléfono. El estado comercial sigue NO-GO.
+
+## Implementación y procedencia
+- M11 043: telegram_contact_requests (cinco minutos, consentimiento vigente), bindings únicos por bot/sujeto y bot/phoneHash, recibo inmutable por update/request, revocaciones append-only. Clave HMAC dedicada, separación de dominios; no almacenamiento del contacto original, no PII en IA o logs. La prueba del contacto Telegram no equivale a SMS ni documento de identidad.
+- M4 extensión 010: identidad Telegram independiente y exclusivamente customer, marcador técnico no entregable tg.UUID@users.invalid, email_verified_at nulo, ausencia de password_credentials. Sesión temporal de cinco minutos auth_source=telegram, revocada al terminar callback interno. Las sesiones tradicionales conservan sus controles de email/password y MFA; se impide elevación de rol en cuenta nativa.
+- M11 044: vínculo con M1 de procedencia native_telegram_projection_lab, verified_email_match=false. Se reutiliza customer_identity_links y tabla de proyección M1, no se fusionan cuentas existentes. Los commits entre DB no son atómicos globalmente; la reanudación repite la prueba nativa y reaprovecha la identidad única y la proyección, y el acceso requiere vínculo final activo.
+- Host telegram-contact-registration-lab.mjs y telegram-native-identity-runtime.mjs: prueba privada actual y consentimiento durable bajo lock, registro, consulta de perfil, cancelación, revocación y bloqueo de colisiones. El polling intercepta contacto antes de texto/Groq. b1a8ca5 reconoce lenguaje natural; 383d858 ofrece registro después de consentimiento/rol cliente y rechaza convivencia con modo DEMO de cuenta; 4999a07 añade pruebas. Sin ruta HTTP pública ni initData fabricado.
+- M4 010 y M11 043/044 incluidas en manifiesto TEST y CI, con hashes de migración. Migraciones históricas intactas. 9044565/b553e86 repararon SQL y conteo de archivos; no se desactivaron guardias.
+
+## Matriz de aceptación
+Las pruebas de integración en unified-identity-dispatch-db.test.ts verifican:
+1. Gate default-deny, consentimiento vigente y botón nativo, rechazo de terceros y números reales.
+2. Consumo único del contacto, concurrencia, repetición tras reinicio, colisión, cancelación.
+3. Dos cuentas independientes M4/M1; no verificación de email/SMS, sin credencial password M4, sin cambio a merchant.
+4. Sesión interna, perfil propio, revocación al concluir, suspensión.
+5. Acceso a una sesión de mesa mediante M4/M11, rechazo del no participante.
+6. Respuestas chat sin identificadores internos, rechazo de usuarios no admitidos y registro natural.
+7. Revocación idempotente y bloqueo de acceso posterior.
+8. Pruebas de regresión de pedidos, piloto Telegram, RC3 y ensayo de migración/restauración PostgreSQL 16/18.
+
+## Evidencia CI al corte inicial
+| Revisión | Pedidos | Telegram | RC3 | M11 |
+|---|---|---|---|---|
+| 7d94da30f3db1d89ddd26385f495855aeb3812d1 | PASS 49072385577 | PASS 49072385574 | PASS 49072385569 | En ejecución 49072385682 |
+| efa749234ea2d619ac2a4440d16397e6b1e9b8f6 | PASS 49072442905 | PASS 49072442877 | PASS 49072442956 | En ejecución 49072442897 |
+| 4999a0702627f75720d8ef18a27ef6c91551fad3 | Pendiente | Pendiente | Pendiente | Pendiente |
+
+Ensayos M11 de upgrade privado PG16/18 de 7d94da3: jobs 150948703020 / 150948702868 PASS. No confundir con aprobación de la suite M11 completa. No declarar registro PASS integral hasta resultado de la revisión relevante.
+
+## Condiciones de ejecución
+Solo NODE_ENV=test, CORE_V2_INTEGRATION_RUNTIME=isolated-lab, CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false, TALA_TELEGRAM_NATIVE_CHAT_APPROVAL=I_APPROVE_SYNTHETIC_NATIVE_CHAT_ONLY, TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL=I_APPROVE_SYNTHETIC_NATIVE_CONTACT_REGISTRATION_ONLY, TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL=I_APPROVE_SYNTHETIC_TELEGRAM_NATIVE_IDENTITY_ONLY. DB loopback TEST, allowlist privada, clave telefónica y pepper M4 independientes, custodia segura; no activar en el bot actual ni incluir valores secretos en documentación. El modo DEMO de cuenta debe estar deshabilitado. El modo aislado acepta exclusivamente NANP ficticios 555-0100 a 0199; no intentar registrar contactos reales en este entorno.
+
+## Límites y criterios para promoción
+- Completar/confirmar CI del código candidato; no declarar PASS de una revisión no certificada.
+- Recuperación de número/cuenta reasignada requiere prueba independiente y soporte autorizado; actualmente colisión y revocación se bloquean, no se transfieren por coincidencia telefónica. Revisión de retención/privacidad, mínimo privilegio y gestión/rotación de claves antes de alta real.
+- Validar en dispositivos Telegram iOS/Android y Kali privado con política aprobada; integrar todas las herramientas conversacionales de compra con la autoridad nativa, sin exponer bearer ni alias al cliente. La prueba de mesa no acredita el checkout completo desde Telegram.
+- Identidad de personal/restaurantes es otra puerta de aceptación; este registro no concede esos roles.
+- COMMERCIAL_READY=false. No merge, despliegue ni pagos reales en esta entrega.
