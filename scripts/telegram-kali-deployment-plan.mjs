@@ -13,7 +13,7 @@ const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','p
 const groups=[
  ['tala_core_v2_test','TELEGRAM_ORDERS_QUOTE_DB_URL',['migrations/','modules/integration/m1-extension/','modules/whatsapp/migrations/']],
  ['tala_restaurants_v2_test','TELEGRAM_CATALOG_DB_URL',['modules/restaurants/migrations/','modules/integration/m6-extension/']],
- ['tala_users_v2_test','TELEGRAM_DEMO_USERS_DB_URL',['modules/users/migrations/']],
+ ['tala_users_v2_test','TELEGRAM_DEMO_USERS_DB_URL',['modules/users/migrations/','modules/integration/m4-extension/']],
  ['tala_payments_v2_test','TELEGRAM_DEMO_PAYMENTS_DB_URL',['modules/payments/migrations/','modules/integration/m8-extension/']],
  ['tala_finance_v2_test','TELEGRAM_DEMO_FINANCE_DB_URL',['modules/finance/migrations/']],
  ['tala_locations_v2_test','TELEGRAM_DEMO_LOCATIONS_DB_URL',['modules/locations/migrations/']],
