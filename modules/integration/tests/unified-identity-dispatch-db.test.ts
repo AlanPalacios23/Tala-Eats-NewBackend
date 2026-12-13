@@ -1169,11 +1169,11 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   const count=notifications.length;
   await restartNotifier(async(recipient:number,message:{text:string})=>{notifications.push({recipient,text:message.text});});
   assert.equal(notifications.length,count);
-  const buyerId=(await integrationPool.query<{m1_customer_id:string}>('SELECT m1_customer_id FROM tala_integration_v2.customer_identity_links WHERE m4_user_id=$1',[aId])).rows[0]!.m1_customer_id;
-  const receiptOrders=(await ordersPool.query<{id:string}>("SELECT id FROM tala_core_v2.orders WHERE buyer_id=$1 AND dine_in_session_id=$2 AND status='delivered'",[buyerId,nativeVisit.sessionId])).rows;
+  const nativeReceiptBuyerId=(await integrationPool.query<{m1_customer_id:string}>('SELECT m1_customer_id FROM tala_integration_v2.customer_identity_links WHERE m4_user_id=$1',[aId])).rows[0]!.m1_customer_id;
+  const receiptOrders=(await ordersPool.query<{id:string}>("SELECT id FROM tala_core_v2.orders WHERE buyer_id=$1 AND dine_in_session_id=$2 AND status='delivered'",[nativeReceiptBuyerId,nativeVisit.sessionId])).rows;
   assert.equal(receiptOrders.length,1);assert.ok(receiptOrders[0]!.id.startsWith(ref));
   const {readBuyerReceipt}=await import('../../../src/modules/orders/orders-read.js');
-  const receipt=await readBuyerReceipt(ordersPool,buyerId,receiptOrders[0]!.id);
+  const receipt=await readBuyerReceipt(ordersPool,nativeReceiptBuyerId,receiptOrders[0]!.id);
   assert.equal(receipt.totalMinor,'4280');assert.deepEqual(receipt.lines[0]?.modifierLabels,['Salsa: Verde']);
   const otherBuyer=(await integrationPool.query<{m1_customer_id:string}>('SELECT m1_customer_id FROM tala_integration_v2.customer_identity_links WHERE m4_user_id=$1',[bId])).rows[0]!.m1_customer_id;
   await assert.rejects(readBuyerReceipt(ordersPool,otherBuyer,receiptOrders[0]!.id),/ORDER_NOT_FOUND/);
