@@ -240,13 +240,17 @@ test('M1 native dine-in schema requires immutable table context and rejects cash
   const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
   Object.assign(process.env,flags);
   try{
-   const input:StripeLabOrderInput={restaurantId:s.restaurantId,fulfillment:'dine_in',idempotencyKey:id(),dineInContext:{storeId:s.storeId,branchId:s.branchId,tableId:id(),sessionId:id()},lines:[{productId:s.m1ProductId,name:'Mesa schema — 500 g',quantity:10,unitMinor:'3500'}]};
+   const input:StripeLabOrderInput={restaurantId:s.restaurantId,fulfillment:'dine_in',idempotencyKey:id(),dineInContext:{storeId:s.storeId,branchId:s.branchId,tableId:id(),sessionId:id()},dineInVariantRefs:[{productId:s.m1ProductId,variantId:s.cart.lines[0]!.variantId}],lines:[{productId:s.m1ProductId,name:'Mesa schema — 500 g',quantity:10,unitMinor:'3500'}]};
    delete process.env.TALA_DINE_IN_M1_APPROVAL;
    await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input),isError('DINE_IN_M1_DISABLED'));
    process.env.TALA_DINE_IN_M1_APPROVAL=flags.TALA_DINE_IN_M1_APPROVAL;
    const {dineInContext: omittedContext,...withoutContext}=input;
    assert.ok(omittedContext);
    await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,withoutContext),isError('DINE_IN_M1_CONTEXT_INVALID'));
+   const {dineInVariantRefs:omittedRefs,...withoutRefs}=input;
+   assert.ok(omittedRefs);
+   await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,withoutRefs),isError('DINE_IN_M1_VARIANT_REFS_REQUIRED'));
+   assert.deepEqual(await physical(f.config,s),{m6:20,m1:20});
    const results=await Promise.all([createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input),createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input)]);
    assert.equal(results[0].orderId,results[1].orderId);
    assert.equal(results.filter(x=>!x.replayed).length,1);
