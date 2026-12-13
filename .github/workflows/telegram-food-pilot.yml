@@ -75,6 +75,7 @@ jobs:
             createdb "$db"
             for file in "modules/$module/migrations/"*.sql; do psql -X -v ON_ERROR_STOP=1 -d "$db" -f "$file" >/dev/null; done
           done
+          psql -X -v ON_ERROR_STOP=1 -d tala_users_v2_test -f modules/integration/m4-extension/010_telegram_native_customer_lab.sql
           for file in migrations/*.sql; do psql -X -v ON_ERROR_STOP=1 -d tala_core_v2_test -f "$file" >/dev/null; done
           psql -X -v ON_ERROR_STOP=1 -d tala_core_v2_test -f modules/integration/m1-extension/011_telegram_demo_customer_projection.sql
           psql -X -v ON_ERROR_STOP=1 -d tala_restaurants_v2_test -f modules/integration/m6-extension/008_order_stock_holds.sql
