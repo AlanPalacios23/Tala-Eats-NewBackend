@@ -12,6 +12,8 @@ import {quoteOrder} from '../../../src/modules/orders/pricing.js';
 import {inspectM6StockHold,reserveM6BranchStock} from '../m6-extension/reservations.js';
 import type {StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {normalizedCart,previewLinkedDineInQuote,previewDineInConfiguredDraftLab,inspectDineInConfiguredDraftLab,resolveLinkedBuyer,type CatalogLabConfig,type LinkedCartLine} from './catalog-checkout-lab.js';
+import {createLabM1StripeAwaitingPayment} from '../m1-extension/stripe-test-orders.js';
+import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {configuredOrderGate,canonicalConfiguredEvidence,type DineInConfigurationLine} from '../m1-extension/dine-in-configured-lines.js';
 const fail=(code:string):never=>{throw new IntegrationError(code);};
 function guard(){
@@ -331,6 +333,47 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     if(changed.rowCount!==1)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
     await c.query("INSERT INTO tala_integration_v2.stripe_test_intent_events(intent_id,event_type) VALUES($1,'stripe.reserved') ON CONFLICT DO NOTHING",[row.intent_id]);
     return {intentId:row.intent_id,reviewId:rid,state:'reserved' as const,holdExpiresAt:hold.expiresAt,replayed:hold.replayed,stockReserved:true as const,orderCreated:false as const,paymentCreated:false as const,checkoutAuthorized:false as const,commercialReady:false as const};
+   },key);
+  },
+  /** Host-only pending order from the durable M11 plan and matching M6 hold.
+   * No M8 payment, provider issuance or contribution consumption. */
+  async commitConfiguredPendingOrder(credential:string,input:{sessionId:string;reviewId:string;expectedDraftDigest:string;confirmed:true}){
+   configuredBindingGate();
+   if(process.env.TALA_DINE_IN_CONFIGURED_PENDING_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_PENDING_ONLY'||process.env.TALA_DINE_IN_CONFIGURED_RESERVE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_RESERVE_ONLY'||process.env.TALA_DINE_IN_STOCK_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY')return fail('DINE_IN_CONFIGURED_PENDING_DISABLED');
+   if(input.confirmed!==true)return fail('DINE_IN_GROUP_CHECKOUT_CONFIRMATION_REQUIRED');
+   const id=validUuid(input.sessionId),rid=validUuid(input.reviewId),key='configured-review-'+rid;
+   if(!/^[a-f0-9]{64}$/.test(input.expectedDraftDigest))return fail('DINE_IN_GROUP_REVIEW_INVALID');
+   return transaction(credential,id,null,async(c,actor,scope,version)=>{
+    const buyer=await resolveLinkedBuyer(config,credential,c);
+    type Plan=Awaited<ReturnType<typeof configuredPlan>>;
+    const row=(await c.query<{intent_id:string;state:string;request_hash:string;plan_digest:string;plan:Plan;review_digest:string;expected_total_minor:string;review_expires_at:Date;m1_order_id:string|null;m8_payment_id:string|null;table_id:string}>(`SELECT i.intent_id,i.state,i.request_hash,i.m1_order_id,i.m8_payment_id,p.plan_digest,p.plan,b.review_digest,b.expected_total_minor::text,b.review_expires_at,s.table_id
+      FROM tala_integration_v2.dine_in_configured_intent_plans p JOIN tala_integration_v2.dine_in_group_reviews r ON r.review_id=p.review_id
+      JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=p.intent_id
+      JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id
+      JOIN tala_integration_v2.dine_in_sessions s ON s.id=b.session_id
+      WHERE p.review_id=$1 AND r.session_id=$2 AND r.payer_id=$3 AND i.m4_customer_id=$3 AND i.m1_buyer_id=$4 AND i.idempotency_key=$5 AND b.session_id=$2 AND b.customer_id=$3 AND b.store_id=$6 AND b.branch_id=$7`,[rid,id,actor,buyer,key,scope.storeId,scope.branchId])).rows[0];
+    if(!row||!['reserved','order_created'].includes(row.state)||row.m8_payment_id)return fail('DINE_IN_INTENT_NOT_PREPARABLE');
+    const plan=row.plan,expires=new Date(row.review_expires_at).getTime();
+    if(row.review_digest!==input.expectedDraftDigest||plan.evidence.draftDigest!==input.expectedDraftDigest||plan.evidence.reviewId!==rid||plan.evidence.expectedTotalMinor!==row.expected_total_minor||plan.reviewExpires!==expires||plan.sessionVersion!==version||plan.scope.sessionId!==id||plan.scope.tableId!==row.table_id||plan.scope.storeId!==scope.storeId||plan.scope.branchId!==scope.branchId||row.plan_digest!==planDigest(plan)||row.request_hash!==planDigest(['configured-intent:v1',buyer,actor,key,row.plan_digest]))return fail('DINE_IN_CONFIGURED_BIND_CONFLICT');
+    const before=await inspectM6StockHold(config.restaurantsPool,row.intent_id);
+    if(!before||before.state!=='reserved'||before.orderId)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    // Recheck exact fingerprint by invoking the idempotent M6 reserve port.
+    const hold=await reserveM6BranchStock(config.restaurantsPool,{holdId:row.intent_id,...scope,lines:plan.reserveLines,ttlSeconds:300,fulfillment:'dine_in'});
+    if(!hold.replayed||hold.state!=='reserved'||hold.lines.length!==plan.reserveLines.length||plan.reserveLines.some(l=>!hold.lines.some(h=>h.variantId===l.variantId&&h.quantity===l.quantity&&h.variantVersion===l.expectedVersion&&h.priceMinor===l.expectedPriceMinor&&h.name===l.expectedName)))return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    const prior=(await config.ordersPool.query<{id:string}>('SELECT id FROM tala_core_v2.orders WHERE buyer_id=$1 AND idempotency_key=$2',[buyer,key])).rows[0];
+    if(row.m1_order_id&&prior?.id!==row.m1_order_id)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    if(!prior&&(expires<=Date.now()||Date.parse(hold.expiresAt)<=Date.now()||row.state!=='reserved'))return fail('DINE_IN_GROUP_REVIEW_EXPIRED');
+    // M1 rechecks the frozen base rows and modifier schema under its locks.
+    // Retry after interrupted commit uses the same buyer/key and full evidence.
+    const order=await createLabM1StripeAwaitingPayment(config.ordersPool,buyer,{restaurantId:plan.restaurantId,lines:plan.baseLines,idempotencyKey:key,fulfillment:'dine_in',dineInContext:plan.scope,dineInVariantRefs:plan.variantRefs,dineInConfigured:plan.evidence});
+    if(order.status!=='awaiting_payment'||order.totalMinor!==row.expected_total_minor||row.m1_order_id&&row.m1_order_id!==order.orderId)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    const stored=(await config.ordersPool.query<{price_snapshot:unknown}>('SELECT price_snapshot FROM tala_core_v2.orders WHERE id=$1 AND buyer_id=$2 AND payment_status=\'pending\'',[order.orderId,buyer])).rows[0];
+    if(!stored)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    await assertStoredM1OrderLines(config.ordersPool,order.orderId,stored.price_snapshot);
+    const changed=await c.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='order_created',m1_order_id=$2,updated_at=clock_timestamp() WHERE intent_id=$1 AND state IN ('reserved','order_created') AND (m1_order_id IS NULL OR m1_order_id=$2) AND m8_payment_id IS NULL",[row.intent_id,order.orderId]);
+    if(changed.rowCount!==1)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    await c.query("INSERT INTO tala_integration_v2.stripe_test_intent_events(intent_id,event_type) VALUES($1,'stripe.order_created') ON CONFLICT DO NOTHING",[row.intent_id]);
+    return {intentId:row.intent_id,reviewId:rid,orderId:order.orderId,totalMinor:order.totalMinor,state:'order_created' as const,replayed:order.replayed,stockReserved:true as const,paymentCreated:false as const,paymentAuthorized:false as const,commercialReady:false as const};
    },key);
   },
   async readActiveConfiguredReview(credential:string,sessionId:string){
