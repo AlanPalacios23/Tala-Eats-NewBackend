@@ -11,7 +11,7 @@ type AuthPorts={
  authorizeStaff:(credential:unknown,scope:Scope)=>Promise<{actorId:string}>;
  authenticateCustomer:(credential:unknown)=>Promise<{customerId:string}>;
  /** Trusted host check of the canonical M1 orders, not a caller assertion. */
- assertCloseReady?:(input:Scope&{tableId:string;sessionId:string})=>Promise<void>;
+ assertCloseReady?:(input:Scope&{tableId:string;sessionId:string},connection:PoolClient)=>Promise<void>;
 };
 type TableRow={id:string;store_id:string;branch_id:string;label:string;capacity:number;version:number;enabled:boolean};
 type SessionRow={id:string;capacity:number;version:number};
@@ -190,7 +190,7 @@ export function createDineInTableService(config:{pool:Pool;qrKey:Buffer;auth:Aut
     WHERE b.session_id=$1 AND (i.state NOT IN ('verified','expired')
     OR (i.state='verified' AND (i.m1_order_id IS NULL OR i.m8_payment_id IS NULL))) LIMIT 1`,[sessionId]);
    if(blocked.rowCount)return fail('DINE_IN_CLOSE_PENDING_CHECKOUT');
-   await auth.assertCloseReady!({...s,tableId:id,sessionId});
+   await auth.assertCloseReady!({...s,tableId:id,sessionId},c);
    const result=await c.query('UPDATE tala_integration_v2.dine_in_sessions SET closed_at=clock_timestamp(),closed_by=$2,version=version+1 WHERE id=$1 AND closed_at IS NULL AND version=$3',[sessionId,actor,input.expectedVersion]);
    if(result.rowCount!==1)return fail('DINE_IN_SESSION_CHANGED');
    return {sessionId,tableId:id,closed:true as const,sessionVersion:input.expectedVersion+1,testOnly:true as const,commercialReady:false as const};

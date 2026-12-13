@@ -198,7 +198,8 @@ test('configured chat review binds explicit confirmation to displayed price, vis
  const confirm=opened.reply_markup.keyboard[0][0].text;
  assert.match((await nativeConfiguredReviewReply(confirm,session,{...p,visit:{...p.visit,sessionId:branchId}},now)).text,/no está vigente/);
  assert.equal(freezes,0);
- assert.match((await nativeConfiguredReviewReply(confirm,session,p,now+120001)).text,/no está vigente/);
+ assert.match(opened.text,/4 minutos/);assert.equal(session.nativeConfiguredReview.expires,now+240000);
+ assert.match((await nativeConfiguredReviewReply(confirm,session,p,now+240001)).text,/no está vigente/);
  assert.equal(freezes,0);
  await nativeConfiguredReviewReply('Revisar la mesa',session,p,now);
  await nativeConfiguredReviewReply('Confirmar revision '+session.nativeConfiguredReview.code,session,p,now);
@@ -282,4 +283,24 @@ test('native checkout recovery never invokes a fresh checkout or returns a forei
  assert.match(reply.text,/misma compra/);assert.equal(recoveries,1);assert.equal(reply.protect_content,true);
  const bad=await nativeConfiguredReviewReply('Recuperar enlace de pago',{}, {...p,recoverCheckout:async()=>({url:'https://example.test/c/pay/cs_test_Recover123',testOnly:true,paymentConfirmed:false})},now);
  assert.doesNotMatch(bad.text,/example\.test/);
+});
+
+
+test('draft repair decreases a stale line without reading its changed catalog version',async()=>{
+ const {nativeSelectionReply}=await import('../src/modules/telegram/native-menu-selection.mjs');
+ const session={};let version=2,lines=[{variantId,quantity:6,expectedVariantVersion:1}];
+ const p=port({readOwnDraft:async()=>({ownVersion:version,ownLines:lines}),cartPreview:async()=>{throw Error('stale');},read:async()=>{throw Error('stale');},cartReplace:async input=>{assert.equal(input.expectedVersion,version);lines=input.lines;version++;},describeModifiers:async()=>{throw Error('unexpected read');}});
+ await nativeSelectionReply('Mi carrito',session,p,1,now);
+ const reply=await nativeSelectionReply('Editar 1 '+session.nativeCartEdit.code+' cantidad 2',session,p,2,now);
+ assert.equal(lines[0].quantity,2);assert.match(reply.text,/Actualicé/);assert.match(reply.text,/No hay total confirmado/);
+});
+
+test('large mixed carts show final customization and no false confirmed total',async()=>{
+ const {nativeSelectionReply}=await import('../src/modules/telegram/native-menu-selection.mjs');
+ const customLines=Array.from({length:35},(_,i)=>({configurationId:i.toString(16).padStart(64,'0'),quantity:1,name:'Platillo '+i+' '+('detalle '.repeat(15)),labels:['Sin cebolla']}));
+ const p=port({readOwnDraft:async()=>({ownVersion:1,ownLines:[],customLines}),cartPreview:async()=>{throw Error('mixed');},cartReplace:async()=>{throw Error('unexpected write');}});
+ const reply=await nativeSelectionReply('Mi carrito',{},p,1,now);
+ assert.match(reply.text,/Platillo 34/);assert.match(reply.text,/No hay cotización vigente/);assert.ok(reply.text.length>3500);
+ const sent=[];await sendNativeMenuReply({api:async(_method,body)=>sent.push(body),chatId:123,reply});
+ assert.equal(sent.map(x=>x.text).join(''),reply.text);assert.ok(sent.slice(0,-1).every(x=>!x.reply_markup));
 });

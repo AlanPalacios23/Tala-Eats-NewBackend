@@ -46,7 +46,7 @@ async function account(pool:pg.Pool,role:'merchant'|'courier'|'customer'){
  const login=await loginLabUser(pool,{email,password,secret:pepper});
  return {id,email,session:login.sessionToken};
 }
-test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver accounts, revocation and guarded dispatch',{skip:!enabled,timeout:480000},async()=>{
+test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver accounts, revocation and guarded dispatch',{skip:!enabled,timeout:1200000},async()=>{
  const usersPool=new pg.Pool({connectionString:urls.users}),ordersPool=new pg.Pool({connectionString:urls.orders}),restaurantsPool=new pg.Pool({connectionString:urls.restaurants}),integrationPool=new pg.Pool({connectionString:urls.integration}),paymentsPool=new pg.Pool({connectionString:urls.payments});
  const financePool=new pg.Pool({connectionString:urls.finance});
  const config={usersPool,ordersPool,restaurantsPool,integrationPool,paymentsPool,financePool,usersPasswordPepper:pepper};
@@ -557,6 +557,14 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.payment.verified.test'",[lateOrder.orderId])).rows[0]?.n,1);
   assert.equal((await integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[lateOrder.intentId])).rows[0]?.state,'verified');
 
+  // Pagination and direct order selection cannot bypass merchant scope.
+  const firstKitchenPage=await merchant.listDineInKitchenOrders({...kitchenInput,limit:1});
+  assert.equal(firstKitchenPage.orders.length,1);assert.ok(firstKitchenPage.nextOrderCursor);
+  const secondKitchenPage=await merchant.listDineInKitchenOrders({...kitchenInput,limit:1,afterOrderId:firstKitchenPage.nextOrderCursor!});
+  assert.equal(secondKitchenPage.orders.length,1);assert.notEqual(secondKitchenPage.orders[0]!.orderId,firstKitchenPage.orders[0]!.orderId);
+  assert.equal((await merchant.listDineInKitchenOrders({...kitchenInput,limit:1,orderId:secondKitchenPage.orders[0]!.orderId})).orders[0]!.orderId,secondKitchenPage.orders[0]!.orderId);
+  await assert.rejects(merchant.listDineInKitchenOrders({...kitchenInput,afterOrderId:uid()}),denied('M11_MERCHANT_CURSOR_INVALID'));
+  await assert.rejects(merchant.listDineInKitchenOrders({...kitchenInput,sessionToken:foreign.session,orderId:paidOrder.orderId}),denied('M11_MERCHANT_SESSION_REQUIRED'));
   // Reuse the original paid order; all staff transitions share the M1 outbox.
   const command={...kitchenInput,orderId:paidOrder.orderId,tableId:table.tableId,sessionId:service.sessionId,expectedVersion:kitchen.version,operationId:uid(),target:'confirmed' as const};
   await assert.rejects(merchant.advanceKitchenOrder(command),denied('M11_MERCHANT_DINE_IN_SCOPE_REQUIRED'));
@@ -584,6 +592,17 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    const next=await merchant.advanceDineInKitchenOrder({...command,orderId:lateOrder.orderId,operationId:uid(),expectedVersion:remainingVersion,target});
    remainingVersion=next.version;
   }
+  // Inject the observable M1-committed/M6-not-restored intermediate read,
+  // using the real existing hold, without falsifying persistent payment state.
+  const interruptedRefundOrders=new Proxy(ordersPool,{get(target,key){
+   if(key==='query')return async(sql:string,args?:unknown[])=>{
+    if(sql.includes("SELECT id FROM tala_core_v2.orders WHERE fulfillment='dine_in'")&&sql.includes("payment_status='refunded'"))return {rows:[{id:lateOrder.orderId}],rowCount:1};
+    return target.query(sql,args);
+   };
+   const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
+  }});
+  const refundBlockedTables=createDineInExistingIdentityService({...config,ordersPool:interruptedRefundOrders,qrKey:randomBytes(32)});
+  await assert.rejects(refundBlockedTables.closeSession(owner.session,{...closeInput,operationId:uid()}),denied('DINE_IN_CLOSE_PENDING_COMPENSATION'));
   await assert.rejects(tables.closeSession(foreign.session,closeInput));
   const closed=await Promise.all([tables.closeSession(owner.session,closeInput),tables.closeSession(owner.session,closeInput)]);
   assert.deepEqual(closed[0],closed[1]);assert.equal(closed[0].closed,true);
@@ -606,6 +625,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   const frozen=await Promise.all([group.freezeReview(foreign.session,freeze),group.freezeReview(foreign.session,freeze)]);
   assert.equal(frozen.filter(x=>!x.replayed).length,1);
   assert.equal(frozen[0].requiredApprovals,2);assert.equal(frozen[0].approvedCount,1);assert.equal(frozen[0].reviewComplete,false);
+  assert.ok(Date.parse(frozen[0].expiresAt)-Date.now()>180000);assert.ok(Date.parse(frozen[0].expiresAt)-Date.now()<=240000);
   await assert.rejects(group.replaceOwn(guest.session,{sessionId:nextVisit.sessionId,operationId:uid(),expectedVersion:1,lines:[]}),denied('DINE_IN_GROUP_REVIEW_FROZEN'));
   await assert.rejects(group.freezeReview(guest.session,{...freeze,operationId:uid()}),denied('DINE_IN_GROUP_REVIEW_FROZEN'));
   const groupBuy={m4SessionToken:foreign.session,sessionId:nextVisit.sessionId,reviewId:frozen[0].reviewId,confirmed:true as const};
@@ -652,9 +672,41 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await cancelExpiredUnissuedDineInCheckoutLab(config,expiryHost,groupBound[0].intentId);
   const terminalGroup=await readBoundGroupCheckoutLab(config,recoveryInput);
   assert.equal(terminalGroup.state,'expired');assert.equal(terminalGroup.plan,null);
+  // Add a different participant's customization after terminal expiry.
+  // The original guest's consumed plain draft must restore without touching it.
+  const third=await account(usersPool,'customer');
+  const thirdBuyer=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Mixed LAB',$2,'customer') RETURNING id",[third.email,await hashPassword(password)])).rows[0]!.id;
+  await linkControlledCustomerAccounts(config,{m4SessionToken:third.session,m1SessionToken:await issueSession(ordersPool,thirdBuyer)});
+  await tables.joinSession(third.session,{...join,confirmedSessionId:nextVisit.sessionId,operationId:uid()});
+  const extraProduct=await createProduct(restaurantsPool,{actorId:owner.id},{storeId:store.id,operationId:uid(),name:'Extra LAB',category:'Comida'});
+  const extraVariant=await createVariant(restaurantsPool,{actorId:owner.id},{storeId:store.id,productId:extraProduct.id,operationId:uid(),label:'Porción',priceCents:3500,stockQuantity:0,trackStock:true});
+  await enableBranchInventory(restaurantsPool,{actorId:owner.id},{storeId:store.id,variantId:extraVariant.id,expectedVersion:1});
+  await adjustBranchStock(restaurantsPool,{actorId:owner.id},{...scope,variantId:extraVariant.id,operationId:uid(),delta:20,reason:'restock'});
+  const extraM1=(await ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.catalog_products(restaurant_id,name,price_minor,stock,is_available) VALUES($1,'Extra LAB — Porción',3500,20,true) RETURNING id",[restaurantId])).rows[0]!.id;
+  await linkM6VariantToM1Catalog(config,{authenticated:true,canLinkCatalog:true},{...scope,variantId:extraVariant.id,m1RestaurantId:restaurantId,m1ProductId:extraM1});
+  const extraGroups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'500'}]}];
+  await ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[scope.storeId,scope.branchId,extraVariant.id,JSON.stringify(extraGroups)]);
+  const {readModifierGroups,schemaDigest}=await import('../../../src/modules/whatsapp/modifiers.js');
+  const extraDb=await ordersPool.connect();let extraDigest:string;
+  try{extraDigest=schemaDigest(await readModifierGroups(extraDb,{...scope,variantId:extraVariant.id}));}finally{extraDb.release();}
+  process.env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL='I_APPROVE_ISOLATED_DINE_IN_CUSTOM_DRAFT_ONLY';
+  const extraSaved=await group.saveOwnCustomization(third.session,{sessionId:nextVisit.sessionId,operationId:uid(),expectedVersion:0,line:{variantId:extraVariant.id,quantity:1,expectedVariantVersion:2,schemaDigest:extraDigest,selections:[{groupId:'salsa',optionIds:['verde']}],expectedTotalMinor:'4280'}});
   const restored=await Promise.all([group.restoreOwnExpired(guest.session,restoreInput,paymentsPool),group.restoreOwnExpired(guest.session,restoreInput,paymentsPool)]);
   assert.equal(restored.filter(x=>!x.replayed).length,1);assert.equal(restored[0]!.version,3);
-  assert.equal((await group.preview(guest.session,nextVisit.sessionId)).ownLines[0]?.quantity,1);
+  assert.equal((await group.readOwnDraft(guest.session,nextVisit.sessionId)).ownLines[0]?.quantity,1);
+  assert.equal((await group.readOwnDraft(third.session,nextVisit.sessionId)).customLines[0]?.configurationId,extraSaved.line.configurationId);
+  assert.equal((await group.previewConfiguredDraft(guest.session,nextVisit.sessionId)).groupTotalMinor,'8025');
+  // A stale unrelated item may invalidate a quote but cannot trap a draft.
+  await ordersPool.query('UPDATE tala_core_v2.catalog_products SET is_available=false WHERE id=$1',[extraM1]);
+  try{
+   await group.replaceOwn(guest.session,{sessionId:nextVisit.sessionId,operationId:uid(),expectedVersion:3,lines:[]});
+   assert.equal((await group.readOwnDraft(guest.session,nextVisit.sessionId)).ownLines.length,0);
+   await assert.rejects(group.previewConfiguredDraft(third.session,nextVisit.sessionId));
+   await assert.rejects(group.replaceOwn(guest.session,{sessionId:nextVisit.sessionId,operationId:uid(),expectedVersion:4,lines:[oneLine]}));
+  }finally{await ordersPool.query('UPDATE tala_core_v2.catalog_products SET is_available=true WHERE id=$1',[extraM1]);}
+  await group.replaceOwn(guest.session,{sessionId:nextVisit.sessionId,operationId:uid(),expectedVersion:4,lines:[oneLine]});
+  await group.removeOwnCustomization(third.session,{sessionId:nextVisit.sessionId,operationId:uid(),expectedVersion:extraSaved.version,configurationId:extraSaved.line.configurationId});
+  process.env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL='';
   assert.equal((await group.preview(foreign.session,nextVisit.sessionId)).ownLines.length,0);
   await group.restoreOwnExpired(foreign.session,restoreInput,paymentsPool);
   const individualDraft=await group.preview(guest.session,nextVisit.sessionId);
