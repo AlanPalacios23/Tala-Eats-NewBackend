@@ -107,7 +107,12 @@ if(!approved||!uid||process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATI
    archives.push({db,file:db+'.dump',sha256:hash.digest('hex')});
    await quiescent();
   }
-  await writeFile(join(folder,'manifest.json'),JSON.stringify({source:sha,createdAt:new Date().toISOString(),archives,media,labRoleMetadata:'lab-role.json',archiveListVerified:true,restoreVerified:false,commercialReady:false},null,2),{mode:0o600,flag:'wx'});
+  const metadata=[];
+  for(const file of ['pilot.env','lab-role.json']){
+   const hash=createHash('sha256');for await(const part of createReadStream(join(folder,file)))hash.update(part);
+   metadata.push({file,sha256:hash.digest('hex')});
+  }
+  await writeFile(join(folder,'manifest.json'),JSON.stringify({version:2,source:sha,createdAt:new Date().toISOString(),archives,media,metadata,labRoleMetadata:'lab-role.json',archiveListVerified:true,restoreVerified:false,commercialReady:false},null,2),{mode:0o600,flag:'wx'});
   console.log('TELEGRAM_LAB_BACKUP_ARCHIVES='+archives.length);
   console.log('TELEGRAM_LAB_BACKUP_ID='+folder.split('/').at(-1));
   console.log('TELEGRAM_LAB_BACKUP_MEDIA='+media.filter(x=>x.backedUp).length);

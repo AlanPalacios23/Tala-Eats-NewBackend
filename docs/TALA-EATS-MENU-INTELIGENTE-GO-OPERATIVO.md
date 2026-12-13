@@ -50,3 +50,13 @@ CI no certifica la configuración real. Mantener commercialReady=false, LIVE,
 payouts y HTTP comercial deshabilitados. GO privado requiere inventario,
 historial, restore, configuración y aprobación de mantenimiento; GO comercial
 requiere nueva certificación y retiro explícito de restricciones sintéticas.
+
+## Verificación de integridad del respaldo v2
+La herramienta de backup registra hashes también para pilot.env y lab-role.json.
+Guardar por separado el SHA-256 de manifest.json obtenido al crear el respaldo.
+```bash
+node scripts/telegram-kali-backup-verify.mjs /ruta/privada/predeploy-XXXX SHA_ORIGEN HASH_MANIFIESTO
+```
+La verificación es de solo lectura, deniega archivos alterados, symlinks y permisos
+inseguros. No prueba que los dumps puedan restaurarse: el ensayo con el respaldo
+real sigue siendo obligatorio. Los manifiestos v1 requieren revisión independiente.

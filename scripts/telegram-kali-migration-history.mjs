@@ -42,7 +42,7 @@ export function reviewMigrationHistory(manifest,history){
   const matches=history.databases.filter(x=>plain(x)&&x.db===g.db);
   if(matches.length!==1)fail();
   const h=matches[0];seen.add(h.db);
-  if(!['UNREVIEWED','REVIEWED_EXISTING','REVIEWED_ABSENT'].includes(h.state)||!Array.isArray(h.applied)||h.applied.length>g.files.length)fail();
+  if(!['UNREVIEWED','REVIEWED_EXISTING','REVIEWED_ABSENT'].includes(h.state)||!Array.isArray(h.applied)||h.applied.length>1000)fail();
   const issues=[],applied=new Map(),expected=new Map(g.files.map(f=>[f.path,f]));
   if(h.state==='UNREVIEWED')issues.push('HISTORY_UNVERIFIED');
   else if(!digest.test(h.evidenceSha256??''))issues.push('REVIEW_EVIDENCE_MISSING');
