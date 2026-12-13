@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac,randomBytes,randomUUID as uid} from 'node:crypto';
 import pg from 'pg';
+import {createTelegramDineInMenuLab} from '../adapters/telegram-dine-in-menu-lab.js';
 import {linkM6VariantToM1Catalog} from '../adapters/catalog-checkout-lab.js';
 import {createDineInGroupCartLab,aggregateDineInGroupLines} from '../adapters/dine-in-group-cart-lab.js';
 import {createDineInHostedSessionLab,readTelegramDineInHostedLinkLab} from '../adapters/telegram-hosted-session-lab.js';
@@ -47,7 +48,7 @@ async function account(pool:pg.Pool,role:'merchant'|'courier'|'customer'){
 test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver accounts, revocation and guarded dispatch',{skip:!enabled,timeout:300000},async()=>{
  const usersPool=new pg.Pool({connectionString:urls.users}),ordersPool=new pg.Pool({connectionString:urls.orders}),restaurantsPool=new pg.Pool({connectionString:urls.restaurants}),integrationPool=new pg.Pool({connectionString:urls.integration}),paymentsPool=new pg.Pool({connectionString:urls.payments});
  const config={usersPool,ordersPool,restaurantsPool,integrationPool,paymentsPool,usersPasswordPepper:pepper};
- const flags={TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL:'',TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL:'',TALA_DINE_IN_GROUP_RESTORE_APPROVAL:'',TALA_DINE_IN_GROUP_CHECKOUT_APPROVAL:'',TALA_DINE_IN_GROUP_REVIEW_APPROVAL:'',TALA_DINE_IN_GROUP_CART_APPROVAL:'',TALA_DINE_IN_CLOSE_APPROVAL:'',TALA_DINE_IN_KITCHEN_APPROVAL:'',TALA_DINE_IN_HOSTED_LINK_APPROVAL:'',TALA_DINE_IN_HOSTED_RECOVERY_WORKER_APPROVAL:'',TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY',TALA_DINE_IN_NONISSUANCE_APPROVAL:'',TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_DINE_IN_HOSTED_WINDOW_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY',TALA_DINE_IN_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_DINE_IN_UNISSUED_CANCEL_APPROVAL:'I_APPROVE_ISOLATED_UNISSUED_DINE_IN_CANCEL_ONLY',TALA_DINE_IN_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY',TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const flags={TALA_TELEGRAM_DINE_IN_MENU_APPROVAL:'',TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL:'',TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL:'',TALA_DINE_IN_GROUP_RESTORE_APPROVAL:'',TALA_DINE_IN_GROUP_CHECKOUT_APPROVAL:'',TALA_DINE_IN_GROUP_REVIEW_APPROVAL:'',TALA_DINE_IN_GROUP_CART_APPROVAL:'',TALA_DINE_IN_CLOSE_APPROVAL:'',TALA_DINE_IN_KITCHEN_APPROVAL:'',TALA_DINE_IN_HOSTED_LINK_APPROVAL:'',TALA_DINE_IN_HOSTED_RECOVERY_WORKER_APPROVAL:'',TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY',TALA_DINE_IN_NONISSUANCE_APPROVAL:'',TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_DINE_IN_HOSTED_WINDOW_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY',TALA_DINE_IN_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_DINE_IN_UNISSUED_CANCEL_APPROVAL:'I_APPROVE_ISOLATED_UNISSUED_DINE_IN_CANCEL_ONLY',TALA_DINE_IN_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY',TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{close:()=>Promise<void>;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>}|undefined;
  try{
@@ -716,6 +717,20 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    assert.equal(visit,null);
    await tables.joinSession(token,{...join,confirmedSessionId:nextVisit.sessionId,operationId:uid()});
    assert.equal((await tables.readCustomerSession(token,nextVisit.sessionId)).sessionId,nextVisit.sessionId);
+   const scopedMenu=createTelegramDineInMenuLab(config);
+   await assert.rejects(scopedMenu.forCustomer(token),denied('DINE_IN_MENU_DISABLED'));
+   process.env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY';
+   const menu=await scopedMenu.forCustomer(token);
+   const page=await menu.page();
+   assert.equal(menu.visit.sessionId,nextVisit.sessionId);
+   assert.ok(page.offers.some(o=>o.variantId===variant.id&&o.priceMinor==='3500'));
+   assert.ok(page.offers.every(o=>o.storeId===scope.storeId&&o.branchId===scope.branchId));
+   assert.equal(await menu.read({...scope,branchId:uid(),variantId:variant.id}),null);
+   const {nativeMenuReply}=await import(new URL('../../../src/modules/telegram/native-menu.mjs',import.meta.url).href);
+   const visual=await nativeMenuReply('Ver menú',{},menu,null);
+   assert.ok(visual.menuCards.some((x:{caption:string})=>x.caption.includes('$35.00 MXN')));
+   assert.ok(visual.menuCards.every((x:{photo:unknown})=>x.photo===null));
+   assert.equal((await menu.page('zzzz inexistente')).offers.length,0);
    return {id:profile.id};
   });
   assert.equal(nativeProfile.id,aId);
@@ -723,6 +738,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await restarted.withCustomer(contactUpdate(contactB,23,{text:'Mi cuenta'}),async(token:string)=>{
    assert.equal((await readAuthenticatedProfile(usersPool,{sessionToken:token,secret:pepper})).id,bId);
    await assert.rejects(tables.readCustomerSession(token,nextVisit.sessionId),denied('DINE_IN_SESSION_UNAVAILABLE'));
+   await assert.rejects(createTelegramDineInMenuLab(config).forCustomer(token),denied('DINE_IN_MENU_VISIT_REQUIRED'));
    return true;
   });
   const {createNativeIdentityChatHandler,nativeIdentityAction}=await import(new URL('../adapters/telegram-native-identity-runtime.mjs',import.meta.url).href);
