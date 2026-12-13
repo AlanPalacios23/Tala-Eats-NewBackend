@@ -12,7 +12,7 @@ import type {Pool} from 'pg';
 import {runLabTickLoop} from '../src/lab-tick-loop.js';
 
 type Host={authenticated?:boolean;canReconcileHostedTest?:boolean};
-type Signed={raw:Buffer;signature:string};
+type Signed={raw:Buffer;signature:string;receivedAt?:number};
 type Evidence={kind:'paid';sessionEvent:Signed;intentEvent:Signed}|{kind:'expired';sessionEvent:Signed};
 type Candidate=Awaited<ReturnType<typeof listDineInHostedRecoveryLab>>['items'][number];
 type Options={
