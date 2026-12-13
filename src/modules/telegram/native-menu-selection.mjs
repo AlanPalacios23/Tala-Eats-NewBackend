@@ -42,7 +42,7 @@ const operationId=(visitId,code,updateId)=>{
 };
 function cartText(cart){
  const own=cart.ownQuote,group=cart.quote;
- return 'Tu selección de prueba:\n'+(own?.lines?.length?own.lines.map(l=>l.quantity+' × '+l.name+' · '+money(BigInt(l.unitMinor)*BigInt(l.quantity))).join('\n'):'Aún no tienes productos.')+'\nTu total estimado: '+money(own?.totalMinor??0)+' MXN\nTotal de la mesa: '+money(group?.totalMinor??0)+' MXN\nNo se reservó inventario ni se realizó ningún cobro.';
+ return 'Tu selección de prueba:\n'+(own?.lines?.length?own.lines.map(l=>l.quantity+' × '+l.name+' · '+money(BigInt(l.unitMinor)*BigInt(l.quantity))).join('\n').slice(0,1800):'Aún no tienes productos.')+'\nTu total estimado: '+money(own?.totalMinor??0)+' MXN\nTotal de la mesa: '+money(group?.totalMinor??0)+' MXN\nNo se reservó inventario ni se realizó ningún cobro.';
 }
 async function showOwnCart(session,port,now){
  delete session.nativeMenuSelection;delete session.nativeCartEdit;
@@ -120,12 +120,13 @@ export async function nativeSelectionReply(raw,session,port,updateId,now=Date.no
  if(intent.kind==='customize')return {text:'El producto ya no tiene esas opciones. Consulta el menú nuevamente.'};
  if(intent.kind==='choose')return {text:'Elegiste '+selected.name+' — '+selected.label+'. ¿Cuántas unidades quieres? Se fijará la cantidad de este producto, no se sumará a la anterior.',reply_markup:{inline_keyboard:[1,2,3,6,10].map(n=>[{text:String(n)+' unidad(es)',callback_data:'native:set:'+intent.index+':'+intent.code+':'+n}])}};
  if(!Number.isSafeInteger(updateId)||updateId<0)throw Error('DINE_IN_MENU_UPDATE_INVALID');
- const own=await port.cartPreview();
+ const own=typeof port.readOwnDraft==='function'?await port.readOwnDraft():await port.cartPreview();
  if(own.ownVersion!==current.ownVersion)return {text:'Tu selección cambió desde que viste esta ficha. Vuelve a consultar el menú antes de modificarla.'};
  const lines=own.ownLines.filter(l=>l.variantId!==selected.variantId);
  lines.push({variantId:selected.variantId,quantity:intent.quantity,expectedVariantVersion:selected.version});
  await port.assertVisit();
  await port.cartReplace({operationId:operationId(current.visitId,current.code,updateId),expectedVersion:current.ownVersion,lines});
  delete session.nativeMenuSelection;delete session.nativeCartEdit;
- return {text:'Guardé tu cantidad en el carrito de la mesa.\n'+cartText(await port.cartPreview()),reply_markup:{keyboard:[[{text:'Ver menú'}],[{text:'Mi carrito'}]],resize_keyboard:true,one_time_keyboard:true}};
+ let summary;try{summary=cartText(await port.cartPreview());}catch{summary='La cantidad quedó guardada; todavía no puedo confirmar un total actualizado. Consulta Mi carrito.';}
+ return {text:'Guardé tu cantidad en el carrito de la mesa.\n'+summary,reply_markup:{keyboard:[[{text:'Ver menú'}],[{text:'Mi carrito'}]],resize_keyboard:true,one_time_keyboard:true}};
 }
