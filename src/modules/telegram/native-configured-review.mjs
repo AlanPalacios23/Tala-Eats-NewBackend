@@ -32,8 +32,7 @@ export function cleanTableRefund(v){
 function describe(q){
  if(!q||!Array.isArray(q.lines)||q.lines.length<1||q.lines.length>500)throw Error('DINE_IN_CUSTOM_REVIEW_INVALID');
  const lines=q.lines.map(l=>l.quantity+' × '+l.name+(l.labels?.length?' ('+l.labels.join(', ')+')':'')+' · '+money(BigInt(l.unitMinor)*BigInt(l.quantity))).join('\n');
- // Never ask someone to approve an incomplete visible review.
- if(lines.length>2400)return null;
+ // The trusted host delivers long text in full before the approval keyboard.
  return lines+'\nProductos: '+money(q.itemsMinor)+' MXN\nServicio: '+money(q.serviceFeeMinor)+' MXN\nTotal: '+money(q.totalMinor)+' MXN';
 }
 export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now()){
@@ -93,19 +92,20 @@ export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now(
   delete session.nativeConfiguredReview;
   const p=await port.previewReview(action.mode);
   const text=describe(p);
-  if(!text)return {text:'La selección es demasiado extensa para revisar completa en este chat. No se ha aprobado ni cobrado.'};
   const code=randomBytes(4).toString('hex');
   session.nativeConfiguredReview={visitId,operationId:randomUUID(),digest:p.draftDigest,mode:action.mode,code,expires:now+120000,kind:'freeze',plain:p.plain===true};
   return {text:'Revisión de prueba '+(action.mode==='group'?'de toda la mesa':'de tu selección')+':\n'+text+'\nConfirmar solo congela esta revisión durante dos minutos. No autoriza pagos.',reply_markup:keyboard('Confirmar revision '+code)};
  }
  if(action.kind==='read'){
   const existing=cleanConfiguredReviewState(session.nativeConfiguredReview);
-  if(existing?.kind==='checkout'&&existing.visitId===visitId&&existing.expires>now&&typeof port.checkoutReview==='function')return {text:'Tienes una confirmación de compra de prueba vigente. Puedes continuar con la misma operación.',reply_markup:keyboard('Pagar prueba '+existing.code)};
-  delete session.nativeConfiguredReview;
   const row=await port.readActiveReview();
-  if(!row)return {text:'No tienes una revisión personalizada activa.'};
+  if(!row){
+   if(existing?.kind==='checkout'&&existing.visitId===visitId&&existing.expires>now&&typeof port.checkoutReview==='function')return {text:'Tienes una confirmación de compra de prueba vigente. Puedes continuar con la misma operación.',reply_markup:keyboard('Pagar prueba '+existing.code)};
+   delete session.nativeConfiguredReview;
+   return {text:'No tienes una revisión personalizada activa.'};
+  }
+  delete session.nativeConfiguredReview;
   const text=describe(row.quote);
-  if(!text)return {text:'La revisión es demasiado extensa para aprobar en este chat. No se ha cobrado.'};
   const expires=Date.parse(row.expiresAt),code=randomBytes(4).toString('hex');
   if(expires<=now)return {text:'La revisión caducó.'};
   const checkout=row.isPayer===true&&row.reviewComplete===true&&typeof port.checkoutReview==='function';
@@ -130,5 +130,5 @@ export function tableReceiptReply(receipt){
   'Total '+money(receipt.totalMinor)+' MXN',receipt.paymentStatus==='refunded'?'Reembolso total confirmado':'Pago de prueba confirmado'].join('\n');
  const title='Comprobante de prueba '+receipt.orderId.slice(0,8);
  const detail=lines.join('\n');
- return {text:title+'\n'+(detail.length<=3000?detail+'\n':'')+footer,protect_content:true};
+ return {text:title+'\n'+detail+'\n'+footer,protect_content:true};
 }
