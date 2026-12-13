@@ -8,6 +8,7 @@ import {resolveSession} from '../../../src/modules/orders/lab-auth.js';
 import {attestCashMerchantRemittance} from '../../../src/modules/orders/cash-remittance.js';
 import {OrderServiceError} from '../../../src/modules/orders/checkout.js';
 import {advanceMerchantOrder,MerchantOrderError,type MerchantOrderAction} from '../../../src/modules/orders/merchant-orders.js';
+import {completeDineInServiceLab} from '../m1-extension/dine-in-service.js';
 import {readStore} from '../../restaurants/src/stores.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 type Config={usersPool:Pool;ordersPool:Pool;restaurantsPool:Pool;integrationPool:Pool;usersPasswordPepper:Buffer};
@@ -203,7 +204,8 @@ export function createMerchantIdentityBridgeLab(config:Config){
     const found=await config.ordersPool.query('SELECT 1 FROM tala_core_v2.orders o WHERE o.restaurant_id=$1 AND '+activeMembership+' AND o.id=$3 AND o.fulfillment=\'dine_in\' AND o.dine_in_store_id=$4 AND o.dine_in_branch_id=$5 AND o.dine_in_table_id=$6 AND o.dine_in_session_id=$7',[scope.m1RestaurantId,m1,id,scope.storeId,scope.branchId,tableId,sessionId]);
     if(!found.rowCount)return fail('M11_MERCHANT_ORDER_NOT_FOUND');
     try{
-     const result=await advanceMerchantOrder(config.ordersPool,{orderId:id,actorId:m1,commandKey:op,expectedVersion:BigInt(input.expectedVersion),target:input.target,dineInContext:{storeId:scope.storeId,branchId:scope.branchId,tableId,sessionId}});
+     const command={orderId:id,actorId:m1,commandKey:op,expectedVersion:BigInt(input.expectedVersion)};
+     const result=input.target==='delivered'?await completeDineInServiceLab(config.ordersPool,{...command,dineInContext:{storeId:scope.storeId,branchId:scope.branchId,tableId,sessionId}}):await advanceMerchantOrder(config.ordersPool,{...command,target:input.target});
      return {orderId:result.orderId,status:result.status,version:String(result.version),replayed:result.replayed,tableId,sessionId,commercialReady:false as const,testOnly:true as const,financialWrites:false as const};
     }catch(e){if(e instanceof MerchantOrderError)throw new IntegrationError('M11_MERCHANT_'+e.code);throw e;}
    });
@@ -220,8 +222,9 @@ export function createMerchantIdentityBridgeLab(config:Config){
    return withReadScope(config,input,async(scope,m1)=>{
     // Exact branch and active M1 account + membership must be present
     // immediately before invoking the existing transactional M1 service.
-    const found=await config.ordersPool.query('SELECT 1 FROM tala_core_v2.orders o WHERE o.restaurant_id=$1 AND '+activeMembership+' AND o.id=$3',[scope.m1RestaurantId,m1,id]);
+    const found=await config.ordersPool.query<{fulfillment:string}>('SELECT o.fulfillment FROM tala_core_v2.orders o WHERE o.restaurant_id=$1 AND '+activeMembership+' AND o.id=$3',[scope.m1RestaurantId,m1,id]);
     if(!found.rowCount)return fail('M11_MERCHANT_ORDER_NOT_FOUND');
+    if(found.rows[0]?.fulfillment==='dine_in')return fail('M11_MERCHANT_DINE_IN_SCOPE_REQUIRED');
     let result;
     try{
      result=await advanceMerchantOrder(config.ordersPool,{orderId:id,actorId:m1,commandKey:op,
