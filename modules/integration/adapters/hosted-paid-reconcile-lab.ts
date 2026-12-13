@@ -9,14 +9,15 @@ import {requireConfiguredHostedGate,verifyBoundConfiguredOrderLab} from './confi
 import {requireApprovedDineInSnapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
-import {verifyM8TestSignature,ingestM8StripeTestWebhook} from './m8-test-boundary.js';
+import {authenticatedReceiptTime} from './dine-in-webhook-inbox-lab.js';
+import {verifyM8TestSignature,ingestM8StripeTestWebhook,ingestArchivedM8StripeTestWebhook} from './m8-test-boundary.js';
 import {reconcileStripeTestLabPickup,reconcileStripeTestLabDineIn,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {cancelExpiredHostedLabOrder} from '../m1-extension/stripe-test-orders.js';
 import {inspectM6StockHold,releaseM6BranchStock} from '../m6-extension/reservations.js';
 const object=(v:unknown):Record<string,unknown>=>{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('M13_HOSTED_EVENT_INVALID');return v as Record<string,unknown>;};
 type Signed={raw:Buffer;signature:string};
 async function signedEvent(secret:string,input:Signed){
- await verifyM8TestSignature(secret,input.raw,input.signature);
+ await verifyM8TestSignature(secret,input.raw,input.signature,authenticatedReceiptTime(input));
  const e=object(JSON.parse(input.raw.toString('utf8'))),data=object(e.data),o=object(data.object);
  if(e.livemode!==false||o.livemode!==false||typeof e.id!=='string'||!/^evt_[A-Za-z0-9]{4,128}$/.test(e.id))throw Error('M13_HOSTED_EVENT_INVALID');
  return {id:e.id,type:e.type,o,hash:createHash('sha256').update(input.raw).digest('hex')};
@@ -106,7 +107,9 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
  }catch(err){await db.query('ROLLBACK').catch(()=>{});throw err;}finally{db.release();}
  // Replay after interruption uses the exact signed PI event; the existing M8
  // handler owns the durable FundsConfirmed fact and M11 owns M1/M6 reconciliation.
- await ingestM8StripeTestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature);
+ const receiptTime=authenticatedReceiptTime(input.intentEvent);
+ if(receiptTime===undefined)await ingestM8StripeTestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature);
+ else await ingestArchivedM8StripeTestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature,receiptTime);
  return mode==='dine_in'?reconcileStripeTestLabDineIn(c,{authenticated:true,canReconcileStripeTest:true},id):reconcileStripeTestLabPickup(c,{authenticated:true,canReconcileStripeTest:true},id);
 }
 

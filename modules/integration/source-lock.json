@@ -63,8 +63,8 @@
       "domain": "payments",
       "source": "feat/core-v2-unified",
       "path": "modules/payments",
-      "tree": "b1e800307926fdf8455dada0b160b851084944f0",
-      "note": "Exact Crece source tree; isolated TEST only."
+      "tree": "129427af0a6dcb99a95a465b39aafd6ecb5e9943",
+      "note": "Exact Crece source tree; isolated TEST only. Explicit isolated TEST archived-webhook replay using authenticated receipt time; ordinary live freshness check unchanged."
     },
     {
       "id": "M9",

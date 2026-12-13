@@ -71,6 +71,18 @@ function parseEvent(raw:Buffer):VerifiedEvent|null{
 export async function ingestStripeTestWebhook(pool:Pool,secret:string,
  raw:Buffer,signature:string){
  verifyStripeTestSignature(secret,raw,signature);
+ return ingestAuthenticatedTestEvent(pool,raw);
+}
+/** Internal replay of an envelope authenticated and durably received earlier.
+ * The M11 inbox owns the receipt timestamp; never accept it from HTTP. */
+export async function ingestArchivedStripeTestWebhook(pool:Pool,secret:string,raw:Buffer,signature:string,receivedAt:number){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_WEBHOOK_INBOX_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_WEBHOOK_INBOX_ONLY'||!Number.isSafeInteger(receivedAt)||receivedAt>Date.now())throw new PaymentError('M8_STRIPE_WEBHOOK_INVALID');
+ const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+ if(d?.db!=='tala_payments_v2_test'||d.local!==true)throw new PaymentError('M8_STRIPE_WEBHOOK_INVALID');
+ verifyStripeTestSignature(secret,raw,signature,receivedAt);
+ return ingestAuthenticatedTestEvent(pool,raw);
+}
+async function ingestAuthenticatedTestEvent(pool:Pool,raw:Buffer){
  const event=parseEvent(raw);
  if(!event)return Object.freeze({ignored:true as const,applied:false});
  return tx(pool,async c=>{

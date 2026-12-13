@@ -94,7 +94,11 @@ export async function inspectM8TestChargeBalance(pool:Pool,client:M8TestClient,a
  return source.inspectStripeTestChargeBalance(pool,client,actor,id);
 }
 
-export async function verifyM8TestSignature(secret:string,raw:Buffer,signature:string){
- const source=await m8<{verifyStripeTestSignature:(secret:string,raw:Buffer,header:string)=>void}>('stripe-test-webhook');
- source.verifyStripeTestSignature(secret,raw,signature);
+export async function verifyM8TestSignature(secret:string,raw:Buffer,signature:string,receivedAt?:number){
+ const source=await m8<{verifyStripeTestSignature:(secret:string,raw:Buffer,header:string,now?:number)=>void}>('stripe-test-webhook');
+ source.verifyStripeTestSignature(secret,raw,signature,receivedAt);
+}
+export async function ingestArchivedM8StripeTestWebhook(pool:Pool,secret:string,raw:Buffer,signature:string,receivedAt:number):Promise<M8WebhookOutcome>{
+ const source=await m8<{ingestArchivedStripeTestWebhook:(pool:Pool,secret:string,raw:Buffer,signature:string,receivedAt:number)=>Promise<M8WebhookOutcome>}>('stripe-test-webhook');
+ return source.ingestArchivedStripeTestWebhook(pool,secret,raw,signature,receivedAt);
 }

@@ -20,6 +20,7 @@ type Options={
  webhookSecret:string;readEvidence:(candidate:Candidate)=>Promise<Evidence|null>;
  limit?:number;signal?:AbortSignal;
  maintenance?:{financePool:Pool};
+ refundInbox?:{replayRefunds:(afterEventId?:string,limit?:number)=>Promise<{failed:number;nextCursor:string|null}>};
 };
 function assertWorker(o:Options){
  assertHostedExecutor();
@@ -126,11 +127,12 @@ export async function tickDineInMaintenanceLab(o:{config:StripeTestLabConfig&{fi
  */
 export async function runDineInHostedRecoveryWorkerLab(o:Options&{intervalMs:number;signal:AbortSignal;onFailure?:()=>void}){
  assertWorker(o);
- let cursor:string|undefined,localCursor:string|undefined,orderCursor:string|undefined;
+ let cursor:string|undefined,localCursor:string|undefined,orderCursor:string|undefined,refundCursor:string|undefined;
  return runLabTickLoop({intervalMs:o.intervalMs,signal:o.signal,...(o.onFailure?{onFailure:o.onFailure}:{}),tick:async()=>{
   const result=await tickDineInHostedRecoveryLab(o,cursor);
   cursor=result.nextCursor??undefined;
   let failures=result.failed;
+  if(o.refundInbox&&!o.signal.aborted){const refunds=await o.refundInbox.replayRefunds(refundCursor,o.limit);refundCursor=refunds.nextCursor??undefined;failures+=refunds.failed;}
   if(o.maintenance&&!o.signal.aborted){
    const local=await tickDineInMaintenanceLab({config:{...o.config,financePool:o.maintenance.financePool},host:o.host,signal:o.signal,...(o.limit?{limit:o.limit}:{}),...(localCursor?{afterIntentId:localCursor}:{}),...(orderCursor?{afterOrderId:orderCursor}:{})});
    localCursor=local.nextIntentCursor??undefined;orderCursor=local.nextOrderCursor??undefined;failures+=local.failed;
