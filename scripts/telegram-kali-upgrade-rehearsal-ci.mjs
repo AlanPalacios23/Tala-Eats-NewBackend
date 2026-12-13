@@ -8,6 +8,7 @@ import {existsSync,mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {loadMigrationManifest,createHistoryTemplate,reviewMigrationHistory} from './telegram-kali-migration-history.mjs';
+import {buildJournaledMigration} from './telegram-migration-journal.mjs';
 const baseline='4ed902a39a63af399c93989e6fc00eab6096abff';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||!process.env.RUNNER_TEMP||!existsSync(process.env.RUNNER_TEMP)||!process.getuid?.()||process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||['CORE_V2_WRITES_ENABLED','CORE_V2_INTEGRATION_WRITES_ENABLED','CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED','CORE_V2_INTEGRATION_PAYOUTS_ENABLED'].some(k=>process.env[k]!=='false')||process.env.DATABASE_URL||process.env.STRIPE_SECRET_KEY||process.env.STRIPE_WEBHOOK_SECRET)throw Error('CI_REHEARSAL_ONLY');
 const git=(...args)=>execFileSync('git',args,{maxBuffer:8*1024*1024});
@@ -82,10 +83,31 @@ const upgrade=reviewMigrationHistory(reviewedManifest,reviewedHistory);
 assert.equal(upgrade.status,'HISTORY_PLAN_REVIEWED');assert.equal(upgrade.executionAuthorized,false);
 assert.equal(upgrade.databases.flatMap(g=>g.pending).length,newFiles.size-applied.size);
 // Forward-only missing steps, without reapplying historical DDL or seed.
+function journalRun(db,f,injectRollback=false){
+ const input=buildJournaledMigration({db,file:f,source:sha,sql:git('show',sha+':'+f.path).toString('utf8'),injectRollback});
+ return spawnSync(bin+'psql',['-X','-q','-v','ON_ERROR_STOP=1','--no-password','-d',db],{env:pgEnv,input,encoding:'utf8',maxBuffer:4*1024*1024});
+}
+let testedInterruption=false;
 for(const m of upgrade.databases){
  if(m.createDatabase)create(m.db);
- for(const f of m.pending)apply(m.db,f,sha);
+ for(const f of m.pending){
+  assert.ok(!applied.has(f.path));
+  if(!testedInterruption){
+   const failed=journalRun(m.db,f,true);assert.notEqual(failed.status,0);assert.match(failed.stderr??'',/division by zero/);
+   assert.equal(sql(m.db,"SELECT to_regclass('tala_upgrade_audit.applied_migrations') IS NULL"),'t');
+   testedInterruption=true;
+  }
+  const result=journalRun(m.db,f);
+  if(result.status!==0){console.error('JOURNALED_MIGRATION_FAILED '+f.path);console.error(result.stderr?.slice(-2500));throw Error('JOURNALED_MIGRATION_FAILED');}
+  applied.add(f.path);
+  // Replay from a new psql connection. SQL must not execute again.
+  const replay=journalRun(m.db,f);assert.equal(replay.status,0,replay.stderr);assert.match(replay.stdout??'',/MIGRATION_JOURNAL_REPLAY/);
+  assert.equal(sql(m.db,"SELECT count(*) FROM tala_upgrade_audit.applied_migrations WHERE path='"+f.path+"' AND sha256='"+f.sha256+"'"),'1');
+  console.log('UPGRADE_MIGRATION_PASS '+f.path);
+ }
 }
+assert.ok(testedInterruption);
+console.log('KALI_MIGRATION_JOURNAL_ROLLBACK_REPLAY_PASS');
 for(const group of reviewedHistory.databases){
  group.state='REVIEWED_EXISTING';
  group.applied=reviewedManifest.databases.find(g=>g.db===group.db).files.filter(f=>applied.has(f.path));

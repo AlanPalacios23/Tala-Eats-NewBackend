@@ -25,8 +25,21 @@ if [[ ! -x "$bin/initdb" ]]; then
   sudo install -m 0644 "$key" /usr/share/keyrings/tala-pgdg.asc
   printf '%s\n' 'deb [signed-by=/usr/share/keyrings/tala-pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/tala-pgdg.list >/dev/null
  fi
- sudo apt-get update -qq
- sudo apt-get install -y "postgresql-$major" "postgresql-client-$major"
+ # Only Ubuntu and the explicitly verified PGDG source are needed here.
+ # An unrelated runner vendor repository must not block PostgreSQL setup.
+ if [[ "$major" == 18 ]]; then
+  apt_sources="$(mktemp -d "$RUNNER_TEMP/tala-apt.XXXXXXXX")"
+  chmod 755 "$apt_sources"
+  [[ -f /etc/apt/sources.list.d/ubuntu.sources ]] || exit 2
+  cp /etc/apt/sources.list.d/ubuntu.sources "$apt_sources/"
+  cp /etc/apt/sources.list.d/tala-pgdg.list "$apt_sources/"
+  apt_opts=(-o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$apt_sources" -o Acquire::Retries=3)
+  sudo apt-get "${apt_opts[@]}" update -qq
+  sudo apt-get "${apt_opts[@]}" install -y "postgresql-$major" "postgresql-client-$major"
+ else
+  sudo apt-get -o Acquire::Retries=3 update -qq
+  sudo apt-get -o Acquire::Retries=3 install -y "postgresql-$major" "postgresql-client-$major"
+ fi
 fi
 # No service on the target port should be replaced. Fail closed on collision.
 if "$bin/pg_isready" -h 127.0.0.1 -p "$port" >/dev/null 2>&1; then echo CI_PORT_IN_USE >&2; exit 1; fi
