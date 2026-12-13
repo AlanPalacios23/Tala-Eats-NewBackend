@@ -1,3 +1,4 @@
+import {simulateTelegramCanonicalDeliveryPaymentLab} from './telegram-offline-payment-lab.js';
 /** Private in-process browser session for synthetic, loopback-only acceptance.
  * M4 credentials are never returned to browser or stored in chat state.
  */
@@ -6,7 +7,7 @@ import {requireTelegramCustomerConsentLab} from './telegram-account-onboarding-l
 import {registerTelegramPendingCustomerLab,issueTelegramEnrollmentChallengeLab,verifyTelegramEnrollmentLab,loginTelegramEnrolledCustomerLab} from './telegram-registration-lab.js';
 import {provisionTelegramEnrolledCustomerLab} from './telegram-provision-customer-lab.js';
 import {readTelegramCustomerSpaceLab} from './telegram-customer-space-lab.js';
-import {listTelegramDeliveryPlacesLab,previewTelegramDeliveryLab,confirmTelegramDeliveryEstimateLab} from './telegram-delivery-estimate-lab.js';
+import {listTelegramDeliveryPlacesLab,previewTelegramDeliveryLab,confirmTelegramDeliveryEstimateLab,previewTelegramCanonicalDeliveryLab} from './telegram-delivery-estimate-lab.js';
 import type {LinkedPickupCart} from './catalog-checkout-lab.js';
 import {prepareTelegramPickupPurchaseLab} from './telegram-purchase-lab.js';
 import {readTelegramBuyerReceiptLab,readTelegramOrderTrackingLab} from './telegram-tracking-lab.js';
@@ -18,7 +19,7 @@ type Review={id:string;status:string;expires:number;totalMinor:string};
 type Subject=Awaited<ReturnType<typeof requireTelegramCustomerConsentLab>>;
 type Session={subject:string;token:string;expires:number};
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
-export function createTelegramCustomerAccessLab(config:Config,offlineSink:(mail:{to:string;token:string})=>Promise<void>,delivery?:DeliveryOptions,purchase?:PurchaseOptions){
+export function createTelegramCustomerAccessLab(config:Config,offlineSink:(mail:{to:string;token:string})=>Promise<void>,delivery?:DeliveryOptions,purchase?:PurchaseOptions,deliveryPaymentKey?:Buffer){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_BROWSER_APPROVAL!=='I_APPROVE_SYNTHETIC_LOOPBACK_CUSTOMER_ACCESS_ONLY')throw Error('TELEGRAM_BROWSER_LAB_ONLY');
  if(typeof offlineSink!=='function')throw Error('TELEGRAM_BROWSER_FIXTURE_REQUIRED');
  const sessions=new Map<string,Session>(),limits=new Map<string,{count:number;until:number}>(),busy=new Set<string>();
@@ -72,6 +73,16 @@ export function createTelegramCustomerAccessLab(config:Config,offlineSink:(mail:
     const v=review as Record<string,unknown>;
     if(typeof v.expires!=='number')throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
     return {data:await confirmTelegramDeliveryEstimateLab({...config,...delivery},{...quote,review:{fingerprint:value(v,'fingerprint',64),expires:v.expires,signature:value(v,'signature',64)}})};
+   }
+   if(delivery&&purchase&&deliveryPaymentKey?.length===32&&['delivery-purchase-quote','delivery-purchase-simulate'].includes(input.action)){
+    if(!input.cart)throw Error('TELEGRAM_CART_REQUIRED');
+    const quote={...p,sessionToken:session.token,placeId:value(b,'placeId',36),cart:input.cart};
+    if(input.action==='delivery-purchase-quote')return {data:await previewTelegramCanonicalDeliveryLab({...config,...delivery},quote)};
+    const r=b.review;
+    if(!r||typeof r!=='object'||Array.isArray(r))throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
+    const v=r as Record<string,unknown>;
+    if(typeof v.expires!=='number')throw Error('TELEGRAM_DELIVERY_REVIEW_INVALID');
+    return {data:await simulateTelegramCanonicalDeliveryPaymentLab({...config,...delivery,...purchase},{...quote,review:{fingerprint:value(v,'fingerprint',64),expires:v.expires,signature:value(v,'signature',64)}},deliveryPaymentKey)};
    }
    if(purchase&&input.action==='purchase-start'){
     if(!input.cart||!input.review)throw Error('TELEGRAM_PURCHASE_REVIEW_REQUIRED');

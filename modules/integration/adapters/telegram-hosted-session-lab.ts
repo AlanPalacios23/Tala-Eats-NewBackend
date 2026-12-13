@@ -1,0 +1,97 @@
+/** Durable host-only session creation, no URL delivered to Telegram.
+ * Keep the existing M8 hosted-payment freeze until signed payment binding
+ * and stock compensation are certified. Never interpret Session creation as payment. */
+import {createHash} from 'node:crypto';
+import type {PoolClient} from 'pg';
+import {prepareOwnedCheckoutPlanLab,type CheckoutPlanLabConfig} from './owned-checkout-plan-lab.js';
+import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
+import {readTelegramCustomerLinkLab} from './telegram-identity-lab.js';
+type Config=CheckoutPlanLabConfig&Parameters<typeof readTelegramCustomerLinkLab>[0];
+type Client=ReturnType<typeof createHostedTestClient>;
+type Input={initData:string;sessionToken:string;orderId:string;paymentId:string};
+export async function createTelegramHostedSessionLab(c:Config,client:Client,host:{authenticated?:boolean;canCreateHostedTest?:boolean},p:Input){
+ assertHostedExecutor();
+ if(host?.authenticated!==true||host.canCreateHostedTest!==true)throw Error('M13_HOSTED_HOST_DENIED');
+ const link=await readTelegramCustomerLinkLab(c,p);if(!link.linked||link.revoked)throw Error('TELEGRAM_CHECKOUT_LINK_REQUIRED');
+ const plan=await prepareOwnedCheckoutPlanLab(c,p),db=await c.integrationPool.connect();let locked=false,destroy=false;
+ try{
+  locked=(await db.query<{locked:boolean}>("SELECT pg_try_advisory_lock(hashtextextended($1,8531)) AS locked",[plan.intentId])).rows[0]?.locked===true;
+  if(!locked)throw Error('M13_HOSTED_BUSY');
+  return await executeBoundHostedSession(db,client,p,plan);
+ }finally{if(locked)try{await db.query("SELECT pg_advisory_unlock(hashtextextended($1,8531))",[plan.intentId]);}catch{destroy=true;}db.release(destroy);}
+}
+
+/** Channel-neutral host-only entry for an already confirmed table purchase.
+ * The same executor and Stripe idempotency key are used by Telegram Pickup.
+ * Keep this isolated TEST gate closed in all runtime deployments.
+ */
+export async function createDineInHostedSessionLab(c:CheckoutPlanLabConfig,client:Client,host:{authenticated?:boolean;canCreateHostedTest?:boolean},p:{sessionToken:string;orderId:string;paymentId:string}){
+ assertHostedExecutor();
+ if(process.env.TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY'||process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY'||process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY'||process.env.TALA_DINE_IN_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_NONISSUANCE_ONLY')throw Error('DINE_IN_HOSTED_EXECUTOR_DISABLED');
+ if(host?.authenticated!==true||host.canCreateHostedTest!==true)throw Error('M13_HOSTED_HOST_DENIED');
+ const input={...p,fulfillment:'dine_in' as const};
+ const initial=await prepareOwnedCheckoutPlanLab(c,input);
+ const db=await c.integrationPool.connect();let lock:string|undefined,locked=false,destroy=false;
+ try{
+  const row=(await db.query<{m1_buyer_id:string;idempotency_key:string}>('SELECT m1_buyer_id,idempotency_key FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[initial.intentId])).rows[0];
+  if(!row)throw Error('M13_HOSTED_INTENT_REQUIRED');
+  lock=row.m1_buyer_id+'|'+row.idempotency_key;
+  locked=(await db.query<{locked:boolean}>('SELECT pg_try_advisory_lock(hashtextextended($1,7651)) AS locked',[lock])).rows[0]?.locked===true;
+  if(!locked)throw Error('M13_HOSTED_BUSY');
+  const plan=await prepareOwnedCheckoutPlanLab(c,input);
+  if(plan.intentId!==initial.intentId)throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  return await executeBoundHostedSession(db,client,p,plan);
+ }finally{if(locked)try{await db.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}db.release(destroy);}
+}
+/** Read-only handoff for the verified private Telegram identity. No session
+ * creation, no public route, and no URL persisted or sent by this adapter. */
+export async function readTelegramDineInHostedLinkLab(c:Config,client:Client,host:{authenticated?:boolean;canReadHostedTestLink?:boolean},p:Input){
+ assertHostedExecutor();
+ if(process.env.TALA_DINE_IN_HOSTED_LINK_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_LINK_ONLY'||process.env.TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY'||host?.authenticated!==true||host.canReadHostedTestLink!==true)throw Error('DINE_IN_HOSTED_LINK_DISABLED');
+ const link=await readTelegramCustomerLinkLab(c,p);
+ if(!link.linked||link.revoked)throw Error('TELEGRAM_CHECKOUT_LINK_REQUIRED');
+ const input={sessionToken:p.sessionToken,orderId:p.orderId,paymentId:p.paymentId,fulfillment:'dine_in' as const};
+ const initial=await prepareOwnedCheckoutPlanLab(c,input);
+ const db=await c.integrationPool.connect();let lock:string|undefined,locked=false,destroy=false;
+ try{
+  const intent=(await db.query<{m1_buyer_id:string;idempotency_key:string}>('SELECT m1_buyer_id,idempotency_key FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[initial.intentId])).rows[0];
+  if(!intent)throw Error('M13_HOSTED_INTENT_REQUIRED');
+  lock=intent.m1_buyer_id+'|'+intent.idempotency_key;
+  locked=(await db.query<{locked:boolean}>('SELECT pg_try_advisory_lock(hashtextextended($1,7651)) AS locked',[lock])).rows[0]?.locked===true;
+  if(!locked)throw Error('M13_HOSTED_BUSY');
+  await readTelegramCustomerLinkLab(c,p);
+  const plan=await prepareOwnedCheckoutPlanLab(c,input);
+  if(plan.intentId!==initial.intentId)throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  const row=(await db.query<{request_hash:string;expires:number;session_id:string}>(`SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id
+   FROM tala_integration_v2.hosted_checkout_windows w JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=w.intent_id
+   WHERE w.intent_id=$1 AND w.payment_id=$2`,[plan.intentId,p.paymentId])).rows[0];
+  if(!row)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+  const body=new URLSearchParams(plan.request.body);body.set('expires_at',String(row.expires));
+  const digest=createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex');
+  if(digest!==row.request_hash||row.expires+300!==Math.floor(Date.parse(plan.holdExpiresAt)/1000))throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  const result=await client.readOpenLink(row.session_id,plan.snapshot,row.expires);
+  await readTelegramCustomerLinkLab(c,p);
+  const current=await prepareOwnedCheckoutPlanLab(c,input);
+  if(current.intentId!==plan.intentId||current.snapshot.totalMinor!==plan.snapshot.totalMinor)throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  return {...result,commercialReady:false as const};
+ }finally{if(locked)try{await db.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}db.release(destroy);}
+}
+async function executeBoundHostedSession(db:PoolClient,client:Client,p:{orderId:string;paymentId:string},plan:Awaited<ReturnType<typeof prepareOwnedCheckoutPlanLab>>){
+  const row=(await db.query<{request_hash:string;expires:number;session_id:string|null}>(`SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id FROM tala_integration_v2.hosted_checkout_windows w LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=w.intent_id WHERE w.intent_id=$1 AND w.payment_id=$2`,[plan.intentId,p.paymentId])).rows[0];
+  if(!row)throw Error('M13_HOSTED_WINDOW_REQUIRED');
+  const body=new URLSearchParams(plan.request.body);body.set('expires_at',String(row.expires));
+  const fingerprint=createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex');
+  if(fingerprint!==row.request_hash||row.expires+300!==Math.floor(Date.parse(plan.holdExpiresAt)/1000))throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  if(row.session_id){
+   const status=await client.retrieve(row.session_id,{orderId:p.orderId,paymentId:p.paymentId,totalMinor:plan.snapshot.totalMinor,expires:row.expires});
+   return {sessionId:status.sessionId,status:status.status,paymentConfirmed:false as const,providerSessionCreated:true as const,replayed:true as const,commercialReady:false as const,testOnly:true as const};
+  }
+  // Claim persists even if the remote response is lost. A retry must use
+  // the original digest and Stripe key, never a new session or expiry.
+  await db.query("INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1) ON CONFLICT DO NOTHING",[plan.intentId]);
+  const result=await client.create(plan.snapshot,body.toString(),row.expires);
+  await db.query("INSERT INTO tala_integration_v2.hosted_checkout_sessions(intent_id,session_id) VALUES($1,$2) ON CONFLICT(intent_id) DO NOTHING",[plan.intentId,result.sessionId]);
+  const saved=(await db.query<{session_id:string}>("SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1",[plan.intentId])).rows[0];
+  if(saved?.session_id!==result.sessionId)throw Error('M13_HOSTED_SESSION_CONFLICT');
+  return {sessionId:result.sessionId,status:'open',paymentConfirmed:false as const,providerSessionCreated:true as const,replayed:false as const,commercialReady:false as const,testOnly:true as const};
+}

@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {Pool} from 'pg';
 import {createOrderApp} from '../src/modules/orders/lab-http.ts';
 import {hashPassword} from '../src/modules/orders/lab-auth.ts';
+import {readBuyerReceipt,frozenOrderModifierLabels} from '../src/modules/orders/orders-read.ts';
 
 const url=process.env.PG_CI_URL??'';
 const enabled=url.includes('/tala_core_v2_test');
@@ -293,4 +294,29 @@ test('P0 read: merchant detail can load an old order outside first 100 list',{
     assert.equal(detail.body.lines.length,1);
     assert.equal(detail.body.lines[0].quantity,2);
   }finally{await f.close();}
+});
+
+test('buyer receipt projects only an exact frozen Crece coupon discount and rejects inconsistent snapshots',async()=>{
+ const buyer=randomUUID(),id=randomUUID(),policy='pilot-2026-12-v4-crece-platform-coupon-lab';
+ const row={id,status:'received',payment_method:'stripe',payment_status:'paid',currency:'MXN',fulfillment:'pickup',total_minor:'9215',pricing_policy_version:policy,
+  price_snapshot:{policyVersion:policy,itemsMinor:'9500',serviceFeeMinor:'665',deliveryFeeMinor:'0',tipMinor:'0',originalTotalMinor:'10165',totalMinor:'9215',merchantPayableMinor:'7885',platformGrossMinor:'1330',couponApplication:{percentBps:1000,discountMinor:'950',originalTotalMinor:'10165',customerTotalMinor:'9215',code:'LAB10',holdId:randomUUID(),ruleId:randomUUID(),platformNetMinor:'1330'}},
+  lines:[{name:'Taco personalizado',quantity:2,unitMinor:'4000'},{name:'Agua fresca',quantity:1,unitMinor:'1500'}]};
+ const pool={query:async(sql,args)=>{assert.match(sql,/o\.buyer_id=\$2::uuid/);assert.deepEqual(args,[id,buyer]);return {rows:[row]}}};
+ const receipt=await readBuyerReceipt(pool,buyer,id);
+ assert.equal(receipt.discountMinor,'950');assert.equal(receipt.totalMinor,'9215');
+ for(const key of ['couponApplication','platformGrossMinor','merchantPayableMinor','holdId','ruleId','LAB10'])assert.ok(!JSON.stringify(receipt).includes(key));
+ const original=structuredClone(row);
+ for(const mutate of [r=>r.price_snapshot.couponApplication.discountMinor='951',r=>r.price_snapshot.couponApplication.percentBps=999,r=>r.price_snapshot.originalTotalMinor='10166',r=>r.pricing_policy_version='legacy',r=>r.total_minor='9214',r=>r.lines[0].unitMinor='3999']){
+  Object.assign(row,structuredClone(original));mutate(row);await assert.rejects(readBuyerReceipt(pool,buyer,id),/RECEIPT_UNAVAILABLE/);
+ }
+});
+
+test('frozen order modifier labels are tied to the stored product, quantity and price',()=>{
+ const productId=randomUUID(),line={productId,name:'Tacos',quantity:2,unitMinor:'4000'};
+ const snapshot={customizationEvidenceId:randomUUID(),lines:[{...line,modifierLabels:['Salsa: Verde','Sin cebolla'],modifierSelections:[{private:'not for UI'}]}]};
+ assert.deepEqual(frozenOrderModifierLabels(snapshot,line),['Salsa: Verde','Sin cebolla']);
+ assert.equal(frozenOrderModifierLabels({},line),undefined);
+ assert.throws(()=>frozenOrderModifierLabels(snapshot,{...line,quantity:3}),/RECEIPT_UNAVAILABLE/);
+ assert.throws(()=>frozenOrderModifierLabels(snapshot,{...line,productId:randomUUID()}),/RECEIPT_UNAVAILABLE/);
+ assert.throws(()=>frozenOrderModifierLabels({...snapshot,lines:[...snapshot.lines,...snapshot.lines]},line),/RECEIPT_UNAVAILABLE/);
 });

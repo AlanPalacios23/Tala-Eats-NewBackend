@@ -2,26 +2,12 @@ name: Telegram Food pilot
 on:
   workflow_dispatch:
   pull_request:
-    paths:
-      - 'src/modules/telegram/**'
-      - 'modules/integration/adapters/telegram-catalog-runtime.ts'
-      - 'modules/integration/adapters/telegram-pg-state.mjs'
-      - 'modules/integration/migrations/009_telegram_pilot_state_lab.sql'
-      - 'modules/integration/tests/telegram-pg-state.test.mjs'
-      - 'modules/integration/adapters/catalog-checkout-lab.ts'
-      - 'modules/integration/adapters/telegram-identity-lab.ts'
-      - 'modules/integration/adapters/telegram-checkout-plan-lab.ts'
-      - 'modules/integration/adapters/owned-checkout-plan-lab.ts'
-      - 'modules/integration/migrations/008_telegram_customer_links_lab.sql'
-      - 'src/modules/whatsapp/intelligence.ts'
-      - 'src/modules/whatsapp/service-guidance.ts'
-      - 'scripts/telegram-bot-runtime.mjs'
-      - 'tests/telegram-pilot.test.mjs'
-      - 'deploy/kali-telegram-bot.sh'
-      - 'deploy/kali-telegram-lab.sh'
-      - 'modules/integration/adapters/telegram-demo-catalog-seed.ts'
-      - 'modules/integration/scripts/telegram-demo-catalog-bootstrap.ts'
-      - '.github/workflows/telegram-food-pilot.yml'
+# Keep only the current candidate per PR and workflow. Superseded runs
+# cannot certify the current commit; all four full suites still execute.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:
@@ -32,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --experimental-strip-types --test tests/telegram-pilot.test.mjs
+      - run: node --experimental-strip-types --test tests/telegram-pilot.test.mjs tests/telegram-catalog-ux.test.mjs tests/telegram-native-menu.test.mjs
       - run: npm --prefix modules/integration install --include=dev --ignore-scripts --no-audit --no-fund
       - run: bash -n deploy/kali-telegram-bot.sh
       - run: bash deploy/kali-telegram-bot.sh --check
@@ -73,6 +59,7 @@ jobs:
             createdb "$db"
             for file in "modules/$module/migrations/"*.sql; do psql -X -v ON_ERROR_STOP=1 -d "$db" -f "$file" >/dev/null; done
           done
+          psql -X -v ON_ERROR_STOP=1 -d tala_users_v2_test -f modules/integration/m4-extension/010_telegram_native_customer_lab.sql
           for file in migrations/*.sql; do psql -X -v ON_ERROR_STOP=1 -d tala_core_v2_test -f "$file" >/dev/null; done
           psql -X -v ON_ERROR_STOP=1 -d tala_core_v2_test -f modules/integration/m1-extension/011_telegram_demo_customer_projection.sql
           psql -X -v ON_ERROR_STOP=1 -d tala_restaurants_v2_test -f modules/integration/m6-extension/008_order_stock_holds.sql
@@ -84,3 +71,29 @@ jobs:
             exit 1
           fi
           grep -q TELEGRAM_SEED_NOT_EMPTY "$RUNNER_TEMP/seed-replay.log"
+
+  ux-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      TALA_UX_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright@1.65.2
+      - run: npm --prefix modules/integration install --include=dev --ignore-scripts --no-audit --no-fund
+      - run: npx playwright install --with-deps "${TALA_UX_ENGINE}"
+      - run: modules/integration/node_modules/.bin/tsx --no-experimental-strip-types scripts/ux-browser-lab.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ux-lab-${{ matrix.engine }}
+          path: ux-lab-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

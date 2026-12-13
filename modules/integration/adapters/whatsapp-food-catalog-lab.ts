@@ -34,9 +34,11 @@ export function createWhatsAppFoodCatalogLab(pool:Pool):FoodCatalogPort{
   async search(query){
    await gate(pool);
    if(typeof query!=='string'||query.trim().length<2||query.length>80||/[\u0000-\u001f]/.test(query))throw Error('M12_SEARCH_INVALID');
+   const normalized=query.trim().normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().replace(/\s+/g,' ');
+   if(normalized.length<2)return [];
    // Bounded candidates; the existing M6 offer contract is the final availability gate.
    const rows=await pool.query<Candidate>(
-    "SELECT s.id AS \"storeId\",b.id AS \"branchId\",v.id AS \"variantId\",s.display_name AS \"storeName\",b.branch_name AS \"branchName\" FROM tala_restaurants_v2.stores s JOIN tala_restaurants_v2.branches b ON b.store_id=s.id JOIN tala_restaurants_v2.products p ON p.store_id=s.id JOIN tala_restaurants_v2.variants v ON v.product_id=p.id AND v.store_id=s.id WHERE s.kind='restaurant' AND s.status='ready' AND b.city='tala' AND b.is_active AND b.pickup_enabled AND p.is_active AND p.archived_at IS NULL AND v.is_active AND (position(lower($1) in lower(p.name))>0 OR position(lower($1) in lower(p.category))>0 OR position(lower($1) in lower(s.display_name))>0) ORDER BY s.id,b.id,p.id,v.id LIMIT 40",[query.trim()]);
+    "SELECT s.id AS \"storeId\",b.id AS \"branchId\",v.id AS \"variantId\",s.display_name AS \"storeName\",b.branch_name AS \"branchName\" FROM tala_restaurants_v2.stores s JOIN tala_restaurants_v2.branches b ON b.store_id=s.id JOIN tala_restaurants_v2.products p ON p.store_id=s.id JOIN tala_restaurants_v2.variants v ON v.product_id=p.id AND v.store_id=s.id WHERE s.kind='restaurant' AND s.status='ready' AND b.city='tala' AND b.is_active AND b.pickup_enabled AND p.is_active AND p.archived_at IS NULL AND v.is_active AND (position($1 in translate(lower(p.name),'áéíóúüñ','aeiouun'))>0 OR position($1 in translate(lower(p.category),'áéíóúüñ','aeiouun'))>0 OR position($1 in translate(lower(s.display_name),'áéíóúüñ','aeiouun'))>0 OR position($1 in translate(lower(v.label),'áéíóúüñ','aeiouun'))>0) ORDER BY s.id,b.id,p.id,v.id LIMIT 40",[normalized]);
    const found:FoodOffer[]=[];
    for(const candidate of rows.rows){const o=await read(candidate);if(o)found.push(o);if(found.length===8)break;}
    return found;

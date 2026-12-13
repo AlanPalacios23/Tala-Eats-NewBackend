@@ -16,6 +16,13 @@ export function cleanOffer(o){
  return {...ref(o),name:text(o.name),label:text(o.label),storeName:text(o.storeName),branchName:text(o.branchName),priceMinor:o.priceMinor,version:o.version,tracked:o.tracked,stock:o.stock};
 }
 const available=(o,q)=>!o.tracked||o.stock>=q;
+// Modifier-bearing items cannot enter the legacy unmodified cart in this optional LAB mode.
+async function plainAllowed(port,offer){if(!port.modifierPreview)return true;const m=await port.modifierPreview.describe(ref(offer));return m.previewOnly===true&&m.version===offer.version&&m.baseUnitMinor===offer.priceMinor&&Array.isArray(m.groups)&&m.groups.length===0;}
+export async function requirePlainCheckoutCart(port,lines){
+ if(!port?.modifierPreview)return;
+ const cart=cleanCatalogCart(lines);if(!cart?.length)throw Error('TELEGRAM_CART_INVALID');
+ for(const line of cart){if(!await plainAllowed(port,line))throw Error('TELEGRAM_MODIFIER_CHECKOUT_DISABLED');}
+}
 const equal=(a,b)=>same(a,b)&&a.version===b.version&&a.priceMinor===b.priceMinor&&a.name===b.name&&a.label===b.label&&a.storeName===b.storeName&&a.branchName===b.branchName;
 export function rememberCatalogOffers(session,rows,now=Date.now()){
  const list=rows.slice(0,8).map(cleanOffer).filter(o=>o&&available(o,1));
@@ -29,6 +36,26 @@ export function cleanCatalogCart(value){
  const lines=value.map(l=>{const o=cleanOffer(l);return o&&Number.isSafeInteger(l.quantity)&&l.quantity>=1&&l.quantity<=10?{...o,quantity:l.quantity}:null;});
  if(lines.some(x=>!x)||lines.some((x,i)=>!sameBranch(x,lines[0])||lines.findIndex(y=>same(x,y))!==i))return null;
  return lines;
+}
+// Durable custom selection stores the server offer and normalized options, not
+// a payment authorization, signed review, image, or client supplied price.
+export function cleanCustomBasket(value){
+ if(!Array.isArray(value)||value.length>8)return null;
+ const cart=cleanCatalogCart(value);if(!cart)return null;
+ const ident=/^[a-z][a-z0-9_]{0,23}$/;
+ const out=[];
+ for(let i=0;i<cart.length;i++){
+  const l=value[i],seen=new Set();
+  if(typeof l.schemaDigest!=='string'||!(/^[a-f0-9]{64}$/.test(l.schemaDigest))||!Array.isArray(l.selections)||l.selections.length>8||!Array.isArray(l.labels)||l.labels.length>64||l.labels.some(x=>typeof x!=='string'||!x.trim()||x.length>160||/[\u0000-\u001f\u007f]/.test(x)))return null;
+  const selections=[];
+  for(const s of l.selections){
+   if(!s||typeof s!=='object'||Array.isArray(s)||Object.keys(s).sort().join('|')!=='groupId|optionIds'||typeof s.groupId!=='string'||!ident.test(s.groupId)||seen.has(s.groupId)||!Array.isArray(s.optionIds)||s.optionIds.length>8||s.optionIds.some(x=>typeof x!=='string'||!ident.test(x))||new Set(s.optionIds).size!==s.optionIds.length)return null;
+   seen.add(s.groupId);selections.push({groupId:s.groupId,optionIds:[...s.optionIds].sort()});
+  }
+  selections.sort((a,b)=>a.groupId.localeCompare(b.groupId));
+  out.push({...cart[i],schemaDigest:l.schemaDigest,selections,labels:[...l.labels]});
+ }
+ return out;
 }
 export function cleanCatalogChoices(value){
  if(!value||!Number.isSafeInteger(value.expires)||!Array.isArray(value.offers)||value.offers.length>8)return null;
@@ -78,6 +105,7 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
  const confirm=/^(?:si,? confirmo|confirmo|confirmar pedido)$/.test(t);
  const pay=/^(?:quiero pagar|pagar|finalizar pedido)$/.test(t);
  if(!natural&&!pick&&!remove&&!adjust&&!singleAdjust&&!viewing&&!clearing&&!confirm&&!pay)return null;
+ if(cleanCustomBasket(session.catalogCustomBasket)?.length)return say('Tienes una selección personalizada guardada. Abre el catálogo para editarla, revisar el total o finalizar tu pedido de prueba.');
  if(!session.catalogChoices&&!cart.length&&!session.catalogCart&&!port)return null;
  if(port&&!cart.length&&(viewing||confirm||pay))return say('Tu carrito está vacío. Busca algo que se te antoje y elige una opción para agregarla.');
  if(clearing){session.catalogCart=[];delete session.catalogChoices;delete session.catalogReview;return say('Listo, vacié tu carrito del catálogo de prueba.');}
@@ -109,6 +137,7 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
    if(total>10||(!old&&cart.length>=8))return say('Alcanzaste el límite de productos de este piloto.');
    const current=cleanOffer(await port.read(ref(chosen)));
    if(!current||!equal(current,chosen)||old&&!equal(current,old)||!available(current,total)){delete session.catalogChoices;return say('La disponibilidad o el precio cambió. No agregué nada. Busquemos de nuevo para actualizar tu selección.');}
+   if(!await plainAllowed(port,current)){delete session.catalogReview;return say('Este platillo requiere el nuevo flujo de personalización. Por ahora solo puedes cotizarlo en el catálogo de prueba.');}
    session.catalogCart=old?cart.map(x=>same(x,current)?{...current,quantity:total}:x):[...cart,{...current,quantity:qty}];
    delete session.catalogReview;
    session.role='customer';session.welcomed=true;
@@ -124,6 +153,7 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
    const line=cart[i];if(!line||!Number.isSafeInteger(qty)||qty<1||qty>10)return say('Elige una línea del carrito y una cantidad de 1 a 10.');
    const current=cleanOffer(await port.read(ref(line)));
    if(!current||!equal(current,line)||!available(current,qty)){delete session.catalogReview;return say('No pude validar esa cantidad al precio anterior. Tu carrito no cambió.');}
+   if(!await plainAllowed(port,current)){delete session.catalogReview;return say('La personalización de este producto aún no está habilitada para el carrito.');}
    session.catalogCart=cart.map((x,n)=>n===i?{...current,quantity:qty}:x);delete session.catalogReview;
    return actions('Listo, actualicé '+current.name+' a '+qty+' unidades en tu carrito de prueba.');
   }
@@ -131,6 +161,7 @@ export async function catalogCartReply(raw,session,port,now=Date.now()){
   for(const line of cart){
    const current=cleanOffer(await port.read(ref(line)));
    if(!current||!equal(current,line)||!available(current,line.quantity)){delete session.catalogReview;return say('Uno de tus productos cambió de precio o disponibilidad. No puedo confirmar el total; elimina ese producto o vuelve a elegirlo.');}
+   if(!await plainAllowed(port,current)){delete session.catalogReview;return say('El carrito contiene un platillo con personalización pendiente. No se puede confirmar.');}
   }
   const q=quoteOrder({lines:cart.map(l=>({unitMinor:BigInt(l.priceMinor),quantity:l.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
   let verified=false;

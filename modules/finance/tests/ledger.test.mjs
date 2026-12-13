@@ -142,3 +142,24 @@ test('reversal rejects forged base journal contents and snapshot hash',()=>{
   reject(()=>proposeFullHeldReversal({...input,commandKey:'bad'}),
     'FINANCE_COMMAND_INVALID');
 });
+
+
+test('coupon accounting retains original fee base and hashes the actual discount',async()=>{
+ const {validateFinancialSnapshot,proposeHeldAllocation,financeSnapshotHash}=await import('../src/ledger.mjs');
+ const snapshot={currency:'MXN',fulfillment:'pickup',policyVersion:'pilot-2026-12-v4-crece-platform-coupon-lab',itemsMinor:'8000',merchantCommissionMinor:'1360',merchantPayableMinor:'6640',serviceFeeMinor:'560',deliveryFeeMinor:'0',driverPayableMinor:'0',tipMinor:'0',totalMinor:'7760',platformGrossMinor:'1120',originalTotalMinor:'8560',discountMinor:'800',couponPercentBps:'1000'};
+ const orderId='12345678-1234-1234-1234-123456789012',restaurantId='12345678-1234-1234-1234-123456789013';
+ const q=proposeHeldAllocation({orderId,restaurantId,snapshot,commandKey:'coupon-held-test-0001'});
+ assert.equal(q.snapshot.discountMinor,'800');assert.equal(q.lines[0].amountMinor,'7760');assert.equal(q.lines[1].amountMinor,'6640');assert.equal(q.lines[2].amountMinor,'1120');assert.equal(q.snapshotHash,financeSnapshotHash(orderId,restaurantId,snapshot));
+ assert.throws(()=>validateFinancialSnapshot({...snapshot,discountMinor:'799'}));assert.throws(()=>validateFinancialSnapshot({...snapshot,merchantPayableMinor:'6639'}));assert.throws(()=>validateFinancialSnapshot({...snapshot,couponPercentBps:'999'}));
+});
+
+test('native table service held allocation preserves exact capped policy without courier',()=>{
+ const table={currency:'MXN',policyVersion:'dine-in-2026-12-v1-17pct-7pct-cap2500',fulfillment:'dine_in',itemsMinor:'4000',merchantCommissionMinor:'680',merchantPayableMinor:'3320',serviceFeeMinor:'280',deliveryFeeMinor:'0',driverPayableMinor:'0',tipMinor:'0',totalMinor:'4280',platformGrossMinor:'960'};
+ const journal=proposal({snapshot:table});
+ assert.equal(journal.lines.length,3);assert.equal(journal.snapshot.fulfillment,'dine_in');
+ assert.equal(journal.lines.find(x=>x.accountCode==='liability.merchant_pending').amountMinor,'3320');
+ reject(()=>proposal({snapshot:{...table,merchantCommissionMinor:'679',merchantPayableMinor:'3321',platformGrossMinor:'959'}}),'FINANCE_DINE_IN_INVALID');
+ reject(()=>proposal({snapshot:{...table,serviceFeeMinor:'281',totalMinor:'4281',platformGrossMinor:'961'}}),'FINANCE_DINE_IN_INVALID');
+ reject(()=>proposal({snapshot:{...table,policyVersion:'other'}}),'FINANCE_DINE_IN_INVALID');
+ reject(()=>proposal({snapshot:{...table,fulfillment:'pickup'}}),'FINANCE_DINE_IN_INVALID');
+});

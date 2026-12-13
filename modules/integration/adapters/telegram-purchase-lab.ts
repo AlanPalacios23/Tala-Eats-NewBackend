@@ -1,3 +1,5 @@
+import {persistOwnedHostedWindowLab} from './owned-checkout-plan-lab.js';
+import {hostedWindowEnabled} from './hosted-window-lab.js';
 /** Checkout initiation from the trusted server cart; hosted payment remains frozen.
  * Private synthetic test only. No provider calls and no payment URL.
  */
@@ -28,5 +30,6 @@ export async function prepareTelegramPickupPurchaseLab(config:Config,p:Input){
  const order=await reserveHostedStripeTestLabPickup(config,{m4SessionToken:p.sessionToken,cart:p.cart,idempotencyKey:'telegram-review-'+r.id,expectedTotalMinor:r.totalMinor,reviewExpires:r.expires});
  const plan=await prepareTelegramCheckoutPlanLab(config,{initData:p.initData,sessionToken:p.sessionToken,orderId:order.orderId,paymentId:order.paymentId});
  if(plan.snapshot.totalMinor!==r.totalMinor)throw Error('TELEGRAM_PURCHASE_TOTAL_CHANGED');
- return Object.freeze({orderId:order.orderId,totalMinor:r.totalMinor,currency:'MXN',status:'awaiting_payment' as const,method:'hosted_checkout' as const,executable:false as const,providerSessionCreated:false as const,paymentConfirmed:false as const,testOnly:true as const,commercialReady:false as const});
+ const window=hostedWindowEnabled()?await persistOwnedHostedWindowLab(config,{sessionToken:p.sessionToken,orderId:order.orderId,paymentId:order.paymentId}):undefined;
+ return Object.freeze({orderId:order.orderId,totalMinor:r.totalMinor,currency:'MXN',status:'awaiting_payment' as const,method:'hosted_checkout' as const,...(window?{checkoutExpiresAt:window.expiresAt}:{}),executable:false as const,providerSessionCreated:false as const,paymentConfirmed:false as const,testOnly:true as const,commercialReady:false as const});
 }

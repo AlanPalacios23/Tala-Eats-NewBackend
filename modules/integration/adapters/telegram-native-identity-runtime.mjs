@@ -1,0 +1,142 @@
+/** Private synthetic chat registration host. No web endpoint, no Mini App,
+ * no real contact collection authorized. Enable only for controlled fixtures.
+ */
+import pg from 'pg';
+import {createTelegramContactRegistrationLab} from './telegram-contact-registration-lab.mjs';
+import {readAuthenticatedProfile} from '../../users/src/auth.ts';
+import {normalizeCustomerText,accountIntent} from '../../../src/modules/telegram/customer-intents.mjs';
+export function nativeIdentityAction(raw){
+ if(typeof raw!=='string'||raw.length>500||/[\u0000-\u001f\u007f]/.test(raw))return null;
+ const t=normalizeCustomerText(raw);
+ if(t==='cancelar registro')return 'Cancelar registro';
+ if(t==='desvincular mi numero')return 'Desvincular mi número';
+ if(!accountIntent(t))return null;
+ return /(?:crear|registrar|registrarme|darme de alta|hacerme una cuenta)/.test(t)?'Registrar mi cuenta':'Mi cuenta';
+}
+const menu={keyboard:[[{text:'Registrar mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true};
+export function createNativeIdentityChatHandler(config,port=createTelegramContactRegistrationLab(config)){
+ return async function handle(update){
+  const m=update?.message;
+  if(!m||m.chat?.type!=='private'||m.chat.id!==m.from?.id||m.from.is_bot!==false||!config.allowed.has(String(m.from.id))||(!m.contact&&!nativeIdentityAction(m.text)))return null;
+  const action=m.contact?null:nativeIdentityAction(m.text);
+  const command=action?{...update,message:{...m,text:action}}:update;
+  try{
+   if(m.contact){
+    const registered=await port.register(update);
+    if(!registered.registered)throw Error('TELEGRAM_NATIVE_ACCOUNT_DENIED');
+    return {text:'¡Listo! Tu cuenta de prueba está vinculada a Telegram. Ya puedes identificarte aquí sin contraseña ni correo. No se habilitan compras reales.',reply_markup:{remove_keyboard:true}};
+   }
+   if(action==='Registrar mi cuenta')return (await port.begin(command)).prompt;
+   if(action==='Cancelar registro'){await port.cancel(command);return {text:'Registro cancelado. No necesitas compartir tu número.',reply_markup:{remove_keyboard:true}};}
+   if(action==='Desvincular mi número'){await port.revoke(command);return {text:'Tu vínculo de prueba fue revocado. Para recuperarlo necesitarás una revisión independiente.',reply_markup:{remove_keyboard:true}};}
+   return await port.withCustomer(update,async token=>{
+    const profile=await readAuthenticatedProfile(config.usersPool,{sessionToken:token,secret:config.usersPasswordPepper});
+    return {text:'Tu cuenta de prueba está activa. Te identificamos por tu chat privado de Telegram.',reply_markup:{remove_keyboard:true}};
+   });
+  }catch(e){
+   const code=e?.message;
+   if(code==='TELEGRAM_CURRENT_CONSENT_REQUIRED')return {text:'Antes de registrarte, acepta los términos y el aviso de privacidad del piloto y elige el perfil de cliente.'};
+   if(code==='TELEGRAM_NATIVE_CONTACT_REQUIRED'||code==='TELEGRAM_NATIVE_ACCOUNT_REQUIRED')return {text:'Aún no tienes una cuenta vinculada. Puedes iniciar el registro desde aquí.',reply_markup:menu};
+   if(code==='TELEGRAM_CONTACT_RECOVERY_REQUIRED')return {text:'No podemos vincular ese contacto automáticamente. Necesitamos revisar la titularidad de la cuenta; no se creó otra cuenta.',reply_markup:{remove_keyboard:true}};
+   if(code==='TELEGRAM_CONTACT_SYNTHETIC_ONLY')return {text:'Esta prueba solo admite números ficticios. No guardamos tu contacto ni activamos una cuenta comercial.',reply_markup:{remove_keyboard:true}};
+   return {text:'No pude completar esta operación de prueba. No compartas contraseñas ni números escritos en el chat. Intenta nuevamente desde el botón de registro.',reply_markup:menu};
+  }
+ };
+}
+export async function openTelegramNativeIdentityLab(env,{token,allowed}){
+ if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CHAT_ONLY'||env.TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CONTACT_REGISTRATION_ONLY'||env.TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_NATIVE_IDENTITY_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_PHONE_KEY??'')||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_M4_PEPPER??''))throw Error('TELEGRAM_NATIVE_CHAT_DISABLED');
+ const pools=[];
+ const close=()=>Promise.allSettled(pools.map(p=>p.end()));
+ async function connect(raw,name){
+  const u=new URL(raw??'');
+  if(u.protocol!=='postgresql:'||u.hostname!=='127.0.0.1'||u.port!=='15465'||u.pathname!=='/'+name||u.username!=='tala_telegram_lab'||!u.password||u.search||u.hash)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');
+  const p=new pg.Pool({connectionString:u.href,max:4,connectionTimeoutMillis:3000,statement_timeout:10000});
+  pools.push(p);p.on('error',()=>console.error('TELEGRAM_NATIVE_CHAT_POOL_ERROR'));
+  const d=(await p.query("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.db!==name||d.local!==true)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');return p;
+ }
+ try{
+  const config={integrationPool:await connect(env.TELEGRAM_STATE_DB_URL,'tala_integration_v2_test'),usersPool:await connect(env.TELEGRAM_DEMO_USERS_DB_URL,'tala_users_v2_test'),ordersPool:await connect(env.TELEGRAM_ORDERS_QUOTE_DB_URL,'tala_core_v2_test'),botToken:token,allowed,phoneKey:Buffer.from(env.TELEGRAM_NATIVE_PHONE_KEY,'hex'),usersPasswordPepper:Buffer.from(env.TELEGRAM_NATIVE_M4_PEPPER,'hex')};
+  const registration=createTelegramContactRegistrationLab(config);
+  let menu=null,tableChat=null;
+  if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL){
+   if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY')throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
+   const {createTelegramDineInMenuLab}=await import('./telegram-dine-in-menu-lab.ts');
+   const {createLocalCatalogPhotoReader}=await import('./telegram-catalog-presentation-lab.ts');
+   const {nativeMenuIntent,nativeMenuReply}=await import('../../../src/modules/telegram/native-menu.mjs');
+   const restaurantsPool=await connect(env.TELEGRAM_CATALOG_DB_URL,'tala_restaurants_v2_test');
+   if(env.TELEGRAM_MEDIA_ROOT||env.TALA_TELEGRAM_MEDIA_APPROVAL){
+    if(!env.TELEGRAM_MEDIA_ROOT||env.TALA_TELEGRAM_MEDIA_APPROVAL!=='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY')throw Error('TELEGRAM_MEDIA_APPROVAL');
+   }
+   const reader=env.TELEGRAM_MEDIA_ROOT?await createLocalCatalogPhotoReader(env.TELEGRAM_MEDIA_ROOT):undefined;
+   const checkoutEnabled=Boolean(env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL);
+   let checkout=null;
+   const menuConfig={...config,restaurantsPool};
+   if(checkoutEnabled){
+    if(env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_CONFIGURED_CHECKOUT_ONLY'||env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_HOSTED_ONLY')throw Error('TELEGRAM_CONFIGURED_CHECKOUT_DISABLED');
+    menuConfig.paymentsPool=await connect(env.TELEGRAM_DEMO_PAYMENTS_DB_URL,'tala_payments_v2_test');
+    const {createHostedTestClient}=await import('./hosted-test-client-lab.ts');
+    const {persistOwnedHostedWindowLab,prepareOwnedCheckoutPlanLab}=await import('./owned-checkout-plan-lab.ts');
+    const {createDineInHostedSessionLab}=await import('./telegram-hosted-session-lab.ts');
+    const client=createHostedTestClient({apiKey:env.TELEGRAM_CONFIGURED_STRIPE_TEST_KEY});
+    const returnOrigin=new URL(env.TELEGRAM_CHECKOUT_RETURN_ORIGIN);
+    if(returnOrigin.protocol!=='https:'||returnOrigin.username||returnOrigin.password||returnOrigin.pathname!=='/'||returnOrigin.search||returnOrigin.hash)throw Error('TELEGRAM_CHECKOUT_RETURN_ORIGIN_INVALID');
+    const planConfig={...menuConfig,returnOrigin:returnOrigin.origin};
+    checkout=async(group,sessionToken,sessionId,request)=>{
+     const input={...request,sessionId,hosted:true};
+     const bound=await group.bindConfiguredOrderPlan(sessionToken,input);
+     if(!['started','reserved','order_created','payment_created'].includes(bound.state)||bound.plan.reviewExpires<=Date.now())throw Error('DINE_IN_INTENT_NOT_PREPARABLE');
+     let orderId=bound.orderId,paymentId=bound.paymentId;
+     if(bound.state==='started'||bound.state==='reserved'){
+      await group.reserveConfiguredOrderPlan(sessionToken,input);
+      orderId=(await group.commitConfiguredPendingOrder(sessionToken,input)).orderId;
+     }
+     if(!paymentId)paymentId=(await group.prepareConfiguredLocalPayment(sessionToken,input)).paymentId;
+     if(!orderId||!paymentId)throw Error('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+     const p={sessionToken,orderId,paymentId,fulfillment:'dine_in'};
+     const window=await persistOwnedHostedWindowLab(planConfig,p);
+     const issued=await createDineInHostedSessionLab(planConfig,client,{authenticated:true,canCreateHostedTest:true},p);
+     if(issued.status!=='open')throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+     const verified=await prepareOwnedCheckoutPlanLab(planConfig,p);
+     if(verified.intentId!==bound.intentId)throw Error('M13_HOSTED_WINDOW_CONFLICT');
+     return client.readOpenLink(issued.sessionId,verified.snapshot,Math.floor(Date.parse(window.expiresAt)/1000));
+    };
+   }
+   const scoped=createTelegramDineInMenuLab(menuConfig,reader);
+   const {selectionIntent,nativeSelectionReply}=await import('../../../src/modules/telegram/native-menu-selection.mjs');
+   const {configuredReviewIntent,nativeConfiguredReviewReply}=await import('../../../src/modules/telegram/native-configured-review.mjs');
+   const groupEnabled=Boolean(env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL);
+   if(groupEnabled&&(env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_CART_ONLY'||env.TALA_DINE_IN_GROUP_CART_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_CART_ONLY'||env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY'))throw Error('TELEGRAM_DINE_IN_CART_DISABLED');
+   const customDraft=Boolean(env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL);
+   if(customDraft&&(!groupEnabled||env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CUSTOM_DRAFT_ONLY'))throw Error('TELEGRAM_DINE_IN_CUSTOM_DRAFT_DISABLED');
+   const configuredReview=customDraft&&env.TALA_DINE_IN_GROUP_REVIEW_APPROVAL==='I_APPROVE_ISOLATED_DINE_IN_GROUP_REVIEW_ONLY';
+   if(checkoutEnabled&&!configuredReview)throw Error('TELEGRAM_CONFIGURED_CHECKOUT_DISABLED');
+   const group=groupEnabled?(await import('./dine-in-group-cart-lab.ts')).createDineInGroupCartLab(menuConfig):null;
+   const modifierFactory=groupEnabled?(await import('./telegram-modifier-preview-lab.ts')).createTelegramModifierPreviewLab:null;
+   if(env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL){
+    if(env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY'||env.TALA_DINE_IN_TABLES_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_DINE_IN_QR_KEY??''))throw Error('TELEGRAM_DINE_IN_QR_DISABLED');
+    const {createDineInExistingIdentityService}=await import('./dine-in-existing-identity.ts');
+    const {createNativeTableChat}=await import('../../../src/modules/telegram/native-table-chat.mjs');
+    const tables=createDineInExistingIdentityService({...menuConfig,qrKey:Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex')});
+    tableChat=createNativeTableChat({tables,registration,allowed});
+   }
+   menu={matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text)||configuredReviewIntent(update?.message?.text))),async handle(update,session,assistant){
+    try{return await registration.withCustomer(update,async sessionToken=>{
+     const base=await scoped.forCustomer(sessionToken);
+     const port=group?{...base,cartPreview:()=>group.preview(sessionToken,base.visit.sessionId),readOwnDraft:()=>group.readOwnDraft(sessionToken,base.visit.sessionId),cartReplace:input=>group.replaceOwn(sessionToken,{...input,sessionId:base.visit.sessionId}),describeModifiers:ref=>modifierFactory(config.ordersPool,base,'dine_in').describe(ref),previewModifiers:input=>modifierFactory(config.ordersPool,base,'dine_in').preview(input),...(customDraft?{previewConfigured:()=>group.previewConfiguredDraft(sessionToken,base.visit.sessionId),saveCustomization:input=>group.saveOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId}),removeCustomization:input=>group.removeOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId})}:{})}:base;
+     const chatPort=configuredReview?{...port,previewReview:mode=>group.previewConfiguredReview(sessionToken,base.visit.sessionId,mode),freezeReview:input=>group.freezeConfiguredReview(sessionToken,{...input,sessionId:base.visit.sessionId}),readActiveReview:()=>group.readActiveConfiguredReview(sessionToken,base.visit.sessionId),approveReview:input=>group.approveConfiguredReview(sessionToken,{...input,sessionId:base.visit.sessionId}),...(checkout?{checkoutReview:input=>checkout(group,sessionToken,base.visit.sessionId,input)}:{})}:port;
+     if(configuredReviewIntent(update.message.text))return nativeConfiguredReviewReply(update.message.text,session,chatPort);
+     return selectionIntent(update.message.text)?nativeSelectionReply(update.message.text,session,chatPort,update.update_id):nativeMenuReply(update.message.text,session,chatPort,assistant);
+    });}
+    catch(e){
+     delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
+     if(e?.message==='DINE_IN_MENU_VISIT_REQUIRED')return {text:'Para ver el menú de tu restaurante, primero vincula tu cuenta a una mesa activa mediante su QR.'};
+     if(e?.message==='DINE_IN_MENU_MULTIPLE_VISITS')return {text:'Tienes más de una mesa activa. No puedo elegir por ti; pide al personal que confirme tu mesa.'};
+     if(e?.message==='TELEGRAM_NATIVE_CONTACT_REQUIRED'||e?.message==='TELEGRAM_NATIVE_ACCOUNT_REQUIRED')return {text:'Primero vincula tu cuenta de prueba de Telegram.',reply_markup:{keyboard:[[{text:'Registrar mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
+     return {text:'No pude verificar el menú de tu mesa. No voy a mostrar precios ni productos de otra sucursal.'};
+    }
+   }};
+  }
+  return {handle:createNativeIdentityChatHandler(config,registration),matches:update=>Boolean(update?.message?.contact||nativeIdentityAction(update?.message?.text)),menu,tableChat,close};
+ }catch(e){await close();throw e;}
+}

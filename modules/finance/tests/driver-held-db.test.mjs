@@ -166,3 +166,38 @@ test('M3 reversal racing driver attribution never leaves outstanding driver fund
       [orderId])).rows[0].n,1);
   }finally{await pool.end();}
 });
+
+test('M3 claim waiting for a reversal lock sees the committed reversal in a fresh statement',
+ {skip:!enabled,timeout:30000},async()=>{
+ const pool=new Pool({connectionString:url,max:6,connectionTimeoutMillis:3000});
+ let allowCommit,ready;
+ const atCommit=new Promise(resolve=>{ready=resolve});
+ const releaseCommit=new Promise(resolve=>{allowCommit=resolve});
+ let reversal,claim;
+ try{
+  const orderId=randomUUID(),restaurantId=randomUUID(),driverId=randomUUID();
+  await recordLabHeldAllocation(pool,{orderId,restaurantId,snapshot:snap,commandKey:key()});
+  // Pause the real reversal transaction immediately before COMMIT.
+  const reversalPool={connect:async()=>{const c=await pool.connect();return {
+   query:async(...args)=>{if(args[0]==='COMMIT'){ready();await releaseCommit;}return c.query(...args);},
+   release:()=>c.release()
+  };}};
+  reversal=reverseLabHeldAllocation(reversalPool,{orderId,commandKey:key()});
+  await Promise.race([atCommit,reversal.then(()=>{throw Error('reversal did not pause')})]);
+  let pid;
+  const claimPool={connect:async()=>{const c=await pool.connect();pid=c.processID;return {query:(...args)=>c.query(...args),release:()=>c.release()};}};
+  claim=Promise.allSettled([assignLabDriverHeldClaim(claimPool,{orderId,driverId,commandKey:key()})]);
+  let waiting=false;
+  for(let attempt=0;attempt<100;attempt++){
+   if(pid){const r=await pool.query("SELECT wait_event_type FROM pg_stat_activity WHERE pid=$1",[pid]);if(r.rows[0]?.wait_event_type==='Lock'){waiting=true;break;}}
+   await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  assert.equal(waiting,true,'claim actually waits on the reversal lock');
+  allowCommit();await reversal;
+  const [result]=await claim;assert.equal(result.status,'rejected');
+  assert.equal(result.reason?.code,'FINANCE_ALREADY_REVERSED');
+  assert.equal((await readDriverHeldBalance(pool,driverId)).pendingHeldMinor,'0');
+  assert.equal((await readMerchantFinancialBalance(pool,restaurantId)).pendingMinor,'0');
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_finance_v2.driver_held_claims WHERE order_id=$1',[orderId])).rows[0].n,0);
+ }finally{allowCommit();await Promise.allSettled([reversal,claim].filter(Boolean));await pool.end();}
+});

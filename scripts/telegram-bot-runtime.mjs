@@ -2,6 +2,8 @@ import {createDemoAccessRegistry,isWithdrawal} from '../src/modules/telegram/onb
 import {parseConfig,parseUpdate,telegramApi} from '../src/modules/telegram/pilot.mjs';
 import {createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
 import {respondToPilot} from '../src/modules/telegram/respond.mjs';
+import {sendNativeMenuReply,createNativeMenuPhotoSender} from '../src/modules/telegram/native-menu.mjs';
+import {nativeSelectionCallback} from '../src/modules/telegram/native-menu-selection.mjs';
 import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
 import {miniAppConfig} from '../src/modules/telegram/miniapp-auth.mjs';
 import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
@@ -24,10 +26,19 @@ async function main(){
  let running=true,offset,failures=0,lastPollLog=0;
  const pgStateRequested=Boolean(process.env.TELEGRAM_STATE_DB_URL||process.env.TALA_TELEGRAM_STATE_APPROVAL);
  const state=pgStateRequested?await (await import('../modules/integration/adapters/telegram-pg-state.mjs')).openTelegramPostgresState(process.env,{botId:me.id,token,allowed}):openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
+ const nativeRequested=Boolean(process.env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL||process.env.TELEGRAM_NATIVE_PHONE_KEY||process.env.TELEGRAM_NATIVE_M4_PEPPER);
+ if(nativeRequested&&!pgStateRequested)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');
+ const nativeIdentity=nativeRequested?await (await import('../modules/integration/adapters/telegram-native-identity-runtime.mjs')).openTelegramNativeIdentityLab(process.env,{token,allowed}):null;
+ if(process.env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL&&!nativeIdentity?.menu)throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
+ if(process.env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL&&!nativeIdentity?.tableChat)throw Error('TELEGRAM_DINE_IN_QR_DISABLED');
+ if(process.env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL&&!nativeIdentity?.menu)throw Error('TELEGRAM_DINE_IN_CART_DISABLED');
+ const nativePhotoSender=nativeIdentity?.menu?createNativeMenuPhotoSender(token):null;
  const catalog=process.env.TELEGRAM_CATALOG_DB_URL?await (await import('../modules/integration/adapters/telegram-catalog-runtime.ts')).openTelegramCatalogLab(process.env):null;
  const mini=miniAppConfig(process.env);
  const access=createDemoAccessRegistry();
- const accountRequested=Boolean(process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL||process.env.TELEGRAM_DEMO_USERS_DB_URL||process.env.TELEGRAM_DEMO_ACCOUNT_KEY);
+ const demoExplicit=Boolean(process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL||process.env.TELEGRAM_DEMO_ACCOUNT_KEY);
+ if(nativeIdentity&&demoExplicit)throw Error('TELEGRAM_NATIVE_DEMO_IDENTITY_CONFLICT');
+ const accountRequested=demoExplicit||(!nativeIdentity&&Boolean(process.env.TELEGRAM_DEMO_USERS_DB_URL));
  if(accountRequested&&(!pgStateRequested||!mini||!catalog?.port?.preview))throw Error('TELEGRAM_DEMO_ACCOUNT_PREREQUISITES');
  const demoAccount=accountRequested?await (await import('../modules/integration/adapters/telegram-demo-account-runtime.ts')).openTelegramDemoAccountLab(process.env,{token,allowed,returnOrigin:new URL(mini.url).origin}):null;
  let tail=Promise.resolve(),pending=0;
@@ -45,6 +56,8 @@ async function main(){
  console.log('TELEGRAM_M6_CATALOG_LAB='+Boolean(catalog));
  console.log('TELEGRAM_M1_QUOTE_LAB='+Boolean(catalog?.port?.preview));
  console.log('TELEGRAM_CUSTOMER_ACCESS_LAB='+Boolean(demoAccount));
+ console.log('TELEGRAM_NATIVE_IDENTITY_LAB='+Boolean(nativeIdentity));
+ console.log('TELEGRAM_DINE_IN_NATIVE_MENU='+Boolean(nativeIdentity?.menu));
  console.log('TELEGRAM_TEST_ORDER_PREPARATION='+Boolean(demoAccount?.port.purchaseEnabled));
  console.log('TELEGRAM_OFFLINE_PAYMENT_LAB='+Boolean(demoAccount?.port.offlinePaymentEnabled));
  console.log('TELEGRAM_OPERATOR_FIXTURES='+Boolean(demoAccount?.operator));
@@ -56,11 +69,74 @@ async function main(){
    const updates=await api('getUpdates',{...(offset===undefined?{}:{offset}),timeout:25,allowed_updates:['message','callback_query'],limit:50});
    if(!Array.isArray(updates))throw Error('TELEGRAM_INVALID_UPDATES');
    if(updates.length||Date.now()-lastPollLog>=300000){console.log('TELEGRAM_POLL_OK updates='+updates.length);lastPollLog=Date.now();}
-   for(const u of updates){
+   for(const rawUpdate of updates){
+    let u=rawUpdate;
     if(!running)break;
     if(!Number.isSafeInteger(u?.update_id)||u.update_id<0)continue;
     if(offset!==undefined&&u.update_id<offset)continue;
+    if(typeof u.callback_query?.data==='string'&&u.callback_query.data.startsWith('native:')){
+     const mapped=nativeIdentity?.menu?nativeSelectionCallback(u,me.id,allowed):null;
+     if(!mapped){offset=u.update_id+1;continue;}
+     await api('answerCallbackQuery',{callback_query_id:mapped.callbackId}).catch(()=>{});
+     u={update_id:mapped.update_id,message:mapped.message};
+    }
+    // Native contacts are handled before text parsing, never sent to Groq,
+    // stored in conversation state, or logged. The normal pilot stays unchanged.
+    if(nativeIdentity&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&nativeIdentity.matches(u)){
+     const id=u.message.chat.id;
+     if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
+     const answer=await serialize(async()=>{
+      const reply=await nativeIdentity.handle(u);
+      if(!reply)return null;
+      try{if(!await state.commit(id,u.update_id,state.get(id)))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+      return reply;
+     });
+     offset=u.update_id+1;
+     if(answer)try{await api('sendMessage',{chat_id:id,...answer});console.log('TELEGRAM_NATIVE_IDENTITY_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+     continue;
+    }
+    // Consume QR links before legacy routing; never pass the raw QR to AI
+    // or persistent state. Unregistered guests receive normal onboarding.
+    if(nativeIdentity?.tableChat&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&nativeIdentity.tableChat.matches(u)){
+     const id=u.message.chat.id;
+     if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
+     const answer=await serialize(async()=>{
+      const session=state.get(id);
+      let reply;
+      if(session.onboarding?.role!=='customer'){
+       reply=await respondToPilot('hola',session,{onboarding:{access,subject:id,chatVerified:true}});
+       reply={...reply,text:reply.text+'\nDespués de registrarte, vuelve a escanear el QR de tu mesa.'};
+      }else{
+       reply=await nativeIdentity.tableChat.handle(u);
+       delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
+      }
+      if(!reply)return null;
+      try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+      return reply;
+     });
+     offset=u.update_id+1;
+     if(answer)try{await api('sendMessage',{chat_id:id,...answer});}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+     continue;
+    }
+    // Native menu presentation is a separate read-only dine-in path. Never
+    // fall back to pickup search or the old DEMO cart when the visit is absent.
+    if(nativeIdentity?.menu&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&state.get(u.message.chat.id).onboarding?.role==='customer'&&nativeIdentity.menu.matches(u)){
+     const id=u.message.chat.id;
+     if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
+     await api('sendChatAction',{chat_id:id,action:'typing'}).catch(()=>{});
+     const answer=await serialize(async()=>{
+      const session=state.get(id);
+      const reply=await nativeIdentity.menu.handle(u,session,assistant);
+      if(!reply)return null;
+      try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+      return reply;
+     });
+     offset=u.update_id+1;
+     if(answer)try{await sendNativeMenuReply({api,photoSender:nativePhotoSender,chatId:id,reply:answer});console.log('TELEGRAM_NATIVE_MENU_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+     continue;
+    }
     const m=parseUpdate(u,allowed);
+    if(nativeIdentity?.menu&&m&&/^\/start t1_[A-Za-z0-9_-]{43}$/.test(m.text))m.text='/start';
     if(!m){console.log('TELEGRAM_UPDATE_SKIPPED=NOT_ALLOWED_OR_UNSUPPORTED');offset=u.update_id+1;continue;}
     if(!m.callbackId&&(!Number.isSafeInteger(m.date)||m.date<started||m.date>Math.floor(Date.now()/1000)+60)){console.log('TELEGRAM_UPDATE_SKIPPED=STALE_OR_CLOCK');offset=u.update_id+1;continue;}
     if(state.seen(m.chatId,m.updateId)){console.log('TELEGRAM_UPDATE_SKIPPED=REPLAY');offset=u.update_id+1;continue;}
@@ -69,7 +145,12 @@ async function main(){
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
     const reply=await serialize(async()=>{
     const session=state.get(m.chatId);
-    const answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),visualCatalogEnabled,onboarding:{access,subject:m.chatId,chatVerified:true}});
+    const beforeRole=session.onboarding?.role;
+    let answer;
+    if(nativeIdentity?.menu&&session.onboarding?.role==='customer'&&!isWithdrawal(m.text)&&!/^onboard:/.test(m.text)&&!/^\/start(?: |$)/.test(m.text)&&!/^role:(?:merchant|driver)$/.test(m.text)){
+     answer={text:'Puedo mostrarte el menú de tu mesa. Dime qué se te antoja, tu presupuesto o cuántas personas son. Si ya elegiste un producto, usa la indicación de su ficha o consulta «Mi carrito».',reply_markup:{keyboard:[[{text:'Ver menú'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
+    }else answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),visualCatalogEnabled,onboarding:{access,subject:m.chatId,chatVerified:true}});
+    if(nativeIdentity&&beforeRole!=='customer'&&session.onboarding?.role==='customer')answer={text:'¡Bienvenido! Para identificarte sin correo ni contraseña, registra tu cuenta de prueba. Solo admite contactos ficticios; no compartas datos reales.',reply_markup:{keyboard:[[{text:'Registrar mi cuenta'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
     // Persist before sending; if the process dies, do not apply the same mutation twice.
     try{if(!await state.commit(m.chatId,m.updateId,session,{withdrawal:isWithdrawal(m.text)}))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
     return answer;});
@@ -84,6 +165,6 @@ async function main(){
    if(e.message==='TELEGRAM_STATE_COMMIT_FAILED'||e.message==='TELEGRAM_HTTP_409'||e.message==='TELEGRAM_HTTP_401'||failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
    if(running)await sleep(Math.min(30000,1000*2**Math.min(failures,5)));
   }
- }}finally{server?.close();await demoAccount?.close();await catalog?.close();await state.close?.();}
+ }}finally{server?.close();await demoAccount?.close();await nativeIdentity?.close();await catalog?.close();await state.close?.();}
 }
 main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(1);});

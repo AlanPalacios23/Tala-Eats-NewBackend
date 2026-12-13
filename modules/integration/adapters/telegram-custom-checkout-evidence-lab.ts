@@ -1,0 +1,62 @@
+/** Durable, host-only review evidence; no checkout execution. */
+import {createHash,randomUUID} from 'node:crypto';
+import type {Pool,PoolClient} from 'pg';
+import {createTelegramCustomizedCheckoutLab} from './telegram-customized-checkout-lab.js';
+type Config=Parameters<typeof createTelegramCustomizedCheckoutLab>[0];
+type Service=ReturnType<typeof createTelegramCustomizedCheckoutLab>;
+type Input=Parameters<Service['confirm']>[1];
+type Review=Parameters<Service['confirm']>[2];
+type Snapshot=Omit<Awaited<ReturnType<Service['confirm']>>,'review'>;
+type Row={id:string;actor_id:string;operation_id:string;fingerprint:string;signature_digest:string;input_digest:string;expires_at:Date;recorded_at:Date;snapshot:Snapshot;expired:boolean};
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const hex=/^[a-f0-9]{64}$/;
+const fail=(s:string):never=>{throw Error('TELEGRAM_CUSTOM_EVIDENCE_'+s);};
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+function guard(c:Config){if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY'||process.env.TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY'||!Buffer.isBuffer(c.reviewKey)||c.reviewKey.length!==32)fail('LAB_ONLY');}
+function identity(s:string){if(typeof s!=='string'||!uuid.test(s))return fail('ID_INVALID');return s;}
+async function tx<T>(pool:Pool,fn:(db:PoolClient)=>Promise<T>){
+ const db=await pool.connect();
+ try{
+  await db.query('BEGIN');await db.query("SET LOCAL statement_timeout='12000ms'");await db.query("SET LOCAL lock_timeout='3000ms'");
+  const check=(await db.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(check?.name!=='tala_integration_v2_test'||check.local!==true)return fail('DB_ONLY');
+  const value=await fn(db);await db.query('COMMIT');return value;
+ }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
+}
+const select="SELECT *,expires_at<=clock_timestamp() AS expired FROM tala_integration_v2.telegram_custom_checkout_reviews ";
+function receipt(r:Row,replayed:boolean){return {evidenceId:r.id,recordedAt:r.recorded_at.toISOString(),expiresAt:r.expires_at.toISOString(),expired:r.expired,replayed,snapshot:r.snapshot,executable:false as const,commercialReady:false as const};}
+export function createTelegramCustomCheckoutEvidenceLab(c:Config){
+ const checkout=createTelegramCustomizedCheckoutLab(c);
+ return {
+  async record(actorId:string,operationId:string,input:Input,review:Review){
+   guard(c);identity(actorId);identity(operationId);
+   if(!review||typeof review.fingerprint!=='string'||!hex.test(review.fingerprint)||typeof review.signature!=='string'||!hex.test(review.signature)||!Number.isSafeInteger(review.expires)||!input)return fail('INPUT_INVALID');
+   const signatureDigest=hash(review.signature),raw=JSON.stringify(input);
+   if(!raw||raw.length>24000)return fail('INPUT_INVALID');
+   // Exact input on replay: intentionally reject differently serialized requests.
+   const inputDigest=hash(raw);
+   // Do not hold an integration connection while the quote itself uses the pool.
+   const lookup=async()=>tx(c.integrationPool,async db=>{
+    const found=(await db.query<Row>(select+'WHERE actor_id=$1 AND (operation_id=$2 OR (fingerprint=$3 AND signature_digest=$4))',[actorId,operationId,review.fingerprint,signatureDigest])).rows;
+    if(!found.length)return null;
+    const r=found[0]!;
+    if(found.length!==1||r.operation_id!==operationId||r.fingerprint!==review.fingerprint||r.signature_digest!==signatureDigest||r.input_digest!==inputDigest||r.expires_at.getTime()!==review.expires)return fail('CONFLICT');
+    return receipt(r,true);
+   });
+   const existing=await lookup();if(existing)return existing;
+   const verified=await checkout.confirm(actorId,input,review);
+   const {review:discard,...snapshot}=verified;
+   const inserted=await tx(c.integrationPool,async db=>{
+    const r=await db.query<Row>("INSERT INTO tala_integration_v2.telegram_custom_checkout_reviews(id,actor_id,operation_id,fingerprint,signature_digest,input_digest,expires_at,snapshot) SELECT $1,$2,$3,$4,$5,$6,$7,$8::jsonb WHERE clock_timestamp()<$7::timestamptz AND $7::timestamptz<=clock_timestamp()+interval '5 minutes' ON CONFLICT DO NOTHING RETURNING *,false AS expired",[randomUUID(),actorId,operationId,review.fingerprint,signatureDigest,inputDigest,new Date(review.expires),JSON.stringify(snapshot)]);
+    return r.rows[0]?receipt(r.rows[0],false):null;
+   });
+   if(inserted)return inserted;
+   const replay=await lookup();if(replay)return replay;
+   return fail('EXPIRED');
+  },
+  async read(actorId:string,evidenceId:string){
+   guard(c);identity(actorId);identity(evidenceId);
+   return tx(c.integrationPool,async db=>{const r=(await db.query<Row>(select+'WHERE id=$1 AND actor_id=$2',[evidenceId,actorId])).rows[0];return r?receipt(r,true):null;});
+  }
+ };
+}

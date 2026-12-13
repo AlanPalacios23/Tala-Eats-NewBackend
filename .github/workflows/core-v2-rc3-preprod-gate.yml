@@ -4,14 +4,13 @@ on:
     branches:
       - 'release/core-v2-rc3-canonical-preprod'
   pull_request:
-    paths:
-      - 'release/**'
-      - 'scripts/verify-core-v2-preprod.mjs'
-      - 'tests/release-gates.test.mjs'
-      - 'modules/integration/**'
-      - '.github/workflows/core-v2-rc3-preprod-gate.yml'
-      - 'docs/CORE-V2-RC3-CANONICAL.md'
   workflow_dispatch:
+# Keep only the current candidate per PR and workflow. Superseded runs
+# cannot certify the current commit; all four full suites still execute.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:
@@ -31,7 +30,9 @@ jobs:
       - name: Verify source pins (M1-M10 provenance)
         run: node modules/integration/scripts/verify-snapshots.mjs
       - name: Validate RC3 release guard regression
-        run: node --test tests/release-gates.test.mjs
+        run: |
+          node --test tests/release-gates.test.mjs
+          if [ -f tests/core-v2-unified.test.mjs ]; then node --test tests/core-v2-unified.test.mjs tests/crece-certification.test.mjs; fi
       - name: Assert RC3 is not eligible for live deployment
         run: |
           set -Eeuo pipefail

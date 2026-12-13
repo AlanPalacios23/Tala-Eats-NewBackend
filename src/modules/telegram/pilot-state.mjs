@@ -1,9 +1,12 @@
 // Single-worker private pilot storage. No raw messages, names, phone numbers or credentials.
 import {cleanRecommendationPreference} from './recommendations.mjs';
 import {cleanOnboarding} from './onboarding.mjs';
+import {cleanConfiguredReviewState} from './native-configured-review.mjs';
+import {cleanNativeMenuPage} from './native-menu.mjs';
+import {cleanNativeCartEdit,cleanNativeMenuSelection} from './native-menu-selection.mjs';
 import {createHmac,randomUUID} from 'node:crypto';
 import {openSync,closeSync,fsyncSync,writeFileSync,readFileSync,lstatSync,renameSync,unlinkSync,constants} from 'node:fs';
-import {cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview} from './catalog-cart.mjs';
+import {cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket} from './catalog-cart.mjs';
 import {join} from 'node:path';
 const roles=new Set(['customer','merchant','driver']);
 const foods=new Set('taco tacos tacos al pastor pastor asada hamburguesa hamburguesas pizza quesadilla quesadillas birria pozole enchilada enchiladas torta tortas sushi pollo burrito burritos tamal tamales ensalada ensaladas comida'.split(' ').concat(['tacos al pastor']));
@@ -19,6 +22,10 @@ export function cleanSession(s,restore=false){
  const recommendation=cleanRecommendationPreference(s.recommendation);if(recommendation)out.recommendation=recommendation;
  const consent=cleanOnboarding(s.onboarding);if(consent)out.onboarding=consent;
  if(roles.has(s.role))out.role=s.role;
+ const menu=cleanNativeMenuPage(s.nativeMenuPage);if(consent?.role==='customer'&&menu)out.nativeMenuPage=menu;
+ const selection=cleanNativeMenuSelection(s.nativeMenuSelection);if(consent?.role==='customer'&&selection)out.nativeMenuSelection=selection;
+ const edit=cleanNativeCartEdit(s.nativeCartEdit);if(consent?.role==='customer'&&edit)out.nativeCartEdit=edit;
+ const configured=cleanConfiguredReviewState(s.nativeConfiguredReview);if(consent?.role==='customer'&&configured)out.nativeConfiguredReview=configured;
  if(s.welcomed===true)out.welcomed=true;
  // QR payload is not kept on disk; only bounded semantic state.
  if(plain(s.food)&&foods.has(s.food.food)){
@@ -51,6 +58,7 @@ export function cleanSession(s,restore=false){
   const review=!restore&&plain(j.review)&&Number.isSafeInteger(j.review.expires)&&j.review.snapshot===JSON.stringify({lines,mode})?{snapshot:j.review.snapshot,expires:j.review.expires}:null;
   out.journey={lines,review,order,mode};
  }
+ if(s.catalogCustomBasket!==undefined){const basket=cleanCustomBasket(s.catalogCustomBasket);if(!basket)throw Error('TELEGRAM_STATE_INVALID');if(basket.length)out.catalogCustomBasket=basket;}
  if(s.catalogCart!==undefined){const cart=cleanCatalogCart(s.catalogCart);if(!cart)throw Error('TELEGRAM_STATE_INVALID');out.catalogCart=cart;}
  if(!restore&&s.catalogReview!==undefined){const review=cleanCheckoutReview(s.catalogReview,out.catalogCart);if(review)out.catalogReview=review;}
  if(!restore&&s.catalogChoices!==undefined){const choices=cleanCatalogChoices(s.catalogChoices);if(choices)out.catalogChoices=choices;}

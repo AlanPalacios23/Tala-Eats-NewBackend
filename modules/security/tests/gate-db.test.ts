@@ -155,3 +155,24 @@ test('M9 LAB maintenance cleans expired nonces and buckets but retains immutable
    /SECURITY_AUDIT_IMMUTABLE/);
  }finally{await pool.end();}
 });
+
+test('M9 operations are independently scoped; Crece grants cannot authorize checkout, kitchen or GPS',
+ {skip:!enabled,timeout:70000},async()=>{
+ const pool=new pg.Pool({connectionString:url,max:8});
+ try{
+  const actor=id(),resource=id(),c=conf(pool);
+  const pairs=[['crece.benefit.request','customer.delivery.checkout'],['crece.draft.read','merchant.orders.read'],
+   ['crece.benefit.request','merchant.orders.kitchen.advance'],['crece.benefit.list','driver.location.record'],
+   ['driver.offers.accept','driver.offers.decline'],['customer.delivery.pin.issue','customer.delivery.cash.attest']] as const;
+  for(const [wrong,action] of pairs){
+   assert.equal((await authorizeSecurityAction(c,{grant:makeGrant(actor,resource,wrong),action,resourceId:resource})).code,'M9_GRANT_SCOPE_MISMATCH');
+   const g=makeGrant(actor,resource,action);
+   assert.equal((await authorizeSecurityAction(c,{grant:g,action,resourceId:id()})).code,'M9_GRANT_SCOPE_MISMATCH');
+   assert.equal((await authorizeSecurityAction(c,{grant:g,action,resourceId:resource})).allowed,true);
+   assert.equal((await authorizeSecurityAction(c,{grant:g,action,resourceId:resource})).code,'M9_GRANT_REPLAYED');
+  }
+  const gps=makeGrant(actor,resource,'driver.location.record');
+  assert.equal((await authorizeSecurityAction(c,{grant:gps,action:'driver.presence.heartbeat',resourceId:resource})).code,'M9_GRANT_SCOPE_MISMATCH');
+  assert.equal((await authorizeSecurityAction(c,{grant:gps,action:'driver.location.record',resourceId:resource})).allowed,true);
+ }finally{await pool.end();}
+});

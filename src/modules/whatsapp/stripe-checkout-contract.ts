@@ -1,7 +1,7 @@
 /** LAB-only hosted Checkout request contract. Does not create a second M8 PI.
  * An authenticated host must supply an immutable M1/M8-authorized order snapshot.
  * No HTTP client, API keys, card data or provider calls here. */
-import {quoteOrder,type QuoteInput,PRICING_POLICY_VERSION} from '../orders/pricing.ts';
+import {quoteOrder,type QuoteInput,PRICING_POLICY_VERSION,DINE_IN_PRICING_POLICY_VERSION} from '../orders/pricing.ts';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const account=/^acct_[A-Za-z0-9]{4,128}$/;
 export type CheckoutSnapshot={orderId:string,paymentId:string,quote:QuoteInput,policyVersion:string,totalMinor:string};
@@ -9,7 +9,8 @@ function gate(){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false')throw Error('M13_STRIPE_LAB_ONLY');
 }
 function checked(s:CheckoutSnapshot){
- if(!uuid.test(s.orderId)||!uuid.test(s.paymentId)||s.policyVersion!==PRICING_POLICY_VERSION||!/^[1-9][0-9]{0,8}$/.test(s.totalMinor))throw Error('M13_CHECKOUT_INVALID');
+ if(!uuid.test(s.orderId)||!uuid.test(s.paymentId)||s.policyVersion!==(s.quote.fulfillment==='dine_in'?DINE_IN_PRICING_POLICY_VERSION:PRICING_POLICY_VERSION)||!/^[1-9][0-9]{0,8}$/.test(s.totalMinor))throw Error('M13_CHECKOUT_INVALID');
+ if(s.quote.fulfillment==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY')throw Error('DINE_IN_HOSTED_DISABLED');
  const q=quoteOrder(s.quote);if(q.totalMinor.toString()!==s.totalMinor||q.totalMinor>99999999n)throw Error('M13_CHECKOUT_TOTAL_MISMATCH');
  if(s.quote.fulfillment==='delivery'&&s.quote.deliveryFeeMinor!==s.quote.driverBaseMinor)throw Error('M13_DELIVERY_SPLIT_MISMATCH');
  return q;
@@ -40,7 +41,7 @@ export type ConnectAccount={id:string,country:string,transfersActive:boolean,pay
 export function connectAllocationLab(s:CheckoutSnapshot,merchant:ConnectAccount,driver?:ConnectAccount){
  gate();const q=checked(s);
  const eligible=(a:ConnectAccount)=>account.test(a.id)&&a.country==='MX'&&a.transfersActive===true&&a.payoutsEnabled===true;
- if(!eligible(merchant)||s.quote.fulfillment==='delivery'&&(!driver||!eligible(driver)||driver.id===merchant.id)||s.quote.fulfillment==='pickup'&&driver)throw Error('M13_CONNECT_ACCOUNT_NOT_READY');
+ if(!eligible(merchant)||s.quote.fulfillment==='delivery'&&(!driver||!eligible(driver)||driver.id===merchant.id)||s.quote.fulfillment!=='delivery'&&driver)throw Error('M13_CONNECT_ACCOUNT_NOT_READY');
  const allocations=[{role:'merchant' as const,destination:merchant.id,amountMinor:q.merchantPayableMinor.toString()}];
  const courier=driver?{role:'driver' as const,destination:driver.id,amountMinor:q.driverPayableMinor.toString()}:null;
  const sum=q.merchantPayableMinor+q.driverPayableMinor+q.platformGrossMinor;

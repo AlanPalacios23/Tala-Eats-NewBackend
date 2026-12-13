@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "commercialActivation": false,
+  "stage": "partial_lab",
+  "base": "4ed902a39a63af399c93989e6fc00eab6096abff",
+  "crece": "54a6aa8c736f81ed6ea89b7b6545461a802e60be",
+  "integrated": {
+    "M3": "1ba8abac713854fd7ad638c3ec1e2a59cd340a62",
+    "creceInternalContracts": [
+      "modules/integration/adapters/crece-branch-overview-lab.ts",
+      "modules/integration/adapters/crece-combo-preview-lab.ts",
+      "modules/integration/adapters/crece-corporate-lab.ts",
+      "modules/integration/adapters/crece-coupon-reservation-lab.ts",
+      "modules/integration/adapters/crece-founders-lab.ts",
+      "modules/integration/adapters/crece-future-contracts.ts",
+      "modules/integration/adapters/crece-loyalty-lab.ts",
+      "modules/integration/adapters/crece-marketing-budget-lab.ts",
+      "modules/integration/adapters/crece-quality-preview-lab.ts",
+      "modules/integration/adapters/crece-scheduled-preview-lab.ts"
+    ],
+    "migrationMap": {
+      "modules/integration/migrations/008_crece_founders_lab.sql": "modules/integration/migrations/013_crece_founders_lab.sql",
+      "modules/integration/migrations/009_crece_founder_review_lab.sql": "modules/integration/migrations/014_crece_founder_review_lab.sql",
+      "modules/integration/migrations/010_crece_founder_ledger_integrity_lab.sql": "modules/integration/migrations/015_crece_founder_ledger_integrity_lab.sql",
+      "modules/integration/migrations/011_crece_revocable_marketing_lab.sql": "modules/integration/migrations/016_crece_revocable_marketing_lab.sql",
+      "modules/integration/migrations/012_crece_assisted_benefits_lab.sql": "modules/integration/migrations/017_crece_assisted_benefits_lab.sql",
+      "modules/integration/migrations/013_crece_future_benefit_drafts_lab.sql": "modules/integration/migrations/018_crece_future_benefit_drafts_lab.sql",
+      "modules/integration/migrations/014_crece_coupon_reservation_lab.sql": "modules/integration/migrations/019_crece_coupon_reservation_lab.sql",
+      "modules/integration/migrations/015_crece_marketing_budget_lab.sql": "modules/integration/migrations/020_crece_marketing_budget_lab.sql",
+      "modules/integration/migrations/016_crece_loyalty_lab.sql": "modules/integration/migrations/021_crece_loyalty_lab.sql",
+      "modules/integration/migrations/017_crece_corporate_lab.sql": "modules/integration/migrations/022_crece_corporate_lab.sql",
+      "modules/integration/migrations/018_crece_assisted_owner_responses_lab.sql": "modules/integration/migrations/023_crece_assisted_owner_responses_lab.sql",
+      "modules/integration/migrations/019_crece_assisted_remediation_lab.sql": "modules/integration/migrations/024_crece_assisted_remediation_lab.sql",
+      "modules/integration/migrations/020_merchant_identity_bridge_lab.sql": "modules/integration/migrations/025_merchant_identity_bridge_lab.sql",
+      "modules/integration/migrations/021_driver_identity_bridge_lab.sql": "modules/integration/migrations/026_driver_identity_bridge_lab.sql"
+    },
+    "M1": "224043159f10e315ec41f6b98c8146b956837ae3",
+    "M2": "244fd043475d02bad82f6a407a0c5ce53bfb8f24",
+    "M8": "b1e800307926fdf8455dada0b160b851084944f0",
+    "M9": "37d3f0aca90a4575d0cfc08c06ea3bf0f53d9039",
+    "identityBridges": [
+      "merchant",
+      "driver"
+    ],
+    "checkout": "shared M6/M1 quote, pickup/delivery reservation, Stripe TEST coordinator with hosted method reservation and refund compensation",
+    "creceGateway": "private loopback injection; M4/M9 and existing M1/M6/M7/M8 contracts",
+    "completedDelivery": "verified delivery outbox to M5/M10/M3, TEST charge and payout evidence",
+    "telegramDelivery": "opt-in signed Telegram LAB driver offers, transitions, delivery PIN and GPS record port; no public dispatch or remote payment",
+    "telegramDeliveryPurchase": "private loopback canonical fixed tariff quote + offline signed simulation; separate from distance estimate",
+    "telegramBalances": "read-only scoped M3 held balance with explicit approval and separate local finance pool",
+    "telegramDeliveryUI": "opt-in synthetic demo customer Mini App, server-derived cart, saved test destinations, signed canonical quote and explicit offline confirmation",
+    "deliveryWorker": "bounded explicit host tick, reuses durable M1 proof, M3 idempotency and M11 leases; no scheduler deployed",
+    "telegramTracking": "same order Mini App status, approximate opt-in last GPS fix, 90s expiry, buyer/driver authorization, no background or ETA",
+    "distanceTariff": "opt-in host-injected synthetic route and tariff; signed quote, immutable checkout digest, M1 snapshot, M8 and M6; no real route provider",
+    "dispatchWorker": "host-only bounded FIFO synthetic cohort dispatch via verified M6/M8 evidence and canonical M2; no auto acceptance",
+    "workerLoop": "awaited nonoverlapping loop with abort and sanitized failure callback, no PM2 deployment",
+    "localRouteAdapter": "OSRM protocol over explicit loopback port, bounded distance/duration/GeoJSON, no external coordinate traffic, no route provider deployed",
+    "trackingRoute": "optional private OSRM duration/distance for owning buyer, immutable M7 place version reference, approximate shared origin, no geometry or traffic claim, fail closed",
+    "hostedCheckoutWindow": "explicit opt-in 40-minute synthetic hold, fixed 35-minute checkout window, immutable request digest and five-minute buffer; no provider session creation or payment",
+    "routeDiagram": "interactive street map when explicit local XYZ OSM tile service is configured; relative route diagram fallback, no public coordinate requests; private coarse origin and current consent",
+    "logisticsRuntime": "single executable isolated host runtime with configured order/driver cohort, dispatch + completion ticks, advisory lease, signal drain; no deployed process",
+    "hostedSessionExecutor": "host-only opt-in TEST hosted creation, durable idempotent recovery, signed Checkout + signed PI and independent session retrieval, M8 binding and existing M11 pickup reconciliation; verified expired unpaid without PI releases M1/M6 stock",
+    "mapProviderAcceptance": "explicit local OSRM + OSM XYZ probe using synthetic coordinates, reports availability only; not run on real data",
+    "conversation5I": "read-only contextual quantity estimate with fresh canonical offer, explicit add button and ingredient uncertainty; category search shortcuts and honest photo placeholders",
+    "workspaceUX": "5I.3 shared responsive theme, accessible controls, customer jump navigation, operator primary/secondary actions, per-panel mutation guard and stale GPS callback guard; merchant status metrics and persistent local filters; driver activity/offer counters and clear status tags; exclusive pickup/delivery selection; read-only independent local admin dashboard with aggregate DB projection; active/history customer order filters and persistent navigation; admin summary groups and explicit unavailable-state handling; compact layouts following real Chromium screenshot review; local administrator runtime requires existing M4 privileged MFA session; native local M4 MFA login/logout screen, HttpOnly scoped lab cookie and same-origin POST",
+    "uxBrowserAcceptance": "Chromium and WebKit CI matrix PASS at certified commit 1931507; six screens at 320/390/1024px, 36 captures, synthetic fixtures; physical WebView not certified",
+    "catalogPresentation5I2": "transient M6 category and description projection; optional local verified primary photo bytes bound to ready M6 metadata, hash and MIME, no external URLs or session media persistence; category filters",
+    "catalogDirectory5I2": "bounded M6 restaurant directory and branch-specific menu using opaque selectors, current offer checks, existing revision and cart; no cross-restaurant price or stock override; bounded directory pages of 30 candidates (up to 300), menu continuation with scoped normalized query and server-validated offsets",
+    "customCheckout5I2": "Immutable TEST-only signed review evidence migration 032; opt-in host-only M1 personalized pickup pending order via existing M6/M1/M8 coordinator, no coupon consumption or provider execution; new CI required. Prior d32e1a5: 4/4 PASS, 110/110 M11, zero skipped. New host-only offline M8 webhook certification of customized pickup reuses original synthetic transport and reconciliation; new CI pending.; explicit M3 coupon held accounting and M11 immutable consumption; CI required.; 3752d8a M11 112/112 M3 29/29 PASS; authenticated Telegram custom checkout host-only bridge implemented, CI required.",
+    "orderReceiptProjection": "Frozen Crece discount and modifier labels projected into authorized buyer history and merchant kitchen queue; regression and integration CI pending.",
+    "financeConcurrency": "Read reversal evidence in fresh statement after journal lock; deterministic race regression; no transfer or payout activation."
+  },
+  "pending": [
+    "Validate final 5H CI; authorized remote Stripe TEST acceptance, durable webhook ingress and buyer checkout link, hosted delivery",
+    "Run local map acceptance with real OSRM/OSM graph and test physical Telegram GPS; no services deployed",
+    "PM2 and PG18 operational acceptance; IA UX and Crece certification",
+    "5I: authorized product photos, full UX review and Crece benefit certification",
+    "Operational acceptance: physical iOS/Android Telegram WebView; production administrative TLS/session policy and full commercial management remain uncertified (not part of closed LAB UX baseline)",
+    "5I.2: validate directory and menu; merchant-authorized media storage/upload and real assets; sponsored placement, promotions and modifiers integration; expanded pagination/search certification"
+  ],
+  "restrictions": {
+    "commercialReady": false,
+    "livePayment": false,
+    "existingKaliUntouched": true
+  },
+  "activeWork": "5I.2 commercial catalogs only",
+  "certification": {
+    "5I.3": {
+      "status": "closed_lab",
+      "scope": "UX/UI of customer, merchant, driver Telegram Mini Apps and local read-only administration including M4 password/TOTP login/logout",
+      "certifiedCommit": "1931507db5e83992137c16729a22928181284581",
+      "verifiedAt": "2026-12-10",
+      "suites": {
+        "orders": 48467231158,
+        "preproductionNoGoByDesign": 48467231104,
+        "integration": 48467231099,
+        "telegram": 48467231153
+      },
+      "integration": {
+        "tests": 103,
+        "passed": 103,
+        "failed": 0,
+        "skipped": 0
+      },
+      "browser": {
+        "engines": [
+          "chromium",
+          "webkit"
+        ],
+        "widths": [
+          320,
+          390,
+          1024
+        ],
+        "views": [
+          "cliente",
+          "catalogo",
+          "restaurante",
+          "repartidor",
+          "admin-login",
+          "admin"
+        ],
+        "captures": 36,
+        "artifactIds": [
+          16363239806,
+          16364590853
+        ],
+        "data": "synthetic intercepted fixtures"
+      },
+      "operationalAcceptance": [
+        "Physical iOS and Android Telegram WebView",
+        "Production administrative TLS/session policy and full commercial management"
+      ],
+      "commercialReady": false,
+      "deployPerformed": false
+    }
+  }
+}
