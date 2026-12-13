@@ -10,6 +10,8 @@ type Scope={storeId:string;branchId:string};
 type AuthPorts={
  authorizeStaff:(credential:unknown,scope:Scope)=>Promise<{actorId:string}>;
  authenticateCustomer:(credential:unknown)=>Promise<{customerId:string}>;
+ /** Trusted host check of the canonical M1 orders, not a caller assertion. */
+ assertCloseReady?:(input:Scope&{tableId:string;sessionId:string})=>Promise<void>;
 };
 type TableRow={id:string;store_id:string;branch_id:string;label:string;capacity:number;version:number;enabled:boolean};
 type SessionRow={id:string;capacity:number;version:number};
@@ -168,7 +170,31 @@ export function createDineInTableService(config:{pool:Pool;qrKey:Buffer;auth:Aut
    return {tables:page.map(r=>({...projection(r),sessionId:r.session_id,sessionCapacity:r.session_capacity,guestCount:r.guest_count})),nextCursor:rows.length>limit?page.at(-1)!.id:null};
   },true);
  }
- // Close and order attachment must be implemented through the canonical M1
- // pending-order fence; no unsafe generic close or order creation here.
+ ,
+ /** Serialize with checkout binding and joins; all unresolved intents block.
+  * A host without the canonical M1 check can never close a visit. */
+ async closeSession(credential:unknown,input:Scope&{tableId:string;sessionId:string;expectedVersion:number;operationId:string}){
+  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_CLOSE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CLOSE_ONLY'||typeof auth.assertCloseReady!=='function')return fail('DINE_IN_CLOSE_DISABLED');
+  const s=scope(input),id=validUuid(input.tableId),sessionId=validUuid(input.sessionId),op=validUuid(input.operationId);
+  if(!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<1)return fail('DINE_IN_VERSION_INVALID');
+  const actor=validUuid((await auth.authorizeStaff(credential,s)).actorId);
+  return tx(pool,c=>once(c,actor,op,['close-session',s,id,sessionId,input.expectedVersion],async()=>{
+   const local=(await c.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+   if(local?.db!=='tala_integration_v2_test'||local.local!==true)return fail('DINE_IN_CLOSE_DISABLED');
+   await staffTable(c,s,id);
+   const visit=(await c.query<{version:number}>('SELECT version FROM tala_integration_v2.dine_in_sessions WHERE id=$1 AND table_id=$2 AND store_id=$3 AND branch_id=$4 AND closed_at IS NULL FOR UPDATE',[sessionId,id,s.storeId,s.branchId])).rows[0];
+   if(!visit)return fail('DINE_IN_SESSION_CHANGED');
+   if(visit.version!==input.expectedVersion)return fail('DINE_IN_VERSION_CONFLICT');
+   const blocked=await c.query(`SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b
+    JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=b.intent_id
+    WHERE b.session_id=$1 AND (i.state NOT IN ('verified','expired')
+    OR (i.state='verified' AND (i.m1_order_id IS NULL OR i.m8_payment_id IS NULL))) LIMIT 1`,[sessionId]);
+   if(blocked.rowCount)return fail('DINE_IN_CLOSE_PENDING_CHECKOUT');
+   await auth.assertCloseReady!({...s,tableId:id,sessionId});
+   const result=await c.query('UPDATE tala_integration_v2.dine_in_sessions SET closed_at=clock_timestamp(),closed_by=$2,version=version+1 WHERE id=$1 AND closed_at IS NULL AND version=$3',[sessionId,actor,input.expectedVersion]);
+   if(result.rowCount!==1)return fail('DINE_IN_SESSION_CHANGED');
+   return {sessionId,tableId:id,closed:true as const,sessionVersion:input.expectedVersion+1,testOnly:true as const,commercialReady:false as const};
+  }));
+ }
  });
 }
