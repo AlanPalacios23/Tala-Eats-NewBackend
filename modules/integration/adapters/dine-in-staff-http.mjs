@@ -97,6 +97,10 @@ export async function createDineInStaffHandler(config,port,refunds){
     else return send(409,JSON.stringify({message:'El reembolso cambió. Actualiza la comanda.'}));
     return send(200,'{}');
    }
+   if(action==='open'){
+    const next=await tables.openSession(sessionToken,{...scope,operationId,tableId});
+    return send(200,JSON.stringify(next));
+   }
    if(action==='close'){
     const next=await tables.closeSession(sessionToken,{...scope,operationId,tableId,sessionId,expectedVersion:input.expectedVersion});
     return send(200,JSON.stringify(next));
