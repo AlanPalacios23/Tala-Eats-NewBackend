@@ -32,6 +32,7 @@ import {IntegrationError,validUuid} from '../src/events.js';
 import {resolveCoveredDeliveryAddress,type CoveredLocationConfig} from './inventory-checkout-lab.js';
 import {requireApprovedV4Snapshot,requireApprovedDineInSnapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
+import {verifyBoundConfiguredOrderLab} from './configured-order-evidence-lab.js';
 import {groupCheckoutGate,verifyGroupCheckoutClaimLab,consumeGroupCheckoutClaimLab} from './dine-in-group-cart-lab.js';
 
 export type StripeTestLabConfig=CatalogLabConfig&{paymentsPool:Pool};
@@ -761,9 +762,11 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
   const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:string;total_minor:string;price_snapshot:Record<string,unknown>}>('SELECT id,restaurant_id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[orderId])).rows[0];
   if(!o||o.buyer_id!==i.m1_buyer_id||o.payment_method!=='stripe'||o.fulfillment!==(mode==='dine_in'?'dine_in':'pickup')||(mode==='custom'&&o.price_snapshot.customizationEvidenceId!==i.idempotency_key.slice('custom-review-'.length))||!((o.status==='awaiting_payment'&&o.payment_status==='pending')||(o.status==='cancelled'&&o.payment_status==='failed')))throw Error('M11_CUSTOM_UNPAID_ORDER_INVALID');
   const coupon=mode==='custom'&&o.price_snapshot.policyVersion===COUPON_ORDER_POLICY?await checkCouponApplicationLab(c,i,o):null;
-  if(mode==='dine_in')requireApprovedDineInSnapshot(o.price_snapshot,o.total_minor);
-  else if(!coupon)requireApprovedV4Snapshot(o.price_snapshot,'pickup',o.total_minor);
-  else if((await c.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[coupon.application.holdId])).rowCount)throw Error('M11_CUSTOM_UNPAID_ALREADY_CONSUMED');
+  const configured=mode==='dine_in'&&i.idempotency_key.startsWith('configured-review-');
+  if(configured&&process.env.TALA_DINE_IN_CONFIGURED_CANCEL_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_CANCEL_ONLY')throw new IntegrationError('DINE_IN_CONFIGURED_CANCEL_DISABLED');
+  if(mode==='dine_in'&&!configured)requireApprovedDineInSnapshot(o.price_snapshot,o.total_minor);
+  else if(mode==='custom'&&!coupon)requireApprovedV4Snapshot(o.price_snapshot,'pickup',o.total_minor);
+  else if(coupon&&(await c.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[coupon.application.holdId])).rowCount)throw Error('M11_CUSTOM_UNPAID_ALREADY_CONSUMED');
   await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
   const hold=await inspectM6StockHold(config.restaurantsPool,id);
   if(!hold||hold.state==='confirmed'||(hold.state==='released'&&o.status!=='cancelled'))throw Error('M11_CUSTOM_UNPAID_HOLD_INVALID');
@@ -771,10 +774,11 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    const scoped=await config.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,i.store_id,i.branch_id]);
    if(scoped.rowCount!==1||hold.orderId!==null)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    const mapped=await mapping(c,{storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))});
-   const frozen=o.price_snapshot.lines as FrozenOfferLine[];
+   const configuredEvidence=configured?await verifyBoundConfiguredOrderLab(c,i,o,hold):null;
+   const frozen=configuredEvidence?.plan.baseLines??o.price_snapshot.lines as FrozenOfferLine[];
    if(mapped.restaurantId!==o.restaurant_id||frozen.length!==hold.lines.length||mapped.links.some(link=>{
     const h=hold.lines.find(l=>l.variantId===link.variantId),f=frozen.find(l=>l.productId===link.productId);
-    return !h||!f||h.quantity!==f.quantity||h.priceMinor!==f.unitMinor||h.name!==f.name;
+    return !h||!f||h.quantity!==f.quantity||h.priceMinor!==f.unitMinor||h.name!==f.name||Boolean(configuredEvidence&&!configuredEvidence.plan.variantRefs.some(r=>r.variantId===link.variantId&&r.productId===link.productId));
    }))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    if(await hasStripeTestRefundFence(config.ordersPool,o.id))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    // Repair missing references only after verifying the frozen order, hold,
