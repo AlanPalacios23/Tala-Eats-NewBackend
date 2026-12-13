@@ -63,8 +63,8 @@
       "domain": "payments",
       "source": "feat/core-v2-unified",
       "path": "modules/payments",
-      "tree": "b1e800307926fdf8455dada0b160b851084944f0",
-      "note": "Exact Crece source tree; isolated TEST only."
+      "tree": "b6f20b75a5719d65665d0a8f8e7aa4d0372e8c29",
+      "note": "Explicit TEST-only durable inbox replay of signed PI evidence at authenticated ingress time; original freshness gate and M8 transaction/facts preserved. Prior tree b1e800307926fdf8455dada0b160b851084944f0."
     },
     {
       "id": "M9",
