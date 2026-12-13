@@ -7,7 +7,7 @@ export function cleanNativeMenuSelection(v){
  if(!v||!uuid.test(v.visitId??'')||!(/^[a-f0-9]{8}$/.test(v.code??''))||!Number.isSafeInteger(v.expires)||!Number.isSafeInteger(v.ownVersion)||v.ownVersion<0||!Array.isArray(v.offers)||v.offers.length<1||v.offers.length>6)return null;
  const offers=v.offers.map(cleanOffer);
  if(offers.some(x=>!x)||offers.some((x,i)=>offers.findIndex(y=>y.variantId===x.variantId)!==i))return null;
- return {visitId:v.visitId,code:v.code,expires:v.expires,ownVersion:v.ownVersion,offers};
+ return {visitId:v.visitId,code:v.code,expires:v.expires,ownVersion:v.ownVersion,offers,...(/^[a-f0-9]{64}$/.test(v.modifierDigest??'')?{modifierDigest:v.modifierDigest}:{})};
 }
 // A callback is trusted only from the authenticated bot's private message,
 // within the original offer window; its data cannot provide actor or price.
@@ -28,6 +28,8 @@ export function selectionIntent(raw){
  const t=raw.trim().toLowerCase();
  const m=t.match(/^elegir ([1-6]) ([a-f0-9]{8})(?: cantidad ([1-9]|[1-9]\d|100))?$/);
  if(m)return {kind:m[3]?'set':'choose',index:Number(m[1]),code:m[2],quantity:Number(m[3]??1)};
+ const customize=t.match(/^personalizar ([1-6]) ([a-f0-9]{8}) cantidad ([1-9]|10) opciones ([0-8](?:,[1-8])?(?:,[1-8])?(?:,[1-8])?(?:,[1-8])?(?:,[1-8])?(?:,[1-8])?(?:,[1-8])?(?:;[0-8](?:,[1-8]){0,7}){0,7})$/);
+ if(customize)return {kind:'customize',index:Number(customize[1]),code:customize[2],quantity:Number(customize[3]),options:customize[4].split(';').map(g=>g.split(',').map(Number))};
  const edit=t.match(/^(editar|quitar) ([1-9]|[1-4]\d|50) ([a-f0-9]{8})(?: cantidad ([1-9]|[1-9]\d|100))?$/);
  if(edit&&!(edit[1]==='quitar'&&edit[4]))return {kind:edit[1]==='quitar'?'remove':edit[4]?'change':'edit',index:Number(edit[2]),code:edit[3],quantity:Number(edit[4]??1)};
  if(/^(?:ver (?:mi )?carrito|mi carrito|carrito)$/.test(t))return {kind:'cart'};
@@ -98,8 +100,24 @@ export async function nativeSelectionReply(raw,session,port,updateId,now=Date.no
  const modifiers=await port.describeModifiers(selected);
  if(modifiers.version!==selected.version||modifiers.baseUnitMinor!==selected.priceMinor||!Array.isArray(modifiers.groups))throw Error('DINE_IN_MENU_MODIFIERS_CHANGED');
  if(modifiers.groups.length){
-  return {text:'Este producto tiene opciones de personalización:\n'+modifiers.groups.map(g=>g.title+': '+g.options.map(o=>o.title+' (+'+money(o.extraMinor)+')').join(', ')).join('\n').slice(0,2800)+'\nLa personalización todavía no puede guardarse en el carrito de mesa. No agregué el producto.'};
+  if(intent.kind==='customize'){
+   if(typeof port.previewModifiers!=='function'||!current.modifierDigest||current.modifierDigest!==modifiers.schemaDigest||intent.options.length!==modifiers.groups.length)return {text:'Las opciones cambiaron. Vuelve a elegir el producto para personalizarlo.'};
+   const selections=[];
+   for(let i=0;i<modifiers.groups.length;i++){
+    const group=modifiers.groups[i],numbers=intent.options[i];
+    const indexes=numbers.length===1&&numbers[0]===0?[]:numbers;
+    if(indexes.some(n=>n<1||n>group.options.length)||new Set(indexes).size!==indexes.length||indexes.length<group.min||indexes.length>group.max)return {text:'La selección no cumple las opciones de '+group.title+'. Revisa las cantidades permitidas.'};
+    selections.push({groupId:group.id,optionIds:indexes.map(n=>group.options[n-1].id)});
+   }
+   const preview=await port.previewModifiers({ref:selected,expectedVersion:selected.version,expectedBaseUnitMinor:selected.priceMinor,schemaDigest:current.modifierDigest,quantity:intent.quantity,selections});
+   await port.assertVisit();
+   if(!preview?.previewOnly||preview.schemaDigest!==modifiers.schemaDigest||preview.version!==selected.version||preview.baseUnitMinor!==selected.priceMinor||preview.quantity!==intent.quantity||!Array.isArray(preview.labels))throw Error('DINE_IN_MENU_MODIFIERS_CHANGED');
+   return {text:'Vista previa de '+intent.quantity+' × '+selected.name+'\n'+(preview.labels.join('\n')||'Sin extras')+'\nTotal estimado con servicio: '+money(preview.illustrativeTotalMinor)+' MXN.\nAún no guardé esta personalización en el carrito ni autoricé el pago.'};
+  }
+  session.nativeMenuSelection={...current,modifierDigest:modifiers.schemaDigest};
+  return {text:'Este producto tiene opciones de personalización:\n'+modifiers.groups.map((g,i)=>(i+1)+'. '+g.title+' (elige '+g.min+'–'+g.max+'):\n'+g.options.map((o,j)=>(j+1)+') '+o.title+' (+'+money(o.extraMinor)+')').join('\n')).join('\n').slice(0,2600)+'\nPara cotizar, indica los números de cada grupo separados por punto y coma (0 si es opcional). Ejemplo de formato: Personalizar '+intent.index+' '+intent.code+' cantidad 1 opciones '+modifiers.groups.map(g=>g.min===0?'0':Array.from({length:g.min},(_,i)=>i+1).join(',')).join(';')+'\nSolo vista previa. No agregué el producto.'};
  }
+ if(intent.kind==='customize')return {text:'El producto ya no tiene esas opciones. Consulta el menú nuevamente.'};
  if(intent.kind==='choose')return {text:'Elegiste '+selected.name+' — '+selected.label+'. ¿Cuántas unidades quieres? Se fijará la cantidad de este producto, no se sumará a la anterior.',reply_markup:{inline_keyboard:[1,2,3,6,10].map(n=>[{text:String(n)+' unidad(es)',callback_data:'native:set:'+intent.index+':'+intent.code+':'+n}])}};
  if(!Number.isSafeInteger(updateId)||updateId<0)throw Error('DINE_IN_MENU_UPDATE_INVALID');
  const own=await port.cartPreview();
