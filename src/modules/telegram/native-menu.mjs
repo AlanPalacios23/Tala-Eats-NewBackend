@@ -101,7 +101,18 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
 export async function sendNativeMenuReply({api,photoSender,chatId,reply}){
  // Only this host-owned rendering path can upload bounded verified local bytes.
  const {menuCards,...header}=reply;
- await api('sendMessage',{chat_id:chatId,...header});
+ // Send complete trusted text before exposing the final approval keyboard.
+ // Keep UTF-16 length below Telegram's limit and never split surrogate pairs.
+ let remaining=header.text;
+ if(typeof remaining==='string'&&remaining.length>3500){
+  while(remaining.length>3500){
+   let cut=remaining.lastIndexOf('\n',3500);
+   if(cut<1){cut=3500;if(/[\uD800-\uDBFF]/.test(remaining[cut-1]))cut--;}
+   await api('sendMessage',{chat_id:chatId,text:remaining.slice(0,cut),protect_content:true,link_preview_options:{is_disabled:true}});
+   remaining=remaining.slice(cut);
+  }
+ }
+ await api('sendMessage',{chat_id:chatId,...header,text:remaining});
  for(const card of (Array.isArray(menuCards)?menuCards.slice(0,6):[])){
   const caption=clean(card.caption,1000); // preserve content but strip controls for transport
   if(!caption)continue;
