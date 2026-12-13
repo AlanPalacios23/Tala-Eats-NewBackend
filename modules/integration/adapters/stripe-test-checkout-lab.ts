@@ -32,7 +32,7 @@ import {IntegrationError,validUuid} from '../src/events.js';
 import {resolveCoveredDeliveryAddress,type CoveredLocationConfig} from './inventory-checkout-lab.js';
 import {requireApprovedV4Snapshot,requireApprovedDineInSnapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
-import {verifyBoundConfiguredOrderLab} from './configured-order-evidence-lab.js';
+import {requireConfiguredHostedGate,verifyBoundConfiguredOrderLab} from './configured-order-evidence-lab.js';
 import {groupCheckoutGate,verifyGroupCheckoutClaimLab,consumeGroupCheckoutClaimLab} from './dine-in-group-cart-lab.js';
 
 export type StripeTestLabConfig=CatalogLabConfig&{paymentsPool:Pool};
@@ -561,9 +561,11 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
       p.currency!=='MXN'||String(p.amountCents)!==row.total_minor)
     throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
    // M1's 17/7 immutable snapshot must agree with the verified M8 amount.
+   const configured=fulfillment==='dine_in'&&i.idempotency_key.startsWith('configured-review-');
+   if(configured)requireConfiguredHostedGate();
    const coupon=row.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
    if(coupon){if(!couponFinance||fulfillment!=='pickup')throw Error('M11_CRECE_COUPON_SETTLEMENT_DISABLED');couponSettlementGuard();await checkCouponApplicationLab(c,i,row);}
-   else{if(couponFinance)throw Error('M11_CRECE_COUPON_ORDER_REQUIRED');if(fulfillment==='dine_in')requireApprovedDineInSnapshot(row.price_snapshot,row.total_minor);else requireApprovedV4Snapshot(row.price_snapshot,fulfillment,row.total_minor);}
+   else{if(couponFinance)throw Error('M11_CRECE_COUPON_ORDER_REQUIRED');if(fulfillment==='dine_in'){if(!configured)requireApprovedDineInSnapshot(row.price_snapshot,row.total_minor);}else requireApprovedV4Snapshot(row.price_snapshot,fulfillment,row.total_minor);}
    await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
    if(await hasStripeTestRefundFence(config.ordersPool,row.id)||p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
    const proof=p.stripeTestFacts.some(x=>
@@ -578,6 +580,9 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
     throw new IntegrationError('M11_STRIPE_INTENT_CONFLICT');
    const hold=await inspectM6StockHold(config.restaurantsPool,id);
    if(!hold||hold.state==='released'||(hold.state==='confirmed'&&hold.orderId!==row.id))throw new IntegrationError('M11_STRIPE_HOLD_UNAVAILABLE');
+   let configuredReview:{reviewId:string;draftDigest:string;expectedTotalMinor:string}|undefined;
+   let configuredTx=false;
+   try{
    let dineInContext:{storeId:string;branchId:string;tableId:string;sessionId:string}|undefined;
    if(fulfillment==='dine_in'){
     if(!['payment_created','verified'].includes(current.state))throw new IntegrationError('M11_STRIPE_INTENT_CONFLICT');
@@ -588,23 +593,46 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
     const terminal=await config.paymentsPool.query(`SELECT 1 FROM tala_payments_v2.hosted_test_terminal_evidence e JOIN tala_payments_v2.payments p ON p.id=e.payment_id JOIN tala_payments_v2.stripe_test_intents pi ON pi.payment_id=p.id AND pi.stripe_intent_id=p.provider_ref JOIN tala_payments_v2.stripe_test_methods m ON m.payment_id=p.id AND m.method='hosted_checkout' WHERE e.payment_id=$1 AND e.session_id=$2 AND e.terminal_state='paid' AND e.stripe_intent_id=p.provider_ref AND p.state='succeeded' AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.hosted_test_nonissuance n WHERE n.payment_id=p.id)`,[p.id,bound.session_id_remote]);
     if(context.rowCount!==1||scoped.rowCount!==1||terminal.rowCount!==1)throw new IntegrationError('DINE_IN_HOSTED_PAID_EVIDENCE_REQUIRED');
     const mapped=await mapping(c,{storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))});
-    const frozen=row.price_snapshot.lines as FrozenOfferLine[];
-    if(mapped.restaurantId!==row.restaurant_id||frozen.length!==hold.lines.length||mapped.links.some(link=>{const h=hold.lines.find(l=>l.variantId===link.variantId),f=frozen.find(l=>l.productId===link.productId);return !h||!f||h.quantity!==f.quantity||h.priceMinor!==f.unitMinor||h.name!==f.name;}))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    const evidence=configured?await verifyBoundConfiguredOrderLab(c,i,row,hold):null;
+    const frozen=evidence?.plan.baseLines??row.price_snapshot.lines as FrozenOfferLine[];
+    if(mapped.restaurantId!==row.restaurant_id||frozen.length!==hold.lines.length||mapped.links.some(link=>{const h=hold.lines.find(l=>l.variantId===link.variantId),f=frozen.find(l=>l.productId===link.productId);return !h||!f||h.quantity!==f.quantity||h.priceMinor!==f.unitMinor||h.name!==f.name||Boolean(evidence&&!evidence.plan.variantRefs.some(r=>r.variantId===link.variantId&&r.productId===link.productId));}))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
     dineInContext={storeId:i.store_id,branchId:i.branch_id,tableId:bound.table_id,sessionId:bound.session_id};
+    if(evidence){
+     const {reviewId,draftDigest,expectedTotalMinor}=evidence.plan.evidence;
+     configuredReview={reviewId,draftDigest,expectedTotalMinor};
+     // Until verified, group edits are fenced by the existing intent.
+     // Clear precisely the approved contributors and atomically mark verified.
+     // On recovery after M1 commits, the M11 transaction can safely replay.
+     await c.query('BEGIN');configuredTx=true;
+     const table=await c.query('SELECT t.id FROM tala_integration_v2.dine_in_tables t JOIN tala_integration_v2.dine_in_sessions s ON s.table_id=t.id WHERE s.id=$1 FOR UPDATE OF t',[bound.session_id]);
+     if(table.rowCount!==1)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
+     if(current.state!=='verified'){
+      const review=(await c.query<{snapshot:{kind:string;required:string[];contributions:{customer_id:string;version:number;lines:unknown[];custom_lines:unknown[]}[]}}> ('SELECT snapshot FROM tala_integration_v2.dine_in_group_reviews WHERE review_id=$1 AND session_id=$2 AND payer_id=$3',[reviewId,bound.session_id,i.m4_customer_id])).rows[0]?.snapshot;
+      if(!review||review.kind!=='configured_preview_v1'||!Array.isArray(review.required)||!review.required.length||!Array.isArray(review.contributions))throw new IntegrationError('DINE_IN_GROUP_REVIEW_CHANGED');
+      const selected=review.contributions.filter(x=>x.lines.length||x.custom_lines.length);
+      if(selected.length!==review.required.length||!review.required.every(x=>selected.some(r=>r.customer_id===x)))throw new IntegrationError('DINE_IN_GROUP_REVIEW_CHANGED');
+      for(const r of selected){
+       const changed=await c.query("UPDATE tala_integration_v2.dine_in_group_cart_contributions SET lines='[]'::jsonb,custom_lines='[]'::jsonb,version=version+1,updated_at=clock_timestamp() WHERE session_id=$1 AND customer_id=$2 AND version=$3 AND lines=$4::jsonb AND custom_lines=$5::jsonb AND version<2147483646",[bound.session_id,r.customer_id,r.version,JSON.stringify(r.lines),JSON.stringify(r.custom_lines)]);
+       if(changed.rowCount!==1)throw new IntegrationError('DINE_IN_GROUP_REVIEW_CHANGED');
+      }
+     }
+    }
     await confirmM6BranchStock(config.restaurantsPool,id,row.id);
    }
    const accounting=coupon&&couponFinance?await recordCouponConsumptionLab(c,couponFinance,i,row,p):undefined;
    const saved=await commitVerifiedLabStripePayment(config.ordersPool,{
     orderId:row.id,paymentId:p.id,amountCents:p.amountCents,
-    source:'stripe_test_verified_in_m8_lab',...(dineInContext?{dineInContext}:{})
+    source:'stripe_test_verified_in_m8_lab',...(dineInContext?{dineInContext}:{}),...(configuredReview?{configuredReview}:{})
    });
    if(fulfillment!=='dine_in')await confirmM6BranchStock(config.restaurantsPool,id,row.id);
    await update(c,id,'verified',row.id,p.id);
+   if(configuredTx){await c.query('COMMIT');configuredTx=false;}
    return Object.freeze({status:'received' as const,
     orderId:row.id,paymentId:p.id,verified:true as const,
     replayed:saved.replayed,...(accounting?{couponAccounting:accounting}:{}),
     inventoryHeld:true as const,livePayment:false as const,
     commercialReady:false as const,policyApproved:false as const});
+   }catch(e){if(configuredTx)await c.query('ROLLBACK').catch(()=>{destroy=true;});throw e;}
   }finally{
    try{await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}
   }

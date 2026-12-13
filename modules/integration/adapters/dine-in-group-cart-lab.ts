@@ -14,7 +14,9 @@ import type {StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {normalizedCart,previewLinkedDineInQuote,previewDineInConfiguredDraftLab,inspectDineInConfiguredDraftLab,resolveLinkedBuyer,type CatalogLabConfig,type LinkedCartLine} from './catalog-checkout-lab.js';
 import {createLabM1StripeAwaitingPayment} from '../m1-extension/stripe-test-orders.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
-import {verifyBoundConfiguredOrderLab} from './configured-order-evidence-lab.js';
+import {hostedWindowEnabled,HOSTED_HOLD_SECONDS,hostedExpiryFromHold} from './hosted-window-lab.js';
+import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
+import {requireConfiguredHostedGate,verifyBoundConfiguredOrderLab} from './configured-order-evidence-lab.js';
 import {createM8TestPayment} from './m8-test-boundary.js';
 import {configuredOrderGate,canonicalConfiguredEvidence,type DineInConfigurationLine} from '../m1-extension/dine-in-configured-lines.js';
 const fail=(code:string):never=>{throw new IntegrationError(code);};
@@ -299,10 +301,15 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
    * hold. The buyer/key and table locks serialize with expiry and edits.
    * If M6 commits before M11, a retry discovers the hold by the same intent ID
    * and verifies the canonical fingerprint instead of reserving twice. */
-  async reserveConfiguredOrderPlan(credential:string,input:{sessionId:string;reviewId:string;expectedDraftDigest:string;confirmed:true}){
+  async reserveConfiguredOrderPlan(credential:string,input:{sessionId:string;reviewId:string;expectedDraftDigest:string;confirmed:true;hosted?:true}){
    configuredBindingGate();
    if(process.env.TALA_DINE_IN_CONFIGURED_RESERVE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_RESERVE_ONLY'||process.env.TALA_DINE_IN_STOCK_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY')return fail('DINE_IN_CONFIGURED_RESERVE_DISABLED');
    if(input.confirmed!==true)return fail('DINE_IN_GROUP_CHECKOUT_CONFIRMATION_REQUIRED');
+   const hosted=input.hosted===true;
+   if(input.hosted!==undefined){
+    requireConfiguredHostedGate();
+    if(!hosted||!hostedWindowEnabled()||process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY'||process.env.TALA_DINE_IN_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_NONISSUANCE_ONLY')return fail('DINE_IN_HOSTED_DISABLED');
+   }
    const id=validUuid(input.sessionId),rid=validUuid(input.reviewId),key='configured-review-'+rid;
    if(!/^[a-f0-9]{64}$/.test(input.expectedDraftDigest))return fail('DINE_IN_GROUP_REVIEW_INVALID');
    return transaction(credential,id,null,async(c,actor,scope,version)=>{
@@ -326,7 +333,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
      if(previous.state!=='reserved'||previous.orderId||Date.parse(previous.expiresAt)<=Date.now())return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
     }
     if(expires<=Date.now())return fail('DINE_IN_GROUP_REVIEW_EXPIRED');
-    const hold=await reserveM6BranchStock(config.restaurantsPool,{holdId:row.intent_id,...scope,lines:plan.reserveLines,ttlSeconds:300,fulfillment:'dine_in'});
+    const hold=await reserveM6BranchStock(config.restaurantsPool,{holdId:row.intent_id,...scope,lines:plan.reserveLines,ttlSeconds:hosted?HOSTED_HOLD_SECONDS:300,fulfillment:'dine_in',...(hosted?{hostedWindow:true as const}:{})});
     if(hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now())return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
     // If the review expired while M6 was committing, leave the durable hold
     // discoverable for the existing expiry coordinator; do not advance M11.
@@ -339,10 +346,15 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
   },
   /** Host-only pending order from the durable M11 plan and matching M6 hold.
    * No M8 payment, provider issuance or contribution consumption. */
-  async commitConfiguredPendingOrder(credential:string,input:{sessionId:string;reviewId:string;expectedDraftDigest:string;confirmed:true}){
+  async commitConfiguredPendingOrder(credential:string,input:{sessionId:string;reviewId:string;expectedDraftDigest:string;confirmed:true;hosted?:true}){
    configuredBindingGate();
    if(process.env.TALA_DINE_IN_CONFIGURED_PENDING_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_PENDING_ONLY'||process.env.TALA_DINE_IN_CONFIGURED_RESERVE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_RESERVE_ONLY'||process.env.TALA_DINE_IN_STOCK_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY')return fail('DINE_IN_CONFIGURED_PENDING_DISABLED');
    if(input.confirmed!==true)return fail('DINE_IN_GROUP_CHECKOUT_CONFIRMATION_REQUIRED');
+   const hosted=input.hosted===true;
+   if(input.hosted!==undefined){
+    requireConfiguredHostedGate();
+    if(!hosted||!hostedWindowEnabled()||process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY'||process.env.TALA_DINE_IN_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_NONISSUANCE_ONLY')return fail('DINE_IN_HOSTED_DISABLED');
+   }
    const id=validUuid(input.sessionId),rid=validUuid(input.reviewId),key='configured-review-'+rid;
    if(!/^[a-f0-9]{64}$/.test(input.expectedDraftDigest))return fail('DINE_IN_GROUP_REVIEW_INVALID');
    return transaction(credential,id,null,async(c,actor,scope,version)=>{
@@ -360,8 +372,9 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     const before=await inspectM6StockHold(config.restaurantsPool,row.intent_id);
     if(!before||before.state!=='reserved'||before.orderId)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
     // Recheck exact fingerprint by invoking the idempotent M6 reserve port.
-    const hold=await reserveM6BranchStock(config.restaurantsPool,{holdId:row.intent_id,...scope,lines:plan.reserveLines,ttlSeconds:300,fulfillment:'dine_in'});
+    const hold=await reserveM6BranchStock(config.restaurantsPool,{holdId:row.intent_id,...scope,lines:plan.reserveLines,ttlSeconds:hosted?HOSTED_HOLD_SECONDS:300,fulfillment:'dine_in',...(hosted?{hostedWindow:true as const}:{})});
     if(!hold.replayed||hold.state!=='reserved'||hold.lines.length!==plan.reserveLines.length||plan.reserveLines.some(l=>!hold.lines.some(h=>h.variantId===l.variantId&&h.quantity===l.quantity&&h.variantVersion===l.expectedVersion&&h.priceMinor===l.expectedPriceMinor&&h.name===l.expectedName)))return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    if(hosted)hostedExpiryFromHold(hold.expiresAt);
     const prior=(await config.ordersPool.query<{id:string}>('SELECT id FROM tala_core_v2.orders WHERE buyer_id=$1 AND idempotency_key=$2',[buyer,key])).rows[0];
     if(row.m1_order_id&&prior?.id!==row.m1_order_id)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
     if(!prior&&(expires<=Date.now()||Date.parse(hold.expiresAt)<=Date.now()||row.state!=='reserved'))return fail('DINE_IN_GROUP_REVIEW_EXPIRED');
@@ -380,10 +393,15 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
   },
   /** Complete local payment preparation only; never issue a Stripe intent
    * or hosted URL. Same operation key is used by unpaid compensation. */
-  async prepareConfiguredLocalPayment(credential:string,input:{sessionId:string;reviewId:string;expectedDraftDigest:string;confirmed:true}){
+  async prepareConfiguredLocalPayment(credential:string,input:{sessionId:string;reviewId:string;expectedDraftDigest:string;confirmed:true;hosted?:true}){
    configuredBindingGate();
    if(process.env.TALA_DINE_IN_CONFIGURED_PENDING_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_PENDING_ONLY'||process.env.TALA_DINE_IN_CONFIGURED_CANCEL_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_CANCEL_ONLY'||process.env.TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY')return fail('DINE_IN_CONFIGURED_PENDING_DISABLED');
    if(input.confirmed!==true)return fail('DINE_IN_GROUP_CHECKOUT_CONFIRMATION_REQUIRED');
+   const hosted=input.hosted===true;
+   if(input.hosted!==undefined){
+    requireConfiguredHostedGate();
+    if(!hosted||!hostedWindowEnabled()||process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY'||process.env.TALA_DINE_IN_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_NONISSUANCE_ONLY')return fail('DINE_IN_HOSTED_DISABLED');
+   }
    const id=validUuid(input.sessionId),rid=validUuid(input.reviewId),key='configured-review-'+rid;
    if(!/^[a-f0-9]{64}$/.test(input.expectedDraftDigest))return fail('DINE_IN_GROUP_REVIEW_INVALID');
    const paymentsPool=config.paymentsPool;
@@ -402,13 +420,15 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     const order=(await config.ordersPool.query<{restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>}>(`SELECT restaurant_id,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1 AND buyer_id=$2 AND idempotency_key=$3 AND fulfillment='dine_in' AND status='awaiting_payment' AND payment_status='pending' AND payment_method='stripe' AND dine_in_store_id=$4 AND dine_in_branch_id=$5 AND dine_in_table_id=$6 AND dine_in_session_id=$7`,[i.m1_order_id,buyer,key,scope.storeId,scope.branchId,i.table_id,id])).rows[0];
     const hold=await inspectM6StockHold(config.restaurantsPool,i.intent_id);
     if(!order||!hold||hold.state!=='reserved'||hold.orderId||Date.parse(hold.expiresAt)<=Date.now())return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    if(hosted)hostedExpiryFromHold(hold.expiresAt);
     const verified=await verifyBoundConfiguredOrderLab(c,i,order,hold);
     if(verified.plan.sessionVersion!==version||order.total_minor!==i.expected_total_minor)return fail('DINE_IN_CONFIGURED_BIND_CONFLICT');
     await assertStoredM1OrderLines(config.ordersPool,i.m1_order_id,order.price_snapshot);
     if(new Date(i.review_expires_at).getTime()<=Date.now())return fail('DINE_IN_GROUP_REVIEW_EXPIRED');
     const payment=await createM8TestPayment(paymentsPool,{actorId:actor,canCreatePayments:true},{operationId:i.intent_id,orderRef:i.m1_order_id,customerRef:actor,amountCents:Number(order.total_minor),currency:'MXN'});
     if(payment.state!=='pending'||i.m8_payment_id&&i.m8_payment_id!==payment.id)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
-    const local=(await paymentsPool.query<{ok:boolean}>(`SELECT EXISTS(SELECT 1 FROM tala_payments_v2.payments p WHERE p.id=$1 AND p.provider='simulated_lab' AND p.provider_ref IS NULL AND p.state='pending' AND p.order_ref=$2 AND p.customer_ref=$3 AND p.amount_cents=$4 AND p.currency='MXN' AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_methods m WHERE m.payment_id=p.id) AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_intents t WHERE t.payment_id=p.id)) AS ok`,[payment.id,i.m1_order_id,actor,order.total_minor])).rows[0];
+    if(hosted)await reserveHostedCheckoutMethodLab(paymentsPool,{paymentId:payment.id,orderId:i.m1_order_id,customerId:actor,totalMinor:order.total_minor});
+    const local=(await paymentsPool.query<{ok:boolean}>(`SELECT EXISTS(SELECT 1 FROM tala_payments_v2.payments p WHERE p.id=$1 AND p.provider='simulated_lab' AND p.provider_ref IS NULL AND p.state='pending' AND p.order_ref=$2 AND p.customer_ref=$3 AND p.amount_cents=$4 AND p.currency='MXN' AND (CASE WHEN $5::boolean THEN EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_methods m WHERE m.payment_id=p.id AND m.method='hosted_checkout') ELSE NOT EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_methods m WHERE m.payment_id=p.id) END) AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_intents t WHERE t.payment_id=p.id)) AS ok`,[payment.id,i.m1_order_id,actor,order.total_minor,hosted])).rows[0];
     if(local?.ok!==true)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
     const updated=await c.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='payment_created',m8_payment_id=$2,updated_at=clock_timestamp() WHERE intent_id=$1 AND state IN ('order_created','payment_created') AND (m8_payment_id IS NULL OR m8_payment_id=$2)",[i.intent_id,payment.id]);
     if(updated.rowCount!==1)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');

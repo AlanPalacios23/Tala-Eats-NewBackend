@@ -18,8 +18,11 @@ function stable(v:unknown):unknown{
  if(v!==null&&typeof v==='object')return Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,x])=>[k,stable(x)]));
  return v;
 }
-const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(stable(v))).digest('hex');
+const digest=(v:unknown)=>{const encoded=JSON.stringify(stable(v));if(encoded===undefined)return fail();return createHash('sha256').update(encoded).digest('hex');};
 const configurationDigest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+export function requireConfiguredHostedGate(){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_HOSTED_ONLY')throw new IntegrationError('DINE_IN_CONFIGURED_HOSTED_DISABLED');
+}
 export function assertConfiguredOrderEvidence(plan:Plan,order:Order,hold:NonNullable<Awaited<ReturnType<typeof inspectM6StockHold>>>){
  if(!plan||plan.checkoutAuthorized!==false||plan.previewOnly!==true||plan.restaurantId!==order.restaurant_id||plan.evidence?.expectedTotalMinor!==order.total_minor||!Array.isArray(plan.baseLines)||!Array.isArray(plan.variantRefs)||!Array.isArray(plan.reserveLines)||!Array.isArray(plan.evidence.lines)||!plan.evidence.lines.length)return fail();
  const snapshot=order.price_snapshot;

@@ -8,6 +8,7 @@ import {normalizeDeliveryPricing,quoteWithDeliveryPricing,type DeliveryPricingEv
 import {quoteOrder} from '../../../src/modules/orders/pricing.js';
 import {validateCart} from '../../../src/modules/orders/checkout.ts';
 import {readModifierGroups,schemaDigest,priceModifiers,type ModifierSelection} from '../../../src/modules/whatsapp/modifiers.ts';
+import {verifyConfiguredDineInMoney} from '../src/policy-v3.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 import {canonicalConfiguredEvidence,priceConfiguredOrderLines,type DineInConfigurationEvidence} from './dine-in-configured-lines.js';
 import {buildCouponOrderSnapshot,COUPON_ORDER_POLICY,type CouponApplication} from '../src/crece-coupon-order-policy.js';
@@ -238,7 +239,7 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
  */
 export async function commitVerifiedLabStripePayment(pool:Pool,proof:{
  orderId:string,paymentId:string,amountCents:number,
- source:'stripe_test_verified_in_m8_lab',dineInContext?:DineInOrderContext
+ source:'stripe_test_verified_in_m8_lab',dineInContext?:DineInOrderContext,configuredReview?:{reviewId:string;draftDigest:string;expectedTotalMinor:string}
 }){
  guard();
  const orderId=validUuid(proof.orderId),paymentId=validUuid(proof.paymentId);
@@ -259,7 +260,12 @@ export async function commitVerifiedLabStripePayment(pool:Pool,proof:{
    'SELECT id,status,payment_status,payment_method,total_minor::text,version::text,fulfillment,price_snapshot '+
    'FROM tala_core_v2.orders WHERE id=$1::uuid FOR UPDATE',[orderId]);
   const order=r.rows[0];
-  if(order?.price_snapshot?.dineInConfiguredReview!==undefined)throw new IntegrationError('DINE_IN_CONFIGURED_SETTLEMENT_DISABLED');
+  if(order?.price_snapshot?.dineInConfiguredReview!==undefined){
+   if(process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_HOSTED_ONLY'||!proof.configuredReview||!proof.dineInContext)throw new IntegrationError('DINE_IN_CONFIGURED_SETTLEMENT_DISABLED');
+   const marker=order.price_snapshot.dineInConfiguredReview as Record<string,unknown>;
+   if(marker.reviewId!==validUuid(proof.configuredReview.reviewId)||marker.draftDigest!==proof.configuredReview.draftDigest||marker.expectedTotalMinor!==proof.configuredReview.expectedTotalMinor||marker.expectedTotalMinor!==order.total_minor)throw new IntegrationError('DINE_IN_CONFIGURED_ORDER_EVIDENCE_MISMATCH');
+   verifyConfiguredDineInMoney(order.price_snapshot,order.total_minor);
+  }else if(proof.configuredReview)throw new IntegrationError('DINE_IN_CONFIGURED_ORDER_EVIDENCE_MISMATCH');
   // Internal M11 port only: M8 FundsConfirmed and M6 confirmation must precede this commit.
   if(order?.fulfillment==='dine_in'){
    if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY'||!proof.dineInContext)throw new IntegrationError('DINE_IN_PAYMENT_RECONCILIATION_DISABLED');

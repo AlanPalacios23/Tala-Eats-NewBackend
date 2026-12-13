@@ -5,6 +5,7 @@
 import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {validUuid} from '../src/events.js';
+import {requireConfiguredHostedGate,verifyBoundConfiguredOrderLab} from './configured-order-evidence-lab.js';
 import {requireApprovedDineInSnapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
@@ -52,7 +53,7 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
  await Promise.all([local(c.integrationPool,'tala_integration_v2_test'),local(c.ordersPool,'tala_core_v2_test'),local(c.paymentsPool,'tala_payments_v2_test'),local(c.restaurantsPool,'tala_restaurants_v2_test')]);
  const row=(await c.integrationPool.query<{session_id:string;expires:number;m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;state:string;store_id:string;branch_id:string;idempotency_key:string}>(`SELECT COALESCE(s.session_id,$2::text) AS session_id,extract(epoch from w.expires_at)::int AS expires,i.m1_order_id,i.m8_payment_id,i.m4_customer_id,i.m1_buyer_id,i.state,i.store_id,i.branch_id,i.idempotency_key FROM tala_integration_v2.hosted_checkout_claims q JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=q.intent_id JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=q.intent_id LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=q.intent_id WHERE i.intent_id=$1 AND i.state IN ('payment_created','verified') AND (s.session_id IS NOT NULL OR ($2::text IS NOT NULL AND i.state='payment_created'))`,[id,mode==='dine_in'&&typeof e.o.id==='string'?e.o.id:null])).rows[0];
  if(!row)throw Error('M13_HOSTED_SESSION_NOT_BOUND');
- const order=(await c.ordersPool.query<{total_minor:string;status:string;buyer_id:string;payment_method:string;fulfillment:string;price_snapshot:Record<string,unknown>}>("SELECT total_minor::text,status,buyer_id,payment_method,fulfillment,price_snapshot FROM tala_core_v2.orders WHERE id=$1",[row.m1_order_id])).rows[0];
+ const order=(await c.ordersPool.query<{restaurant_id:string;total_minor:string;status:string;buyer_id:string;payment_method:string;fulfillment:string;price_snapshot:Record<string,unknown>}>("SELECT restaurant_id,total_minor::text,status,buyer_id,payment_method,fulfillment,price_snapshot FROM tala_core_v2.orders WHERE id=$1",[row.m1_order_id])).rows[0];
  const hold=await inspectM6StockHold(c.restaurantsPool,id);
  if(!order||order.buyer_id!==row.m1_buyer_id||order.payment_method!=='stripe'||order.fulfillment!==mode||!hold||hold.state==='released')throw Error('M13_HOSTED_ORDER_INVALID');
  if(mode==='dine_in'){
@@ -61,7 +62,11 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
   const context=await c.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_store_id=$2 AND dine_in_branch_id=$3 AND dine_in_table_id=$4 AND dine_in_session_id=$5 AND idempotency_key=$6',[row.m1_order_id,row.store_id,row.branch_id,binding.table_id,binding.session_id,row.idempotency_key]);
   const stock=await c.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,row.store_id,row.branch_id]);
   if(context.rowCount!==1||stock.rowCount!==1||(hold.state==='confirmed'&&hold.orderId!==row.m1_order_id))throw Error('DINE_IN_INTENT_BINDING_REQUIRED');
-  requireApprovedDineInSnapshot(order.price_snapshot,order.total_minor);
+  if(row.idempotency_key.startsWith('configured-review-')){
+   requireConfiguredHostedGate();
+   const evidenceDb=await c.integrationPool.connect();
+   try{await verifyBoundConfiguredOrderLab(evidenceDb,{...row,intent_id:id},order,hold);}finally{evidenceDb.release();}
+  }else requireApprovedDineInSnapshot(order.price_snapshot,order.total_minor);
   await assertStoredM1OrderLines(c.ordersPool,row.m1_order_id,order.price_snapshot);
  }
  const expected={orderId:row.m1_order_id,paymentId:row.m8_payment_id,totalMinor:order.total_minor,expires:row.expires};
@@ -123,7 +128,7 @@ export async function reconcileHostedExpiredLab(c:StripeTestLabConfig,client:Ret
   await db.query("SELECT pg_advisory_lock(hashtextextended($1,7651))",[lock]);
   const state=(await db.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[id])).rows[0]?.state;
   if(!['payment_created','expired'].includes(state??''))throw Error('M13_HOSTED_EXPIRY_CONFLICT');
-  const order=(await c.ordersPool.query<{total_minor:string;buyer_id:string;status:string;payment_status:string;fulfillment:string;payment_method:string;price_snapshot:Record<string,unknown>}>("SELECT total_minor::text,buyer_id,status,payment_status,fulfillment,payment_method,price_snapshot FROM tala_core_v2.orders WHERE id=$1",[row.m1_order_id])).rows[0];
+  const order=(await c.ordersPool.query<{restaurant_id:string;total_minor:string;buyer_id:string;status:string;payment_status:string;fulfillment:string;payment_method:string;price_snapshot:Record<string,unknown>}>("SELECT restaurant_id,total_minor::text,buyer_id,status,payment_status,fulfillment,payment_method,price_snapshot FROM tala_core_v2.orders WHERE id=$1",[row.m1_order_id])).rows[0];
   const hold=await inspectM6StockHold(c.restaurantsPool,id);
   if(!order||order.buyer_id!==row.m1_buyer_id||order.fulfillment!==mode||order.payment_method!=='stripe'||!hold||hold.state==='confirmed'||!((order.status==='awaiting_payment'&&order.payment_status==='pending'&&hold.state==='reserved')||(order.status==='cancelled'&&order.payment_status==='failed')))throw Error('M13_HOSTED_ORDER_INVALID');
   let dineInSessionId:string|undefined;
@@ -133,7 +138,10 @@ export async function reconcileHostedExpiredLab(c:StripeTestLabConfig,client:Ret
    const context=await c.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_store_id=$2 AND dine_in_branch_id=$3 AND dine_in_table_id=$4 AND dine_in_session_id=$5 AND idempotency_key=$6',[row.m1_order_id,row.store_id,row.branch_id,b.table_id,b.session_id,row.idempotency_key]);
    const stock=await c.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,row.store_id,row.branch_id]);
    if(context.rowCount!==1||stock.rowCount!==1||hold.orderId!==null)throw Error('DINE_IN_INTENT_BINDING_REQUIRED');
-   requireApprovedDineInSnapshot(order.price_snapshot,order.total_minor);
+   if(row.idempotency_key.startsWith('configured-review-')){
+    requireConfiguredHostedGate();
+    await verifyBoundConfiguredOrderLab(db,{...row,intent_id:id},order,hold);
+   }else requireApprovedDineInSnapshot(order.price_snapshot,order.total_minor);
    await assertStoredM1OrderLines(c.ordersPool,row.m1_order_id,order.price_snapshot);
    dineInSessionId=b.session_id;
   }
