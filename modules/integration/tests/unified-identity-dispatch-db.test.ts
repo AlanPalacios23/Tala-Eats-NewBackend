@@ -709,13 +709,20 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await integrationPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_integration_v2.customer_identity_links WHERE m4_user_id=ANY($1::uuid[]) AND proof_method='native_telegram_projection_lab' AND NOT verified_email_match",[[aId,bId]])).rows[0]?.n,2);
   await assert.rejects(usersPool.query("UPDATE tala_users_v2.account_roles SET role='merchant' WHERE account_id=$1",[aId]),/USERS_TELEGRAM_CUSTOMER_ONLY/);
   let internalToken='';
+  const {createNativeTableChat}=await import(new URL('../../../src/modules/telegram/native-table-chat.mjs',import.meta.url).href);
+  const tableChat=createNativeTableChat({tables,registration:restarted,allowed});
+  const qrPrompt=await tableChat.handle(contactUpdate(contactA,40,{text:'/start '+table.qrToken}));
+  assert.ok(!JSON.stringify(qrPrompt).includes(table.qrToken));
+  const confirmText=qrPrompt.reply_markup.keyboard[0][0].text;
+  assert.match((await tableChat.handle(contactUpdate(contactB,41,{text:confirmText}))).text,/caducó/);
+  const joinedFromChat=await tableChat.handle(contactUpdate(contactA,42,{text:confirmText}));
+  assert.match(joinedFromChat.text,/Ya estás/);
   const nativeProfile=await restarted.withCustomer(contactUpdate(contactA,22,{text:'Mi cuenta'}),async(token:string)=>{
    internalToken=token;
    const profile=await readAuthenticatedProfile(usersPool,{sessionToken:token,secret:pepper});
    assert.equal(profile.id,aId);
-   const visit=await tables.readCustomerSession(token,nextVisit.sessionId).catch(()=>null);
-   assert.equal(visit,null);
-   await tables.joinSession(token,{...join,confirmedSessionId:nextVisit.sessionId,operationId:uid()});
+   const visit=await tables.readCustomerSession(token,nextVisit.sessionId);
+   assert.equal(visit.sessionId,nextVisit.sessionId);
    assert.equal((await tables.readCustomerSession(token,nextVisit.sessionId)).sessionId,nextVisit.sessionId);
    const scopedMenu=createTelegramDineInMenuLab(config);
    await assert.rejects(scopedMenu.forCustomer(token),denied('DINE_IN_MENU_DISABLED'));
