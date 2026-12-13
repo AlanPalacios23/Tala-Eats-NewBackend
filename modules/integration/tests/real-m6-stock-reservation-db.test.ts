@@ -284,12 +284,13 @@ test('M1 configured table lines retain distinct options and exact totals without
    const state=applyModifierGroup(definitions,undefined,'salsa',[option]),price=priceModifiers(definitions,state);
    return {productId:s.m1ProductId,variantId,quantity:1,schemaDigest:digest,selections:state.selections,unitMinor:String(3500n+price.extraMinor),labels:price.labels};
   });
-  const input:StripeLabOrderInput={restaurantId:s.restaurantId,fulfillment:'dine_in',idempotencyKey:id(),dineInContext:{storeId:s.storeId,branchId:s.branchId,tableId:id(),sessionId:id()},dineInVariantRefs:[{productId:s.m1ProductId,variantId}],lines:[{productId:s.m1ProductId,name:'Mesa personalizada — 500 g',quantity:2,unitMinor:'3500'}],dineInConfigured:{reviewId:id(),draftDigest:'a'.repeat(64),lines}};
+  const input:StripeLabOrderInput={restaurantId:s.restaurantId,fulfillment:'dine_in',idempotencyKey:id(),dineInContext:{storeId:s.storeId,branchId:s.branchId,tableId:id(),sessionId:id()},dineInVariantRefs:[{productId:s.m1ProductId,variantId}],lines:[{productId:s.m1ProductId,name:'Mesa personalizada — 500 g',quantity:2,unitMinor:'3500'}],dineInConfigured:{reviewId:id(),draftDigest:'a'.repeat(64),expectedTotalMinor:'8025',lines}};
   delete process.env.TALA_DINE_IN_CONFIGURED_M1_APPROVAL;
   await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input),isError('DINE_IN_CONFIGURED_M1_DISABLED'));
   process.env.TALA_DINE_IN_CONFIGURED_M1_APPROVAL=flags.TALA_DINE_IN_CONFIGURED_M1_APPROVAL;
   await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,{...input,dineInConfigured:{...input.dineInConfigured!,lines:[{...lines[0]!,unitMinor:'1'},lines[1]!]}}),isError('DINE_IN_CONFIGURED_M1_PRICE_CHANGED'));
   await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,{...input,dineInConfigured:{...input.dineInConfigured!,lines:[lines[0]!]}}),isError('DINE_IN_CONFIGURED_M1_QUANTITY_MISMATCH'));
+  await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,{...input,dineInConfigured:{...input.dineInConfigured!,expectedTotalMinor:'8024'}}),isError('DINE_IN_CONFIGURED_M1_PRICE_CHANGED'));
   assert.deepEqual(await physical(f.config,s),{m6:20,m1:20});
   const results=await Promise.all([createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input),createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input)]);
   assert.equal(results.filter(x=>!x.replayed).length,1);assert.equal(results[0].orderId,results[1].orderId);assert.equal(results[0].totalMinor,'8025');
@@ -303,6 +304,7 @@ test('M1 configured table lines retain distinct options and exact totals without
   await assertStoredM1OrderLines(f.config.ordersPool,orderId,row.price_snapshot);
   const {requireApprovedDineInSnapshot}=await import('../src/policy-v3.js');
   assert.throws(()=>requireApprovedDineInSnapshot(row.price_snapshot,'8025'),isError('M11_PRICING_POLICY_MISMATCH'));
+  await assert.rejects(commitVerifiedLabStripePayment(f.config.ordersPool,{orderId,paymentId:id(),amountCents:8025,source:'stripe_test_verified_in_m8_lab',dineInContext:input.dineInContext!}),isError('DINE_IN_CONFIGURED_SETTLEMENT_DISABLED'));
  }finally{
   for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
   await f.close();
