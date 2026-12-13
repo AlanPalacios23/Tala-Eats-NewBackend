@@ -9,14 +9,17 @@ import {requireConfiguredHostedGate,verifyBoundConfiguredOrderLab} from './confi
 import {requireApprovedDineInSnapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
-import {verifyM8TestSignature,ingestM8StripeTestWebhook} from './m8-test-boundary.js';
+import {verifyM8TestSignature,ingestM8StripeTestWebhook,verifyReceivedM8TestSignature,ingestReceivedM8TestWebhook} from './m8-test-boundary.js';
 import {reconcileStripeTestLabPickup,reconcileStripeTestLabDineIn,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {cancelExpiredHostedLabOrder} from '../m1-extension/stripe-test-orders.js';
 import {inspectM6StockHold,releaseM6BranchStock} from '../m6-extension/reservations.js';
 const object=(v:unknown):Record<string,unknown>=>{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('M13_HOSTED_EVENT_INVALID');return v as Record<string,unknown>;};
-type Signed={raw:Buffer;signature:string};
-async function signedEvent(secret:string,input:Signed){
- await verifyM8TestSignature(secret,input.raw,input.signature);
+type Signed={raw:Buffer;signature:string;receivedAt?:number};
+async function signedEvent(secret:string,input:Signed,mode:'pickup'|'dine_in'){
+ if(input.receivedAt!==undefined){
+  if(mode!=='dine_in')throw Error('M13_DURABLE_EVIDENCE_DENIED');
+  await verifyReceivedM8TestSignature(secret,input.raw,input.signature,input.receivedAt);
+ }else await verifyM8TestSignature(secret,input.raw,input.signature);
  const e=object(JSON.parse(input.raw.toString('utf8'))),data=object(e.data),o=object(data.object);
  if(e.livemode!==false||o.livemode!==false||typeof e.id!=='string'||!/^evt_[A-Za-z0-9]{4,128}$/.test(e.id))throw Error('M13_HOSTED_EVENT_INVALID');
  return {id:e.id,type:e.type,o,hash:createHash('sha256').update(input.raw).digest('hex')};
@@ -48,7 +51,7 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
  if(process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('M13_HOSTED_RECONCILE_DISABLED');
  const mode=input.fulfillment??'pickup';
  if(mode==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY')throw Error('DINE_IN_HOSTED_RECONCILIATION_DISABLED');
- const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent),pi=await signedEvent(input.secret,input.intentEvent);
+ const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent,mode),pi=await signedEvent(input.secret,input.intentEvent,mode);
  if(e.type!=='checkout.session.completed'||e.o.object!=='checkout.session'||e.o.status!=='complete'||e.o.payment_status!=='paid'||pi.type!=='payment_intent.succeeded'||pi.o.object!=='payment_intent'||pi.o.status!=='succeeded')throw Error('M13_HOSTED_EVENT_INVALID');
  await Promise.all([local(c.integrationPool,'tala_integration_v2_test'),local(c.ordersPool,'tala_core_v2_test'),local(c.paymentsPool,'tala_payments_v2_test'),local(c.restaurantsPool,'tala_restaurants_v2_test')]);
  const row=(await c.integrationPool.query<{session_id:string;expires:number;m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;state:string;store_id:string;branch_id:string;idempotency_key:string;request_hash:string}>(`SELECT COALESCE(s.session_id,$2::text) AS session_id,extract(epoch from w.expires_at)::int AS expires,i.m1_order_id,i.m8_payment_id,i.m4_customer_id,i.m1_buyer_id,i.state,i.store_id,i.branch_id,i.idempotency_key,i.request_hash FROM tala_integration_v2.hosted_checkout_claims q JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=q.intent_id JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=q.intent_id LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=q.intent_id WHERE i.intent_id=$1 AND i.state IN ('payment_created','verified') AND (s.session_id IS NOT NULL OR ($2::text IS NOT NULL AND i.state='payment_created'))`,[id,mode==='dine_in'&&typeof e.o.id==='string'?e.o.id:null])).rows[0];
@@ -106,7 +109,8 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
  }catch(err){await db.query('ROLLBACK').catch(()=>{});throw err;}finally{db.release();}
  // Replay after interruption uses the exact signed PI event; the existing M8
  // handler owns the durable FundsConfirmed fact and M11 owns M1/M6 reconciliation.
- await ingestM8StripeTestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature);
+ if(input.intentEvent.receivedAt!==undefined)await ingestReceivedM8TestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature,input.intentEvent.receivedAt);
+ else await ingestM8StripeTestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature);
  return mode==='dine_in'?reconcileStripeTestLabDineIn(c,{authenticated:true,canReconcileStripeTest:true},id):reconcileStripeTestLabPickup(c,{authenticated:true,canReconcileStripeTest:true},id);
 }
 
@@ -117,7 +121,7 @@ export async function reconcileHostedExpiredLab(c:StripeTestLabConfig,client:Ret
  if(process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('M13_HOSTED_RECONCILE_DISABLED');
  const mode=input.fulfillment??'pickup';
  if(mode==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY')throw Error('DINE_IN_HOSTED_RECONCILIATION_DISABLED');
- const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent);
+ const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent,mode);
  if(e.type!=='checkout.session.expired'||e.o.object!=='checkout.session'||e.o.status!=='expired'||e.o.payment_status!=='unpaid'||e.o.payment_intent!==null)throw Error('M13_HOSTED_EXPIRY_UNPROVEN');
  await Promise.all([local(c.integrationPool,'tala_integration_v2_test'),local(c.ordersPool,'tala_core_v2_test'),local(c.paymentsPool,'tala_payments_v2_test'),local(c.restaurantsPool,'tala_restaurants_v2_test')]);
  const db=await c.integrationPool.connect();let lock:string|undefined,destroy=false;
