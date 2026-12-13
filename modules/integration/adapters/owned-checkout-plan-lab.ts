@@ -18,7 +18,15 @@ async function check(pool:Pool,name:string){
  if(r.rows[0]?.name!==name||r.rows[0]?.local!==true)throw Error('M13_LAB_DB_ONLY');
 }
 /** Internal shared M1/M4/M8 read contract. Channel wrapper must verify its own binding before calling. */
-export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,input:{sessionToken:string,orderId:string,paymentId:string,fulfillment?:'dine_in'}){
+type OwnedInput={sessionToken:string,orderId:string,paymentId:string,fulfillment?:'dine_in'};
+export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,input:OwnedInput){
+ return preparePlan(config,input,false);
+}
+/** Separate read-only contract for a session already attached to a durable claim. */
+export async function prepareRecoveredDineInPlanLab(config:CheckoutPlanLabConfig,input:OwnedInput&{fulfillment:'dine_in'}){
+ return preparePlan(config,input,true);
+}
+async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recovering:boolean){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false')throw Error('M13_STRIPE_LAB_ONLY');
  const mode=input.fulfillment??'pickup';
  if(mode==='dine_in'&&(!hostedWindowEnabled()||process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY'))throw Error('DINE_IN_HOSTED_DISABLED');
@@ -40,13 +48,20 @@ export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,i
  if(mode==='dine_in'){
   if((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.dine_in_hosted_nonissuance WHERE intent_id=$1',[intent.intent_id])).rowCount)throw Error('DINE_IN_NONISSUANCE_CONFLICT');
   const binding=(await config.integrationPool.query<{session_id:string;table_id:string;expected_total_minor:string;review_valid:boolean}>(`SELECT b.session_id,s.table_id,b.expected_total_minor::text,b.review_expires_at>clock_timestamp() AS review_valid FROM tala_integration_v2.dine_in_checkout_bindings b JOIN tala_integration_v2.dine_in_sessions s ON s.id=b.session_id JOIN tala_integration_v2.dine_in_tables t ON t.id=s.table_id JOIN tala_integration_v2.dine_in_participants p ON p.session_id=s.id AND p.customer_id=b.customer_id WHERE b.intent_id=$1 AND b.customer_id=$2 AND b.store_id=$3 AND b.branch_id=$4 AND s.closed_at IS NULL AND t.enabled`,[intent.intent_id,actor.userId,intent.store_id,intent.branch_id])).rows[0];
-  if(!binding||!binding.review_valid||binding.expected_total_minor!==row.total_minor)throw Error('DINE_IN_INTENT_BINDING_REQUIRED');
+  if(!binding||(!recovering&&!binding.review_valid)||binding.expected_total_minor!==row.total_minor)throw Error('DINE_IN_INTENT_BINDING_REQUIRED');
+  if(recovering){
+   const issued=await config.integrationPool.query(`SELECT 1 FROM tala_integration_v2.hosted_checkout_windows w
+    JOIN tala_integration_v2.hosted_checkout_claims q USING(intent_id)
+    JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id)
+    WHERE w.intent_id=$1 AND w.payment_id=$2 AND w.expires_at>clock_timestamp()`,[intent.intent_id,p.id]);
+   if(issued.rowCount!==1)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+  }
   const match=await config.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_store_id=$2 AND dine_in_branch_id=$3 AND dine_in_table_id=$4 AND dine_in_session_id=$5',[row.id,intent.store_id,intent.branch_id,binding.table_id,binding.session_id]);
   if(match.rowCount!==1)throw Error('DINE_IN_INTENT_BINDING_REQUIRED');
  }
  const hold=await inspectM6StockHold(config.restaurantsPool,intent.intent_id);
  if(!hold||hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now())throw Error('M13_HOSTED_HOLD_EXPIRED_OR_INVALID');
- if(mode==='dine_in')hostedExpiryFromHold(hold.expiresAt);
+ if(mode==='dine_in'&&!recovering)hostedExpiryFromHold(hold.expiresAt);
  const configured=mode==='dine_in'&&intent.idempotency_key.startsWith('configured-review-');
  const verified=configured?await (async()=>{
   requireConfiguredHostedGate();
