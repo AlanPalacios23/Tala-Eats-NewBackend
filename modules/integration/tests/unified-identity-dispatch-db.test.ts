@@ -783,6 +783,9 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
     assert.notEqual(alternate.line.configurationId,reopened.customLines[0]!.configurationId);
     const both=await group.readOwnDraft(token,nativeVisit.sessionId);
     assert.equal(both.customLines.length,2);
+    const mixed=await group.previewConfiguredDraft(token,nativeVisit.sessionId);
+    assert.equal(mixed.ownQuote?.itemsMinor,'7500');assert.equal(mixed.ownQuote?.serviceFeeMinor,'525');assert.equal(mixed.ownQuote?.totalMinor,'8025');
+    assert.equal(mixed.groupTotalMinor,'8025');assert.equal(mixed.checkoutAuthorized,false);
     const removal={sessionId:nativeVisit.sessionId,operationId:uid(),expectedVersion:both.ownVersion,configurationId:reopened.customLines[0]!.configurationId};
     await group.removeOwnCustomization(token,removal);
     assert.equal((await group.removeOwnCustomization(token,removal)).replayed,true);
