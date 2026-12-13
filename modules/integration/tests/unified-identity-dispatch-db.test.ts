@@ -592,6 +592,87 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    const next=await merchant.advanceDineInKitchenOrder({...command,orderId:lateOrder.orderId,operationId:uid(),expectedVersion:remainingVersion,target});
    remainingVersion=next.version;
   }
+  // A distinct one-unit paid order exercises real M1/M6/M8/M11 compensation.
+  // Preserve the two served orders above for kitchen and ledger coverage.
+  const refundCart={...scope,lines:[oneLine]};
+  const refundQuote=await tables.previewQuote(foreign.session,{sessionId:service.sessionId,cart:refundCart});
+  const refundReview={...hostedReview,cart:refundCart,idempotencyKey:uid(),reviewDigest:refundQuote.reviewDigest,expectedTotalMinor:refundQuote.quote.totalMinor,reviewExpires:Date.now()+30000};
+  const refundStock=async()=>({
+   m1:(await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]!.stock,
+   m6:(await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[branch.id,variant.id])).rows[0]!.quantity});
+  const beforeRefund=await refundStock();
+  await bindDineInCheckoutIntentLab(config,refundReview);
+  const refundOrder=await prepareDineInPendingCheckoutLab(config,refundReview);
+  const refundInput={sessionToken:foreign.session,orderId:refundOrder.orderId,paymentId:refundOrder.paymentId,fulfillment:'dine_in' as const};
+  const refundWindow=await persistOwnedHostedWindowLab(planConfig,refundInput);
+  const refundSession='cs_test_Tala'+randomBytes(12).toString('hex'),refundPI='pi_Tala'+randomBytes(12).toString('hex'),refundTotal=Number(refundQuote.quote.totalMinor);
+  const refundMeta={order_id:refundOrder.orderId,m8_payment_id:refundOrder.paymentId};
+  const refundBase={...base,id:refundSession,client_reference_id:refundOrder.orderId,metadata:refundMeta,amount_total:refundTotal,expires_at:Math.floor(Date.parse(refundWindow.expiresAt)/1000)};
+  let refundPaid=false;
+  const refundCheckoutClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async()=>Response.json({...refundBase,status:refundPaid?'complete':'open',payment_status:refundPaid?'paid':'unpaid',payment_intent:refundPaid?refundPI:null,url:refundPaid?null:'https://checkout.stripe.com/c/pay/'+refundSession})});
+  await createDineInHostedSessionLab(planConfig,refundCheckoutClient,executeHost,refundInput);
+  refundPaid=true;
+  await reconcileHostedPaidLab(config,refundCheckoutClient,host,{intentId:refundOrder.intentId,secret,fulfillment:'dine_in',
+   sessionEvent:signProviderEvent('checkout.session.completed',{...refundBase,status:'complete',payment_status:'paid',payment_intent:refundPI}),
+   intentEvent:signProviderEvent('payment_intent.succeeded',{object:'payment_intent',id:refundPI,livemode:false,status:'succeeded',amount:refundTotal,amount_received:refundTotal,currency:'mxn',metadata:refundMeta})});
+  const {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation}=await import('../adapters/stripe-test-checkout-lab.js');
+  const {createM8StripeTestClient,ingestM8StripeTestWebhook}=await import('../adapters/m8-test-boundary.js');
+  const {tickDineInRefundRecoveryLab}=await import('../adapters/hosted-recovery-worker-lab.js');
+  let refundPosts=0;
+  const refundTransport=await createM8StripeTestClient({apiKey:'sk_test_fixture0000000000',transport:async(url,opts)=>{
+   refundPosts++;assert.equal(String(url),'https://api.stripe.com/v1/refunds');assert.equal(opts?.method,'POST');
+   const params=new URLSearchParams(String(opts?.body)),refundId=params.get('metadata[m8_refund_id]')!;
+   assert.equal(params.get('payment_intent'),refundPI);assert.equal(params.get('amount'),String(refundTotal));
+   assert.equal(new Headers(opts?.headers).get('Idempotency-Key'),'m8-re-'+refundId);
+   return Response.json({id:'re_Tala'+refundId.replace(/-/g,''),object:'refund',livemode:false,amount:refundTotal,currency:'mxn',status:'pending',payment_intent:refundPI,metadata:{m8_refund_id:refundId}});
+  }});
+  const refundHost={authenticated:true,canRequestFullStripeTestCancellation:true,canReconcileStripeTest:true};
+  const previousHostedApproval=process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL;
+  try{
+   process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_HOSTED_ONLY';
+   const pendingRefund=await requestFullStripeTestCancellation(config,refundTransport,refundHost,refundOrder.intentId);
+   const repeatedRefund=await requestFullStripeTestCancellation(config,refundTransport,refundHost,refundOrder.intentId);
+   assert.equal(repeatedRefund.refundId,pendingRefund.refundId);assert.equal(refundPosts,1);
+   const fencedOrder=(await merchant.listDineInKitchenOrders(kitchenInput)).orders.find(x=>x.orderId===refundOrder.orderId);
+   assert.ok(fencedOrder);
+   await assert.rejects(merchant.advanceDineInKitchenOrder({...command,orderId:refundOrder.orderId,expectedVersion:fencedOrder.version,operationId:uid()}),denied('M11_MERCHANT_REFUND_IN_PROGRESS'));
+   await assert.rejects(reconcileFullStripeTestCancellation(config,refundHost,refundOrder.intentId),/FULL_REFUND_PROOF_REQUIRED/);
+   assert.deepEqual(await refundStock(),{m1:beforeRefund.m1-1,m6:beforeRefund.m6-1});
+   const refundEvent=signProviderEvent('refund.updated',{id:pendingRefund.stripeRefundId,object:'refund',livemode:false,amount:refundTotal,currency:'mxn',status:'succeeded',payment_intent:refundPI,metadata:{m8_refund_id:pendingRefund.refundId}});
+   await assert.rejects(ingestM8StripeTestWebhook(paymentsPool,secret,refundEvent.raw,'invalid'));
+   await ingestM8StripeTestWebhook(paymentsPool,secret,refundEvent.raw,refundEvent.signature);
+   await ingestM8StripeTestWebhook(paymentsPool,secret,refundEvent.raw,refundEvent.signature);
+   // Interrupt only M6's release transaction, after the real M1 refund commit.
+   const interruptedStock=new Proxy(restaurantsPool,{get(target,key){
+    if(key==='connect')return async()=>{
+     const connection=await target.connect();
+     return new Proxy(connection,{get(client,member){
+      if(member==='query')return async(sql:string,args?:unknown[])=>{
+       if(sql.includes("UPDATE tala_restaurants_v2.order_stock_holds SET state='released'"))throw Error('INJECTED_M6_REFUND_RELEASE_FAILURE');
+       return client.query(sql,args);
+      };
+      const value=Reflect.get(client,member,client);return typeof value==='function'?value.bind(client):value;
+     }});
+    };
+    const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
+   }});
+   await assert.rejects(reconcileFullStripeTestCancellation({...config,restaurantsPool:interruptedStock},refundHost,refundOrder.intentId),/INJECTED_M6_REFUND_RELEASE_FAILURE/);
+   assert.deepEqual(await refundStock(),{m1:beforeRefund.m1,m6:beforeRefund.m6-1});
+   assert.equal((await inspectM6StockHold(restaurantsPool,refundOrder.intentId))?.state,'confirmed');
+   await assert.rejects(tables.closeSession(owner.session,{...closeInput,operationId:uid()}),denied('DINE_IN_CLOSE_PENDING_COMPENSATION'));
+   const recoveredRefund=await tickDineInRefundRecoveryLab({config,client:refundCheckoutClient,host,webhookSecret:secret,readEvidence:async()=>null,limit:100});
+   assert.equal(recoveredRefund.failed,0);
+   assert.deepEqual(await refundStock(),beforeRefund);
+   const replayRefund=await reconcileFullStripeTestCancellation(config,refundHost,refundOrder.intentId);
+   assert.equal(replayRefund.paymentStatus,'refunded');assert.equal(replayRefund.m6Replayed,true);
+   assert.equal((await inspectM6StockHold(restaurantsPool,refundOrder.intentId))?.state,'released');
+   assert.deepEqual(await refundStock(),beforeRefund);
+   const {readBuyerReceipt}=await import('../../../src/modules/orders/orders-read.js');
+   const refundedReceipt=await readBuyerReceipt(ordersPool,buyerId,refundOrder.orderId);
+   assert.equal(refundedReceipt.paymentStatus,'refunded');assert.equal(refundedReceipt.totalMinor,String(refundTotal));
+   assert.equal((await paymentsPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE refund_id=$1 AND fact_type='ProviderRefundConfirmed.v1'",[pendingRefund.refundId])).rows[0]?.n,1);
+  }finally{if(previousHostedApproval===undefined)delete process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL;else process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL=previousHostedApproval;}
+
   // Inject the observable M1-committed/M6-not-restored intermediate read,
   // using the real existing hold, without falsifying persistent payment state.
   const interruptedRefundOrders=new Proxy(ordersPool,{get(target,key){
