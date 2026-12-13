@@ -3,6 +3,7 @@ import {normalizeCustomerText} from './customer-intents.mjs';
 import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
 import {quoteOrder} from '../orders/pricing.ts';
 import {cleanOffer} from './catalog-cart.mjs';
+import {randomBytes} from 'node:crypto';
 const money=n=>{n=BigInt(n);return '$'+n/100n+'.'+String(n%100n).padStart(2,'0');};
 const clean=(s,n)=>typeof s==='string'?s.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,n):'';
 const queryOK=q=>typeof q==='string'&&q.length<=80&&(q===''||/^[\p{L}\p{N} ,'-]{2,80}$/u.test(q));
@@ -63,7 +64,8 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
  delete session.nativeMenuPage;
  const page=await port.page(query,offset);
  if(!page||!Array.isArray(page.offers)||!page.restaurant)throw Error('TELEGRAM_NATIVE_MENU_INVALID');
- const cards=[];
+ const cards=[],choices=[];
+ delete session.nativeMenuSelection;
  for(const rawOffer of page.offers.slice(0,6)){
   const o=cleanOffer(rawOffer);
   if(!o||o.storeId!==port.visit.storeId||o.branchId!==port.visit.branchId)continue;
@@ -75,11 +77,18 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   const current=cleanOffer(await port.read(o));
   if(!stable(o,current)||current.tracked&&current.stock<quantity)continue;
   const caption=[o.name+' — '+o.label,money(o.priceMinor)+' MXN por unidad',clean(p?.category,60),clean(p?.description,240),quantity>1||budgetMinor!==null?'Estimado '+quantity+' unidad(es), servicio incluido: '+money(total)+' MXN':null].filter(Boolean).join('\n');
-  cards.push({caption,photo:safePhoto(p?.photo)?p.photo:null});
+  choices.push(o);
+  cards.push({caption:(choices.length)+'. '+caption,photo:safePhoto(p?.photo)?p.photo:null});
  }
  await port.assertVisit();
  const hasNext=durableQueries.has(query)&&Number.isSafeInteger(page.nextOffset)&&page.nextOffset>offset&&page.nextOffset<=5000;
  if(hasNext)session.nativeMenuPage={visitId:port.visit.sessionId,query,nextOffset:page.nextOffset,expires:now+300000,quantity,budgetMinor};
+ if(cards.length&&typeof port.cartPreview==='function'){
+  const own=await port.cartPreview();
+  const code=randomBytes(4).toString('hex');
+  session.nativeMenuSelection={visitId:port.visit.sessionId,code,expires:now+300000,ownVersion:own.ownVersion,offers:choices};
+  for(let i=0;i<cards.length;i++)cards[i].caption+='\nPara elegir: «Elegir '+(i+1)+' '+code+'»';
+ }
  const heading=clean(page.restaurant?.storeName,80)+' · '+clean(page.table,80);
  return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré opciones disponibles en esta página con esos criterios.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':''),menuCards:cards};
 }
