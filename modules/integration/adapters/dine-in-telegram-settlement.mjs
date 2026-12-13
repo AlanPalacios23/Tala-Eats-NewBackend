@@ -6,6 +6,7 @@ import {createCipheriv,createDecipheriv,randomBytes,hkdfSync} from 'node:crypto'
 import {runDineInHostedRecoveryWorkerLab} from './hosted-recovery-worker-lab.ts';
 import {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation} from './stripe-test-checkout-lab.ts';
 import {readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
+import {hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
 import {resolveLinkedBuyer} from './catalog-checkout-lab.ts';
 import {requireLabAccountRole} from '../../users/src/auth.ts';
 import {assertHostedExecutor} from './hosted-test-client-lab.ts';
@@ -140,6 +141,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
      JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id
      WHERE i.m1_buyer_id=$1 AND i.m4_customer_id=$2 AND b.customer_id=$2 AND ($3::uuid IS NULL OR b.session_id=$3)
      AND i.m1_order_id IS NOT NULL AND ($4::uuid IS NULL OR i.m1_order_id=$4)
+     AND ($3::uuid IS NOT NULL OR i.state='verified')
      ORDER BY i.created_at DESC,i.intent_id DESC LIMIT 1`,[buyer,actor.userId,sessionId,confirmId??null])).rows[0];
    }finally{db.release();}
    if(!intent){
@@ -157,10 +159,12 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
      FROM tala_payments_v2.refunds r LEFT JOIN tala_payments_v2.stripe_test_refunds s ON s.refund_id=r.id
      WHERE r.payment_id=$1 ORDER BY r.created_at DESC LIMIT 1`,[intent.m8_payment_id]);
     const last=refund.rows[0];
-    if(last?.sent||last?.state==='failed'){
+    const fenced=await hasStripeTestRefundFence(c.ordersPool,row.id);
+    if(fenced)row.refund=last?.state==='failed'?'failed':'pending';
+    else if(last?.state==='failed'){
      const resolution=await c.ordersPool.query(`SELECT 1 FROM tala_core_v2.outbox
       WHERE aggregate_id=$1 AND event_type='order.dine_in.refund.failed.reviewed.test'`,[row.id]);
-     row.refund=resolution.rowCount?'reviewed':last.state;
+     if(resolution.rowCount)row.refund='reviewed';
     }
    }
    if(row&&sessionId===null)return readBuyerReceipt(c.ordersPool,buyer,row.id);
