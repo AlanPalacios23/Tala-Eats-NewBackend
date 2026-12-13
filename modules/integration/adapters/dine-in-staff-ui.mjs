@@ -55,6 +55,7 @@ async function refresh(){
   const row=append(tables,'article','');
   append(row,'p',table.label+' · '+(table.sessionId?table.guestCount+' comensales':'Disponible'));
   if(table.sessionId)button(row,'Cerrar mesa','close',{tableId:table.tableId,sessionId:table.sessionId,expectedVersion:table.sessionVersion});
+  else button(row,'Abrir visita','open',{tableId:table.tableId});
  }
  if(data.truncated||data.nextCursor)append(tables,'p','La lista muestra hasta las primeras 50 comandas y mesas.');
 }
