@@ -71,14 +71,14 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
    }
    const reader=env.TELEGRAM_MEDIA_ROOT?await createLocalCatalogPhotoReader(env.TELEGRAM_MEDIA_ROOT):undefined;
    const checkoutEnabled=Boolean(env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL);
-   let checkout=null;
+   let checkout=null,recoverCheckout=null;
    const menuConfig={...config,restaurantsPool};
    if(checkoutEnabled){
     if(env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_CONFIGURED_CHECKOUT_ONLY'||env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_HOSTED_ONLY')throw Error('TELEGRAM_CONFIGURED_CHECKOUT_DISABLED');
     menuConfig.paymentsPool=await connect(env.TELEGRAM_DEMO_PAYMENTS_DB_URL,'tala_payments_v2_test');
     const {createHostedTestClient}=await import('./hosted-test-client-lab.ts');
     const {persistOwnedHostedWindowLab,prepareOwnedCheckoutPlanLab}=await import('./owned-checkout-plan-lab.ts');
-    const {createDineInHostedSessionLab}=await import('./telegram-hosted-session-lab.ts');
+    const {createDineInHostedSessionLab,recoverNativeDineInHostedLinkLab}=await import('./telegram-hosted-session-lab.ts');
     const client=createHostedTestClient({apiKey:env.TELEGRAM_CONFIGURED_STRIPE_TEST_KEY});
     const returnOrigin=new URL(env.TELEGRAM_CHECKOUT_RETURN_ORIGIN);
     if(returnOrigin.protocol!=='https:'||returnOrigin.username||returnOrigin.password||returnOrigin.pathname!=='/'||returnOrigin.search||returnOrigin.hash)throw Error('TELEGRAM_CHECKOUT_RETURN_ORIGIN_INVALID');
@@ -107,6 +107,17 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
      if(!paymentId)paymentId=(await group.prepareConfiguredLocalPayment(sessionToken,input)).paymentId;
      if(!orderId||!paymentId)throw Error('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
      return {intentId:bound.intentId,orderId,paymentId};
+    };
+    recoverCheckout=async(sessionToken,sessionId)=>{
+     const actor=await (await import('../../users/src/auth.ts')).requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
+     const db=await config.integrationPool.connect();let row;
+     try{
+      const buyer=await (await import('./catalog-checkout-lab.ts')).resolveLinkedBuyer(menuConfig,sessionToken,db);
+      const found=await db.query(`SELECT i.m1_order_id,i.m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.dine_in_checkout_bindings b USING(intent_id) JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id) WHERE i.m4_customer_id=$1 AND i.m1_buyer_id=$2 AND b.customer_id=$1 AND b.session_id=$3 AND i.state='payment_created' LIMIT 2`,[actor.userId,buyer,sessionId]);
+      if(found.rowCount!==1)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+      row=found.rows[0];
+     }finally{db.release();}
+     return recoverNativeDineInHostedLinkLab(planConfig,client,{authenticated:true,canReadHostedTestLink:true},{sessionToken,orderId:row.m1_order_id,paymentId:row.m8_payment_id});
     };
     checkout=async(group,sessionToken,sessionId,request)=>{
      const {intentId,orderId,paymentId}=await prepare(group,sessionToken,sessionId,request);
@@ -148,6 +159,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
       ...port,
       ...(checkout?{
        checkoutReview:input=>checkout(group,sessionToken,sessionId,input),
+       recoverCheckout:()=>recoverCheckout(sessionToken,sessionId),
        order:confirmId=>settlement.order(sessionToken,sessionId,confirmId),
        restore:()=>settlement.restore(group,sessionToken,sessionId)
       }:{}),
