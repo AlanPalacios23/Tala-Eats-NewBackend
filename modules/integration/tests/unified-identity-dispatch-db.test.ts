@@ -20,7 +20,7 @@ import {linkControlledCustomerAccounts,revokeLinkedCustomerAccount} from '../ada
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
 import {createDriverIdentityBridgeLab} from '../adapters/driver-identity-bridge-lab.js';
 import {dispatchVerifiedStripeTestOrder} from '../adapters/stripe-test-dispatch-lab.js';
-import {registerCredentialedPendingUser,loginLabUser} from '../../users/src/auth.js';
+import {registerCredentialedPendingUser,loginLabUser,readAuthenticatedProfile} from '../../users/src/auth.js';
 import {issueLabEmailChallenge,verifyLabEmailChallenge} from '../../users/src/store.js';
 import {hashPassword,issueSession} from '../../../src/modules/orders/lab-auth.js';
 import {enableBranchInventory,adjustBranchStock} from '../../restaurants/src/branch-stock.js';
@@ -47,7 +47,7 @@ async function account(pool:pg.Pool,role:'merchant'|'courier'|'customer'){
 test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver accounts, revocation and guarded dispatch',{skip:!enabled,timeout:300000},async()=>{
  const usersPool=new pg.Pool({connectionString:urls.users}),ordersPool=new pg.Pool({connectionString:urls.orders}),restaurantsPool=new pg.Pool({connectionString:urls.restaurants}),integrationPool=new pg.Pool({connectionString:urls.integration}),paymentsPool=new pg.Pool({connectionString:urls.payments});
  const config={usersPool,ordersPool,restaurantsPool,integrationPool,paymentsPool,usersPasswordPepper:pepper};
- const flags={TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL:'',TALA_DINE_IN_GROUP_RESTORE_APPROVAL:'',TALA_DINE_IN_GROUP_CHECKOUT_APPROVAL:'',TALA_DINE_IN_GROUP_REVIEW_APPROVAL:'',TALA_DINE_IN_GROUP_CART_APPROVAL:'',TALA_DINE_IN_CLOSE_APPROVAL:'',TALA_DINE_IN_KITCHEN_APPROVAL:'',TALA_DINE_IN_HOSTED_LINK_APPROVAL:'',TALA_DINE_IN_HOSTED_RECOVERY_WORKER_APPROVAL:'',TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY',TALA_DINE_IN_NONISSUANCE_APPROVAL:'',TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_DINE_IN_HOSTED_WINDOW_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY',TALA_DINE_IN_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_DINE_IN_UNISSUED_CANCEL_APPROVAL:'I_APPROVE_ISOLATED_UNISSUED_DINE_IN_CANCEL_ONLY',TALA_DINE_IN_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY',TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const flags={TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL:'',TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL:'',TALA_DINE_IN_GROUP_RESTORE_APPROVAL:'',TALA_DINE_IN_GROUP_CHECKOUT_APPROVAL:'',TALA_DINE_IN_GROUP_REVIEW_APPROVAL:'',TALA_DINE_IN_GROUP_CART_APPROVAL:'',TALA_DINE_IN_CLOSE_APPROVAL:'',TALA_DINE_IN_KITCHEN_APPROVAL:'',TALA_DINE_IN_HOSTED_LINK_APPROVAL:'',TALA_DINE_IN_HOSTED_RECOVERY_WORKER_APPROVAL:'',TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY',TALA_DINE_IN_NONISSUANCE_APPROVAL:'',TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_DINE_IN_HOSTED_WINDOW_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY',TALA_DINE_IN_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_DINE_IN_UNISSUED_CANCEL_APPROVAL:'I_APPROVE_ISOLATED_UNISSUED_DINE_IN_CANCEL_ONLY',TALA_DINE_IN_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY',TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{close:()=>Promise<void>;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>}|undefined;
  try{
@@ -692,7 +692,40 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await restarted.cancel(contactUpdate(contactB,17,{text:'Cancelar registro'}));
   await assert.rejects(restarted.consume(contactUpdate(contactB,18,{contact:{user_id:contactB,phone_number:'+12025550124'}})),/TELEGRAM_CONTACT_REQUEST_REQUIRED/);
   assert.equal((await integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.telegram_contact_bindings WHERE bot_id=$1',[botId])).rows[0]?.n,1);
+  await assert.rejects(restarted.register(ownContact),/TELEGRAM_NATIVE_IDENTITY_DISABLED/);
+  process.env.TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL='I_APPROVE_SYNTHETIC_TELEGRAM_NATIVE_IDENTITY_ONLY';
+  const nativeA=await Promise.all([restarted.register(ownContact),restarted.register(ownContact)]);
+  assert.equal(nativeA.filter((x:{replayed:boolean})=>!x.replayed).length,1);
+  assert.ok(nativeA.every((x:{registered:boolean;emailVerified:boolean;smsVerified:boolean})=>x.registered&&!x.emailVerified&&!x.smsVerified));
+  const aId=contactResults[0].registrationId;
+  await restarted.begin(contactUpdate(contactB,20,{text:'Registrar mi cuenta'}));
+  const ownB=contactUpdate(contactB,21,{contact:{user_id:contactB,phone_number:'+12025550124'}});
+  await restarted.register(ownB);
+  const bId=(await restarted.consume(ownB)).registrationId;
+  assert.notEqual(aId,bId);
+  assert.equal((await usersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_users_v2.accounts WHERE id=ANY($1::uuid[]) AND telegram_registration_id=id AND email_verified_at IS NULL AND status='active'",[[aId,bId]])).rows[0]?.n,2);
+  assert.equal((await usersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_users_v2.password_credentials WHERE account_id=ANY($1::uuid[])",[[aId,bId]])).rows[0]?.n,0);
+  assert.equal((await integrationPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_integration_v2.customer_identity_links WHERE m4_user_id=ANY($1::uuid[]) AND proof_method='native_telegram_projection_lab' AND NOT verified_email_match",[[aId,bId]])).rows[0]?.n,2);
+  await assert.rejects(usersPool.query("UPDATE tala_users_v2.account_roles SET role='merchant' WHERE account_id=$1",[aId]),/USERS_TELEGRAM_CUSTOMER_ONLY/);
+  let internalToken='';
+  const nativeProfile=await restarted.withCustomer(contactUpdate(contactA,22,{text:'Mi cuenta'}),async(token:string)=>{
+   internalToken=token;
+   const profile=await readAuthenticatedProfile(usersPool,{sessionToken:token,secret:pepper});
+   assert.equal(profile.id,aId);
+   const visit=await tables.readCustomerSession(token,nextVisit.sessionId).catch(()=>null);
+   assert.equal(visit,null);
+   return {id:profile.id};
+  });
+  assert.equal(nativeProfile.id,aId);
+  await assert.rejects(readAuthenticatedProfile(usersPool,{sessionToken:internalToken,secret:pepper}),/USERS_SESSION_INVALID/);
+  await restarted.withCustomer(contactUpdate(contactB,23,{text:'Mi cuenta'}),async(token:string)=>{
+   assert.equal((await readAuthenticatedProfile(usersPool,{sessionToken:token,secret:pepper})).id,bId);
+   return true;
+  });
   await restarted.revoke(contactUpdate(contactA,19,{text:'Desvincular mi número'}));
+  await restarted.revoke(contactUpdate(contactA,24,{text:'Desvincular mi número'}));
+  await assert.rejects(restarted.withCustomer(contactUpdate(contactA,25,{text:'Mi cuenta'}),async()=>true),/TELEGRAM_NATIVE_CONTACT_REQUIRED/);
+  assert.equal((await integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.customer_link_revocations WHERE m4_user_id=$1',[aId])).rows[0]?.n,1);
   await assert.rejects(restarted.consume(ownContact),/TELEGRAM_CONTACT_RECOVERY_REQUIRED/);
   const signed=(id:number)=>{const d={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+d.auth_date+'\nuser='+d.user).digest('hex');return new URLSearchParams({...d,hash}).toString();};
   const tm={...scope,role:'merchant' as const,initData:signed(merchantSubject),sessionToken:mp.m1SessionToken,m4SessionToken:owner.session};
