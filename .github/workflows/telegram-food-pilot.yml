@@ -92,6 +92,7 @@ jobs:
       - run: npm --prefix modules/integration install --include=dev --ignore-scripts --no-audit --no-fund
       - run: npx playwright install --with-deps "${TALA_UX_ENGINE}"
       - run: modules/integration/node_modules/.bin/tsx --no-experimental-strip-types scripts/ux-browser-lab.mjs
+      - run: modules/integration/node_modules/.bin/tsx --no-experimental-strip-types scripts/ux-dine-in-staff-lab.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

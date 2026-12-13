@@ -1071,6 +1071,51 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    return {id:profile.id};
   });
   assert.equal(nativeProfile.id,aId);
+  // Test the actual notification port with durable PostgreSQL, real scoped
+  // identities and a deliberately failing Telegram transport, never network.
+  const {createDineInTelegramNotifier}=await import(new URL('../adapters/dine-in-telegram-notices.mjs',import.meta.url).href);
+  const recipients=new Set([String(contactA),String(contactB)]);
+  const notifications:{recipient:number;text:string}[]=[];
+  const notify=createDineInTelegramNotifier(config,restarted,recipients);
+  let injected=false;
+  await notify(async(recipient:number,message:{text:string})=>{assert.equal(recipient,contactA);if(!injected&&message.text.includes('Cocina confirmó')){injected=true;throw Error('INJECTED_NOTICE_TRANSPORT');}notifications.push({recipient,text:message.text});});
+  assert.ok(injected);
+  const restartNotifier=createDineInTelegramNotifier(config,restarted,recipients);
+  await restartNotifier(async(recipient:number,message:{text:string})=>{assert.equal(recipient,contactA);notifications.push({recipient,text:message.text});});
+  assert.ok(notifications.some(n=>n.text.includes('Cocina confirmó')));
+  const receiptNotice=notifications.find(n=>n.text.includes('Tu pedido fue servido.'));
+  assert.ok(receiptNotice);const ref=receiptNotice.text.match(/Mi comprobante de mesa ([a-f0-9]{8})/)?.[1];assert.ok(ref);
+  const count=notifications.length;
+  await restartNotifier(async(recipient:number,message:{text:string})=>{notifications.push({recipient,text:message.text});});
+  assert.equal(notifications.length,count);
+  const buyerId=(await integrationPool.query<{m1_customer_id:string}>('SELECT m1_customer_id FROM tala_integration_v2.customer_identity_links WHERE m4_user_id=$1',[aId])).rows[0]!.m1_customer_id;
+  const receiptOrders=(await ordersPool.query<{id:string}>("SELECT id FROM tala_core_v2.orders WHERE buyer_id=$1 AND dine_in_session_id=$2 AND status='delivered'",[buyerId,nativeVisit.sessionId])).rows;
+  assert.equal(receiptOrders.length,1);assert.ok(receiptOrders[0]!.id.startsWith(ref));
+  const {readBuyerReceipt}=await import('../../../src/modules/orders/orders-read.js');
+  const receipt=await readBuyerReceipt(ordersPool,buyerId,receiptOrders[0]!.id);
+  assert.equal(receipt.totalMinor,'4280');assert.deepEqual(receipt.lines[0]?.modifierLabels,['Salsa: Verde']);
+  const otherBuyer=(await integrationPool.query<{m1_customer_id:string}>('SELECT m1_customer_id FROM tala_integration_v2.customer_identity_links WHERE m4_user_id=$1',[bId])).rows[0]!.m1_customer_id;
+  await assert.rejects(readBuyerReceipt(ordersPool,otherBuyer,receiptOrders[0]!.id),/ORDER_NOT_FOUND/);
+  // Exercise the real staff HTTP entrypoint, not only its domain service.
+  const {createServer}=await import('node:http');
+  const {createDineInStaffHandler}=await import(new URL('../adapters/dine-in-staff-http.mjs',import.meta.url).href);
+  let staffHandler:((req:any,res:any)=>Promise<void>)|undefined;
+  const staffServer=createServer((req,res)=>{if(staffHandler)void staffHandler(req,res);else{res.statusCode=503;res.end();}});
+  await new Promise<void>(resolve=>staffServer.listen(0,'127.0.0.1',resolve));
+  try{
+   const addr=staffServer.address();assert.ok(addr&&typeof addr!=='string');const port=addr.port,origin='http://127.0.0.1:'+port;
+   staffHandler=await createDineInStaffHandler({...config,qrKey:randomBytes(32),botUsername:'SyntheticTalaBot'},port,async()=>{throw Error('NO_REFUND_NETWORK');},null);
+   const page=await fetch(origin+'/mesa/personal');assert.equal(page.status,200);assert.match(await page.text(),/Cocina y mesas/);
+   const command=(body:Record<string,unknown>,requestOrigin=origin)=>fetch(origin+'/mesa/personal',{method:'POST',headers:{'Content-Type':'application/json',Origin:requestOrigin},body:JSON.stringify({sessionToken:owner.session,...scope,...body})});
+   assert.equal((await command({action:'list'},'https://example.test')).status,404);
+   assert.notEqual((await command({action:'list',sessionToken:guest.session})).status,200);
+   const registered=await command({action:'register-table',label:'Mesa HTTP LAB '+uid().slice(0,8),capacity:12,operationId:uid()});
+   assert.equal(registered.status,200);const created=await registered.json() as {tableId:string;version:number;qrLink:string};assert.match(created.qrLink,/^https:\/\/t.me\/SyntheticTalaBot\?start=t1_/);
+   const list=await command({action:'list'});assert.equal(list.status,200);assert.ok(!(await list.text()).includes(created.qrLink));
+   const rotate=await command({action:'rotate-qr',tableId:created.tableId,expectedVersion:created.version,operationId:uid()});assert.equal(rotate.status,200);const rotated=await rotate.json() as {qrLink:string;version:number};assert.notEqual(rotated.qrLink,created.qrLink);assert.equal(rotated.version,created.version+1);
+   assert.notEqual((await command({action:'rotate-qr',tableId:created.tableId,expectedVersion:created.version,operationId:uid()})).status,200);
+  }finally{await new Promise<void>(resolve=>staffServer.close(()=>resolve()));}
+
   await assert.rejects(readAuthenticatedProfile(usersPool,{sessionToken:internalToken,secret:pepper}),/USERS_SESSION_INVALID/);
   await restarted.withCustomer(contactUpdate(contactB,23,{text:'Mi cuenta'}),async(token:string)=>{
    assert.equal((await readAuthenticatedProfile(usersPool,{sessionToken:token,secret:pepper})).id,bId);
