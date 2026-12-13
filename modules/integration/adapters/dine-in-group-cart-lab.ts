@@ -11,7 +11,8 @@ import {readModifierGroups,applyModifierGroup,priceModifiers,schemaDigest,type M
 import {quoteOrder} from '../../../src/modules/orders/pricing.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import type {StripeTestLabConfig} from './stripe-test-checkout-lab.js';
-import {normalizedCart,previewLinkedDineInQuote,previewDineInConfiguredDraftLab,resolveLinkedBuyer,type CatalogLabConfig,type LinkedCartLine} from './catalog-checkout-lab.js';
+import {normalizedCart,previewLinkedDineInQuote,previewDineInConfiguredDraftLab,inspectDineInConfiguredDraftLab,resolveLinkedBuyer,type CatalogLabConfig,type LinkedCartLine} from './catalog-checkout-lab.js';
+import {canonicalConfiguredEvidence,type DineInConfigurationLine} from '../m1-extension/dine-in-configured-lines.js';
 const fail=(code:string):never=>{throw new IntegrationError(code);};
 function guard(){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_GROUP_CART_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_CART_ONLY')return fail('DINE_IN_GROUP_CART_DISABLED');
@@ -202,6 +203,40 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
    });
   },
   /** Discover only the current review of an authenticated contributor. */
+  /** Internal non-executable plan. Only payer, complete approvals, current
+   * review and canonical mapping. Does not claim the review or mutate stock. */
+  async inspectConfiguredOrderPlan(credential:string,input:{sessionId:string;reviewId:string;expectedDraftDigest:string}){
+   customGate();reviewGate();const id=validUuid(input.sessionId),rid=validUuid(input.reviewId);
+   if(!/^[a-f0-9]{64}$/.test(input.expectedDraftDigest))return fail('DINE_IN_GROUP_REVIEW_INVALID');
+   return transaction(credential,id,null,async(c,actor,scope,version)=>{
+    const row=await active(c,id);
+    if(!row||row.review_id!==rid||row.payer_id!==actor||row.snapshot.kind!=='configured_preview_v1')return fail('DINE_IN_GROUP_REVIEW_UNAVAILABLE');
+    if(row.draft_digest!==input.expectedDraftDigest)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
+    await assertNoPendingGroup(c,id);
+    const fresh=await configuredSelection(c,id,actor,scope,version,row.mode);
+    if(fresh.draftDigest!==row.draft_digest||!fresh.required.length||JSON.stringify(fresh.required)!==JSON.stringify(row.snapshot.required))return fail('DINE_IN_GROUP_REVIEW_CHANGED');
+    const approved=(await c.query<{customer_id:string}>('SELECT customer_id FROM tala_integration_v2.dine_in_group_review_approvals WHERE review_id=$1',[rid])).rows.map(x=>x.customer_id);
+    if(!fresh.required.every(x=>approved.includes(x)))return fail('DINE_IN_GROUP_APPROVALS_REQUIRED');
+    const verified=await inspectDineInConfiguredDraftLab(config,c,scope,configuredLines(fresh.contributions));
+    if(digest(verified.quote)!==digest(fresh.quote))return fail('DINE_IN_GROUP_REVIEW_CHANGED');
+    const refs=verified.baseOffers.map(x=>({productId:x.productId,variantId:x.variantId}));
+    const base=verified.baseOffers.map(x=>({productId:x.productId,name:x.name,unitMinor:x.unitMinor,quantity:x.quantity}));
+    const configured=new Map<string,DineInConfigurationLine>();
+    for(const contribution of fresh.contributions)for(const l of contribution.custom_lines){
+     const ref=refs.find(x=>x.variantId===l.variantId);
+     if(!ref)return fail('M11_VARIANT_NOT_MAPPED');
+     const selections=l.selections.map(x=>({groupId:x.groupId,optionIds:[...x.optionIds].sort()})).sort((a,b)=>a.groupId.localeCompare(b.groupId));
+     const key=digest([l.variantId,l.schemaDigest,selections]);
+     const old=configured.get(key);
+     if(old&&(old.unitMinor!==l.unitMinor||JSON.stringify(old.labels)!==JSON.stringify(l.labels)))return fail('DINE_IN_CUSTOM_DRAFT_PRICE_CHANGED');
+     configured.set(key,{...ref,quantity:(old?.quantity??0)+l.quantity,schemaDigest:l.schemaDigest,selections,unitMinor:l.unitMinor,labels:l.labels});
+    }
+    const evidence=canonicalConfiguredEvidence({reviewId:rid,draftDigest:row.draft_digest,expectedTotalMinor:verified.quote.totalMinor,lines:[...configured.values()]},base,refs);
+    const visit=(await c.query<{table_id:string}>('SELECT table_id FROM tala_integration_v2.dine_in_sessions WHERE id=$1 AND closed_at IS NULL',[id])).rows[0];
+    if(!visit||Date.now()>=new Date(row.expires_at).getTime())return fail('DINE_IN_GROUP_REVIEW_EXPIRED');
+    return {restaurantId:verified.restaurantId,scope:{...scope,sessionId:id,tableId:visit.table_id},sessionVersion:version,reviewExpires:new Date(row.expires_at).getTime(),baseLines:base,variantRefs:refs,reserveLines:verified.baseOffers.map(x=>({variantId:x.variantId,quantity:x.quantity,expectedVersion:x.expectedVersion,expectedPriceMinor:x.unitMinor,expectedName:x.name})),evidence,previewOnly:true as const,checkoutAuthorized:false as const,stockReserved:false as const,paymentAuthorized:false as const};
+   });
+  },
   async readActiveConfiguredReview(credential:string,sessionId:string){
    customGate();reviewGate();const id=validUuid(sessionId);
    return transaction(credential,id,null,async(c,actor)=>{
