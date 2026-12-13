@@ -803,6 +803,23 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
     await assert.rejects(createLabM1StripeAwaitingPayment(ordersPool,actorLink.m1_customer_id,{...direct,dineInVariantRefs:[{productId:m1ProductId,variantId:variant.id}]}),denied('DINE_IN_MODIFIER_CHECKOUT_NOT_SUPPORTED'));
     assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]!.stock,stockBefore);
     assert.equal((await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1 AND idempotency_key=$2',[actorLink.m1_customer_id,direct.idempotencyKey])).rows[0]?.n,0);
+    const draft=await group.readOwnDraft(token,nativeVisit.sessionId);
+    await group.saveOwnCustomization(token,{...customInput,operationId:uid(),expectedVersion:draft.ownVersion});
+    const preview=await group.previewConfiguredReview(token,nativeVisit.sessionId,'group');
+    assert.equal(preview.totalMinor,'4280');assert.equal(preview.lines[0]?.labels[0],'Salsa: Verde');
+    const freeze={sessionId:nativeVisit.sessionId,operationId:uid(),mode:'group' as const,expectedDraftDigest:preview.draftDigest};
+    await assert.rejects(group.freezeConfiguredReview(token,{...freeze,expectedDraftDigest:'0'.repeat(64)}),denied('DINE_IN_GROUP_REVIEW_CHANGED'));
+    const frozen=await group.freezeConfiguredReview(token,freeze);
+    assert.equal(frozen.reviewComplete,true);assert.equal(frozen.checkoutAuthorized,false);
+    assert.equal((await group.freezeConfiguredReview(token,freeze)).replayed,true);
+    assert.equal((await group.readConfiguredReview(token,nativeVisit.sessionId,frozen.reviewId)).quote.totalMinor,'4280');
+    assert.equal((await group.approveConfiguredReview(token,{sessionId:nativeVisit.sessionId,reviewId:frozen.reviewId,expectedDraftDigest:frozen.draftDigest})).approvedCount,1);
+    await assert.rejects(group.readReview(token,nativeVisit.sessionId,frozen.reviewId),denied('DINE_IN_CUSTOM_DRAFT_NOT_EXECUTABLE'));
+    await assert.rejects(bindReviewedGroupCheckoutLab(config,{m4SessionToken:token,sessionId:nativeVisit.sessionId,reviewId:frozen.reviewId,confirmed:true}),denied('DINE_IN_CUSTOM_DRAFT_NOT_EXECUTABLE'));
+    const savedDraft=await group.readOwnDraft(token,nativeVisit.sessionId);
+    await assert.rejects(group.removeOwnCustomization(token,{sessionId:nativeVisit.sessionId,operationId:uid(),expectedVersion:savedDraft.ownVersion,configurationId:savedDraft.customLines[0]!.configurationId}),denied('DINE_IN_GROUP_REVIEW_FROZEN'));
+    await ordersPool.query('UPDATE tala_whatsapp_v2.food_modifier_schemas SET groups=$4::jsonb WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[scope.storeId,scope.branchId,variant.id,JSON.stringify([{...requiredGroups[0],options:[{id:'verde',title:'Verde',extraMinor:'600'}]}])]);
+    await assert.rejects(group.approveConfiguredReview(token,{sessionId:nativeVisit.sessionId,reviewId:frozen.reviewId,expectedDraftDigest:frozen.draftDigest}),denied('DINE_IN_CUSTOM_DRAFT_SCHEMA_CHANGED'));
    }finally{
     await ordersPool.query('DELETE FROM tala_whatsapp_v2.food_modifier_schemas WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[scope.storeId,scope.branchId,variant.id]);
    }
