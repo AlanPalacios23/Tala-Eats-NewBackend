@@ -87,7 +87,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
  const hasNext=durableQueries.has(query)&&Number.isSafeInteger(page.nextOffset)&&page.nextOffset>offset&&page.nextOffset<=5000;
  if(hasNext)session.nativeMenuPage={visitId:port.visit.sessionId,query,nextOffset:page.nextOffset,expires:now+300000,quantity,budgetMinor};
  if(cards.length&&typeof port.cartPreview==='function'){
-  const own=await port.cartPreview();
+  const own=typeof port.readOwnDraft==='function'?await port.readOwnDraft():await port.cartPreview();
   const code=randomBytes(4).toString('hex');
   session.nativeMenuSelection={visitId:port.visit.sessionId,code,expires:now+300000,ownVersion:own.ownVersion,offers:choices};
   for(let i=0;i<cards.length;i++)cards[i].reply_markup={inline_keyboard:[[{text:'Elegir producto',callback_data:'native:choose:'+(i+1)+':'+code}]]};
