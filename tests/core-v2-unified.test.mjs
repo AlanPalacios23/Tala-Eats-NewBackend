@@ -5,7 +5,7 @@ const manifest=JSON.parse(readFileSync(new URL('../release/core-v2-unified-integ
 const files=readdirSync(new URL('../modules/integration/migrations/',import.meta.url)).filter(x=>x.endsWith('.sql')).sort();
 test('unified LAB has one ordered migration series and preserves Telegram migrations',()=>{
  const ids=files.map(x=>Number(x.split('_')[0]));
- assert.deepEqual(ids,Array.from({length:42},(_,i)=>i+1));
+ assert.deepEqual(ids,Array.from({length:43},(_,i)=>i+1));
  assert.equal(files.filter(x=>x.includes('_telegram_')).length,7);
  assert.ok(files.includes('032_telegram_custom_checkout_reviews_lab.sql'));
  assert.ok(files.includes('033_crece_coupon_application_lab.sql'));
@@ -18,6 +18,7 @@ test('unified LAB has one ordered migration series and preserves Telegram migrat
  assert.ok(files.includes('040_dine_in_group_review_lab.sql'));
  assert.ok(files.includes('041_dine_in_group_consumption_lab.sql'));
  assert.ok(files.includes('042_dine_in_group_restore_lab.sql'));
+ assert.ok(files.includes('043_telegram_contact_registration_lab.sql'));
  assert.equal(Object.keys(manifest.integrated.migrationMap).length,14);
  for(const [oldPath,newPath] of Object.entries(manifest.integrated.migrationMap)){
   assert.equal(Number(newPath.split('/').at(-1).split('_')[0]),Number(oldPath.split('/').at(-1).split('_')[0])+5);
@@ -43,7 +44,8 @@ test('Kali deployment planner pins all ten TEST database migration groups withou
  assert.equal(plan.source,sha);assert.equal(plan.executed,false);assert.equal(plan.commercialReady,false);
  assert.equal(plan.databases.length,10);assert.equal(new Set(plan.databases.map(x=>x.db)).size,10);
  const group=db=>plan.databases.find(x=>x.db===db).files;
- assert.equal(group('tala_integration_v2_test').length,42);
+ assert.equal(group('tala_integration_v2_test').length,43);
+ assert.ok(group('tala_integration_v2_test').some(x=>x.path.endsWith('043_telegram_contact_registration_lab.sql')));
  assert.ok(group('tala_integration_v2_test').some(x=>x.path.endsWith('042_dine_in_group_restore_lab.sql')));
  assert.ok(group('tala_integration_v2_test').some(x=>x.path.endsWith('041_dine_in_group_consumption_lab.sql')));
  assert.ok(group('tala_integration_v2_test').some(x=>x.path.endsWith('040_dine_in_group_review_lab.sql')));
