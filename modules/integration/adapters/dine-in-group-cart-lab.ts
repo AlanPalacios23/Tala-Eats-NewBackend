@@ -6,6 +6,8 @@ import {createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {IntegrationError,validUuid} from '../src/events.js';
+import {inspectM6StockHold} from '../m6-extension/reservations.js';
+import type {StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {normalizedCart,previewLinkedDineInQuote,resolveLinkedBuyer,type CatalogLabConfig,type LinkedCartLine} from './catalog-checkout-lab.js';
 const fail=(code:string):never=>{throw new IntegrationError(code);};
 function guard(){
@@ -73,6 +75,9 @@ export async function consumeGroupCheckoutClaimLab(c:PoolClient,input:{reviewId:
  if(!input.required.length)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
  const claim=await c.query('INSERT INTO tala_integration_v2.dine_in_group_checkout_claims(review_id,intent_id) VALUES($1,$2)',[input.reviewId,input.intentId]);
  if(claim.rowCount!==1)return fail('DINE_IN_GROUP_CLAIM_CONFLICT');
+ const saved=await c.query(`INSERT INTO tala_integration_v2.dine_in_group_consumed_lines(review_id,session_id,customer_id,original_version,lines)
+  SELECT $1,session_id,customer_id,version,lines FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$2 AND customer_id=ANY($3::uuid[]) AND jsonb_array_length(lines)>0 AND version<2147483646`,[input.reviewId,input.sessionId,input.required]);
+ if(saved.rowCount!==input.required.length)return fail('DINE_IN_GROUP_CLAIM_CONFLICT');
  const consumed=await c.query("UPDATE tala_integration_v2.dine_in_group_cart_contributions SET lines='[]'::jsonb,version=version+1,updated_at=clock_timestamp() WHERE session_id=$1 AND customer_id=ANY($2::uuid[]) AND jsonb_array_length(lines)>0 AND version<2147483646",[input.sessionId,input.required]);
  if(consumed.rowCount!==input.required.length)return fail('DINE_IN_GROUP_CLAIM_CONFLICT');
 }
@@ -189,6 +194,47 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     await c.query('INSERT INTO tala_integration_v2.dine_in_group_review_approvals(review_id,session_id,customer_id) VALUES($1,$2,$3)',[op,id,actor]);
     await c.query('INSERT INTO tala_integration_v2.dine_in_operations(actor_id,operation_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)',[actor,op,fingerprint,JSON.stringify({reviewId:op})]);
     return {...await project(c,row,actor),replayed:false};
+   });
+  },
+  /** Each participant can recover only their original, still-empty draft
+   * after canonical expiry has committed. Never modifies an order/payment. */
+  async restoreOwnExpired(credential:string,input:{sessionId:string;reviewId:string},paymentsPool:StripeTestLabConfig['paymentsPool']){
+   groupCheckoutGate();
+   if(process.env.TALA_DINE_IN_GROUP_RESTORE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_RESTORE_ONLY')return fail('DINE_IN_GROUP_RESTORE_DISABLED');
+   const id=validUuid(input.sessionId),rid=validUuid(input.reviewId);
+   const target=(await paymentsPool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+   if(target?.db!=='tala_payments_v2_test'||target.local!==true)return fail('DINE_IN_DB_ONLY');
+   return transaction(credential,id,null,async(c,actor,scope)=>{
+    const row=(await c.query<{intent_id:string;state:string;m1_order_id:string|null;m8_payment_id:string|null;m1_buyer_id:string;idempotency_key:string;original_version:number;lines:LinkedCartLine[];restored_version:number|null}>(`SELECT i.intent_id,i.state,i.m1_order_id,i.m8_payment_id,i.m1_buyer_id,i.idempotency_key,d.original_version,d.lines,t.restored_version
+     FROM tala_integration_v2.dine_in_group_consumed_lines d
+     JOIN tala_integration_v2.dine_in_group_checkout_claims g ON g.review_id=d.review_id
+     JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=g.intent_id
+     JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id AND b.session_id=d.session_id
+     LEFT JOIN tala_integration_v2.dine_in_group_restorations t ON t.review_id=d.review_id AND t.customer_id=d.customer_id
+     WHERE d.review_id=$1 AND d.session_id=$2 AND d.customer_id=$3`,[rid,id,actor])).rows[0];
+    if(!row)return fail('DINE_IN_GROUP_RESTORE_UNAVAILABLE');
+    if(row.restored_version!==null)return {reviewId:rid,version:row.restored_version,restored:true as const,replayed:true,checkoutAuthorized:false as const};
+    if(row.state!=='expired'||!(await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_intent_events WHERE intent_id=$1 AND event_type='stripe.expired'",[row.intent_id])).rowCount)return fail('DINE_IN_GROUP_RESTORE_NOT_TERMINAL');
+    await assertNoPendingGroup(c,id);
+    if(await active(c,id))return fail('DINE_IN_GROUP_REVIEW_FROZEN');
+    const order=(await config.ordersPool.query<{id:string;status:string;payment_status:string;dine_in_session_id:string;dine_in_store_id:string;dine_in_branch_id:string}>('SELECT id,status,payment_status,dine_in_session_id,dine_in_store_id,dine_in_branch_id FROM tala_core_v2.orders WHERE buyer_id=$1 AND idempotency_key=$2',[row.m1_buyer_id,row.idempotency_key])).rows[0];
+    const hold=await inspectM6StockHold(config.restaurantsPool,row.intent_id);
+    if(hold&&(hold.state!=='released'||hold.orderId!==null))return fail('DINE_IN_GROUP_RESTORE_NOT_TERMINAL');
+    if(row.m1_order_id||row.m8_payment_id){
+     if(!row.m1_order_id||!row.m8_payment_id||!order||order.id!==row.m1_order_id||order.status!=='cancelled'||order.payment_status!=='failed'||order.dine_in_session_id!==id||order.dine_in_store_id!==scope.storeId||order.dine_in_branch_id!==scope.branchId||!hold)return fail('DINE_IN_GROUP_RESTORE_NOT_TERMINAL');
+     const payment=(await paymentsPool.query<{state:string;order_ref:string}>('SELECT state,order_ref FROM tala_payments_v2.payments WHERE id=$1',[row.m8_payment_id])).rows[0];
+     if(payment?.state!=='canceled'||payment.order_ref!==order.id)return fail('DINE_IN_GROUP_RESTORE_NOT_TERMINAL');
+     if((await paymentsPool.query('SELECT 1 FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type=\'FundsConfirmed.v1\'',[row.m8_payment_id])).rowCount)return fail('DINE_IN_GROUP_RESTORE_NOT_TERMINAL');
+    }else if(order||(await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[row.intent_id])).rowCount)return fail('DINE_IN_GROUP_RESTORE_NOT_TERMINAL');
+    const all=await read(c,id),own=all.find(x=>x.customer_id===actor);
+    if(!own||own.version!==row.original_version+1||own.lines.length!==0||own.version>=2147483646)return fail('DINE_IN_GROUP_RESTORE_DRAFT_CHANGED');
+    const lines=canonicalLines(scope,row.lines),aggregate=aggregateDineInGroupLines(scope,[...all.filter(x=>x.customer_id!==actor).map(x=>x.lines),lines]);
+    await previewLinkedDineInQuote(config,{...scope,lines:aggregate});
+    const version=own.version+1;
+    const changed=await c.query("UPDATE tala_integration_v2.dine_in_group_cart_contributions SET lines=$3::jsonb,version=$4,updated_at=clock_timestamp() WHERE session_id=$1 AND customer_id=$2 AND version=$5 AND lines='[]'::jsonb",[id,actor,JSON.stringify(lines),version,own.version]);
+    if(changed.rowCount!==1)return fail('DINE_IN_GROUP_RESTORE_DRAFT_CHANGED');
+    await c.query('INSERT INTO tala_integration_v2.dine_in_group_restorations(review_id,customer_id,restored_version) VALUES($1,$2,$3)',[rid,actor,version]);
+    return {reviewId:rid,version,restored:true as const,replayed:false,checkoutAuthorized:false as const};
    });
   },
   async readReview(credential:string,sessionId:string,reviewId:string){
