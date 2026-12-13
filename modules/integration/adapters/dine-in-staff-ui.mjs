@@ -29,6 +29,35 @@ function button(parent,label,action,input){
  }));
 }
 
+function paymentRecovery(parent,table){
+ const panel=append(parent,'section','');
+ const control=append(panel,'button','Revisar pagos pendientes');
+ const output=append(panel,'div','');
+ control.addEventListener('click',()=>run(async()=>{
+  const scope={tableId:table.tableId,sessionId:table.sessionId};
+  const data=await command('pending-payments',scope);
+  output.replaceChildren();
+  if(!data.payments.length)append(output,'p','Sin solicitudes de Stripe pendientes en esta visita.');
+  for(const payment of data.payments){
+   const item=append(output,'article','');
+   append(item,'p','Pedido '+payment.orderId.slice(0,8)+' · '+(payment.remoteKnown?'Sesión localizada':'Respuesta de Stripe no registrada'));
+   const button=append(item,'button','Buscar eventos Stripe TEST');
+   const result=append(item,'div','');
+   button.addEventListener('click',()=>run(async()=>{
+    const diagnostic=await command('inspect-payment',{...scope,intentId:payment.intentId});
+    result.replaceChildren();
+    append(result,'p','Referencia local: '+diagnostic.orderId+' · Pago '+diagnostic.paymentId);
+    if(!diagnostic.events.length)append(result,'p','Sin evidencia encontrada en esta búsqueda. El pedido permanece bloqueado; no demuestra que Stripe no haya cobrado.');
+    else{
+     append(result,'p','Solicita al operador autorizado de Stripe TEST reenviar estos eventos al webhook de mesa. El sistema conciliará únicamente tras verificar sus firmas y el estado remoto.');
+     for(const event of diagnostic.events)append(result,'p',event.type+' · '+event.eventId);
+    }
+    if(!diagnostic.scanComplete)append(result,'p','Búsqueda limitada; consulta el historial de Stripe TEST por las referencias locales.');
+   }));
+  }
+  if(data.truncated)append(output,'p','Hay más solicitudes pendientes; solicita revisión administrativa.');
+ }));
+}
 const pages={orders:[null],tables:[null]};
 function resetPages(){pages.orders=[null];pages.tables=[null];}
 function pager(parent,key,next){
@@ -69,7 +98,7 @@ async function refresh(){
  for(const table of data.tables){
   const row=append(tables,'article','');
   append(row,'p',table.label+' · '+(table.sessionId?table.guestCount+' comensales':'Disponible'));
-  if(table.sessionId)button(row,'Cerrar mesa','close',{tableId:table.tableId,sessionId:table.sessionId,expectedVersion:table.sessionVersion});
+  if(table.sessionId){button(row,'Cerrar mesa','close',{tableId:table.tableId,sessionId:table.sessionId,expectedVersion:table.sessionVersion});paymentRecovery(row,table);}
   else button(row,'Abrir visita','open',{tableId:table.tableId});
  }
  pager(tables,'tables',data.nextCursor);

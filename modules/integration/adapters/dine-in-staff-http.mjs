@@ -4,7 +4,7 @@ import {requireLabAccountRole} from '../../users/src/auth.ts';
 import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.ts';
 import {createDineInExistingIdentityService} from './dine-in-existing-identity.ts';
 
-export async function createDineInStaffHandler(config,port,refunds){
+export async function createDineInStaffHandler(config,port,refunds,hostedClient){
  async function refundState(orderId){
   return (await config.integrationPool.query(`SELECT i.intent_id,i.m8_payment_id,i.m1_buyer_id,i.idempotency_key
    FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.dine_in_checkout_bindings b USING(intent_id)
@@ -77,6 +77,31 @@ export async function createDineInStaffHandler(config,port,refunds){
      orders.push({...order,refund:refund?.state});
     }
     return send(200,JSON.stringify({...queue,...registry,orders}));
+   }
+   // Merchant scope is resolved before any provider diagnostic. This route
+   // neither changes an intent nor exposes raw events or card/customer data.
+   if(action==='pending-payments'||action==='inspect-payment'){
+    const authorized=await merchant.resolveReadScope({sessionToken,...scope});
+    const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+    if(!uuid.test(tableId??'')||!uuid.test(sessionId??'')||(action==='inspect-payment'&&!uuid.test(input.intentId??'')))return send(400,'{}');
+    const pending=(await config.integrationPool.query(`SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,b.expected_total_minor::text,extract(epoch from w.expires_at)::int AS expires, floor(extract(epoch from i.created_at))::bigint AS created,s.session_id AS remote_session
+     FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.dine_in_checkout_bindings b USING(intent_id)
+     JOIN tala_integration_v2.dine_in_sessions v ON v.id=b.session_id
+     JOIN tala_integration_v2.hosted_checkout_claims q USING(intent_id) JOIN tala_integration_v2.hosted_checkout_windows w USING(intent_id)
+     LEFT JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id)
+     WHERE b.store_id=$1 AND b.branch_id=$2 AND v.table_id=$3 AND v.id=$4 AND v.closed_at IS NULL AND i.state='payment_created' AND w.payment_id=i.m8_payment_id AND ($5::uuid IS NULL OR i.intent_id=$5)
+     ORDER BY i.intent_id LIMIT 51`,[scope.storeId,scope.branchId,tableId,sessionId,action==='inspect-payment'?input.intentId:null])).rows;
+    const eligible=[];
+    for(const p of pending.slice(0,50)){
+     const proof=await config.ordersPool.query(`SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND restaurant_id=$2 AND fulfillment='dine_in' AND dine_in_store_id=$3 AND dine_in_branch_id=$4 AND dine_in_table_id=$5 AND dine_in_session_id=$6 AND total_minor=$7 AND payment_method='stripe'`,[p.m1_order_id,authorized.m1RestaurantId,scope.storeId,scope.branchId,tableId,sessionId,p.expected_total_minor]);
+     if(proof.rowCount===1)eligible.push(p);
+    }
+    if(action==='pending-payments')return send(200,JSON.stringify({payments:eligible.map(p=>({intentId:p.intent_id,orderId:p.m1_order_id,expiresAt:new Date(p.expires*1000).toISOString(),remoteKnown:Boolean(p.remote_session)})),truncated:pending.length>50,testOnly:true}));
+    if(eligible.length!==1||!hostedClient)return send(409,JSON.stringify({message:'Pago no disponible para conciliación.'}));
+    const p=eligible[0];
+    const diagnostic=await hostedClient.findRecoveryEvents({orderId:p.m1_order_id,paymentId:p.m8_payment_id,totalMinor:p.expected_total_minor,expires:p.expires,created:Number(p.created),sessionId:p.remote_session});
+    await merchant.resolveReadScope({sessionToken,...scope});
+    return send(200,JSON.stringify({...diagnostic,orderId:p.m1_order_id,paymentId:p.m8_payment_id}));
    }
    const operationId=randomUUID();
    if(action==='advance'){

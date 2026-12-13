@@ -114,7 +114,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
   }
   return 503;
  }
- const staff=c.qrKey?await (await import('./dine-in-staff-http.mjs')).createDineInStaffHandler(c,port,intentId=>requestFullStripeTestCancellation(c,refunds,host,intentId)):null;
+ const staff=c.qrKey?await (await import('./dine-in-staff-http.mjs')).createDineInStaffHandler(c,port,intentId=>requestFullStripeTestCancellation(c,refunds,host,intentId),client):null;
  const server=createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
   const reply=code=>{res.writeHead(code,{'Cache-Control':'no-store'});res.end();};
   const path=(req.url??'').split('?')[0];
