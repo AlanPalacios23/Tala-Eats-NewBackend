@@ -56,7 +56,7 @@ export async function tickDineInHostedRecoveryLab(o:Options,afterIntentId?:strin
 export async function runDineInHostedRecoveryWorkerLab(o:Options&{intervalMs:number;signal:AbortSignal;onFailure?:()=>void}){
  assertWorker(o);
  let cursor:string|undefined;
- return runLabTickLoop({intervalMs:o.intervalMs,signal:o.signal,onFailure:o.onFailure,tick:async()=>{
+ return runLabTickLoop({intervalMs:o.intervalMs,signal:o.signal,...(o.onFailure?{onFailure:o.onFailure}:{}),tick:async()=>{
   const result=await tickDineInHostedRecoveryLab(o,cursor);
   cursor=result.nextCursor??undefined;
   if(result.failed)try{o.onFailure?.();}catch{/* no private data in logs */}
