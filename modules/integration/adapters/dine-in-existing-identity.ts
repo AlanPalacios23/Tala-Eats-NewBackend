@@ -39,6 +39,19 @@ export function createDineInExistingIdentityService(config:CatalogLabConfig&{qrK
    await merchant.resolveReadScope({...scope,sessionToken});
    return {actorId:validUuid(actor.userId)};
   },
+  async assertCloseReady(scope){
+   await boundary();
+   // The table lock prevents new bindings; M11 terminal intents cannot create
+   // fresh orders. Inspect M1 independently and fail closed on any unfinished
+   // or inconsistent payment state. Closing never changes money or stock.
+   const result=await config.ordersPool.query(`SELECT 1 FROM tala_core_v2.orders
+    WHERE fulfillment='dine_in' AND dine_in_session_id=$1
+     AND (dine_in_store_id IS DISTINCT FROM $2::uuid OR dine_in_branch_id IS DISTINCT FROM $3::uuid
+      OR dine_in_table_id IS DISTINCT FROM $4::uuid OR NOT (
+       (status='delivered' AND payment_status='paid') OR (status='cancelled' AND payment_status IN ('failed','refunded')))) LIMIT 1`,
+    [scope.sessionId,scope.storeId,scope.branchId,scope.tableId]);
+   if(result.rowCount)throw new IntegrationError('DINE_IN_CLOSE_PENDING_ORDER');
+  },
   async authenticateCustomer(credential){
    await boundary();
    const sessionToken=token(credential);
