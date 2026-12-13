@@ -5,7 +5,7 @@ import {requireLabAccountRole} from '../../users/src/auth.js';
 import {readOfferSnapshot} from '../../restaurants/src/catalog.js';
 import {RestaurantError} from '../../restaurants/src/domain.js';
 import type {FoodCatalogPort,FoodOffer,OfferRef} from '../../../src/modules/whatsapp/food-catalog.ts';
-import {resolveLinkedBuyer,type CatalogLabConfig} from './catalog-checkout-lab.js';
+import {resolveLinkedBuyer,previewLinkedDineInQuote,type LinkedCartLine,type CatalogLabConfig} from './catalog-checkout-lab.js';
 import {createTelegramCatalogPresentationLab,createLocalCatalogPhotoReader} from './telegram-catalog-presentation-lab.js';
 import {IntegrationError} from '../src/events.js';
 type Visit={sessionId:string;storeId:string;branchId:string;label:string;version:number};
@@ -74,7 +74,8 @@ export function createTelegramDineInMenuLab(config:CatalogLabConfig,photoReader?
     return {restaurant:branch,table:visit.label,offers,nextOffset:scanned<rows.length&&offset+scanned<=5000?offset+scanned:null};
    }
    const base:FoodCatalogPort={read,search:async q=>(await page(q)).offers,discover:async()=>{await assertVisit();const n=await names();return n?[{name:n.storeName,branchName:n.branchName}]:[];}};
-   return Object.freeze({...base,page,present:createTelegramCatalogPresentationLab(config.restaurantsPool,base,photoReader),visit,assertVisit});
+   const quoteCombination=async(lines:LinkedCartLine[])=>{await assertVisit();const quote=await previewLinkedDineInQuote(config,{storeId:visit.storeId,branchId:visit.branchId,lines});await assertVisit();return quote;};
+   return Object.freeze({...base,page,quoteCombination,present:createTelegramCatalogPresentationLab(config.restaurantsPool,base,photoReader),visit,assertVisit});
   }
  });
 }
