@@ -767,6 +767,16 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
     await assert.rejects(menu.quoteCombination([oneLine]),denied('DINE_IN_MODIFIER_CHECKOUT_NOT_SUPPORTED'));
     await assert.rejects(group.replaceOwn(token,{sessionId:nativeVisit.sessionId,operationId:uid(),expectedVersion:beforeGuard.ownVersion,lines:[oneLine]}),denied('DINE_IN_MODIFIER_CHECKOUT_NOT_SUPPORTED'));
     assert.deepEqual(await group.readOwnDraft(token,nativeVisit.sessionId),beforeGuard);
+    // The final M1 transaction must independently refuse a product whose
+    // schema was introduced after review/reservation, without stock writes.
+    const {createLabM1StripeAwaitingPayment}=await import('../m1-extension/stripe-test-orders.js');
+    const actorLink=(await integrationPool.query<{m1_customer_id:string}>('SELECT m1_customer_id FROM tala_integration_v2.customer_identity_links WHERE m4_user_id=$1',[aId])).rows[0]!;
+    const stockBefore=(await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]!.stock;
+    const direct={restaurantId,lines:[{productId:m1ProductId,name:'Platillo LAB — Porción',unitMinor:'3500',quantity:1}],idempotencyKey:uid(),fulfillment:'dine_in' as const,dineInContext:{...scope,tableId:nativeTable.tableId,sessionId:nativeVisit.sessionId}};
+    await assert.rejects(createLabM1StripeAwaitingPayment(ordersPool,actorLink.m1_customer_id,direct),denied('DINE_IN_M1_VARIANT_REFS_REQUIRED'));
+    await assert.rejects(createLabM1StripeAwaitingPayment(ordersPool,actorLink.m1_customer_id,{...direct,dineInVariantRefs:[{productId:m1ProductId,variantId:variant.id}]}),denied('DINE_IN_MODIFIER_CHECKOUT_NOT_SUPPORTED'));
+    assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]!.stock,stockBefore);
+    assert.equal((await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1 AND idempotency_key=$2',[actorLink.m1_customer_id,direct.idempotencyKey])).rows[0]?.n,0);
    }finally{
     await ordersPool.query('DELETE FROM tala_whatsapp_v2.food_modifier_schemas WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[scope.storeId,scope.branchId,variant.id]);
    }
