@@ -76,8 +76,9 @@ export async function readTelegramDineInHostedLinkLab(c:Config,client:Client,hos
   return {...result,commercialReady:false as const};
  }finally{if(locked)try{await db.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}db.release(destroy);}
 }
-/** Native chat host: read the already attached session only, with the original
- * owner, immutable request fingerprint and window under the common lock. */
+/** Native chat host: read attached session, or replay an already persisted
+ * provider claim with the original Stripe key while its window permits POST.
+ * Never extend the window or create a new local purchase. */
 export async function recoverNativeDineInHostedLinkLab(c:CheckoutPlanLabConfig,client:Client,host:{authenticated?:boolean;canReadHostedTestLink?:boolean},p:{sessionToken:string;orderId:string;paymentId:string}){
  assertHostedExecutor();
  if(process.env.TALA_DINE_IN_HOSTED_LINK_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_LINK_ONLY'||process.env.TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY'||host?.authenticated!==true||host.canReadHostedTestLink!==true)throw Error('DINE_IN_HOSTED_LINK_DISABLED');
@@ -92,12 +93,19 @@ export async function recoverNativeDineInHostedLinkLab(c:CheckoutPlanLabConfig,c
   if(!locked)throw Error('M13_HOSTED_BUSY');
   const plan=await prepareRecoveredDineInPlanLab(c,input);
   if(plan.intentId!==initial.intentId)throw Error('M13_HOSTED_WINDOW_CONFLICT');
-  const row=(await db.query<{request_hash:string;expires:number;session_id:string}>(`SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id FROM tala_integration_v2.hosted_checkout_windows w JOIN tala_integration_v2.hosted_checkout_claims q USING(intent_id) JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id) WHERE w.intent_id=$1 AND w.payment_id=$2`,[plan.intentId,p.paymentId])).rows[0];
+  const row=(await db.query<{request_hash:string;expires:number;session_id:string|null}>(`SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id FROM tala_integration_v2.hosted_checkout_windows w JOIN tala_integration_v2.hosted_checkout_claims q USING(intent_id) LEFT JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id) WHERE w.intent_id=$1 AND w.payment_id=$2`,[plan.intentId,p.paymentId])).rows[0];
   if(!row)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
   const body=new URLSearchParams(plan.request.body);body.set('expires_at',String(row.expires));
   const digest=createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex');
   if(digest!==row.request_hash||row.expires+300!==Math.floor(Date.parse(plan.holdExpiresAt)/1000))throw Error('M13_HOSTED_WINDOW_CONFLICT');
-  const result=await client.readOpenLink(row.session_id,plan.snapshot,row.expires);
+  let sessionId=row.session_id;
+  if(!sessionId){
+   if(row.expires-Math.floor(Date.now()/1000)<1800)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+   const replay=await executeBoundHostedSession(db,client,p,plan);
+   if(replay.status!=='open')throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+   sessionId=replay.sessionId;
+  }
+  const result=await client.readOpenLink(sessionId,plan.snapshot,row.expires);
   const current=await prepareRecoveredDineInPlanLab(c,input);
   if(current.intentId!==plan.intentId||current.snapshot.totalMinor!==plan.snapshot.totalMinor)throw Error('M13_HOSTED_WINDOW_CONFLICT');
   return result;
