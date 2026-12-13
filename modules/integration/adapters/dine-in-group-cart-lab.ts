@@ -494,10 +494,18 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     if(await active(c,id))return fail('DINE_IN_GROUP_REVIEW_FROZEN');
     const all=await read(c,id),own=all.find(r=>r.customer_id===actor);
     if((own?.version??0)!==input.expectedVersion)return fail('DINE_IN_GROUP_VERSION_CONFLICT');
-    noCustom(all);
-    const aggregate=aggregateDineInGroupLines(scope,[...all.filter(r=>r.customer_id!==actor).map(r=>r.lines),lines]);
-    if(aggregate.length)await previewLinkedDineInQuote(config,{...scope,lines:aggregate});
     const version=input.expectedVersion+1;
+    const customLines=own?.custom_lines??[];
+    if(lines.length+customLines.length>50)return fail('DINE_IN_GROUP_VARIANT_LIMIT');
+    if(all.some(r=>r.custom_lines.length)){
+     customGate();
+     const candidate=[...all.filter(r=>r.customer_id!==actor),{customer_id:actor,version,lines,custom_lines:customLines}];
+     const mixed=configuredLines(candidate);
+     if(mixed.length)await previewDineInConfiguredDraftLab(config,c,scope,mixed);
+    }else{
+     const aggregate=aggregateDineInGroupLines(scope,[...all.filter(r=>r.customer_id!==actor).map(r=>r.lines),lines]);
+     if(aggregate.length)await previewLinkedDineInQuote(config,{...scope,lines:aggregate});
+    }
     await c.query(`INSERT INTO tala_integration_v2.dine_in_group_cart_contributions(session_id,customer_id,version,lines)
      VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(session_id,customer_id) DO UPDATE SET version=EXCLUDED.version,lines=EXCLUDED.lines,updated_at=clock_timestamp()`,[id,actor,version,JSON.stringify(lines)]);
     const result={sessionId:id,version,lines,checkoutAuthorized:false as const};
