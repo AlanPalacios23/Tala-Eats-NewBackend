@@ -2,7 +2,7 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import {createServer} from 'node:http';
 import {verifyM8TestSignature,ingestM8StripeTestWebhook,createM8StripeTestClient} from './m8-test-boundary.ts';
-import {createCipheriv,createDecipheriv,randomBytes,hkdfSync} from 'node:crypto';
+import {createCipheriv,createDecipheriv,createHash,randomBytes,hkdfSync} from 'node:crypto';
 import {runDineInHostedRecoveryWorkerLab} from './hosted-recovery-worker-lab.ts';
 import {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation} from './stripe-test-checkout-lab.ts';
 import {readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
@@ -25,6 +25,7 @@ function enabled(){
     process.env.TALA_DINE_IN_MAINTENANCE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_MAINTENANCE_ONLY'||
     process.env.TALA_DINE_IN_HELD_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HELD_ONLY'||
     process.env.TALA_DINE_IN_HOSTED_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECOVERY_ONLY'||
+    process.env.TALA_DINE_IN_DURABLE_INBOX_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY'||
     process.env.TALA_HOSTED_REMOTE_APPROVAL!=='I_APPROVE_REMOTE_STRIPE_TEST_SESSION_ONLY'||
     process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||
     process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY'||
@@ -38,21 +39,27 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
  if(!/^whsec_[A-Za-z0-9_]{16,}$/.test(secret??'')||!Number.isSafeInteger(port)||port<1024||port>65535)
   throw Error('DINE_IN_WEBHOOK_CONFIG');
  const refunds=await createM8StripeTestClient({apiKey});
- // Original bytes stay encrypted during the existing five-minute signature window.
+ // Retain authenticated encrypted receipts while their intent is unresolved.
+ // Legacy rows without an authenticated receipt time remain freshness-bound.
  const key=hkdfSync('sha256',secret,'tala-eats','dine-in-inbox-v1',32);
  const pool=c.integrationPool;
- await pool.query('SELECT intent_id FROM tala_integration_v2.table_signed_inbox LIMIT 0');
+ await pool.query('SELECT intent_id,received_at_ms,body_sha256 FROM tala_integration_v2.table_signed_inbox LIMIT 0');
  await pool.query('SELECT intent_id FROM tala_integration_v2.dine_in_telegram_notices LIMIT 0');
  async function readEvidence({intentId}){
-  const rows=(await pool.query(`SELECT kind,event_id,sealed FROM tala_integration_v2.table_signed_inbox
-   WHERE intent_id=$1 AND expires_at>clock_timestamp()`,[intentId])).rows;
+  const rows=(await pool.query(`SELECT kind,event_id,sealed,received_at_ms,body_sha256 FROM tala_integration_v2.table_signed_inbox
+   WHERE intent_id=$1 AND (received_at_ms IS NOT NULL OR expires_at>clock_timestamp())`,[intentId])).rows;
   const events=new Map();
-  for(const {kind,event_id,sealed} of rows){
+  for(const {kind,event_id,sealed,received_at_ms,body_sha256} of rows){
    const cipher=createDecipheriv('aes-256-gcm',key,sealed.subarray(0,12));
    cipher.setAAD(Buffer.from([intentId,kind,event_id].join('|')));
    cipher.setAuthTag(sealed.subarray(12,28));
    const data=JSON.parse(Buffer.concat([cipher.update(sealed.subarray(28)),cipher.final()]).toString());
-   events.set(kind,{raw:Buffer.from(data.body,'base64'),signature:data.signature});
+   const raw=Buffer.from(data.body,'base64');
+   if(received_at_ms!==null){
+    const receivedAt=Number(received_at_ms);
+    if(!Number.isSafeInteger(receivedAt)||data.receivedAt!==receivedAt||receivedAt>Date.now()||createHash('sha256').update(raw).digest('hex')!==body_sha256)throw Error('DINE_IN_RECEIPT_INVALID');
+    events.set(kind,{raw,signature:data.signature,receivedAt});
+   }else events.set(kind,{raw,signature:data.signature});
   }
   const expired=events.get('checkout.session.expired'),sessionEvent=events.get('checkout.session.completed'),intentEvent=events.get('payment_intent.succeeded');
   if(expired&&sessionEvent)throw Error('DINE_IN_CONFLICTING_EVIDENCE');
@@ -61,6 +68,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
  }
  async function receive(raw,signature){
   enabled();
+  const receivedAt=Date.now();
   await verifyM8TestSignature(secret,raw,signature);
   const event=JSON.parse(raw.toString('utf8')),obj=event.data?.object;
   if(event.livemode!==false||!obj||obj.livemode===true)throw Error('DINE_IN_EVENT_DENIED');
@@ -83,15 +91,20 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
   if(['verified','expired'].includes(row.state))return 204;
   const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
   cipher.setAAD(Buffer.from([intentId,event.type,event.id].join('|')));
-  const body=cipher.update(JSON.stringify({body:raw.toString('base64'),signature}));
+  const body=cipher.update(JSON.stringify({body:raw.toString('base64'),signature,receivedAt}));
   const end=cipher.final();
   const sealed=Buffer.concat([iv,cipher.getAuthTag(),body,end]);
   const stamp=Number(signature.split(',').find(field=>field.startsWith('t='))?.slice(2));
   if(!Number.isSafeInteger(stamp))return 400;
-  await pool.query(`INSERT INTO tala_integration_v2.table_signed_inbox AS inbox(intent_id,kind,event_id,sealed,expires_at)
-    VALUES($1,$2,$3,$4,to_timestamp($5)+interval '5 minutes')
-    ON CONFLICT(intent_id,kind) DO UPDATE SET sealed=excluded.sealed,expires_at=excluded.expires_at
-    WHERE inbox.event_id=excluded.event_id AND inbox.expires_at<excluded.expires_at`,[intentId,event.type,event.id,sealed,stamp]);
+  const hash=createHash('sha256').update(raw).digest('hex');
+  const recorded=await pool.query(`INSERT INTO tala_integration_v2.table_signed_inbox AS inbox(intent_id,kind,event_id,sealed,expires_at,received_at_ms,body_sha256)
+    VALUES($1,$2,$3,$4,to_timestamp($5)+interval '5 minutes',$6,$7)
+    ON CONFLICT(intent_id,kind) DO UPDATE SET sealed=excluded.sealed,expires_at=excluded.expires_at,received_at_ms=excluded.received_at_ms,body_sha256=excluded.body_sha256
+    WHERE inbox.event_id=excluded.event_id AND inbox.received_at_ms IS NULL RETURNING event_id`,[intentId,event.type,event.id,sealed,stamp,receivedAt,hash]);
+  if(!recorded.rowCount){
+   const prior=(await pool.query('SELECT event_id,body_sha256 FROM tala_integration_v2.table_signed_inbox WHERE intent_id=$1 AND kind=$2',[intentId,event.type])).rows[0];
+   if(!prior||prior.event_id!==event.id||prior.body_sha256!==hash)throw Error('DINE_IN_CONFLICTING_EVIDENCE');
+  }
   // Allow one worker cycle for the companion event and the independent Stripe read.
   // Keep provider retries active if verification has not finished.
   for(let n=0;n<7;n++){
@@ -127,7 +140,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
  const worker=runDineInHostedRecoveryWorkerLab({config:c,client,host,webhookSecret:secret,readEvidence,
   intervalMs:5000,signal:controller.signal,maintenance:{financePool:c.financePool},onFailure:failed}).catch(failed);
  const timer=setInterval(()=>pool.query(`DELETE FROM tala_integration_v2.table_signed_inbox e
-  WHERE expires_at<=clock_timestamp() OR EXISTS (SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i
+  WHERE (received_at_ms IS NULL AND expires_at<=clock_timestamp()) OR EXISTS (SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i
   WHERE i.intent_id=e.intent_id AND i.state IN ('verified','expired'))`).catch(failed),30000);
  return {
   async order(sessionToken,sessionId,confirmId){
