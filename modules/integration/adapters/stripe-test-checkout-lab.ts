@@ -241,7 +241,7 @@ export async function bindDineInCheckoutIntentLab(config:StripeTestLabConfig,inp
  const cart=normalizedCart(input.cart),sessionId=validUuid(input.sessionId);
  const groupReviewId=input.groupReviewId===undefined?null:validUuid(input.groupReviewId);
  if(groupReviewId){groupCheckoutGate();if(input.hosted!==true||input.idempotencyKey!=='group-review-'+groupReviewId)throw new IntegrationError('DINE_IN_GROUP_REVIEW_INVALID');}
- else if(input.idempotencyKey.startsWith('group-review-'))throw new IntegrationError('DINE_IN_GROUP_REVIEW_INVALID');
+ else if(typeof input.idempotencyKey==='string'&&input.idempotencyKey.startsWith('group-review-'))throw new IntegrationError('DINE_IN_GROUP_REVIEW_INVALID');
  if(!validKey(input.idempotencyKey)||!Number.isSafeInteger(input.sessionVersion)||input.sessionVersion<1||
   !/^[a-f0-9]{64}$/.test(input.reviewDigest)||!Number.isSafeInteger(input.reviewExpires)||input.reviewExpires<=Date.now()||
   input.reviewExpires>Date.now()+300000||!/^[1-9][0-9]{0,8}$/.test(input.expectedTotalMinor)||BigInt(input.expectedTotalMinor)>100000000n)
