@@ -108,7 +108,7 @@ async function main(){
        reply={...reply,text:reply.text+'\nDespués de registrarte, vuelve a escanear el QR de tu mesa.'};
       }else{
        reply=await nativeIdentity.tableChat.handle(u);
-       delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;
+       delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
       }
       if(!reply)return null;
       try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
