@@ -271,7 +271,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
    return transaction(credential,id,null,async(c,actor,scope,version)=>{
     const buyer=await resolveLinkedBuyer(config,credential,c);
     type Plan=Awaited<ReturnType<typeof configuredPlan>>;
-    const prior=(await c.query<{intent_id:string;state:string;request_hash:string;plan_digest:string;plan:Plan;review_digest:string;expected_total_minor:string}>(`SELECT i.intent_id,i.state,i.request_hash,p.plan_digest,p.plan,b.review_digest,b.expected_total_minor::text
+    const prior=(await c.query<{intent_id:string;state:string;m8_payment_id:string|null;request_hash:string;plan_digest:string;plan:Plan;review_digest:string;expected_total_minor:string}>(`SELECT i.intent_id,i.state,i.m8_payment_id,i.request_hash,p.plan_digest,p.plan,b.review_digest,b.expected_total_minor::text
       FROM tala_integration_v2.dine_in_configured_intent_plans p JOIN tala_integration_v2.dine_in_group_reviews r ON r.review_id=p.review_id
       JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=p.intent_id
       JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id
@@ -279,7 +279,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     if(prior){
      if(prior.review_digest!==input.expectedDraftDigest||prior.plan.evidence.draftDigest!==input.expectedDraftDigest||prior.plan.evidence.expectedTotalMinor!==prior.expected_total_minor||prior.plan_digest!==planDigest(prior.plan)||prior.request_hash!==planDigest(['configured-intent:v1',buyer,actor,key,prior.plan_digest]))return fail('DINE_IN_CONFIGURED_BIND_CONFLICT');
      const hold=await inspectM6StockHold(config.restaurantsPool,prior.intent_id);
-     return {intentId:prior.intent_id,reviewId:rid,state:prior.state,plan:prior.plan,replayed:true,checkoutAuthorized:false as const,stockReserved:hold?.state==='reserved'&&Date.parse(hold.expiresAt)>Date.now(),paymentCreated:false as const};
+     return {intentId:prior.intent_id,reviewId:rid,state:prior.state,plan:prior.plan,replayed:true,checkoutAuthorized:false as const,stockReserved:hold?.state==='reserved'&&Date.parse(hold.expiresAt)>Date.now(),paymentCreated:prior.m8_payment_id!==null};
     }
     const plan=await configuredPlan(c,actor,scope,version,id,rid,input.expectedDraftDigest);
     const checksum=planDigest(plan),requestHash=planDigest(['configured-intent:v1',buyer,actor,key,checksum]);
