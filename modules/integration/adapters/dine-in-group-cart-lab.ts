@@ -201,6 +201,15 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     return {...await projectConfigured(c,row,actor),replayed:false};
    });
   },
+  /** Discover only the current review of an authenticated contributor. */
+  async readActiveConfiguredReview(credential:string,sessionId:string){
+   customGate();reviewGate();const id=validUuid(sessionId);
+   return transaction(credential,id,null,async(c,actor)=>{
+    const row=await active(c,id);
+    if(!row||row.snapshot.kind!=='configured_preview_v1'||!row.snapshot.required.includes(actor))return null;
+    return projectConfigured(c,row,actor);
+   });
+  },
   async readConfiguredReview(credential:string,sessionId:string,reviewId:string){
    customGate();reviewGate();const id=validUuid(sessionId),rid=validUuid(reviewId);
    return transaction(credential,id,null,async(c,actor)=>{
