@@ -26,7 +26,7 @@ const reject=():never=>{throw new IntegrationError('M11_PRICING_POLICY_MISMATCH'
  */
 function validateSnapshot<F extends 'pickup'|'delivery'|'dine_in',P extends typeof APPROVED_POLICY_V3|typeof APPROVED_POLICY_V4|typeof APPROVED_DINE_IN_POLICY>(
  raw:unknown,fulfillment:F,orderTotal:string,
- policy:P
+ policy:P,configured=false
 ){
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||!valid.test(orderTotal))
   reject();
@@ -34,7 +34,7 @@ function validateSnapshot<F extends 'pickup'|'delivery'|'dine_in',P extends type
  if(value.policyVersion!==policy||
     !['pickup','delivery','dine_in'].includes(fulfillment)||
     (fulfillment==='dine_in')!==(policy===APPROVED_DINE_IN_POLICY)||
-    (fulfillment==='dine_in'&&(value.fulfillment!=='dine_in'||value.currency!=='MXN'||value.customizationEvidenceId!==undefined||value.dineInConfiguredReview!==undefined))||
+    (fulfillment==='dine_in'&&(value.fulfillment!=='dine_in'||value.currency!=='MXN'||value.customizationEvidenceId!==undefined||(!configured&&value.dineInConfiguredReview!==undefined)))||
     // Historical M1 CASH snapshots omit these two fields; if present,
     // they must agree with the trusted order row. Stripe LAB includes both.
     (value.currency!==undefined&&value.currency!=='MXN')||
@@ -61,7 +61,7 @@ function validateSnapshot<F extends 'pickup'|'delivery'|'dine_in',P extends type
   const productId=line.productId,unitMinor=line.unitMinor;
   const quantity=line.quantity;
   if(typeof productId!=='string')return reject();
-  if(!uuid.test(productId)||seen.has(productId.toLowerCase()))
+  if(!uuid.test(productId)||(!configured&&seen.has(productId.toLowerCase())))
    return reject();
   if(typeof unitMinor!=='string'||!valid.test(unitMinor))
    return reject();
@@ -115,4 +115,12 @@ export function requireApprovedV4Snapshot(raw:unknown,fulfillment:'pickup'|'deli
 /** Explicit independent financial verification for native ordinary table orders. */
 export function requireApprovedDineInSnapshot(raw:unknown,orderTotal:string){
  return validateSnapshot(raw,'dine_in',orderTotal,APPROVED_DINE_IN_POLICY);
+}
+
+/** Internal configured path: caller MUST first verify every line against the
+ * immutable approved plan and M6 hold, not merely the snapshot marker. This
+ * function checks the independent money arithmetic, not authority to settle. */
+export function verifyConfiguredDineInMoney(raw:unknown,orderTotal:string){
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||!(raw as Record<string,unknown>).dineInConfiguredReview)return reject();
+ return validateSnapshot(raw,'dine_in',orderTotal,APPROVED_DINE_IN_POLICY,true);
 }
