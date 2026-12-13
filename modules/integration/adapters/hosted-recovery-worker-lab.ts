@@ -5,7 +5,7 @@
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
 import {listDineInHostedRecoveryLab} from './hosted-recovery-queue-lab.js';
 import {reconcileHostedPaidLab,reconcileHostedExpiredLab} from './hosted-paid-reconcile-lab.js';
-import {expireUncommittedDineInCheckoutLab,cancelExpiredUnissuedDineInCheckoutLab,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
+import {expireUncommittedDineInCheckoutLab,cancelExpiredUnissuedDineInCheckoutLab,reconcileFullStripeTestCancellation,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {recordCompletedDineInHeldLab} from './completed-digital-pickup-finance-lab.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 import type {Pool} from 'pg';
@@ -66,7 +66,7 @@ export async function tickDineInMaintenanceLab(o:{config:StripeTestLabConfig&{fi
   const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
   if(d?.db!==name||d.local!==true)throw Error('M11_LAB_ONLY');
  }
- const result={expired:0,accounted:0,alreadyAccounted:0,failed:0,nextIntentCursor:afterIntentId,nextOrderCursor:afterOrderId};
+ const result={expired:0,accounted:0,alreadyAccounted:0,refundReconciled:0,refundWaiting:0,refundReplayed:0,failed:0,nextIntentCursor:afterIntentId,nextOrderCursor:afterOrderId};
  if(o.signal?.aborted)return result;
  const pending=(await c.integrationPool.query<{intent_id:string;state:string}>(`SELECT i.intent_id,i.state FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id
   WHERE i.state IN ('started','reserved','order_created','payment_created') AND b.review_expires_at<=clock_timestamp()
@@ -88,15 +88,31 @@ export async function tickDineInMaintenanceLab(o:{config:StripeTestLabConfig&{fi
  }
  result.nextIntentCursor=pending.length>limit?result.nextIntentCursor:null;
  if(o.signal?.aborted)return result;
- const served=(await c.ordersPool.query<{id:string}>(`SELECT o.id FROM tala_core_v2.orders o WHERE o.fulfillment='dine_in' AND o.status='delivered' AND o.payment_method='stripe' AND o.payment_status='paid' AND ($1::uuid IS NULL OR o.id>$1::uuid) ORDER BY o.id LIMIT $2`,[afterOrderId,limit+1])).rows;
+ const served=(await c.ordersPool.query<{id:string;status:string}>(`SELECT o.id,o.status FROM tala_core_v2.orders o WHERE o.fulfillment='dine_in' AND o.payment_method='stripe' AND
+  ((o.status='delivered' AND o.payment_status='paid') OR
+   (((o.status='received' AND o.payment_status='paid') OR (o.status='cancelled' AND o.payment_status='refunded'))
+    AND EXISTS(SELECT 1 FROM tala_core_v2.outbox b WHERE b.aggregate_id=o.id AND b.event_type='order.refund.requested.test')))
+  AND ($1::uuid IS NULL OR o.id>$1::uuid) ORDER BY o.id LIMIT $2`,[afterOrderId,limit+1])).rows;
  for(const item of served.slice(0,limit)){
   if(o.signal?.aborted)return result;
   try{
+   if(item.status!=='delivered'){
+    const intents=await c.integrationPool.query<{intent_id:string}>(`SELECT i.intent_id FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id WHERE i.m1_order_id=$1 AND i.state='verified'`,[item.id]);
+    if(intents.rowCount!==1||!intents.rows[0])throw new IntegrationError('M11_STRIPE_PAYMENT_NOT_LINKED');
+    try{
+     const refund=await reconcileFullStripeTestCancellation(c,{authenticated:true,canReconcileStripeTest:true},intents.rows[0].intent_id);
+     if(refund.replayed&&refund.m6Replayed)result.refundReplayed++;else result.refundReconciled++;
+    }catch(e){
+     if(e instanceof IntegrationError&&e.code==='M11_STRIPE_FULL_REFUND_PROOF_REQUIRED')result.refundWaiting++;
+     else throw e;
+    }
+   }else{
    const prior=await c.financePool.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1 AND kind=\'allocation_held\'',[item.id]);
    if(prior.rowCount)result.alreadyAccounted++;
    else{
     const posted=await recordCompletedDineInHeldLab(c,{authenticated:true,canRecordHeldFinance:true},item.id);
     if(posted.replayed)result.alreadyAccounted++;else result.accounted++;
+   }
    }
   }catch{result.failed++;}
   result.nextOrderCursor=item.id;
