@@ -30,7 +30,7 @@ type ReviewMode='individual'|'group';
 type Quote=Awaited<ReturnType<typeof previewLinkedDineInQuote>>;
 type ReviewSnapshot={required:string[];lines:LinkedCartLine[];quote:Quote;kind?:never};
 type ConfiguredQuote=Awaited<ReturnType<typeof previewDineInConfiguredDraftLab>>;
-type ConfiguredReviewSnapshot={kind:'configured_preview_v1';required:string[];lines:[];quote:ConfiguredQuote};
+type ConfiguredReviewSnapshot={kind:'configured_preview_v1';required:string[];lines:[];quote:ConfiguredQuote;contributions:Contribution[]};
 type ReviewRow={review_id:string;payer_id:string;mode:ReviewMode;draft_digest:string;snapshot:ReviewSnapshot|ConfiguredReviewSnapshot;expires_at:Date};
 export function groupCheckoutGate(){
  reviewGate();
@@ -157,7 +157,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
   const quote=await previewDineInConfiguredDraftLab(config,c,scope,lines);
   const required=rows.filter(r=>r.lines.length||r.custom_lines.length).map(r=>r.customer_id);
   const draftDigest=digest(['configured-review:v1',id,version,mode,rows.map(r=>[r.customer_id,r.version,r.lines,r.custom_lines]),quote]);
-  return {quote,required,draftDigest};
+  return {quote,required,draftDigest,contributions:rows};
  }
  async function projectConfigured(c:PoolClient,row:ReviewRow,actor:string){
   if(row.snapshot.kind!=='configured_preview_v1'||!row.snapshot.required.includes(actor))return fail('DINE_IN_GROUP_REVIEW_UNAVAILABLE');
@@ -173,7 +173,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
    return transaction(credential,id,null,async(c,actor,scope,version)=>{
     const fresh=await configuredSelection(c,id,actor,scope,version,mode);
     if(!fresh.required.includes(actor))return fail('DINE_IN_GROUP_REVIEW_EMPTY');
-    return {draftDigest:fresh.draftDigest,totalMinor:fresh.quote.totalMinor,itemsMinor:fresh.quote.itemsMinor,serviceFeeMinor:fresh.quote.serviceFeeMinor,requiredApprovals:fresh.required.length,checkoutAuthorized:false as const};
+    return {draftDigest:fresh.draftDigest,totalMinor:fresh.quote.totalMinor,itemsMinor:fresh.quote.itemsMinor,serviceFeeMinor:fresh.quote.serviceFeeMinor,requiredApprovals:fresh.required.length,lines:fresh.quote.lines.map(({name,quantity,unitMinor,labels})=>({name,quantity,unitMinor,labels})),checkoutAuthorized:false as const};
    });
   },
   async freezeConfiguredReview(credential:string,input:{sessionId:string;operationId:string;mode:ReviewMode;expectedDraftDigest:string}){
@@ -192,7 +192,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     if(existing)return fail('DINE_IN_GROUP_REVIEW_FROZEN');
     const fresh=await configuredSelection(c,id,actor,scope,version,mode);
     if(!fresh.required.includes(actor)||fresh.draftDigest!==input.expectedDraftDigest)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
-    const snapshot:ConfiguredReviewSnapshot={kind:'configured_preview_v1',required:fresh.required,lines:[],quote:fresh.quote};
+    const snapshot:ConfiguredReviewSnapshot={kind:'configured_preview_v1',required:fresh.required,lines:[],quote:fresh.quote,contributions:fresh.contributions};
     const row=(await c.query<ReviewRow>(`INSERT INTO tala_integration_v2.dine_in_group_reviews(review_id,session_id,payer_id,mode,draft_digest,snapshot,expires_at)
       VALUES($1,$2,$3,$4,$5,$6::jsonb,clock_timestamp()+interval '2 minutes') RETURNING review_id,payer_id,mode,draft_digest,snapshot,expires_at`,[op,id,actor,mode,fresh.draftDigest,JSON.stringify(snapshot)])).rows[0];
     if(!row)return fail('DINE_IN_GROUP_REVIEW_INVALID');
