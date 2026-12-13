@@ -9,10 +9,9 @@ import {createHash} from 'node:crypto';
 import type {Pool} from 'pg';
 import {hasStripeTestRefundFence} from './cancel.ts';
 import {OrderTransitionError, transitionOrder} from './order-machine.ts';
-import type {OrderMode, OrderStatus, PaymentMethod} from './order-machine.js';
+import type {Fulfillment, OrderStatus, PaymentMethod} from './order-machine.js';
 
 export type MerchantOrderAction = 'confirmed' | 'preparing' | 'ready';
-export type DineInServiceContext = {storeId:string;branchId:string;tableId:string;sessionId:string};
 export type MerchantOrderCommand = {
   orderId: string;
   actorId: string;
@@ -20,9 +19,7 @@ export type MerchantOrderCommand = {
   commandKey: string;
   /** Obtained from a fresh read, not chosen by the server. */
   expectedVersion: bigint;
-  target: MerchantOrderAction | 'delivered';
-  /** Trusted internal context, never accepted from a generic merchant route. */
-  dineInContext?: DineInServiceContext;
+  target: MerchantOrderAction;
 };
 export type MerchantOrderResult = {
   orderId: string;
@@ -42,7 +39,7 @@ export class MerchantOrderError extends Error {
 type LockedOrder = {
   id: string;
   status: OrderStatus;
-  fulfillment: OrderMode;
+  fulfillment: Fulfillment;
   payment_method: PaymentMethod;
   payment_status: string;
   version: string;
@@ -64,9 +61,7 @@ export async function advanceMerchantOrder(pool:Pool,command:MerchantOrderComman
   if (!UUID_RE.test(command.orderId)||!UUID_RE.test(command.actorId)
     ||!COMMAND_RE.test(command.commandKey)
     ||typeof command.expectedVersion!=='bigint'||command.expectedVersion<1n
-    ||!['confirmed','preparing','ready','delivered'].includes(command.target)
-    ||(command.target==='delivered'&&!command.dineInContext)
-    ||(command.dineInContext&&![command.dineInContext.storeId,command.dineInContext.branchId,command.dineInContext.tableId,command.dineInContext.sessionId].every(v=>typeof v==='string'&&UUID_RE.test(v)))) {
+    ||!['confirmed','preparing','ready'].includes(command.target)) {
     throw new MerchantOrderError('COMMAND_INVALID');
   }
   const eventKey=merchantEventKey(command);
@@ -85,16 +80,6 @@ export async function advanceMerchantOrder(pool:Pool,command:MerchantOrderComman
       FROM tala_core_v2.orders WHERE id=$1::uuid FOR UPDATE`,[command.orderId]);
     const order=result.rows[0];
     if(!order)throw new MerchantOrderError('ORDER_NOT_FOUND_OR_FORBIDDEN');
-    if(order.fulfillment==='dine_in'){
-      if(!command.dineInContext||process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_KITCHEN_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_KITCHEN_ONLY')throw new MerchantOrderError('DINE_IN_SCOPE_REQUIRED');
-      const target=(await client.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
-      if(target?.db!=='tala_core_v2_test'||target.local!==true)throw new MerchantOrderError('DINE_IN_SCOPE_REQUIRED');
-      const d=command.dineInContext;
-      const context=await client.query('SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_store_id=$2 AND dine_in_branch_id=$3 AND dine_in_table_id=$4 AND dine_in_session_id=$5',[order.id,d.storeId,d.branchId,d.tableId,d.sessionId]);
-      if(context.rowCount!==1)throw new MerchantOrderError('ORDER_NOT_FOUND_OR_FORBIDDEN');
-      const account=await client.query("SELECT 1 FROM tala_core_v2.accounts WHERE id=$1 AND role='merchant' AND is_active FOR SHARE",[command.actorId]);
-      if(account.rowCount!==1)throw new MerchantOrderError('ORDER_NOT_FOUND_OR_FORBIDDEN');
-    }else if(command.dineInContext||command.target==='delivered')throw new MerchantOrderError('COMMAND_INVALID');
     const membership=await client.query(`
       SELECT 1 FROM tala_core_v2.restaurant_memberships
       WHERE restaurant_id=$1::uuid AND member_id=$2::uuid AND is_active=true
@@ -136,8 +121,7 @@ export async function advanceMerchantOrder(pool:Pool,command:MerchantOrderComman
       transitionOrder({
         current:order.status,target:command.target,fulfillment:order.fulfillment,
         paymentMethod:order.payment_method,actor:'merchant',
-        paymentVerified:order.payment_status==='paid',
-        tableServiceVerified:order.fulfillment==='dine_in'&&command.target==='delivered'&&command.dineInContext!==undefined
+        paymentVerified:order.payment_status==='paid'
       });
     }catch(error){
       if(error instanceof OrderTransitionError)throw new MerchantOrderError(error.code);
@@ -154,8 +138,7 @@ export async function advanceMerchantOrder(pool:Pool,command:MerchantOrderComman
 
     const eventData={
       target:command.target,expectedVersion:String(command.expectedVersion),
-      resultVersion:next.version,
-      ...(command.dineInContext?{dineInContext:command.dineInContext,serviceProof:command.target==='delivered'?'staff_confirmed_at_table':null}:{})
+      resultVersion:next.version
     };
     await client.query(`
       INSERT INTO tala_core_v2.order_events
