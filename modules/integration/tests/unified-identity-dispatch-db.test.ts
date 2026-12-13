@@ -925,6 +925,13 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
     process.env.TALA_DINE_IN_CONFIGURED_RESERVE_APPROVAL='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_RESERVE_ONLY';
     await assert.rejects(group.reserveConfiguredOrderPlan(token,{...bindInput,expectedDraftDigest:'0'.repeat(64)}),denied('DINE_IN_CONFIGURED_BIND_CONFLICT'));
     const stockM6=async()=>(await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[scope.branchId,variant.id])).rows[0]!.quantity;
+    // The earlier individual checkout is intentionally still pending. The
+    // global maintenance tick must compensate BOTH expired orders, not just
+    // this configured order; the stock baseline already excludes its unit.
+    const earlierHold=await inspectM6StockHold(restaurantsPool,individualPending.intentId);
+    assert.equal(earlierHold?.state,'reserved');
+    assert.deepEqual(earlierHold?.lines.map(l=>({variantId:l.variantId,quantity:l.quantity})),[{variantId:variant.id,quantity:1}]);
+    assert.deepEqual((await ordersPool.query('SELECT status,payment_status FROM tala_core_v2.orders WHERE id=$1',[individualPending.orderId])).rows[0],{status:'awaiting_payment',payment_status:'pending'});
     const beforeM6=await stockM6();
     await ordersPool.query('UPDATE tala_whatsapp_v2.food_modifier_schemas SET groups=$4::jsonb WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[scope.storeId,scope.branchId,variant.id,JSON.stringify([{...requiredGroups[0],options:[{id:'verde',title:'Verde',extraMinor:'600'}]}])]);
     await assert.rejects(group.reserveConfiguredOrderPlan(token,bindInput),denied('DINE_IN_CUSTOM_DRAFT_SCHEMA_CHANGED'));
@@ -990,8 +997,15 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
     const recovered=await Promise.all([cancelExpiredUnissuedDineInCheckoutLab(config,{authenticated:true,canExpireDineIn:true},binding.intentId),cancelExpiredUnissuedDineInCheckoutLab(config,{authenticated:true,canExpireDineIn:true},binding.intentId)]);
     assert.ok(recovered.every(x=>x.replayed));
     assert.ok(recovered.every(x=>x.inventoryRestored&&!x.paymentConfirmed));
-    assert.equal(await stockM6(),beforeM6);
-    assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]!.stock,stockBefore);
+    assert.ok(maintenance.expired>=2);
+    assert.equal((await inspectM6StockHold(restaurantsPool,individualPending.intentId))?.state,'released');
+    assert.deepEqual((await ordersPool.query('SELECT status,payment_status FROM tala_core_v2.orders WHERE id=$1',[individualPending.orderId])).rows[0],{status:'cancelled',payment_status:'failed'});
+    assert.equal((await paymentsPool.query<{state:string}>('SELECT state FROM tala_payments_v2.payments WHERE id=$1',[individualPending.paymentId])).rows[0]?.state,'canceled');
+    assert.equal((await integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[individualPending.intentId])).rows[0]?.state,'expired');
+    // Two one-unit holds were released: the configured unit reserved after
+    // the baseline, and the individual unit already reserved at baseline.
+    assert.equal(await stockM6(),beforeM6+1);
+    assert.equal((await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]!.stock,stockBefore+1);
     assert.deepEqual((await ordersPool.query('SELECT status,payment_status FROM tala_core_v2.orders WHERE id=$1',[pending.orderId])).rows[0],{status:'cancelled',payment_status:'failed'});
     assert.equal((await paymentsPool.query<{state:string}>('SELECT state FROM tala_payments_v2.payments WHERE id=$1',[paymentId])).rows[0]?.state,'canceled');
     assert.equal((await inspectM6StockHold(restaurantsPool,binding.intentId))?.state,'released');
