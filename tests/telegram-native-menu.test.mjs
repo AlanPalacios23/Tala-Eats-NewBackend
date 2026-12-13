@@ -104,3 +104,14 @@ test('natural group language and unsupported group sizes',()=>{
  assert.equal(nativeMenuIntent('Somos 10 personas y tenemos $500').budgetMinor,50000);
  assert.equal(nativeMenuIntent('Somos 30 personas').invalidGroup,true);
 });
+
+test('native inline buttons bind to bot, private sender and original message time',async()=>{
+ const {nativeSelectionCallback}=await import('../src/modules/telegram/native-menu-selection.mjs');
+ const cb={update_id:10,callback_query:{id:'fixture',data:'native:set:1:0123abcd:10',from:{id:123,is_bot:false},message:{message_id:4,date:100,chat:{id:123,type:'private'},from:{id:999,is_bot:true}}}};
+ const allowed=new Set(['123']);
+ assert.equal(nativeSelectionCallback(cb,999,allowed,101000).message.text,'Elegir 1 0123abcd cantidad 10');
+ assert.equal(nativeSelectionCallback(cb,998,allowed,101000),null);
+ assert.equal(nativeSelectionCallback(cb,999,new Set(['456']),101000),null);
+ assert.equal(nativeSelectionCallback(cb,999,allowed,400000),null);
+ assert.equal(nativeSelectionCallback({...cb,callback_query:{...cb.callback_query,data:'native:choose:1:0123abcd:10'}},999,allowed,101000),null);
+});
