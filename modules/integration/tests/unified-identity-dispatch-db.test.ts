@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {createHmac,randomBytes,randomUUID as uid} from 'node:crypto';
 import pg from 'pg';
 import {linkM6VariantToM1Catalog} from '../adapters/catalog-checkout-lab.js';
-import {createDineInHostedSessionLab} from '../adapters/telegram-hosted-session-lab.js';
+import {createDineInHostedSessionLab,readTelegramDineInHostedLinkLab} from '../adapters/telegram-hosted-session-lab.js';
+import {linkTelegramCustomerLab,revokeTelegramCustomerLab} from '../adapters/telegram-identity-lab.js';
 import {listDineInHostedRecoveryLab} from '../adapters/hosted-recovery-queue-lab.js';
 import {tickDineInHostedRecoveryLab} from '../adapters/hosted-recovery-worker-lab.js';
 import {createHostedTestClient} from '../adapters/hosted-test-client-lab.js';
@@ -45,7 +46,7 @@ async function account(pool:pg.Pool,role:'merchant'|'courier'|'customer'){
 test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver accounts, revocation and guarded dispatch',{skip:!enabled,timeout:120000},async()=>{
  const usersPool=new pg.Pool({connectionString:urls.users}),ordersPool=new pg.Pool({connectionString:urls.orders}),restaurantsPool=new pg.Pool({connectionString:urls.restaurants}),integrationPool=new pg.Pool({connectionString:urls.integration}),paymentsPool=new pg.Pool({connectionString:urls.payments});
  const config={usersPool,ordersPool,restaurantsPool,integrationPool,paymentsPool,usersPasswordPepper:pepper};
- const flags={TALA_DINE_IN_HOSTED_RECOVERY_WORKER_APPROVAL:'',TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY',TALA_DINE_IN_NONISSUANCE_APPROVAL:'',TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_DINE_IN_HOSTED_WINDOW_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY',TALA_DINE_IN_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_DINE_IN_UNISSUED_CANCEL_APPROVAL:'I_APPROVE_ISOLATED_UNISSUED_DINE_IN_CANCEL_ONLY',TALA_DINE_IN_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY',TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const flags={TALA_DINE_IN_HOSTED_LINK_APPROVAL:'',TALA_DINE_IN_HOSTED_RECOVERY_WORKER_APPROVAL:'',TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY',TALA_DINE_IN_NONISSUANCE_APPROVAL:'',TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_DINE_IN_HOSTED_WINDOW_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY',TALA_DINE_IN_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_DINE_IN_UNISSUED_CANCEL_APPROVAL:'I_APPROVE_ISOLATED_UNISSUED_DINE_IN_CANCEL_ONLY',TALA_DINE_IN_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY',TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{close:()=>Promise<void>;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>}|undefined;
  try{
@@ -366,6 +367,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    intentEvent:signProviderEvent('payment_intent.succeeded',{object:'payment_intent',id:paidPI,livemode:false,status:'succeeded',amount:37450,amount_received:37450,currency:'mxn',metadata:paidMeta})};
   let providerPaid=false;
   let posts=0,gets=0,loseResponse=true,firstBody:string|undefined;
+  let checkoutUrl='https://checkout.stripe.com/c/pay/'+paidSession;
   const paidClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(url,options)=>{
    if(options?.method==='POST'){
     posts++;
@@ -377,7 +379,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
     return Response.json({...paidBase,status:'open',payment_status:'unpaid',payment_intent:null,url:'https://checkout.stripe.com/c/pay/'+paidSession});
    }
    gets++;assert.equal(String(url),'https://api.stripe.com/v1/checkout/sessions/'+paidSession);
-   return Response.json({...paidBase,status:providerPaid?'complete':'open',payment_status:providerPaid?'paid':'unpaid',payment_intent:providerPaid?paidPI:null});
+   return Response.json({...paidBase,status:providerPaid?'complete':'open',payment_status:providerPaid?'paid':'unpaid',payment_intent:providerPaid?paidPI:null,url:providerPaid?null:checkoutUrl});
   }});
   const executeHost={authenticated:true,canCreateHostedTest:true},executeInput={sessionToken:foreign.session,orderId:paidOrder.orderId,paymentId:paidOrder.paymentId};
   await assert.rejects(createDineInHostedSessionLab(planConfig,paidClient,{authenticated:true},executeInput),/HOST_DENIED/);
@@ -388,6 +390,26 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal(issued.sessionId,paidSession);assert.equal(issued.paymentConfirmed,false);assert.equal(posts,2);
   assert.equal((await createDineInHostedSessionLab(planConfig,paidClient,executeHost,executeInput)).replayed,true);
   assert.equal(posts,2);assert.equal(gets,1);
+  // Host-only private Telegram link handoff; never creates another session.
+  const customerBotToken=(Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000)+':'+randomBytes(32).toString('base64url');
+  const customerSubject=123456789;
+  const telegramConfig={...planConfig,botToken:customerBotToken,allowed:new Set([String(customerSubject)]),subjectKey:randomBytes(32)};
+  const proofData={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:customerSubject})};
+  const proofHash=createHmac('sha256',createHmac('sha256','WebAppData').update(customerBotToken).digest()).update('auth_date='+proofData.auth_date+'\nuser='+proofData.user).digest('hex');
+  const linkInput={...executeInput,initData:new URLSearchParams({...proofData,hash:proofHash}).toString()};
+  const linkHost={authenticated:true,canReadHostedTestLink:true};
+  await assert.rejects(readTelegramDineInHostedLinkLab(telegramConfig,paidClient,linkHost,linkInput),/LINK_DISABLED/);
+  process.env.TALA_DINE_IN_HOSTED_LINK_APPROVAL='I_APPROVE_ISOLATED_DINE_IN_HOSTED_LINK_ONLY';
+  await assert.rejects(readTelegramDineInHostedLinkLab(telegramConfig,paidClient,linkHost,linkInput),/IDENTITY_LINK_DENIED/);
+  await linkTelegramCustomerLab(telegramConfig,linkInput);
+  await assert.rejects(readTelegramDineInHostedLinkLab(telegramConfig,paidClient,{authenticated:true},linkInput),/LINK_DISABLED/);
+  checkoutUrl='https://example.test/c/pay/'+paidSession;
+  await assert.rejects(readTelegramDineInHostedLinkLab(telegramConfig,paidClient,linkHost,linkInput),/RESPONSE_INVALID/);
+  checkoutUrl='https://checkout.stripe.com/c/pay/'+paidSession;
+  const linkResult=await readTelegramDineInHostedLinkLab(telegramConfig,paidClient,linkHost,linkInput);
+  assert.equal(linkResult.url,checkoutUrl);assert.equal(linkResult.paymentConfirmed,false);assert.equal(posts,2);
+  await revokeTelegramCustomerLab(telegramConfig,linkInput);
+  await assert.rejects(readTelegramDineInHostedLinkLab(telegramConfig,paidClient,linkHost,linkInput),/IDENTITY_LINK_DENIED/);
   assert.equal((await ordersPool.query<{status:string}>('SELECT status FROM tala_core_v2.orders WHERE id=$1',[paidOrder.orderId])).rows[0]?.status,'awaiting_payment');
   await assert.rejects(reconcileHostedPaidLab(config,paidClient,host,{...paidInput,intentEvent:{...paidInput.intentEvent,signature:'invalid'}}));
   await assert.rejects(reconcileHostedPaidLab(config,paidClient,host,paidInput),/REMOTE_PROOF_REQUIRED/);
