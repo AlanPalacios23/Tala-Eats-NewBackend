@@ -7,7 +7,7 @@ import {IntegrationError,validUuid} from '../src/events.js';
 import {readModifierGroups,schemaDigest,applyModifierGroup,priceModifiers,type ModifierSelection,type ModifierState} from '../../../src/modules/whatsapp/modifiers.ts';
 import type {FrozenOfferLine,DineInVariantRef,DineInOrderContext} from './stripe-test-orders.js';
 export type DineInConfigurationLine={productId:string;variantId:string;quantity:number;schemaDigest:string;selections:ModifierSelection[];unitMinor:string;labels:string[]};
-export type DineInConfigurationEvidence={reviewId:string;draftDigest:string;lines:DineInConfigurationLine[]};
+export type DineInConfigurationEvidence={reviewId:string;draftDigest:string;expectedTotalMinor:string;lines:DineInConfigurationLine[]};
 const fail=(code:string):never=>{throw new IntegrationError(code);};
 const hex=/^[a-f0-9]{64}$/;
 const minor=/^[1-9][0-9]{0,8}$/;
@@ -17,7 +17,7 @@ export function configuredOrderGate(){
 }
 export function canonicalConfiguredEvidence(raw:DineInConfigurationEvidence,base:FrozenOfferLine[],refs:DineInVariantRef[]){
  configuredOrderGate();
- if(!raw||!hex.test(raw.draftDigest)||!Array.isArray(raw.lines)||raw.lines.length<1||raw.lines.length>50)return fail('DINE_IN_CONFIGURED_M1_INVALID');
+ if(!raw||!hex.test(raw.draftDigest)||!minor.test(raw.expectedTotalMinor)||!Array.isArray(raw.lines)||raw.lines.length<1||raw.lines.length>50)return fail('DINE_IN_CONFIGURED_M1_INVALID');
  const seen=new Set<string>(),totals=new Map<string,number>();
  const lines=raw.lines.map(l=>{
   const productId=validUuid(l.productId),variantId=validUuid(l.variantId);
@@ -35,7 +35,7 @@ export function canonicalConfiguredEvidence(raw:DineInConfigurationEvidence,base
  if([...totals].some(([productId,qty])=>base.find(x=>x.productId===productId)?.quantity!==qty))return fail('DINE_IN_CONFIGURED_M1_QUANTITY_MISMATCH');
  const count=lines.length+base.filter(l=>!totals.has(l.productId)).length;
  if(count>50)return fail('DINE_IN_CONFIGURED_M1_INVALID');
- return {reviewId:validUuid(raw.reviewId),draftDigest:raw.draftDigest,lines};
+ return {reviewId:validUuid(raw.reviewId),draftDigest:raw.draftDigest,expectedTotalMinor:raw.expectedTotalMinor,lines};
 }
 export async function priceConfiguredOrderLines(c:PoolClient,scope:DineInOrderContext,base:FrozenOfferLine[],refs:DineInVariantRef[],evidence:ReturnType<typeof canonicalConfiguredEvidence>){
  configuredOrderGate();
