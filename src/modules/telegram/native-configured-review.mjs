@@ -116,7 +116,9 @@ export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now(
   }
   delete session.nativeConfiguredReview;
   const text=describe(row.quote);
-  const expires=Date.parse(row.expiresAt),code=randomBytes(4).toString('hex');
+  const expires=Date.parse(row.expiresAt);
+  const sameCheckout=existing?.kind==='checkout'&&existing.visitId===visitId&&existing.operationId===row.reviewId&&existing.digest===row.draftDigest&&existing.expires===expires&&expires>now&&row.isPayer===true&&row.reviewComplete===true;
+  const code=sameCheckout?existing.code:randomBytes(4).toString('hex');
   if(expires<=now)return {text:'La revisión caducó.'};
   const checkout=row.isPayer===true&&row.reviewComplete===true&&typeof port.checkoutReview==='function';
   if(checkout)session.nativeConfiguredReview={visitId,operationId:row.reviewId,digest:row.draftDigest,mode:row.mode,code,expires,kind:'checkout',plain:row.plain===true};
