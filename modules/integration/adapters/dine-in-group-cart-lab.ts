@@ -13,6 +13,20 @@ function guard(){
 }
 type Scope={storeId:string;branchId:string};
 type Contribution={customer_id:string;version:number;lines:LinkedCartLine[]};
+type ReviewMode='individual'|'group';
+type Quote=Awaited<ReturnType<typeof previewLinkedDineInQuote>>;
+type ReviewSnapshot={required:string[];lines:LinkedCartLine[];quote:Quote};
+type ReviewRow={review_id:string;payer_id:string;mode:ReviewMode;draft_digest:string;snapshot:ReviewSnapshot;expires_at:Date};
+function reviewGate(){
+ guard();
+ if(process.env.TALA_DINE_IN_GROUP_REVIEW_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_REVIEW_ONLY')return fail('DINE_IN_GROUP_REVIEW_DISABLED');
+}
+function modeCheck(mode:unknown):ReviewMode{
+ if(mode!=='individual'&&mode!=='group')return fail('DINE_IN_GROUP_REVIEW_INVALID');return mode;
+}
+function revision(id:string,version:number,rows:Contribution[],quote:Quote|null,mode:ReviewMode){
+ return digest([mode==='group'?'group-cart-preview:v1':'group-cart-individual:v1',id,version,rows.map(r=>[r.customer_id,r.version,r.lines]),quote]);
+}
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function canonicalLines(scope:Scope,lines:LinkedCartLine[]){
  if(!Array.isArray(lines))return fail('DINE_IN_GROUP_CART_INVALID');
@@ -62,6 +76,23 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
  async function read(c:PoolClient,id:string){
   return (await c.query<Contribution>('SELECT customer_id,version,lines FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$1 ORDER BY customer_id',[id])).rows;
  }
+ async function active(c:PoolClient,id:string){
+  return (await c.query<ReviewRow>('SELECT review_id,payer_id,mode,draft_digest,snapshot,expires_at FROM tala_integration_v2.dine_in_group_reviews WHERE session_id=$1 AND expires_at>clock_timestamp() ORDER BY created_at DESC LIMIT 1',[id])).rows[0];
+ }
+ async function selected(c:PoolClient,id:string,actor:string,scope:Scope,version:number,mode:ReviewMode){
+  const all=await read(c,id),rows=mode==='group'?all:all.filter(r=>r.customer_id===actor);
+  const lines=aggregateDineInGroupLines(scope,rows.map(r=>r.lines));
+  const quote=lines.length?await previewLinkedDineInQuote(config,{...scope,lines}):null;
+  return {lines,quote,required:rows.filter(r=>r.lines.length>0).map(r=>r.customer_id),draftDigest:revision(id,version,rows,quote,mode)};
+ }
+ async function project(c:PoolClient,row:ReviewRow,actor:string){
+  const approved=(await c.query<{customer_id:string}>('SELECT customer_id FROM tala_integration_v2.dine_in_group_review_approvals WHERE review_id=$1',[row.review_id])).rows.map(r=>r.customer_id);
+  const required=row.snapshot.required;
+  const count=required.filter(x=>approved.includes(x)).length;
+  return {reviewId:row.review_id,mode:row.mode,draftDigest:row.draft_digest,expiresAt:new Date(row.expires_at).toISOString(),quote:row.snapshot.quote,
+   requiredApprovals:required.length,approvedCount:count,ownApproved:approved.includes(actor),isPayer:row.payer_id===actor,
+   reviewComplete:required.length>0&&count===required.length,checkoutAuthorized:false as const,stockReserved:false as const,paymentConfirmed:false as const,commercialReady:false as const,testOnly:true as const};
+ }
  return Object.freeze({
   async replaceOwn(credential:string,input:{sessionId:string;operationId:string;expectedVersion:number;lines:LinkedCartLine[]}){
    const id=validUuid(input.sessionId),op=validUuid(input.operationId);
@@ -70,6 +101,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     const lines=canonicalLines(scope,input.lines),fingerprint=digest(['group-cart-replace:v1',id,input.expectedVersion,lines]);
     const prior=(await c.query<{request_digest:string;result:{sessionId:string;version:number;lines:LinkedCartLine[];checkoutAuthorized:false}}>('SELECT request_digest,result FROM tala_integration_v2.dine_in_operations WHERE actor_id=$1 AND operation_id=$2',[actor,op])).rows[0];
     if(prior){if(prior.request_digest!==fingerprint)return fail('DINE_IN_IDEMPOTENCY_CONFLICT');return {...prior.result,replayed:true};}
+    if(await active(c,id))return fail('DINE_IN_GROUP_REVIEW_FROZEN');
     const all=await read(c,id),own=all.find(r=>r.customer_id===actor);
     if((own?.version??0)!==input.expectedVersion)return fail('DINE_IN_GROUP_VERSION_CONFLICT');
     const aggregate=aggregateDineInGroupLines(scope,[...all.filter(r=>r.customer_id!==actor).map(r=>r.lines),lines]);
@@ -92,8 +124,56 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     const ownQuote=ownLines.length?await previewLinkedDineInQuote(config,{...scope,lines:ownLines}):null;
     return {sessionId:id,sessionVersion:version,ownVersion:own?.version??0,ownLines,ownQuote,quote,
      contributors:all.filter(r=>r.lines.length>0).length,
-     draftDigest:digest(['group-cart-preview:v1',id,version,all.map(r=>[r.customer_id,r.version,r.lines]),quote]),
+     draftDigest:revision(id,version,all,quote,'group'),ownDraftDigest:revision(id,version,all.filter(r=>r.customer_id===actor),ownQuote,'individual'),
      checkoutAuthorized:false as const,stockReserved:false as const,testOnly:true as const,commercialReady:false as const};
+   });
+  },
+  /** Explicit payer opens one immutable review for this visit, for two minutes.
+   * Group approval is not a checkout grant; no participant is charged. */
+  async freezeReview(credential:string,input:{sessionId:string;operationId:string;mode:ReviewMode;expectedDraftDigest:string}){
+   reviewGate();const id=validUuid(input.sessionId),op=validUuid(input.operationId),mode=modeCheck(input.mode);
+   if(!/^[a-f0-9]{64}$/.test(input.expectedDraftDigest))return fail('DINE_IN_GROUP_REVIEW_INVALID');
+   return transaction(credential,id,op,async(c,actor,scope,version)=>{
+    const fingerprint=digest(['group-freeze:v1',id,mode,input.expectedDraftDigest]);
+    const prior=(await c.query<{request_digest:string}>('SELECT request_digest FROM tala_integration_v2.dine_in_operations WHERE actor_id=$1 AND operation_id=$2',[actor,op])).rows[0];
+    const existing=await active(c,id);
+    if(prior){
+     if(prior.request_digest!==fingerprint)return fail('DINE_IN_IDEMPOTENCY_CONFLICT');
+     if(!existing||existing.review_id!==op||existing.payer_id!==actor)return fail('DINE_IN_GROUP_REVIEW_EXPIRED');
+     return {...await project(c,existing,actor),replayed:true};
+    }
+    if(existing)return fail('DINE_IN_GROUP_REVIEW_FROZEN');
+    const fresh=await selected(c,id,actor,scope,version,mode);
+    if(!fresh.quote||!fresh.required.includes(actor))return fail('DINE_IN_GROUP_REVIEW_EMPTY');
+    if(fresh.draftDigest!==input.expectedDraftDigest)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
+    const snapshot:ReviewSnapshot={required:fresh.required,lines:fresh.lines,quote:fresh.quote};
+    const row=(await c.query<ReviewRow>(`INSERT INTO tala_integration_v2.dine_in_group_reviews(review_id,session_id,payer_id,mode,draft_digest,snapshot,expires_at)
+      VALUES($1,$2,$3,$4,$5,$6::jsonb,clock_timestamp()+interval '2 minutes') RETURNING review_id,payer_id,mode,draft_digest,snapshot,expires_at`,[op,id,actor,mode,fresh.draftDigest,JSON.stringify(snapshot)])).rows[0];
+    if(!row)return fail('DINE_IN_GROUP_REVIEW_INVALID');
+    await c.query('INSERT INTO tala_integration_v2.dine_in_group_review_approvals(review_id,session_id,customer_id) VALUES($1,$2,$3)',[op,id,actor]);
+    await c.query('INSERT INTO tala_integration_v2.dine_in_operations(actor_id,operation_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)',[actor,op,fingerprint,JSON.stringify({reviewId:op})]);
+    return {...await project(c,row,actor),replayed:false};
+   });
+  },
+  async readReview(credential:string,sessionId:string,reviewId:string){
+   reviewGate();const id=validUuid(sessionId),rid=validUuid(reviewId);
+   return transaction(credential,id,null,async(c,actor)=>{
+    const row=await active(c,id);
+    if(!row||row.review_id!==rid||!row.snapshot.required.includes(actor))return fail('DINE_IN_GROUP_REVIEW_UNAVAILABLE');
+    return project(c,row,actor);
+   });
+  },
+  async approveReview(credential:string,input:{sessionId:string;reviewId:string;expectedDraftDigest:string}){
+   reviewGate();const id=validUuid(input.sessionId),rid=validUuid(input.reviewId);
+   if(!/^[a-f0-9]{64}$/.test(input.expectedDraftDigest))return fail('DINE_IN_GROUP_REVIEW_INVALID');
+   return transaction(credential,id,null,async(c,actor,scope,version)=>{
+    const row=await active(c,id);
+    if(!row||row.review_id!==rid||!row.snapshot.required.includes(actor))return fail('DINE_IN_GROUP_REVIEW_UNAVAILABLE');
+    if(row.draft_digest!==input.expectedDraftDigest)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
+    const fresh=await selected(c,id,row.payer_id,scope,version,row.mode);
+    if(fresh.draftDigest!==row.draft_digest||Date.now()>=new Date(row.expires_at).getTime())return fail('DINE_IN_GROUP_REVIEW_CHANGED');
+    await c.query('INSERT INTO tala_integration_v2.dine_in_group_review_approvals(review_id,session_id,customer_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[rid,id,actor]);
+    return project(c,row,actor);
    });
   }
  });
