@@ -11,7 +11,7 @@ import {readModifierGroups,applyModifierGroup,priceModifiers,schemaDigest,type M
 import {quoteOrder} from '../../../src/modules/orders/pricing.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import type {StripeTestLabConfig} from './stripe-test-checkout-lab.js';
-import {normalizedCart,previewLinkedDineInQuote,resolveLinkedBuyer,type CatalogLabConfig,type LinkedCartLine} from './catalog-checkout-lab.js';
+import {normalizedCart,previewLinkedDineInQuote,previewDineInConfiguredDraftLab,resolveLinkedBuyer,type CatalogLabConfig,type LinkedCartLine} from './catalog-checkout-lab.js';
 const fail=(code:string):never=>{throw new IntegrationError(code);};
 function guard(){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_GROUP_CART_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_CART_ONLY')return fail('DINE_IN_GROUP_CART_DISABLED');
@@ -21,6 +21,9 @@ type CustomDraftInput={variantId:string;quantity:number;expectedVariantVersion:n
 type CustomDraftLine=CustomDraftInput&{name:string;baseUnitMinor:string;extraUnitMinor:string;unitMinor:string;labels:string[];configurationId:string};
 type Contribution={customer_id:string;version:number;lines:LinkedCartLine[];custom_lines:CustomDraftLine[]};
 function customGate(){guard();if(process.env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CUSTOM_DRAFT_ONLY')return fail('DINE_IN_CUSTOM_DRAFT_DISABLED');}
+function configuredLines(rows:Contribution[]){
+ return rows.flatMap(r=>[...r.lines,...r.custom_lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.expectedVariantVersion,configuration:{schemaDigest:l.schemaDigest,selections:l.selections,baseUnitMinor:l.baseUnitMinor,unitMinor:l.unitMinor,labels:l.labels}}))]);
+}
 function noCustom(rows:Contribution[]){if(rows.some(r=>r.custom_lines.length))return fail('DINE_IN_CUSTOM_DRAFT_NOT_EXECUTABLE');}
 
 type ReviewMode='individual'|'group';
@@ -212,6 +215,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     const total=[...all.filter(r=>r.customer_id!==actor).flatMap(r=>[...r.lines,...r.custom_lines]),...plain,...customLines].filter(x=>x.variantId===variantId).reduce((n,x)=>n+x.quantity,0);
     if(total>100||total>o.stock_quantity)return fail('DINE_IN_GROUP_QUANTITY_LIMIT');
     const version=input.expectedVersion+1;
+    await previewDineInConfiguredDraftLab(config,c,scope,configuredLines([...all.filter(r=>r.customer_id!==actor),{customer_id:actor,version,lines:plain,custom_lines:customLines}]));
     await c.query(`INSERT INTO tala_integration_v2.dine_in_group_cart_contributions(session_id,customer_id,version,lines,custom_lines) VALUES($1,$2,$3,$4::jsonb,$5::jsonb) ON CONFLICT(session_id,customer_id) DO UPDATE SET version=EXCLUDED.version,custom_lines=EXCLUDED.custom_lines,updated_at=clock_timestamp()`,[id,actor,version,JSON.stringify(plain),JSON.stringify(customLines)]);
     const result={version,line};
     await c.query('INSERT INTO tala_integration_v2.dine_in_operations(actor_id,operation_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)',[actor,op,fingerprint,JSON.stringify(result)]);
@@ -242,6 +246,18 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
    return transaction(credential,id,null,async(c,actor,scope)=>{
     const own=(await read(c,id)).find(r=>r.customer_id===actor);
     return {sessionId:id,ownVersion:own?.version??0,ownLines:canonicalLines(scope,own?.lines??[]),customLines:own?.custom_lines??[],checkoutAuthorized:false as const};
+   });
+  },
+  /** Separate, non-executable mixed projection. Never used by freeze/claim. */
+  async previewConfiguredDraft(credential:string,sessionId:string){
+   customGate();const id=validUuid(sessionId);
+   return transaction(credential,id,null,async(c,actor,scope)=>{
+    const all=await read(c,id),own=all.find(r=>r.customer_id===actor);
+    const groupLines=configuredLines(all),ownLines=configuredLines(own?[own]:[]);
+    const groupQuote=groupLines.length?await previewDineInConfiguredDraftLab(config,c,scope,groupLines):null;
+    const ownQuote=ownLines.length?await previewDineInConfiguredDraftLab(config,c,scope,ownLines):null;
+    // Do not expose other diners' configuration details.
+    return {ownVersion:own?.version??0,ownQuote,groupTotalMinor:groupQuote?.totalMinor??'0',previewOnly:true as const,checkoutAuthorized:false as const};
    });
   },
   async preview(credential:string,sessionId:string){
@@ -318,6 +334,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
      if((await paymentsPool.query('SELECT 1 FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type=\'FundsConfirmed.v1\'',[row.m8_payment_id])).rowCount)return fail('DINE_IN_GROUP_RESTORE_NOT_TERMINAL');
     }else if(order||(await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[row.intent_id])).rowCount)return fail('DINE_IN_GROUP_RESTORE_NOT_TERMINAL');
     const all=await read(c,id),own=all.find(x=>x.customer_id===actor);
+    noCustom(all);
     if(!own||own.version!==row.original_version+1||own.lines.length!==0||own.version>=2147483646)return fail('DINE_IN_GROUP_RESTORE_DRAFT_CHANGED');
     const lines=canonicalLines(scope,row.lines),aggregate=aggregateDineInGroupLines(scope,[...all.filter(x=>x.customer_id!==actor).map(x=>x.lines),lines]);
     await previewLinkedDineInQuote(config,{...scope,lines:aggregate});
