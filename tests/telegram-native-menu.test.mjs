@@ -115,3 +115,32 @@ test('native inline buttons bind to bot, private sender and original message tim
  assert.equal(nativeSelectionCallback(cb,999,allowed,400000),null);
  assert.equal(nativeSelectionCallback({...cb,callback_query:{...cb.callback_query,data:'native:choose:1:0123abcd:10'}},999,allowed,101000),null);
 });
+
+test('own cart edit and removal respect version, tolerate unavailable quote, and never change another draft',async()=>{
+ const {nativeSelectionReply}=await import('../src/modules/telegram/native-menu-selection.mjs');
+ const session={};let version=1,lines=[{variantId,quantity:2,expectedVariantVersion:1}],writes=0,unavailable=false;
+ const p=port({readOwnDraft:async()=>({ownVersion:version,ownLines:lines}),cartPreview:async()=>{if(unavailable)throw Error('stale');return {ownVersion:version,ownLines:lines,ownQuote:null,quote:null};},cartReplace:async input=>{assert.equal(input.expectedVersion,version);lines=input.lines;version++;writes++;},describeModifiers:async()=>({version:1,baseUnitMinor:'3500',groups:[]})});
+ await nativeSelectionReply('Mi carrito',session,p,1,now);
+ const code=session.nativeCartEdit.code;
+ assert.match((await nativeSelectionReply('Editar 1 '+code,session,p,2,now)).text,/cantidad/);
+ assert.match((await nativeSelectionReply('Editar 1 '+code+' cantidad 6',session,p,3,now)).text,/Actualicé/);
+ assert.equal(lines[0].quantity,6);assert.equal(writes,1);
+ assert.match((await nativeSelectionReply('Quitar 1 '+code,session,p,4,now)).text,/caducó/);
+ unavailable=true;
+ const open=await nativeSelectionReply('Mi carrito',session,p,5,now);
+ assert.match(open.text,/No hay total confirmado/);
+ const remove=await nativeSelectionReply('Quitar 1 '+session.nativeCartEdit.code,session,p,6,now);
+ assert.match(remove.text,/Quité/);assert.equal(lines.length,0);assert.equal(writes,2);
+});
+test('customization requires current schema and allowed options; price preview cannot write cart',async()=>{
+ const {nativeSelectionReply}=await import('../src/modules/telegram/native-menu-selection.mjs');
+ const session={};let writes=0,previews=0;
+ const schemaDigest='a'.repeat(64),groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'},{id:'extra',title:'Extra',extraMinor:'500'}]}];
+ const p=port({cartPreview:async()=>({ownVersion:0,ownLines:[]}),cartReplace:async()=>{writes++;},describeModifiers:async()=>({version:1,baseUnitMinor:'3500',schemaDigest,groups}),previewModifiers:async input=>{previews++;assert.deepEqual(input.selections,[{groupId:'salsa',optionIds:['extra']}]);return {previewOnly:true,schemaDigest,version:1,baseUnitMinor:'3500',quantity:2,labels:['Salsa: Extra'],illustrativeTotalMinor:'8560'};}});
+ await nativeMenuReply('Menú',session,p,null,now);
+ const code=session.nativeMenuSelection.code;
+ await nativeSelectionReply('Elegir 1 '+code,session,p,1,now);
+ assert.match((await nativeSelectionReply('Personalizar 1 '+code+' cantidad 2 opciones 0',session,p,2,now)).text,/no cumple/);
+ const quoted=await nativeSelectionReply('Personalizar 1 '+code+' cantidad 2 opciones 2',session,p,3,now);
+ assert.match(quoted.text,/\$85\.60/);assert.match(quoted.text,/no guardé/);assert.equal(previews,1);assert.equal(writes,0);
+});
