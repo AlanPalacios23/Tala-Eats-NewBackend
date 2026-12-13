@@ -1,0 +1,52 @@
+/** Private synthetic chat registration host. No web endpoint, no Mini App,
+ * no real contact collection authorized. Enable only for controlled fixtures.
+ */
+import pg from 'pg';
+import {createTelegramContactRegistrationLab} from './telegram-contact-registration-lab.mjs';
+import {readAuthenticatedProfile} from '../../users/src/auth.ts';
+const allowedText=new Set(['Registrar mi cuenta','Mi cuenta','Cancelar registro','Desvincular mi número']);
+const menu={keyboard:[[{text:'Registrar mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true};
+export function createNativeIdentityChatHandler(config,port=createTelegramContactRegistrationLab(config)){
+ return async function handle(update){
+  const m=update?.message;
+  if(!m||m.chat?.type!=='private'||m.chat.id!==m.from?.id||m.from.is_bot!==false||!config.allowed.has(String(m.from.id))||(!m.contact&&!allowedText.has(m.text)))return null;
+  try{
+   if(m.contact){
+    const registered=await port.register(update);
+    if(!registered.registered)throw Error('TELEGRAM_NATIVE_ACCOUNT_DENIED');
+    return {text:'¡Listo! Tu cuenta de prueba está vinculada a Telegram. Ya puedes identificarte aquí sin contraseña ni correo. No se habilitan compras reales.',reply_markup:{remove_keyboard:true}};
+   }
+   if(m.text==='Registrar mi cuenta')return (await port.begin(update)).prompt;
+   if(m.text==='Cancelar registro'){await port.cancel(update);return {text:'Registro cancelado. No necesitas compartir tu número.',reply_markup:{remove_keyboard:true}};}
+   if(m.text==='Desvincular mi número'){await port.revoke(update);return {text:'Tu vínculo de prueba fue revocado. Para recuperarlo necesitarás una revisión independiente.',reply_markup:{remove_keyboard:true}};}
+   return await port.withCustomer(update,async token=>{
+    const profile=await readAuthenticatedProfile(config.usersPool,{sessionToken:token,secret:config.usersPasswordPepper});
+    return {text:'Tu cuenta de prueba está activa. Te identificamos por tu chat privado de Telegram.',reply_markup:{remove_keyboard:true}};
+   });
+  }catch(e){
+   const code=e?.message;
+   if(code==='TELEGRAM_CURRENT_CONSENT_REQUIRED')return {text:'Antes de registrarte, acepta los términos y el aviso de privacidad del piloto y elige el perfil de cliente.'};
+   if(code==='TELEGRAM_NATIVE_CONTACT_REQUIRED'||code==='TELEGRAM_NATIVE_ACCOUNT_REQUIRED')return {text:'Aún no tienes una cuenta vinculada. Puedes iniciar el registro desde aquí.',reply_markup:menu};
+   if(code==='TELEGRAM_CONTACT_RECOVERY_REQUIRED')return {text:'No podemos vincular ese contacto automáticamente. Necesitamos revisar la titularidad de la cuenta; no se creó otra cuenta.',reply_markup:{remove_keyboard:true}};
+   if(code==='TELEGRAM_CONTACT_SYNTHETIC_ONLY')return {text:'Esta prueba solo admite números ficticios. No guardamos tu contacto ni activamos una cuenta comercial.',reply_markup:{remove_keyboard:true}};
+   return {text:'No pude completar esta operación de prueba. No compartas contraseñas ni números escritos en el chat. Intenta nuevamente desde el botón de registro.',reply_markup:menu};
+  }
+ };
+}
+export async function openTelegramNativeIdentityLab(env,{token,allowed}){
+ if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CHAT_ONLY'||env.TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CONTACT_REGISTRATION_ONLY'||env.TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_NATIVE_IDENTITY_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_PHONE_KEY??'')||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_M4_PEPPER??''))throw Error('TELEGRAM_NATIVE_CHAT_DISABLED');
+ const pools=[];
+ const close=()=>Promise.allSettled(pools.map(p=>p.end()));
+ async function connect(raw,name){
+  const u=new URL(raw??'');
+  if(u.protocol!=='postgresql:'||u.hostname!=='127.0.0.1'||u.port!=='15465'||u.pathname!=='/'+name||u.username!=='tala_telegram_lab'||!u.password||u.search||u.hash)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');
+  const p=new pg.Pool({connectionString:u.href,max:4,connectionTimeoutMillis:3000,statement_timeout:10000});
+  pools.push(p);p.on('error',()=>console.error('TELEGRAM_NATIVE_CHAT_POOL_ERROR'));
+  const d=(await p.query("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.db!==name||d.local!==true)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');return p;
+ }
+ try{
+  const config={integrationPool:await connect(env.TELEGRAM_STATE_DB_URL,'tala_integration_v2_test'),usersPool:await connect(env.TELEGRAM_DEMO_USERS_DB_URL,'tala_users_v2_test'),ordersPool:await connect(env.TELEGRAM_ORDERS_QUOTE_DB_URL,'tala_core_v2_test'),botToken:token,allowed,phoneKey:Buffer.from(env.TELEGRAM_NATIVE_PHONE_KEY,'hex'),usersPasswordPepper:Buffer.from(env.TELEGRAM_NATIVE_M4_PEPPER,'hex')};
+  return {handle:createNativeIdentityChatHandler(config),close};
+ }catch(e){await close();throw e;}
+}
