@@ -417,6 +417,8 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await assert.rejects(merchant.listDineInKitchenOrders({...kitchenInput,sessionToken:foreign.session}),denied('M11_MERCHANT_SESSION_REQUIRED'));
   await assert.rejects(merchant.listDineInKitchenOrders({...kitchenInput,branchId:uid()}),denied('M11_MERCHANT_BRANCH_NOT_LINKED'));
   assert.ok(!(await merchant.listDineInKitchenOrders(kitchenInput)).orders.some(x=>x.orderId===paidOrder.orderId));
+  const unpaidVersion=(await ordersPool.query<{version:string}>('SELECT version::text FROM tala_core_v2.orders WHERE id=$1',[paidOrder.orderId])).rows[0]!.version;
+  await assert.rejects(merchant.advanceDineInKitchenOrder({...kitchenInput,orderId:paidOrder.orderId,tableId:table.tableId,sessionId:service.sessionId,operationId:uid(),expectedVersion:unpaidVersion,target:'confirmed'}),denied('M11_MERCHANT_PAYMENT_NOT_VERIFIED'));
   await assert.rejects(reconcileHostedPaidLab(config,paidClient,host,{...paidInput,intentEvent:{...paidInput.intentEvent,signature:'invalid'}}));
   await assert.rejects(reconcileHostedPaidLab(config,paidClient,host,paidInput),/REMOTE_PROOF_REQUIRED/);
   providerPaid=true;
@@ -505,6 +507,25 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await paymentsPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type='FundsConfirmed.v1'",[lateOrder.paymentId])).rows[0]?.n,1);
   assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.payment.verified.test'",[lateOrder.orderId])).rows[0]?.n,1);
   assert.equal((await integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[lateOrder.intentId])).rows[0]?.state,'verified');
+
+  // Reuse the original paid order; all staff transitions share the M1 outbox.
+  const command={...kitchenInput,orderId:paidOrder.orderId,tableId:table.tableId,sessionId:service.sessionId,expectedVersion:kitchen.version,operationId:uid(),target:'confirmed' as const};
+  await assert.rejects(merchant.advanceKitchenOrder(command),denied('M11_MERCHANT_DINE_IN_SCOPE_REQUIRED'));
+  await assert.rejects(merchant.advanceDineInKitchenOrder({...command,sessionId:uid()}),denied('DINE_IN_KITCHEN_VISIT_UNAVAILABLE'));
+  await assert.rejects(merchant.advanceDineInKitchenOrder({...command,sessionToken:foreign.session}),denied('M11_MERCHANT_SESSION_REQUIRED'));
+  await assert.rejects(merchant.advanceDineInKitchenOrder({...command,target:'delivered'}),denied('M11_MERCHANT_TRANSITION_FORBIDDEN'));
+  const confirmed=await Promise.all([merchant.advanceDineInKitchenOrder(command),merchant.advanceDineInKitchenOrder(command)]);
+  assert.equal(confirmed.filter(x=>!x.replayed).length,1);assert.ok(confirmed.every(x=>x.status==='confirmed'));
+  await assert.rejects(merchant.advanceDineInKitchenOrder({...command,operationId:uid(),target:'preparing'}),denied('M11_MERCHANT_ORDER_VERSION_CONFLICT'));
+  const preparing=await merchant.advanceDineInKitchenOrder({...command,operationId:uid(),expectedVersion:confirmed[0]!.version,target:'preparing'});
+  const ready=await merchant.advanceDineInKitchenOrder({...command,operationId:uid(),expectedVersion:preparing.version,target:'ready'});
+  const servedCommand={...command,operationId:uid(),expectedVersion:ready.version,target:'delivered' as const};
+  const served=await merchant.advanceDineInKitchenOrder(servedCommand);
+  assert.equal(served.status,'delivered');
+  assert.equal((await merchant.advanceDineInKitchenOrder(servedCommand)).replayed,true);
+  assert.ok(!(await merchant.listDineInKitchenOrders(kitchenInput)).orders.some(x=>x.orderId===paidOrder.orderId));
+  assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.status.changed'",[paidOrder.orderId])).rows[0]?.n,4);
+  assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.order_events WHERE order_id=$1 AND new_status='delivered' AND data->>'serviceProof'='staff_confirmed_at_table'",[paidOrder.orderId])).rows[0]?.n,1);
 
   await revokeLinkedCustomerAccount(config,{authenticated:true,canRevokeIdentityLinks:true},foreign.id,'owner_request');
   await assert.rejects(tables.previewTable(foreign.session,table.qrToken),denied('M11_IDENTITY_LINK_REQUIRED'));
