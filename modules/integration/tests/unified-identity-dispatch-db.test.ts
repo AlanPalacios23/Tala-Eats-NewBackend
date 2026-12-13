@@ -421,7 +421,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
 
   // Distinct late-paid scenario: only POST accepted, response lost.
   // Expired review must not prevent terminal recovery.
-  const lateCart={...cart,lines:[{...cart.lines[0],quantity:1}]};
+  const lateCart={...cart,lines:cart.lines.map(line=>({...line,quantity:1}))};
   const lateQuote=await tables.previewQuote(foreign.session,{sessionId:service.sessionId,cart:lateCart});
   const lateReview={...hostedReview,cart:lateCart,idempotencyKey:uid(),reviewDigest:lateQuote.reviewDigest,expectedTotalMinor:lateQuote.quote.totalMinor,reviewExpires:Date.now()+6000};
   await bindDineInCheckoutIntentLab(config,lateReview);
