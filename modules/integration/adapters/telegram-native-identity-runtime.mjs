@@ -72,10 +72,12 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
    const menuConfig={...config,restaurantsPool};
    const scoped=createTelegramDineInMenuLab(menuConfig,reader);
    const {selectionIntent,nativeSelectionReply}=await import('../../../src/modules/telegram/native-menu-selection.mjs');
+   const {configuredReviewIntent,nativeConfiguredReviewReply}=await import('../../../src/modules/telegram/native-configured-review.mjs');
    const groupEnabled=Boolean(env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL);
    if(groupEnabled&&(env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_CART_ONLY'||env.TALA_DINE_IN_GROUP_CART_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_CART_ONLY'||env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY'))throw Error('TELEGRAM_DINE_IN_CART_DISABLED');
    const customDraft=Boolean(env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL);
    if(customDraft&&(!groupEnabled||env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CUSTOM_DRAFT_ONLY'))throw Error('TELEGRAM_DINE_IN_CUSTOM_DRAFT_DISABLED');
+   const configuredReview=customDraft&&env.TALA_DINE_IN_GROUP_REVIEW_APPROVAL==='I_APPROVE_ISOLATED_DINE_IN_GROUP_REVIEW_ONLY';
    const group=groupEnabled?(await import('./dine-in-group-cart-lab.ts')).createDineInGroupCartLab(menuConfig):null;
    const modifierFactory=groupEnabled?(await import('./telegram-modifier-preview-lab.ts')).createTelegramModifierPreviewLab:null;
    if(env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL){
@@ -85,14 +87,15 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
     const tables=createDineInExistingIdentityService({...menuConfig,qrKey:Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex')});
     tableChat=createNativeTableChat({tables,registration,allowed});
    }
-   menu={matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text))),async handle(update,session,assistant){
+   menu={matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text)||configuredReviewIntent(update?.message?.text))),async handle(update,session,assistant){
     try{return await registration.withCustomer(update,async sessionToken=>{
      const base=await scoped.forCustomer(sessionToken);
      const port=group?{...base,cartPreview:()=>group.preview(sessionToken,base.visit.sessionId),readOwnDraft:()=>group.readOwnDraft(sessionToken,base.visit.sessionId),cartReplace:input=>group.replaceOwn(sessionToken,{...input,sessionId:base.visit.sessionId}),describeModifiers:ref=>modifierFactory(config.ordersPool,base,'dine_in').describe(ref),previewModifiers:input=>modifierFactory(config.ordersPool,base,'dine_in').preview(input),...(customDraft?{previewConfigured:()=>group.previewConfiguredDraft(sessionToken,base.visit.sessionId),saveCustomization:input=>group.saveOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId}),removeCustomization:input=>group.removeOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId})}:{})}:base;
+     if(configuredReviewIntent(update.message.text))return nativeConfiguredReviewReply(update.message.text,session,configuredReview?{...port,previewReview:mode=>group.previewConfiguredReview(sessionToken,base.visit.sessionId,mode),freezeReview:input=>group.freezeConfiguredReview(sessionToken,{...input,sessionId:base.visit.sessionId}),readActiveReview:()=>group.readActiveConfiguredReview(sessionToken,base.visit.sessionId),approveReview:input=>group.approveConfiguredReview(sessionToken,{...input,sessionId:base.visit.sessionId})}:base);
      return selectionIntent(update.message.text)?nativeSelectionReply(update.message.text,session,port,update.update_id):nativeMenuReply(update.message.text,session,port,assistant);
     });}
     catch(e){
-     delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;
+     delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
      if(e?.message==='DINE_IN_MENU_VISIT_REQUIRED')return {text:'Para ver el menú de tu restaurante, primero vincula tu cuenta a una mesa activa mediante su QR.'};
      if(e?.message==='DINE_IN_MENU_MULTIPLE_VISITS')return {text:'Tienes más de una mesa activa. No puedo elegir por ti; pide al personal que confirme tu mesa.'};
      if(e?.message==='TELEGRAM_NATIVE_CONTACT_REQUIRED'||e?.message==='TELEGRAM_NATIVE_ACCOUNT_REQUIRED')return {text:'Primero vincula tu cuenta de prueba de Telegram.',reply_markup:{keyboard:[[{text:'Registrar mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
