@@ -1,0 +1,14 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {REQUIRED_EVIDENCE,assessStartEvidence} from '../scripts/telegram-menu-digital-start-gate.mjs';
+const source='a'.repeat(40),configSha256='b'.repeat(64),now=Date.parse('2026-12-13T18:00:00Z');
+const evidenceHashes=Object.fromEntries(REQUIRED_EVIDENCE.map(k=>[k,'c'.repeat(64)]));
+const options={source,configSha256,now,evidenceHashes};
+const fixture=()=>({version:1,profile:'menu-digital-private-test',source,configSha256,reviewedAt:new Date(now-1000).toISOString(),commercialReady:false,approval:'I_APPROVE_REVIEWED_PRIVATE_MENU_DIGITAL_START_ONLY',evidence:REQUIRED_EVIDENCE.map(name=>({name,status:'REVIEWED_PASS',sha256:evidenceHashes[name]}))});
+test('manual private start requires exact SHA, reviewed configuration and eight hashed evidence files',()=>{
+ const result=assessStartEvidence(fixture(),options);assert.equal(result.status,'PRIVATE_START_EVIDENCE_REVIEWED');assert.equal(result.commercialReady,false);assert.equal(result.remoteCertificationVerified,false);assert.equal(result.executed,false);
+ for(const mutate of [r=>r.source='0'.repeat(40),r=>r.configSha256='0'.repeat(64),r=>r.reviewedAt=new Date(now-86400001).toISOString(),r=>r.reviewedAt=new Date(now+1).toISOString(),r=>r.commercialReady=true,r=>r.approval='',r=>r.evidence.pop(),r=>r.evidence[0].status='PENDING',r=>r.evidence[0].sha256='0'.repeat(64),r=>r.evidence[0].name=r.evidence[1].name]){
+  const r=fixture();mutate(r);assert.throws(()=>assessStartEvidence(r,options),/DENIED/);
+ }
+ assert.throws(()=>assessStartEvidence(fixture(),{...options,evidenceHashes:{...evidenceHashes,restore:'0'.repeat(64)}}),/DENIED/);
+});
