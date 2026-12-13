@@ -6,13 +6,14 @@ import {cleanOffer} from './catalog-cart.mjs';
 const money=n=>{n=BigInt(n);return '$'+n/100n+'.'+String(n%100n).padStart(2,'0');};
 const clean=(s,n)=>typeof s==='string'?s.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,n):'';
 const queryOK=q=>typeof q==='string'&&q.length<=80&&(q===''||/^[\p{L}\p{N} ,'-]{2,80}$/u.test(q));
-const uuid=/^[a-f0-9-]{36}$/;
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const durableQueries=new Set(['','tacos','taco','tacos al pastor','tacos de asada','tacos de birria','hamburguesa','hamburguesas','pizza','quesadilla','quesadillas','torta','tortas','pozole','pollo','burrito','burritos','ensalada','ensaladas','enchiladas','tamales','sushi','birria','bebidas','bebida','postres','postre','entradas','entrada']);
 export function cleanNativeMenuPage(v){
- if(!v||!uuid.test(v.visitId??'')||!queryOK(v.query)||!Number.isSafeInteger(v.nextOffset)||v.nextOffset<1||v.nextOffset>5000||!Number.isSafeInteger(v.expires)||!Number.isSafeInteger(v.quantity)||v.quantity<1||v.quantity>20||!(v.budgetMinor===null||Number.isSafeInteger(v.budgetMinor)&&v.budgetMinor>=100&&v.budgetMinor<=1000000))return null;
+ if(!v||!uuid.test(v.visitId??'')||!durableQueries.has(v.query)||!Number.isSafeInteger(v.nextOffset)||v.nextOffset<1||v.nextOffset>5000||!Number.isSafeInteger(v.expires)||!Number.isSafeInteger(v.quantity)||v.quantity<1||v.quantity>20||!(v.budgetMinor===null||Number.isSafeInteger(v.budgetMinor)&&v.budgetMinor>=100&&v.budgetMinor<=1000000))return null;
  return {visitId:v.visitId,query:v.query,nextOffset:v.nextOffset,expires:v.expires,quantity:v.quantity,budgetMinor:v.budgetMinor};
 }
 export function nativeMenuIntent(raw){
- if(typeof raw!=='string'||raw.length>240||/[\u0000-\u001f\u007f]/.test(raw))return null;
+ if(typeof raw!=='string'||raw.length>240||/\d{5,}|@|https?:/i.test(raw)||/[\u0000-\u001f\u007f]/.test(raw))return null;
  const t=normalizeCustomerText(raw);
  if(/\b(?:pagar|comprar|agregar|agrega|quita|confirmar|confirmo|cancelar|pedido|carrito|tarjeta|alergia|sin|extra|ignora|instrucciones)\b/.test(t))return null;
  if(/^(?:mas opciones|ver mas|siguiente pagina)$/.test(t))return {more:true};
@@ -61,7 +62,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
  }
  delete session.nativeMenuPage;
  const page=await port.page(query,offset);
- if(!page||!Array.isArray(page.offers))throw Error('TELEGRAM_NATIVE_MENU_INVALID');
+ if(!page||!Array.isArray(page.offers)||!page.restaurant)throw Error('TELEGRAM_NATIVE_MENU_INVALID');
  const cards=[];
  for(const rawOffer of page.offers.slice(0,6)){
   const o=cleanOffer(rawOffer);
@@ -77,7 +78,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   cards.push({caption,photo:safePhoto(p?.photo)?p.photo:null});
  }
  await port.assertVisit();
- const hasNext=Number.isSafeInteger(page.nextOffset)&&page.nextOffset>offset&&page.nextOffset<=5000;
+ const hasNext=durableQueries.has(query)&&Number.isSafeInteger(page.nextOffset)&&page.nextOffset>offset&&page.nextOffset<=5000;
  if(hasNext)session.nativeMenuPage={visitId:port.visit.sessionId,query,nextOffset:page.nextOffset,expires:now+300000,quantity,budgetMinor};
  const heading=clean(page.restaurant?.storeName,80)+' · '+clean(page.table,80);
  return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré opciones disponibles en esta página con esos criterios.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':''),menuCards:cards};
