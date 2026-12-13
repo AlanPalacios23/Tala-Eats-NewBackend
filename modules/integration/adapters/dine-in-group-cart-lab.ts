@@ -113,7 +113,7 @@ export async function consumeGroupCheckoutClaimLab(c:PoolClient,input:{reviewId:
  const consumed=await c.query("UPDATE tala_integration_v2.dine_in_group_cart_contributions SET lines='[]'::jsonb,version=version+1,updated_at=clock_timestamp() WHERE session_id=$1 AND customer_id=ANY($2::uuid[]) AND jsonb_array_length(lines)>0 AND jsonb_array_length(custom_lines)=0 AND version<2147483646",[input.sessionId,input.required]);
  if(consumed.rowCount!==input.required.length)return fail('DINE_IN_GROUP_CLAIM_CONFLICT');
 }
-export function createDineInGroupCartLab(config:CatalogLabConfig){
+export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<StripeTestLabConfig,'paymentsPool'>>){
  async function transaction<T>(credential:string,sessionId:string,operationId:string|null,work:(c:PoolClient,actor:string,scope:Scope,version:number)=>Promise<T>,checkoutKey?:string){
   guard();const id=validUuid(sessionId);
   const targets:[typeof config.integrationPool,string][]=[[config.integrationPool,'tala_integration_v2_test'],[config.usersPool,'tala_users_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']];
@@ -386,7 +386,9 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
    if(input.confirmed!==true)return fail('DINE_IN_GROUP_CHECKOUT_CONFIRMATION_REQUIRED');
    const id=validUuid(input.sessionId),rid=validUuid(input.reviewId),key='configured-review-'+rid;
    if(!/^[a-f0-9]{64}$/.test(input.expectedDraftDigest))return fail('DINE_IN_GROUP_REVIEW_INVALID');
-   const paymentsDb=(await config.paymentsPool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+   const paymentsPool=config.paymentsPool;
+   if(!paymentsPool)return fail('DINE_IN_CONFIGURED_PENDING_DISABLED');
+   const paymentsDb=(await paymentsPool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
    if(paymentsDb?.db!=='tala_payments_v2_test'||paymentsDb.local!==true)return fail('DINE_IN_DB_ONLY');
    return transaction(credential,id,null,async(c,actor,scope,version)=>{
     const buyer=await resolveLinkedBuyer(config,credential,c);
@@ -404,9 +406,9 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     if(verified.plan.sessionVersion!==version||order.total_minor!==i.expected_total_minor)return fail('DINE_IN_CONFIGURED_BIND_CONFLICT');
     await assertStoredM1OrderLines(config.ordersPool,i.m1_order_id,order.price_snapshot);
     if(new Date(i.review_expires_at).getTime()<=Date.now())return fail('DINE_IN_GROUP_REVIEW_EXPIRED');
-    const payment=await createM8TestPayment(config.paymentsPool,{actorId:actor,canCreatePayments:true},{operationId:i.intent_id,orderRef:i.m1_order_id,customerRef:actor,amountCents:Number(order.total_minor),currency:'MXN'});
+    const payment=await createM8TestPayment(paymentsPool,{actorId:actor,canCreatePayments:true},{operationId:i.intent_id,orderRef:i.m1_order_id,customerRef:actor,amountCents:Number(order.total_minor),currency:'MXN'});
     if(payment.state!=='pending'||i.m8_payment_id&&i.m8_payment_id!==payment.id)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
-    const local=(await config.paymentsPool.query<{ok:boolean}>(`SELECT EXISTS(SELECT 1 FROM tala_payments_v2.payments p WHERE p.id=$1 AND p.provider='simulated_lab' AND p.provider_ref IS NULL AND p.state='pending' AND p.order_ref=$2 AND p.customer_ref=$3 AND p.amount_cents=$4 AND p.currency='MXN' AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_methods m WHERE m.payment_id=p.id) AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_intents t WHERE t.payment_id=p.id)) AS ok`,[payment.id,i.m1_order_id,actor,order.total_minor])).rows[0];
+    const local=(await paymentsPool.query<{ok:boolean}>(`SELECT EXISTS(SELECT 1 FROM tala_payments_v2.payments p WHERE p.id=$1 AND p.provider='simulated_lab' AND p.provider_ref IS NULL AND p.state='pending' AND p.order_ref=$2 AND p.customer_ref=$3 AND p.amount_cents=$4 AND p.currency='MXN' AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_methods m WHERE m.payment_id=p.id) AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.stripe_test_intents t WHERE t.payment_id=p.id)) AS ok`,[payment.id,i.m1_order_id,actor,order.total_minor])).rows[0];
     if(local?.ok!==true)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
     const updated=await c.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='payment_created',m8_payment_id=$2,updated_at=clock_timestamp() WHERE intent_id=$1 AND state IN ('order_created','payment_created') AND (m8_payment_id IS NULL OR m8_payment_id=$2)",[i.intent_id,payment.id]);
     if(updated.rowCount!==1)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
