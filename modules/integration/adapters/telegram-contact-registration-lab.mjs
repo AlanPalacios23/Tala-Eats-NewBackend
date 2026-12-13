@@ -3,6 +3,9 @@
  * The durable receipt is evidence for the future M4 registration port.
  */
 import {createHmac,createHash,randomUUID} from 'node:crypto';
+import {provisionNativeM4CustomerLab,withNativeM4SessionLab,internalNativeAlias} from '../m4-extension/telegram-native-customer-lab.mjs';
+import {hashPassword} from '../../../src/modules/orders/lab-auth.ts';
+import {randomBytes} from 'node:crypto';
 import {POLICY_MANIFEST} from '../../../src/modules/telegram/onboarding.mjs';
 import {createCustomerContactRequest,proveCustomerContact,decideCustomerContactBinding,canonicalTelegramPhone} from '../../../src/modules/telegram/customer-phone-proof.mjs';
 const deny=code=>{throw Error(code);};
@@ -11,7 +14,8 @@ const hash=(key,domain,value)=>createHmac('sha256',key).update(domain+'\0'+value
 function guard(){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CONTACT_REGISTRATION_ONLY')deny('TELEGRAM_CONTACT_REGISTRATION_DISABLED');
 }
-export function createTelegramContactRegistrationLab({integrationPool:pool,botToken,allowed,phoneKey}){
+export function createTelegramContactRegistrationLab(config){
+ const {integrationPool:pool,botToken,allowed,phoneKey}=config;
  guard();
  if(!/^[1-9]\d{4,15}:[A-Za-z0-9_-]{20,100}$/.test(botToken)||!(allowed instanceof Set)||allowed.size<1||allowed.size>20||!Buffer.isBuffer(phoneKey)||phoneKey.length!==32)deny('TELEGRAM_CONTACT_REGISTRATION_CONFIG');
  const botId=Number(botToken.split(':')[0]);
@@ -44,6 +48,40 @@ export function createTelegramContactRegistrationLab({integrationPool:pool,botTo
    const result=await work(c,host,subjectHash,sha(consent),now);
    await c.query('COMMIT');return result;
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+ }
+ function nativeGate(){
+  guard();
+  if(process.env.TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_NATIVE_IDENTITY_ONLY'||!config.usersPool||!config.ordersPool||!Buffer.isBuffer(config.usersPasswordPepper)||config.usersPasswordPepper.length<32)deny('TELEGRAM_NATIVE_IDENTITY_DISABLED');
+ }
+ async function binding(c,subject){
+  const b=(await c.query(`SELECT b.registration_id FROM tala_integration_v2.telegram_contact_bindings b WHERE b.bot_id=$1 AND b.subject_hash=$2
+   AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.telegram_contact_revocations r WHERE r.bot_id=b.bot_id AND r.subject_hash=b.subject_hash)`,[botId,subject])).rows[0];
+  if(!b)deny('TELEGRAM_NATIVE_CONTACT_REQUIRED');return b.registration_id;
+ }
+ async function m1Project(id,name){
+  const db=await config.ordersPool.connect();
+  try{
+   await db.query('BEGIN');await db.query("SET LOCAL lock_timeout='3000ms'");await db.query("SET LOCAL statement_timeout='8000ms'");
+   const target=(await db.query("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+   if(target?.db!=='tala_core_v2_test'||target.local!==true)deny('TELEGRAM_NATIVE_IDENTITY_DB_ONLY');
+   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,9131))',[id]);
+   let existing=(await db.query(`SELECT a.id,a.email,a.role,a.is_active FROM tala_core_v2.telegram_demo_customer_projections p JOIN tala_core_v2.accounts a ON a.id=p.account_id WHERE p.m4_user_id=$1 FOR UPDATE OF a`,[id])).rows[0];
+   if(!existing){
+    const passwordHash=await hashPassword(randomBytes(32).toString('base64url'));
+    const added=(await db.query("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,$2,$3,'customer') ON CONFLICT DO NOTHING RETURNING id,email,role,is_active",[internalNativeAlias(id),name,passwordHash])).rows[0];
+    if(!added)deny('TELEGRAM_NATIVE_PROJECTION_CONFLICT');
+    await db.query('INSERT INTO tala_core_v2.telegram_demo_customer_projections(m4_user_id,account_id) VALUES($1,$2)',[id,added.id]);existing=added;
+   }
+   if(existing.role!=='customer'||!existing.is_active||existing.email!==internalNativeAlias(id))deny('TELEGRAM_NATIVE_PROJECTION_CONFLICT');
+   await db.query('COMMIT');return existing.id;
+  }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
+ }
+ async function nativeLink(c,id){
+  const row=(await c.query(`SELECT l.m1_customer_id,l.proof_method,l.verified_email_match,l.telegram_registration_id,
+    EXISTS(SELECT 1 FROM tala_integration_v2.customer_link_revocations r WHERE r.m4_user_id=l.m4_user_id) AS revoked
+    FROM tala_integration_v2.customer_identity_links l WHERE l.m4_user_id=$1`,[id])).rows[0];
+  if(row&&(row.revoked||row.proof_method!=='native_telegram_projection_lab'||row.verified_email_match!==false||row.telegram_registration_id!==id))deny('TELEGRAM_NATIVE_PROJECTION_CONFLICT');
+  return row;
  }
  const result=(id,replayed)=>({registrationId:id,contactRecorded:true,accountCreated:false,authenticated:false,smsVerified:false,testOnly:true,commercialReady:false,replayed});
  return Object.freeze({
@@ -88,6 +126,41 @@ export function createTelegramContactRegistrationLab({integrationPool:pool,botTo
     return result(id,false);
    });
   },
+  /** Register only after a durable native contact receipt; never merge a
+   * historical account on phone, alias, username or supplied identity. */
+  async register(update){
+   nativeGate();
+   const proof=await this.consume(update);
+   return tx(update,async(c,host,subject)=>{
+    const id=await binding(c,subject);
+    if(id!==proof.registrationId)deny('TELEGRAM_NATIVE_PROJECTION_CONFLICT');
+    const prior=await nativeLink(c,id);
+    const name='Cliente Telegram';
+    const user=await provisionNativeM4CustomerLab(config,id,name);
+    const buyer=await m1Project(id,user.displayName);
+    if(prior&&prior.m1_customer_id!==buyer)deny('TELEGRAM_NATIVE_PROJECTION_CONFLICT');
+    await c.query("INSERT INTO tala_integration_v2.customer_identity_links(m4_user_id,m1_customer_id,proof_method,verified_email_match,telegram_registration_id) VALUES($1,$2,'native_telegram_projection_lab',false,$1) ON CONFLICT DO NOTHING",[id,buyer]);
+    const current=await nativeLink(c,id);
+    if(current?.m1_customer_id!==buyer)deny('TELEGRAM_NATIVE_PROJECTION_CONFLICT');
+    return {registered:true,displayName:user.displayName,accountLinked:true,authenticationMethod:'telegram',emailVerified:false,smsVerified:false,replayed:Boolean(prior),testOnly:true,commercialReady:false};
+   });
+  },
+  /** A fresh trusted private message is the channel credential. No phone
+   * number or UUID from text can select an account. The M4 token is scoped
+   * to an awaited internal operation and never returned to the chat. */
+  async withCustomer(update,work){
+   nativeGate();
+   if(typeof work!=='function'||update?.message?.contact)deny('TELEGRAM_NATIVE_ACCOUNT_DENIED');
+   return tx(update,async(c,host,subject)=>{
+    const id=await binding(c,subject),link=await nativeLink(c,id);
+    if(!link)deny('TELEGRAM_NATIVE_ACCOUNT_REQUIRED');
+    const db=(await config.ordersPool.query("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+    if(db?.db!=='tala_core_v2_test'||db.local!==true)deny('TELEGRAM_NATIVE_IDENTITY_DB_ONLY');
+    const active=(await config.ordersPool.query("SELECT 1 FROM tala_core_v2.telegram_demo_customer_projections p JOIN tala_core_v2.accounts a ON a.id=p.account_id WHERE p.m4_user_id=$1 AND a.id=$2 AND a.email=$3 AND a.role='customer' AND a.is_active",[id,link.m1_customer_id,internalNativeAlias(id)])).rowCount;
+    if(active!==1)deny('TELEGRAM_NATIVE_ACCOUNT_DENIED');
+    return withNativeM4SessionLab(config,id,work);
+   });
+  },
   async cancel(update){
    if(update?.message?.text!=='Cancelar registro'||update.message.contact)deny('TELEGRAM_CONTACT_REGISTRATION_DENIED');
    return tx(update,async(c,host,subject)=>{
@@ -100,6 +173,8 @@ export function createTelegramContactRegistrationLab({integrationPool:pool,botTo
    return tx(update,async(c,host,subject)=>{
     await c.query('DELETE FROM tala_integration_v2.telegram_contact_requests WHERE bot_id=$1 AND subject_hash=$2',[botId,subject]);
     await c.query('INSERT INTO tala_integration_v2.telegram_contact_revocations(bot_id,subject_hash) SELECT bot_id,subject_hash FROM tala_integration_v2.telegram_contact_bindings WHERE bot_id=$1 AND subject_hash=$2 ON CONFLICT DO NOTHING',[botId,subject]);
+    const b=(await c.query('SELECT registration_id FROM tala_integration_v2.telegram_contact_bindings WHERE bot_id=$1 AND subject_hash=$2',[botId,subject])).rows[0];
+    if(b){const link=await nativeLink(c,b.registration_id);if(link)await c.query("INSERT INTO tala_integration_v2.customer_link_revocations(m4_user_id,reason) VALUES($1,'owner_request') ON CONFLICT DO NOTHING",[b.registration_id]);}
     return {revoked:true,authenticated:false,accountCreated:false};
    });
   }
