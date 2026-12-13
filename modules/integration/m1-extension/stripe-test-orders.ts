@@ -16,10 +16,11 @@ export type FrozenOfferLine={
 };
 export type CustomOrderLine={productId:string;variantId:string;baseUnitMinor:string;unitMinor:string;schemaDigest:string;selections:ModifierSelection[];labels:string[]};
 export type CustomOrderEvidence={evidenceId:string;storeId:string;branchId:string;lines:CustomOrderLine[];coupon?:CouponApplication};
+export type DineInVariantRef={productId:string;variantId:string};
 export type DineInOrderContext={storeId:string;branchId:string;tableId:string;sessionId:string};
 export type StripeLabOrderInput={
  restaurantId:string,lines:FrozenOfferLine[],idempotencyKey:string,
- fulfillment?:'pickup'|'delivery'|'dine_in',deliveryAddress?:string,deliveryPricing?:DeliveryPricingEvidence,customization?:CustomOrderEvidence,dineInContext?:DineInOrderContext
+ fulfillment?:'pickup'|'delivery'|'dine_in',deliveryAddress?:string,deliveryPricing?:DeliveryPricingEvidence,customization?:CustomOrderEvidence,dineInContext?:DineInOrderContext,dineInVariantRefs?:DineInVariantRef[]
 };
 const guard=()=>{
  if(process.env.NODE_ENV==='production')
@@ -50,7 +51,7 @@ function canonical(input:StripeLabOrderInput){
   if(!input.dineInContext||input.deliveryAddress!==undefined||input.deliveryPricing!==undefined||input.customization!==undefined)throw new IntegrationError('DINE_IN_M1_CONTEXT_INVALID');
   dineInContext={storeId:validUuid(input.dineInContext.storeId),branchId:validUuid(input.dineInContext.branchId),tableId:validUuid(input.dineInContext.tableId),sessionId:validUuid(input.dineInContext.sessionId)};
  }else{
-  if(input.dineInContext!==undefined)throw new IntegrationError('DINE_IN_M1_CONTEXT_INVALID');
+  if(input.dineInContext!==undefined||input.dineInVariantRefs!==undefined)throw new IntegrationError('DINE_IN_M1_CONTEXT_INVALID');
   validateCart({restaurantId,fulfillment,...(deliveryAddress===undefined?{}:{deliveryAddress}),
    lines:lines.map(x=>({productId:x.productId,quantity:x.quantity}))});
  }
@@ -62,7 +63,14 @@ function canonical(input:StripeLabOrderInput){
   if(custom.coupon&&process.env.TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_DISCOUNTED_PENDING_ORDER_ONLY')throw Error('M11_CUSTOM_ORDER_COUPON_DISABLED');
   for(const l of lines){const matches=custom.lines.filter(x=>x.productId===l.productId),x=matches[0];if(matches.length!==1||!x||!Array.isArray(x.selections)||!Array.isArray(x.labels)||x.baseUnitMinor!==l.unitMinor||!(/^[1-9][0-9]{0,8}$/.test(x.unitMinor))||!(/^[a-f0-9]{64}$/.test(x.schemaDigest)))throw Error('M11_CUSTOM_ORDER_INVALID');validUuid(x.variantId);}
  }
- return {restaurantId,lines,idempotencyKey:input.idempotencyKey,fulfillment,deliveryAddress,deliveryPricing,customization:custom,dineInContext};
+ const refs=input.dineInVariantRefs;
+ let dineInVariantRefs:DineInVariantRef[]|undefined;
+ if(refs!==undefined){
+  if(!dineInContext||!Array.isArray(refs)||refs.length!==lines.length)throw new IntegrationError('DINE_IN_M1_VARIANT_REFS_REQUIRED');
+  dineInVariantRefs=refs.map(r=>({productId:validUuid(r.productId),variantId:validUuid(r.variantId)}));
+  if(new Set(dineInVariantRefs.map(r=>r.variantId)).size!==lines.length||new Set(dineInVariantRefs.map(r=>r.productId)).size!==lines.length||!lines.every(l=>dineInVariantRefs!.some(r=>r.productId===l.productId)))throw new IntegrationError('DINE_IN_M1_VARIANT_REFS_REQUIRED');
+ }
+ return {restaurantId,lines,idempotencyKey:input.idempotencyKey,fulfillment,deliveryAddress,deliveryPricing,customization:custom,dineInContext,dineInVariantRefs};
 }
 const hashInput=(input:ReturnType<typeof canonical>)=>createHash('sha256')
  .update(JSON.stringify({restaurantId:input.restaurantId,
@@ -131,7 +139,17 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
   }
   // Serialize modifier definitions against merchant updates, including absent rows.
   // Only this explicitly approved LAB path touches the retained schema.
-  if(input.customization)await c.query('LOCK TABLE tala_whatsapp_v2.food_modifier_schemas IN SHARE MODE');
+  if(input.customization||input.dineInContext)await c.query('LOCK TABLE tala_whatsapp_v2.food_modifier_schemas IN SHARE MODE');
+  // The M11 mapping is supplied by the bound checkout, not the customer.
+  // Lock even absent definitions until the new order transaction commits.
+  // An already committed order remains replayable with its original snapshot.
+  if(input.dineInContext){
+   if(!input.dineInVariantRefs)throw new IntegrationError('DINE_IN_M1_VARIANT_REFS_REQUIRED');
+   for(const ref of input.dineInVariantRefs){
+    const groups=await readModifierGroups(c,{storeId:input.dineInContext.storeId,branchId:input.dineInContext.branchId,variantId:ref.variantId});
+    if(groups.length)throw new IntegrationError('DINE_IN_MODIFIER_CHECKOUT_NOT_SUPPORTED');
+   }
+  }
   const priced=[];
   for(const l of input.lines){
    const custom=input.customization?.lines.find(x=>x.productId===l.productId);
