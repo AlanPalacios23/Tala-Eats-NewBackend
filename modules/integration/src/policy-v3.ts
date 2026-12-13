@@ -34,7 +34,7 @@ function validateSnapshot<F extends 'pickup'|'delivery'|'dine_in',P extends type
  if(value.policyVersion!==policy||
     !['pickup','delivery','dine_in'].includes(fulfillment)||
     (fulfillment==='dine_in')!==(policy===APPROVED_DINE_IN_POLICY)||
-    (fulfillment==='dine_in'&&(value.fulfillment!=='dine_in'||value.currency!=='MXN'||value.customizationEvidenceId!==undefined))||
+    (fulfillment==='dine_in'&&(value.fulfillment!=='dine_in'||value.currency!=='MXN'||value.customizationEvidenceId!==undefined||value.dineInConfiguredReview!==undefined))||
     // Historical M1 CASH snapshots omit these two fields; if present,
     // they must agree with the trusted order row. Stripe LAB includes both.
     (value.currency!==undefined&&value.currency!=='MXN')||
