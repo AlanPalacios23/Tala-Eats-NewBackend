@@ -54,9 +54,9 @@ export function createTelegramDineInMenuLab(config:CatalogLabConfig,photoReader?
      return {storeId:o.store_id,branchId:o.branch_id,variantId:o.variant_id,...branch,name:o.product_name,label:o.variant_label,priceMinor:o.price_cents,version:o.variant_version,stock:o.stock_quantity,tracked:o.track_stock};
     }catch(e){if(e instanceof RestaurantError&&e.code==='M6_OFFER_UNAVAILABLE')return null;throw e;}
    };
-   async function page(query='',offset=0){
+   async function page(query='',offset=0,sort:'category'|'price'='category'){
     await assertVisit();
-    if(typeof query!=='string'||query.length>80||!Number.isSafeInteger(offset)||offset<0||offset>5000)return deny('DINE_IN_MENU_QUERY_INVALID');
+    if(typeof query!=='string'||query.length>80||!Number.isSafeInteger(offset)||offset<0||offset>5000||!['category','price'].includes(sort))return deny('DINE_IN_MENU_QUERY_INVALID');
     const q=query.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim().replace(/\s+/g,' ');
     if(q&&!/^[a-z0-9 ,'-]{2,80}$/.test(q))return deny('DINE_IN_MENU_QUERY_INVALID');
     const branch=await names();if(!branch)return deny('DINE_IN_MENU_BRANCH_UNAVAILABLE');
@@ -64,7 +64,7 @@ export function createTelegramDineInMenuLab(config:CatalogLabConfig,photoReader?
      JOIN tala_restaurants_v2.products p ON p.id=v.product_id AND p.store_id=v.store_id
      WHERE v.store_id=$1 AND v.is_active AND p.is_active AND p.archived_at IS NULL
      AND ($2='' OR position($2 in translate(lower(p.name||' '||p.category||' '||v.label),'áéíóúüñ','aeiouun'))>0)
-     ORDER BY p.category,p.name,p.id,v.label,v.id LIMIT 41 OFFSET $3`,[visit.storeId,q,offset])).rows;
+     ORDER BY CASE WHEN $4='price' THEN v.price_cents END ASC,p.category,p.name,p.id,v.label,v.id LIMIT 41 OFFSET $3`,[visit.storeId,q,offset,sort])).rows;
     const offers:FoodOffer[]=[];let scanned=0;
     for(const row of rows.slice(0,40)){
      scanned++;const offer=await read({storeId:visit.storeId,branchId:visit.branchId,variantId:row.variantId});
