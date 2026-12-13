@@ -324,6 +324,9 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     if(expires<=Date.now())return fail('DINE_IN_GROUP_REVIEW_EXPIRED');
     const hold=await reserveM6BranchStock(config.restaurantsPool,{holdId:row.intent_id,...scope,lines:plan.reserveLines,ttlSeconds:300,fulfillment:'dine_in'});
     if(hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now())return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    // If the review expired while M6 was committing, leave the durable hold
+    // discoverable for the existing expiry coordinator; do not advance M11.
+    if(expires<=Date.now())return fail('DINE_IN_GROUP_REVIEW_EXPIRED');
     const changed=await c.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='reserved',updated_at=clock_timestamp() WHERE intent_id=$1 AND state IN ('started','reserved') AND m1_order_id IS NULL AND m8_payment_id IS NULL",[row.intent_id]);
     if(changed.rowCount!==1)return fail('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
     await c.query("INSERT INTO tala_integration_v2.stripe_test_intent_events(intent_id,event_type) VALUES($1,'stripe.reserved') ON CONFLICT DO NOTHING",[row.intent_id]);
