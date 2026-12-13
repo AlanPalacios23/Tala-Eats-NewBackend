@@ -3,6 +3,7 @@ import {parseConfig,parseUpdate,telegramApi} from '../src/modules/telegram/pilot
 import {createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
 import {respondToPilot} from '../src/modules/telegram/respond.mjs';
 import {sendNativeMenuReply,createNativeMenuPhotoSender} from '../src/modules/telegram/native-menu.mjs';
+import {nativeSelectionCallback} from '../src/modules/telegram/native-menu-selection.mjs';
 import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
 import {miniAppConfig} from '../src/modules/telegram/miniapp-auth.mjs';
 import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
@@ -68,10 +69,17 @@ async function main(){
    const updates=await api('getUpdates',{...(offset===undefined?{}:{offset}),timeout:25,allowed_updates:['message','callback_query'],limit:50});
    if(!Array.isArray(updates))throw Error('TELEGRAM_INVALID_UPDATES');
    if(updates.length||Date.now()-lastPollLog>=300000){console.log('TELEGRAM_POLL_OK updates='+updates.length);lastPollLog=Date.now();}
-   for(const u of updates){
+   for(const rawUpdate of updates){
+    let u=rawUpdate;
     if(!running)break;
     if(!Number.isSafeInteger(u?.update_id)||u.update_id<0)continue;
     if(offset!==undefined&&u.update_id<offset)continue;
+    if(typeof u.callback_query?.data==='string'&&u.callback_query.data.startsWith('native:')){
+     const mapped=nativeIdentity?.menu?nativeSelectionCallback(u,me.id,allowed):null;
+     if(!mapped){offset=u.update_id+1;continue;}
+     await api('answerCallbackQuery',{callback_query_id:mapped.callbackId}).catch(()=>{});
+     u={update_id:mapped.update_id,message:mapped.message};
+    }
     // Native contacts are handled before text parsing, never sent to Groq,
     // stored in conversation state, or logged. The normal pilot stays unchanged.
     if(nativeIdentity&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&nativeIdentity.matches(u)){
