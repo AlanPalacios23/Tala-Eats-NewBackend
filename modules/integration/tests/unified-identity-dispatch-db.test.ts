@@ -585,6 +585,61 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.order_events WHERE order_id=$1 AND new_status='delivered' AND data->>'serviceProof'='staff_confirmed_at_table'",[paidOrder.orderId])).rows[0]?.n,1);
 
   await assert.rejects(tables.closeSession(owner.session,closeInput),denied('DINE_IN_CLOSE_PENDING_ORDER'));
+  // Reuse a different, already-paid order to certify a rejected refund.
+  // The authorized merchant must explicitly review signed failure before
+  // preparation resumes; neither inventory nor the successful payment changes.
+  {
+   const {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation}=await import('../adapters/stripe-test-checkout-lab.js');
+   const {createM8StripeTestClient,ingestM8StripeTestWebhook}=await import('../adapters/m8-test-boundary.js');
+   const {createServer}=await import('node:http');
+   const {createDineInStaffHandler}=await import(new URL('../adapters/dine-in-staff-http.mjs',import.meta.url).href);
+   const prior=process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL;
+   process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_HOSTED_ONLY';
+   let handler:((req:any,res:any)=>Promise<void>)|undefined;
+   const http=createServer((req,res)=>{if(handler)void handler(req,res);else{res.statusCode=503;res.end();}});
+   try{
+    const stock=async()=>({m1:(await ordersPool.query<{stock:number}>('SELECT stock FROM tala_core_v2.catalog_products WHERE id=$1',[m1ProductId])).rows[0]!.stock,m6:(await restaurantsPool.query<{quantity:number}>('SELECT quantity FROM tala_restaurants_v2.branch_stock WHERE branch_id=$1 AND variant_id=$2',[branch.id,variant.id])).rows[0]!.quantity});
+    const initialStock=await stock();
+    let posts=0;
+    const client=await createM8StripeTestClient({apiKey:'sk_test_fixture0000000000',transport:async(url,opts)=>{
+     posts++;assert.equal(String(url),'https://api.stripe.com/v1/refunds');assert.equal(opts?.method,'POST');
+     const params=new URLSearchParams(String(opts?.body)),refundId=params.get('metadata[m8_refund_id]')!;
+     assert.equal(params.get('payment_intent'),latePI);assert.equal(params.get('amount'),String(lateTotal));
+     return Response.json({id:'re_Tala'+refundId.replace(/-/g,''),object:'refund',livemode:false,amount:lateTotal,currency:'mxn',status:'pending',payment_intent:latePI,metadata:{m8_refund_id:refundId}});
+    }});
+    const refundHost={authenticated:true,canRequestFullStripeTestCancellation:true,canReconcileStripeTest:true};
+    const refund=await requestFullStripeTestCancellation(config,client,refundHost,lateOrder.intentId);
+    await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
+    const addr=http.address();assert.ok(addr&&typeof addr!=='string');const port=addr.port,origin='http://127.0.0.1:'+port;
+    handler=await createDineInStaffHandler({...config,qrKey:randomBytes(32),botUsername:'SyntheticTalaBot'},port,async()=>{throw Error('UNEXPECTED_REFUND_RETRY');},null);
+    const staff=(body:Record<string,unknown>)=>fetch(origin+'/mesa/personal',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({sessionToken:owner.session,...scope,...body})});
+    const review={action:'refund-reviewed',orderId:lateOrder.orderId};
+    assert.notEqual((await staff(review)).status,200);
+    const failed=signProviderEvent('refund.failed',{id:refund.stripeRefundId,object:'refund',livemode:false,amount:lateTotal,currency:'mxn',status:'failed',payment_intent:latePI,metadata:{m8_refund_id:refund.refundId}});
+    await assert.rejects(ingestM8StripeTestWebhook(paymentsPool,secret,failed.raw,'invalid'));
+    assert.notEqual((await staff(review)).status,200);
+    await ingestM8StripeTestWebhook(paymentsPool,secret,failed.raw,failed.signature);
+    await ingestM8StripeTestWebhook(paymentsPool,secret,failed.raw,failed.signature);
+    assert.notEqual((await staff({...review,sessionToken:foreign.session})).status,200);
+    const queue=await staff({action:'list'});assert.equal(queue.status,200);
+    const listed=(await queue.json() as {orders:{orderId:string;refund?:string}[]}).orders.find(o=>o.orderId===lateOrder.orderId);
+    assert.equal(listed?.refund,'failed');
+    await assert.rejects(reconcileFullStripeTestCancellation(config,refundHost,lateOrder.intentId),/FULL_REFUND_PROOF_REQUIRED/);
+    const pending=(await merchant.listDineInKitchenOrders(kitchenInput)).orders.find(o=>o.orderId===lateOrder.orderId);
+    assert.ok(pending);
+    await assert.rejects(merchant.advanceDineInKitchenOrder({...command,orderId:lateOrder.orderId,expectedVersion:pending.version,operationId:uid()}),denied('M11_MERCHANT_REFUND_IN_PROGRESS'));
+    assert.equal((await staff(review)).status,200);
+    assert.notEqual((await staff(review)).status,200);
+    assert.equal(posts,1);
+    assert.deepEqual(await stock(),initialStock);
+    assert.equal((await inspectM6StockHold(restaurantsPool,lateOrder.intentId))?.state,'confirmed');
+    assert.equal((await ordersPool.query<{payment_status:string}>('SELECT payment_status FROM tala_core_v2.orders WHERE id=$1',[lateOrder.orderId])).rows[0]?.payment_status,'paid');
+    assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.dine_in.refund.failed.reviewed.test'",[lateOrder.orderId])).rows[0]?.n,1);
+   }finally{
+    if(http.listening)await new Promise<void>(resolve=>http.close(()=>resolve()));
+    if(prior===undefined)delete process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL;else process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL=prior;
+   }
+  }
   const remaining=(await merchant.listDineInKitchenOrders(kitchenInput)).orders.find(x=>x.orderId===lateOrder.orderId);
   assert.ok(remaining);
   let remainingVersion=remaining.version;
