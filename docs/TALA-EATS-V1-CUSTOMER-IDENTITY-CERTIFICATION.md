@@ -25,7 +25,7 @@ Las pruebas de integración en unified-identity-dispatch-db.test.ts verifican:
 | Revisión | Pedidos | Telegram | RC3 | M11 |
 |---|---|---|---|---|
 | b553e86a329b24130ab4eef318d391cca1f40c69 | PASS 49072248061 | PASS 49072248035 | PASS 49072248096 | PASS 49072248071 |
-| 7d94da30f3db1d89ddd26385f495855aeb3812d1 | PASS 49072385577 | PASS 49072385574 | PASS 49072385569 | En ejecución 49072385682 |
+| 7d94da30f3db1d89ddd26385f495855aeb3812d1 | PASS 49072385577 | PASS 49072385574 | PASS 49072385569 | PASS 49072385682 |
 | efa749234ea2d619ac2a4440d16397e6b1e9b8f6 | PASS 49072442905 | PASS 49072442877 | PASS 49072442956 | En ejecución 49072442897 |
 | 4999a0702627f75720d8ef18a27ef6c91551fad3 | Pendiente | Pendiente | Pendiente | Pendiente |
 
@@ -40,3 +40,6 @@ Solo NODE_ENV=test, CORE_V2_INTEGRATION_RUNTIME=isolated-lab, CORE_V2_INTEGRATIO
 - Validar en dispositivos Telegram iOS/Android y Kali privado con política aprobada; integrar todas las herramientas conversacionales de compra con la autoridad nativa, sin exponer bearer ni alias al cliente. La prueba de mesa no acredita el checkout completo desde Telegram.
 - Identidad de personal/restaurantes es otra puerta de aceptación; este registro no concede esos roles.
 - COMMERCIAL_READY=false. No merge, despliegue ni pagos reales en esta entrega.
+
+## Confirmación posterior — 12-dic-2026 23:44 CST
+7d94da3 obtiene 4/4 PASS, incluidos los ensayos PG16/18 y el job M11 150948703740. El log confirma fixture unified M4/M1/M6/M11 aprobado (182245 ms) y M11_COMMERCIAL_NO_GO_ENFORCED. Se certifican registro nativo, identificación, chat básico, suspensión y acceso autorizado a mesa. Acumulado b553e86 + 7d94da3: 8/8 suites PASS. CUSTOMER_NATIVE_IDENTITY_CORE=PASS_TEST; CUSTOMER_NATIVE_TABLE_ACCESS=PASS_TEST. Las ampliaciones de lenguaje natural y CTA posteriores (4999a07) todavía no tienen las cuatro suites concluidas. CHAT_NATIVE_IDENTITY_FINAL_ACCEPTANCE=PENDING_CI. No declarar cierre comercial, no cambiar flags LIVE.
