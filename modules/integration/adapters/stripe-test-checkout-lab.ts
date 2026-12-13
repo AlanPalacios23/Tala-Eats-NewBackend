@@ -308,6 +308,32 @@ export async function bindReviewedGroupCheckoutLab(config:StripeTestLabConfig,in
  const bound=await bindDineInCheckoutIntentLab(config,{...plan,m4SessionToken:input.m4SessionToken,groupReviewId:reviewId});
  return {...bound,reviewId,plan,commercialReady:false as const,testOnly:true as const};
 }
+/** Recover the original bound plan without re-quoting already reserved stock.
+ * Only its authenticated payer can read it; never extends the review window.
+ * Terminal or expired plans cannot be used for fresh preparation. */
+export async function readBoundGroupCheckoutLab(config:StripeTestLabConfig,input:{m4SessionToken:string;sessionId:string;reviewId:string}){
+ groupCheckoutGate();
+ const reviewId=validUuid(input.reviewId),sessionId=validUuid(input.sessionId),key='group-review-'+reviewId;
+ for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.usersPool,'tala_users_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']] as const){
+  const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.db!==name||d.local!==true)throw new IntegrationError('M11_LAB_ONLY');
+ }
+ return holdLock(config,input.m4SessionToken,key,async(c,buyerId,m4Id)=>{
+  const row=(await c.query<{intent_id:string;state:string;m1_order_id:string|null;m8_payment_id:string|null;request_hash:string;store_id:string;branch_id:string;version:number;review_digest:string;review_expires_at:Date;expected_total_minor:string;snapshot:{lines:LinkedPickupCart['lines']}}>(`SELECT i.intent_id,i.state,i.m1_order_id,i.m8_payment_id,i.request_hash,b.store_id,b.branch_id,s.version,b.review_digest,b.review_expires_at,b.expected_total_minor::text,r.snapshot
+   FROM tala_integration_v2.dine_in_group_reviews r JOIN tala_integration_v2.dine_in_group_checkout_claims g ON g.review_id=r.review_id
+   JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=g.intent_id
+   JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id AND b.session_id=r.session_id AND b.customer_id=r.payer_id
+   JOIN tala_integration_v2.dine_in_sessions s ON s.id=r.session_id JOIN tala_integration_v2.dine_in_tables t ON t.id=s.table_id
+   WHERE r.review_id=$1 AND r.session_id=$2 AND r.payer_id=$3 AND i.m1_buyer_id=$4 AND i.idempotency_key=$5 AND s.closed_at IS NULL AND t.enabled`,[reviewId,sessionId,m4Id,buyerId,key])).rows[0];
+  if(!row||await resolveLinkedBuyer(config,input.m4SessionToken,c)!==buyerId)throw new IntegrationError('DINE_IN_GROUP_REVIEW_UNAVAILABLE');
+  const cart=normalizedCart({storeId:row.store_id,branchId:row.branch_id,lines:row.snapshot.lines});
+  const mode:DineInIntentMode={fulfillment:'dine_in',sessionId,sessionVersion:row.version,reviewDigest:row.review_digest,reviewExpires:new Date(row.review_expires_at).getTime(),hosted:true};
+  if(cartDigest(cart,mode)!==row.request_hash)throw new IntegrationError('DINE_IN_GROUP_CLAIM_CONFLICT');
+  const canPrepare=['started','reserved','order_created','payment_created'].includes(row.state)&&mode.reviewExpires>Date.now();
+  const plan=canPrepare?{cart,idempotencyKey:key,sessionId,sessionVersion:mode.sessionVersion,reviewDigest:mode.reviewDigest,reviewExpires:mode.reviewExpires,expectedTotalMinor:row.expected_total_minor,hosted:true as const}:null;
+  return {reviewId,intentId:row.intent_id,state:row.state,orderId:row.m1_order_id,paymentId:row.m8_payment_id,plan,canPrepare,commercialReady:false as const,testOnly:true as const};
+ });
+}
 /** Complete local preparation of a previously bound intent. No provider
  * request or client secret: hosted checkout and verified settlement are separate gates.
  * Retry with the exact reviewed request while it remains valid; expired or
