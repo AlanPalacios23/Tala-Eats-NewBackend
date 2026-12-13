@@ -24,6 +24,9 @@ async function main(){
  let running=true,offset,failures=0,lastPollLog=0;
  const pgStateRequested=Boolean(process.env.TELEGRAM_STATE_DB_URL||process.env.TALA_TELEGRAM_STATE_APPROVAL);
  const state=pgStateRequested?await (await import('../modules/integration/adapters/telegram-pg-state.mjs')).openTelegramPostgresState(process.env,{botId:me.id,token,allowed}):openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
+ const nativeRequested=Boolean(process.env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL||process.env.TELEGRAM_NATIVE_PHONE_KEY||process.env.TELEGRAM_NATIVE_M4_PEPPER);
+ if(nativeRequested&&!pgStateRequested)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');
+ const nativeIdentity=nativeRequested?await (await import('../modules/integration/adapters/telegram-native-identity-runtime.mjs')).openTelegramNativeIdentityLab(process.env,{token,allowed}):null;
  const catalog=process.env.TELEGRAM_CATALOG_DB_URL?await (await import('../modules/integration/adapters/telegram-catalog-runtime.ts')).openTelegramCatalogLab(process.env):null;
  const mini=miniAppConfig(process.env);
  const access=createDemoAccessRegistry();
@@ -45,6 +48,7 @@ async function main(){
  console.log('TELEGRAM_M6_CATALOG_LAB='+Boolean(catalog));
  console.log('TELEGRAM_M1_QUOTE_LAB='+Boolean(catalog?.port?.preview));
  console.log('TELEGRAM_CUSTOMER_ACCESS_LAB='+Boolean(demoAccount));
+ console.log('TELEGRAM_NATIVE_IDENTITY_LAB='+Boolean(nativeIdentity));
  console.log('TELEGRAM_TEST_ORDER_PREPARATION='+Boolean(demoAccount?.port.purchaseEnabled));
  console.log('TELEGRAM_OFFLINE_PAYMENT_LAB='+Boolean(demoAccount?.port.offlinePaymentEnabled));
  console.log('TELEGRAM_OPERATOR_FIXTURES='+Boolean(demoAccount?.operator));
@@ -60,6 +64,21 @@ async function main(){
     if(!running)break;
     if(!Number.isSafeInteger(u?.update_id)||u.update_id<0)continue;
     if(offset!==undefined&&u.update_id<offset)continue;
+    // Native contacts are handled before text parsing, never sent to Groq,
+    // stored in conversation state, or logged. The normal pilot stays unchanged.
+    if(nativeIdentity&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&(u.message.contact||['Registrar mi cuenta','Mi cuenta','Cancelar registro','Desvincular mi número'].includes(u.message.text))){
+     const id=u.message.chat.id;
+     if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
+     const answer=await serialize(async()=>{
+      const reply=await nativeIdentity.handle(u);
+      if(!reply)return null;
+      try{if(!await state.commit(id,u.update_id,state.get(id)))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+      return reply;
+     });
+     offset=u.update_id+1;
+     if(answer)try{await api('sendMessage',{chat_id:id,...answer});console.log('TELEGRAM_NATIVE_IDENTITY_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+     continue;
+    }
     const m=parseUpdate(u,allowed);
     if(!m){console.log('TELEGRAM_UPDATE_SKIPPED=NOT_ALLOWED_OR_UNSUPPORTED');offset=u.update_id+1;continue;}
     if(!m.callbackId&&(!Number.isSafeInteger(m.date)||m.date<started||m.date>Math.floor(Date.now()/1000)+60)){console.log('TELEGRAM_UPDATE_SKIPPED=STALE_OR_CLOCK');offset=u.update_id+1;continue;}
@@ -84,6 +103,6 @@ async function main(){
    if(e.message==='TELEGRAM_STATE_COMMIT_FAILED'||e.message==='TELEGRAM_HTTP_409'||e.message==='TELEGRAM_HTTP_401'||failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
    if(running)await sleep(Math.min(30000,1000*2**Math.min(failures,5)));
   }
- }}finally{server?.close();await demoAccount?.close();await catalog?.close();await state.close?.();}
+ }}finally{server?.close();await demoAccount?.close();await nativeIdentity?.close();await catalog?.close();await state.close?.();}
 }
 main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(1);});
