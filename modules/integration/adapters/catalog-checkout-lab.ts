@@ -321,7 +321,7 @@ export async function assertPlainDineInCatalogLab(config:CatalogQuoteLabConfig,i
  * existing table lock and has verified participant identity. Base inventory
  * is checked once per variant across all distinct configurations. */
 export type ConfiguredDraftLine=LinkedCartLine&{configuration?:{schemaDigest:string;selections:ModifierSelection[];baseUnitMinor:string;unitMinor:string;labels:string[]}};
-export async function previewDineInConfiguredDraftLab(config:CatalogQuoteLabConfig,c:PoolClient,scope:{storeId:string;branchId:string},lines:ConfiguredDraftLine[]){
+export async function inspectDineInConfiguredDraftLab(config:CatalogQuoteLabConfig,c:PoolClient,scope:{storeId:string;branchId:string},lines:ConfiguredDraftLine[]){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CUSTOM_DRAFT_ONLY')throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_DISABLED');
  if(!Array.isArray(lines)||lines.length<1||lines.length>500)throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_INVALID');
  const base=new Map<string,LinkedCartLine>();
@@ -334,7 +334,9 @@ export async function previewDineInConfiguredDraftLab(config:CatalogQuoteLabConf
   base.set(row.variantId,{...row,quantity});
  }
  const cart=normalizedCart({...scope,lines:[...base.values()]});
- const {verified}=await verifiedCatalogLines(config,cart,c,'dine_in');
+ noProduction();quoteConfigGuard(config);
+ await Promise.all([dbGate(config.ordersPool,allowedDatabases.orders),dbGate(config.restaurantsPool,allowedDatabases.restaurants)]);
+ const {mapped,verified}=await verifiedCatalogLines(config,cart,c,'dine_in');
  const db=await config.ordersPool.connect();
  try{
   await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -362,8 +364,11 @@ export async function previewDineInConfiguredDraftLab(config:CatalogQuoteLabConf
   });
   const q=quoteOrder({fulfillment:'dine_in',lines:priced.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
   await db.query('COMMIT');
-  return {policyVersion:q.policyVersion,itemsMinor:String(q.itemsMinor),serviceFeeMinor:String(q.serviceFeeMinor),totalMinor:String(q.totalMinor),lines:priced,previewOnly:true as const,checkoutAuthorized:false as const,stockReserved:false as const,paymentAuthorized:false as const,commercialReady:false as const};
+  return {restaurantId:mapped.restaurantId,baseOffers:verified,quote:{policyVersion:q.policyVersion,itemsMinor:String(q.itemsMinor),serviceFeeMinor:String(q.serviceFeeMinor),totalMinor:String(q.totalMinor),lines:priced,previewOnly:true as const,checkoutAuthorized:false as const,stockReserved:false as const,paymentAuthorized:false as const,commercialReady:false as const}};
  }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
+}
+export async function previewDineInConfiguredDraftLab(config:CatalogQuoteLabConfig,c:PoolClient,scope:{storeId:string;branchId:string},lines:ConfiguredDraftLine[]){
+ return (await inspectDineInConfiguredDraftLab(config,c,scope,lines)).quote;
 }
 export async function previewLinkedDineInQuote(config:CatalogQuoteLabConfig,input:LinkedPickupCart){
  noProduction();quoteConfigGuard(config);
