@@ -297,10 +297,11 @@ export async function bindReviewedGroupCheckoutLab(config:StripeTestLabConfig,in
  const profile=await readAuthenticatedProfile(config.usersPool,{sessionToken:input.m4SessionToken,secret:config.usersPasswordPepper}).catch(()=>null);
  if(!profile)throw new IntegrationError('M11_IDENTITY_NOT_AUTHENTICATED');
  const payer=validUuid(profile.id);
- const row=(await config.integrationPool.query<{store_id:string;branch_id:string;version:number;expires_at:Date;snapshot:{lines:LinkedPickupCart['lines'];quote:{totalMinor:string}}}>(`SELECT s.store_id,s.branch_id,s.version,r.expires_at,r.snapshot FROM tala_integration_v2.dine_in_group_reviews r
+ const row=(await config.integrationPool.query<{store_id:string;branch_id:string;version:number;expires_at:Date;snapshot:{kind?:string;lines:LinkedPickupCart['lines'];quote:{totalMinor:string}}}>(`SELECT s.store_id,s.branch_id,s.version,r.expires_at,r.snapshot FROM tala_integration_v2.dine_in_group_reviews r
  JOIN tala_integration_v2.dine_in_sessions s ON s.id=r.session_id
  WHERE r.review_id=$1 AND r.session_id=$2 AND r.payer_id=$3 AND r.expires_at>clock_timestamp() AND s.closed_at IS NULL`,[reviewId,sessionId,payer])).rows[0];
  if(!row)throw new IntegrationError('DINE_IN_GROUP_REVIEW_UNAVAILABLE');
+ if(row.snapshot.kind==='configured_preview_v1')throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_NOT_EXECUTABLE');
  const cart=normalizedCart({storeId:row.store_id,branchId:row.branch_id,lines:row.snapshot.lines});
  const quote=await previewLinkedDineInQuote(config,cart);
  if(quote.totalMinor!==row.snapshot.quote.totalMinor)throw new IntegrationError('DINE_IN_GROUP_REVIEW_CHANGED');
