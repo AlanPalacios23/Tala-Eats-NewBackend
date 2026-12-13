@@ -761,7 +761,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    assert.match(removed.text,/Quité/);
    assert.equal((await group.readOwnDraft(token,nativeVisit.sessionId)).ownLines.length,0);
    const beforeGuard=await group.readOwnDraft(token,nativeVisit.sessionId);
-   const requiredGroups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'500'}]}];
+   const requiredGroups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'500'},{id:'roja',title:'Roja',extraMinor:'0'}]}];
    await ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[scope.storeId,scope.branchId,variant.id,JSON.stringify(requiredGroups)]);
    try{
     await assert.rejects(menu.quoteCombination([oneLine]),denied('DINE_IN_MODIFIER_CHECKOUT_NOT_SUPPORTED'));
@@ -779,9 +779,16 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
     assert.equal(reopened.customLines.length,1);assert.equal(reopened.customLines[0]?.expectedTotalMinor,'4280');
     assert.equal(reopened.ownLines.length,0);
     await assert.rejects(group.preview(token,nativeVisit.sessionId),denied('DINE_IN_CUSTOM_DRAFT_NOT_EXECUTABLE'));
-    const removal={sessionId:nativeVisit.sessionId,operationId:uid(),expectedVersion:reopened.ownVersion,configurationId:reopened.customLines[0]!.configurationId};
+    const alternate=await group.saveOwnCustomization(token,{...customInput,operationId:uid(),expectedVersion:reopened.ownVersion,line:{...customInput.line,selections:[{groupId:'salsa',optionIds:['roja']}],expectedTotalMinor:'3745'}});
+    assert.notEqual(alternate.line.configurationId,reopened.customLines[0]!.configurationId);
+    const both=await group.readOwnDraft(token,nativeVisit.sessionId);
+    assert.equal(both.customLines.length,2);
+    const removal={sessionId:nativeVisit.sessionId,operationId:uid(),expectedVersion:both.ownVersion,configurationId:reopened.customLines[0]!.configurationId};
     await group.removeOwnCustomization(token,removal);
     assert.equal((await group.removeOwnCustomization(token,removal)).replayed,true);
+    const remaining=await group.readOwnDraft(token,nativeVisit.sessionId);
+    assert.equal(remaining.customLines.length,1);
+    await group.removeOwnCustomization(token,{...removal,operationId:uid(),expectedVersion:remaining.ownVersion,configurationId:alternate.line.configurationId});
     assert.equal((await group.readOwnDraft(token,nativeVisit.sessionId)).customLines.length,0);
     // The final M1 transaction must independently refuse a product whose
     // schema was introduced after review/reservation, without stock writes.
