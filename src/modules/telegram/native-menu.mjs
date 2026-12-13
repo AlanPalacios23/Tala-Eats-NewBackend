@@ -4,13 +4,14 @@ import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
 import {quoteOrder} from '../orders/pricing.ts';
 import {cleanOffer} from './catalog-cart.mjs';
 import {randomBytes} from 'node:crypto';
+import {suggestGroupCombinations,groupCombinationText} from './native-group-menu.mjs';
 const money=n=>{n=BigInt(n);return '$'+n/100n+'.'+String(n%100n).padStart(2,'0');};
 const clean=(s,n)=>typeof s==='string'?s.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,n):'';
 const queryOK=q=>typeof q==='string'&&q.length<=80&&(q===''||/^[\p{L}\p{N} ,'-]{2,80}$/u.test(q));
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const durableQueries=new Set(['','tacos','taco','tacos al pastor','tacos de asada','tacos de birria','hamburguesa','hamburguesas','pizza','quesadilla','quesadillas','torta','tortas','pozole','pollo','burrito','burritos','ensalada','ensaladas','enchiladas','tamales','sushi','birria','bebidas','bebida','postres','postre','entradas','entrada']);
 export function cleanNativeMenuPage(v){
- if(!v||!uuid.test(v.visitId??'')||!durableQueries.has(v.query)||!Number.isSafeInteger(v.nextOffset)||v.nextOffset<1||v.nextOffset>5000||!Number.isSafeInteger(v.expires)||!Number.isSafeInteger(v.quantity)||v.quantity<1||v.quantity>20||!(v.budgetMinor===null||Number.isSafeInteger(v.budgetMinor)&&v.budgetMinor>=100&&v.budgetMinor<=1000000))return null;
+ if(!v||!uuid.test(v.visitId??'')||!durableQueries.has(v.query)||!Number.isSafeInteger(v.nextOffset)||v.nextOffset<1||v.nextOffset>5000||!Number.isSafeInteger(v.expires)||!Number.isSafeInteger(v.quantity)||v.quantity<1||v.quantity>200||!(v.budgetMinor===null||Number.isSafeInteger(v.budgetMinor)&&v.budgetMinor>=100&&v.budgetMinor<=1000000))return null;
  return {visitId:v.visitId,query:v.query,nextOffset:v.nextOffset,expires:v.expires,quantity:v.quantity,budgetMinor:v.budgetMinor};
 }
 export function nativeMenuIntent(raw){
@@ -20,8 +21,8 @@ export function nativeMenuIntent(raw){
  if(/^(?:mas opciones|ver mas|siguiente pagina)$/.test(t))return {more:true};
  if(/^(?:menu|ver menu|ver el menu|muestrame el menu|carta|ver carta|que tienen|que hay de comer|catalogo|ver catalogo)$/.test(t))return {query:'',quantity:1,budgetMinor:null};
  const budget=t.match(/\b(?:presupuesto(?: de)?|tengo|tenemos|hasta|maximo|no mas de)\s*\$?(\d{1,4})(?:\s*(?:pesos|mxn))?(?=$|[ ,])/);
- const people=t.match(/\b(?:para|somos)\s+([1-9]|1\d|20)\s+(?:personas|comensales)\b/);
- if(/\b(?:para|somos)\s+(?:2[1-9]|[3-9]\d|\d{3})\s+(?:personas|comensales)\b/.test(t))return {invalidGroup:true};
+ const people=t.match(/\b(?:para|somos)\s+(\d{1,4})\s+(?:personas|comensales)\b/);
+ if(people&&(Number(people[1])<1||Number(people[1])>200))return {invalidGroup:true};
  const food=t.match(/\b(tacos al pastor|tacos de asada|tacos de birria|tacos?|hamburguesas?|quesadillas?|pizza|birria|pozole|enchiladas?|tortas?|sushi|pollo|burritos?|tamales?|ensaladas?|bebidas?|postres?|entradas?)\b/)?.[0];
  const recommendation=/\b(?:recomiendame|recomiendas|tengo hambre|no se que comer|opciones economicas)\b/.test(t);
  if(budget||people||recommendation){
@@ -52,7 +53,7 @@ function safePhoto(v){
 export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
  const intent=nativeMenuIntent(raw);
  if(!intent)return null;
- if(intent.invalidGroup)return {text:'Por ahora puedo estimar hasta 20 unidades por opción. Para grupos mayores, podemos consultar el menú y dividir la selección.'};
+ if(intent.invalidGroup)return {text:'Puedo calcular opciones para 1 a 200 comensales, con máximo 100 unidades de cada variante. Para un grupo mayor, consulta al personal.'};
  if(intent.invalidBudget)return {text:'Indícame un presupuesto de prueba entre $1 y $10,000 MXN.'};
  let query=intent.query,quantity=intent.quantity,budgetMinor=intent.budgetMinor,offset=0;
  if(intent.more){
@@ -71,7 +72,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
  delete session.nativeMenuSelection;delete session.nativeCartEdit;
  for(const rawOffer of page.offers.slice(0,6)){
   const o=cleanOffer(rawOffer);
-  if(!o||o.storeId!==port.visit.storeId||o.branchId!==port.visit.branchId)continue;
+  if(!o||o.storeId!==port.visit.storeId||o.branchId!==port.visit.branchId||quantity>100)continue;
   const fresh=cleanOffer(await port.read(o));if(!stable(o,fresh)||fresh.tracked&&fresh.stock<quantity)continue;
   const total=quoteOrder({lines:[{unitMinor:BigInt(o.priceMinor),quantity}],fulfillment:'dine_in',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}).totalMinor;
   if(budgetMinor!==null&&total>BigInt(budgetMinor))continue;
@@ -92,8 +93,10 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   session.nativeMenuSelection={visitId:port.visit.sessionId,code,expires:now+300000,ownVersion:own.ownVersion,offers:choices};
   for(let i=0;i<cards.length;i++)cards[i].reply_markup={inline_keyboard:[[{text:'Elegir producto',callback_data:'native:choose:'+(i+1)+':'+code}]]};
  }
+ const combinations=quantity>1?await suggestGroupCombinations(page.offers,port,quantity,budgetMinor):[];
+ await port.assertVisit();
  const heading=clean(page.restaurant?.storeName,80)+' · '+clean(page.table,80);
- return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré opciones disponibles en esta página con esos criterios.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':''),menuCards:cards,reply_markup:{keyboard:[[{text:'Ver menú'},{text:'Bebidas'},{text:'Postres'}],...(hasNext?[[{text:'Más opciones'}]]:[]),...(typeof port.cartPreview==='function'?[[{text:'Mi carrito'}]]:[])],resize_keyboard:true,one_time_keyboard:true}};
+ return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré una opción individual que cumpla esos criterios en esta página.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':'')+groupCombinationText(combinations,quantity),menuCards:cards,reply_markup:{keyboard:[[{text:'Ver menú'},{text:'Bebidas'},{text:'Postres'}],...(hasNext?[[{text:'Más opciones'}]]:[]),...(typeof port.cartPreview==='function'?[[{text:'Mi carrito'}]]:[])],resize_keyboard:true,one_time_keyboard:true}};
 }
 export async function sendNativeMenuReply({api,photoSender,chatId,reply}){
  // Only this host-owned rendering path can upload bounded verified local bytes.
