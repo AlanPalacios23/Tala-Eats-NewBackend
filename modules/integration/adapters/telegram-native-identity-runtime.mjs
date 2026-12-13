@@ -113,7 +113,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
      const db=await config.integrationPool.connect();let row;
      try{
       const buyer=await (await import('./catalog-checkout-lab.ts')).resolveLinkedBuyer(menuConfig,sessionToken,db);
-      const found=await db.query(`SELECT i.m1_order_id,i.m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.dine_in_checkout_bindings b USING(intent_id) JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id) WHERE i.m4_customer_id=$1 AND i.m1_buyer_id=$2 AND b.customer_id=$1 AND b.session_id=$3 AND i.state='payment_created' LIMIT 2`,[actor.userId,buyer,sessionId]);
+      const found=await db.query(`SELECT i.m1_order_id,i.m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.dine_in_checkout_bindings b USING(intent_id) JOIN tala_integration_v2.hosted_checkout_claims q USING(intent_id) WHERE i.m4_customer_id=$1 AND i.m1_buyer_id=$2 AND b.customer_id=$1 AND b.session_id=$3 AND i.state='payment_created' LIMIT 2`,[actor.userId,buyer,sessionId]);
       if(found.rowCount!==1)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
       row=found.rows[0];
      }finally{db.release();}
@@ -201,7 +201,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
        // Each notice commits separately, so a failed later send cannot
        // roll back previously delivered notices. Recheck consent each time.
        const order=(await config.ordersPool.query(`SELECT o.status,o.payment_status,
-        ARRAY(SELECT DISTINCT e.new_status FROM tala_core_v2.order_events e WHERE e.order_id=o.id) AS history
+        ARRAY(SELECT DISTINCT e.new_status::text FROM tala_core_v2.order_events e WHERE e.order_id=o.id) AS history
         FROM tala_core_v2.orders o JOIN tala_core_v2.accounts a ON a.id=o.buyer_id AND a.role='customer' AND a.is_active
         WHERE o.id=$1 AND o.buyer_id=$2 AND o.fulfillment='dine_in'`,[intent.m1_order_id,page.buyer])).rows[0];
        if(!order)continue;
