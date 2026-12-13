@@ -9,7 +9,8 @@ const fail=(code:string):never=>{throw Error('TELEGRAM_MODIFIER_'+code);};
 const flags={commercialReady:false as const,cartChanged:false as const,stockReserved:false as const,paymentConfirmed:false as const,previewOnly:true as const};
 function guard(){if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY')fail('LAB_ONLY');}
 const same=(a:FoodOffer,b:FoodOffer)=>a.storeId===b.storeId&&a.branchId===b.branchId&&a.variantId===b.variantId&&a.version===b.version&&a.priceMinor===b.priceMinor&&a.name===b.name&&a.label===b.label&&a.tracked===b.tracked;
-export function createTelegramModifierPreviewLab(pool:Pool,port:FoodCatalogPort){
+export function createTelegramModifierPreviewLab(pool:Pool,port:FoodCatalogPort,fulfillment:'pickup'|'dine_in'='pickup'){
+ if(!['pickup','dine_in'].includes(fulfillment))return fail('INPUT_INVALID');
  async function snapshot(ref:OfferRef){
   guard();
   if(!ref||![ref.storeId,ref.branchId,ref.variantId].every(x=>typeof x==='string'&&uuid.test(x)))return fail('REF_INVALID');
@@ -46,7 +47,7 @@ export function createTelegramModifierPreviewLab(pool:Pool,port:FoodCatalogPort)
    if(!same(first.offer,last.offer)||first.digest!==last.digest)return fail('STALE');
    if(last.offer.tracked&&last.offer.stock<input.quantity)return fail('STOCK');
    const unit=BigInt(last.offer.priceMinor)+price.extraMinor;
-   const q=quoteOrder({lines:[{unitMinor:unit,quantity:input.quantity}],fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+   const q=quoteOrder({lines:[{unitMinor:unit,quantity:input.quantity}],fulfillment,deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
    return {schemaDigest:last.digest,version:last.offer.version,baseUnitMinor:last.offer.priceMinor,extraUnitMinor:String(price.extraMinor),illustrativeUnitMinor:String(unit),quantity:input.quantity,labels:price.labels,itemsMinor:String(q.itemsMinor),serviceFeeMinor:String(q.serviceFeeMinor),illustrativeTotalMinor:String(q.totalMinor),currency:'MXN' as const,...flags};
   }
  };
