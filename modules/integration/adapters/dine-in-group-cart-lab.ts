@@ -70,6 +70,10 @@ function canonicalLines(scope:Scope,lines:LinkedCartLine[]){
  if(!Array.isArray(lines))return fail('DINE_IN_GROUP_CART_INVALID');
  return lines.length===0?[]:normalizedCart({...scope,lines}).lines.sort((a,b)=>a.variantId.localeCompare(b.variantId));
 }
+/** A reduction cannot add a variant, increase quantity or replace its frozen version. */
+export function isStrictDraftReduction(before:ReadonlyArray<LinkedCartLine>,after:ReadonlyArray<LinkedCartLine>){
+ return after.every(line=>before.some(old=>old.variantId===line.variantId&&old.expectedVariantVersion===line.expectedVariantVersion&&old.quantity>=line.quantity))&&after.reduce((n,l)=>n+l.quantity,0)<before.reduce((n,l)=>n+l.quantity,0);
+}
 export function aggregateDineInGroupLines(scope:Scope,contributions:ReadonlyArray<ReadonlyArray<LinkedCartLine>>){
  const combined=new Map<string,LinkedCartLine>();
  for(const lines of contributions){
@@ -264,7 +268,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     if(!fresh.required.includes(actor)||fresh.draftDigest!==input.expectedDraftDigest)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
     const snapshot:ConfiguredReviewSnapshot={kind:'configured_preview_v1',required:fresh.required,lines:[],quote:fresh.quote,contributions:fresh.contributions};
     const row=(await c.query<ReviewRow>(`INSERT INTO tala_integration_v2.dine_in_group_reviews(review_id,session_id,payer_id,mode,draft_digest,snapshot,expires_at)
-      VALUES($1,$2,$3,$4,$5,$6::jsonb,clock_timestamp()+interval '2 minutes') RETURNING review_id,payer_id,mode,draft_digest,snapshot,expires_at`,[op,id,actor,mode,fresh.draftDigest,JSON.stringify(snapshot)])).rows[0];
+      VALUES($1,$2,$3,$4,$5,$6::jsonb,clock_timestamp()+CASE WHEN $4='group' THEN interval '4 minutes' ELSE interval '2 minutes' END) RETURNING review_id,payer_id,mode,draft_digest,snapshot,expires_at`,[op,id,actor,mode,fresh.draftDigest,JSON.stringify(snapshot)])).rows[0];
     if(!row)return fail('DINE_IN_GROUP_REVIEW_INVALID');
     await c.query('INSERT INTO tala_integration_v2.dine_in_group_review_approvals(review_id,session_id,customer_id) VALUES($1,$2,$3)',[op,id,actor]);
     await c.query('INSERT INTO tala_integration_v2.dine_in_operations(actor_id,operation_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)',[actor,op,fingerprint,JSON.stringify({reviewId:op})]);
@@ -497,7 +501,10 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     const version=input.expectedVersion+1;
     const customLines=own?.custom_lines??[];
     if(lines.length+customLines.length>50)return fail('DINE_IN_GROUP_VARIANT_LIMIT');
-    if(all.some(r=>r.custom_lines.length)){
+    // Strict owner-only reductions are repairs, not quotes. Review and checkout still reprice all lines.
+    if(isStrictDraftReduction(own?.lines??[],lines)){
+     // Preserve custom lines, versions, operation fingerprint and fences.
+    }else if(all.some(r=>r.custom_lines.length)){
      customGate();
      const candidate=[...all.filter(r=>r.customer_id!==actor),{customer_id:actor,version,lines,custom_lines:customLines}];
      const mixed=configuredLines(candidate);
@@ -641,7 +648,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     if(fresh.draftDigest!==input.expectedDraftDigest)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
     const snapshot:ReviewSnapshot={required:fresh.required,lines:fresh.lines,quote:fresh.quote};
     const row=(await c.query<ReviewRow>(`INSERT INTO tala_integration_v2.dine_in_group_reviews(review_id,session_id,payer_id,mode,draft_digest,snapshot,expires_at)
-      VALUES($1,$2,$3,$4,$5,$6::jsonb,clock_timestamp()+interval '2 minutes') RETURNING review_id,payer_id,mode,draft_digest,snapshot,expires_at`,[op,id,actor,mode,fresh.draftDigest,JSON.stringify(snapshot)])).rows[0];
+      VALUES($1,$2,$3,$4,$5,$6::jsonb,clock_timestamp()+CASE WHEN $4='group' THEN interval '4 minutes' ELSE interval '2 minutes' END) RETURNING review_id,payer_id,mode,draft_digest,snapshot,expires_at`,[op,id,actor,mode,fresh.draftDigest,JSON.stringify(snapshot)])).rows[0];
     if(!row)return fail('DINE_IN_GROUP_REVIEW_INVALID');
     await c.query('INSERT INTO tala_integration_v2.dine_in_group_review_approvals(review_id,session_id,customer_id) VALUES($1,$2,$3)',[op,id,actor]);
     await c.query('INSERT INTO tala_integration_v2.dine_in_operations(actor_id,operation_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)',[actor,op,fingerprint,JSON.stringify({reviewId:op})]);
@@ -679,12 +686,17 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
      if((await paymentsPool.query('SELECT 1 FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type=\'FundsConfirmed.v1\'',[row.m8_payment_id])).rowCount)return fail('DINE_IN_GROUP_RESTORE_NOT_TERMINAL');
     }else if(order||(await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[row.intent_id])).rowCount)return fail('DINE_IN_GROUP_RESTORE_NOT_TERMINAL');
     const all=await read(c,id),own=all.find(x=>x.customer_id===actor);
-    noCustom(all);
-    if(!own||own.version!==row.original_version+1||own.lines.length!==0||own.version>=2147483646)return fail('DINE_IN_GROUP_RESTORE_DRAFT_CHANGED');
-    const lines=canonicalLines(scope,row.lines),aggregate=aggregateDineInGroupLines(scope,[...all.filter(x=>x.customer_id!==actor).map(x=>x.lines),lines]);
-    await previewLinkedDineInQuote(config,{...scope,lines:aggregate});
-    const version=own.version+1;
-    const changed=await c.query("UPDATE tala_integration_v2.dine_in_group_cart_contributions SET lines=$3::jsonb,version=$4,updated_at=clock_timestamp() WHERE session_id=$1 AND customer_id=$2 AND version=$5 AND lines='[]'::jsonb",[id,actor,JSON.stringify(lines),version,own.version]);
+    if(!own||own.version!==row.original_version+1||own.lines.length!==0||own.custom_lines.length!==0||own.version>=2147483646)return fail('DINE_IN_GROUP_RESTORE_DRAFT_CHANGED');
+    const lines=canonicalLines(scope,row.lines),version=own.version+1;
+    const candidate=[...all.filter(x=>x.customer_id!==actor),{customer_id:actor,version,lines,custom_lines:[]}];
+    if(candidate.some(x=>x.custom_lines.length)){
+     customGate();
+     await previewDineInConfiguredDraftLab(config,c,scope,configuredLines(candidate));
+    }else{
+     const aggregate=aggregateDineInGroupLines(scope,candidate.map(x=>x.lines));
+     await previewLinkedDineInQuote(config,{...scope,lines:aggregate});
+    }
+    const changed=await c.query("UPDATE tala_integration_v2.dine_in_group_cart_contributions SET lines=$3::jsonb,version=$4,updated_at=clock_timestamp() WHERE session_id=$1 AND customer_id=$2 AND version=$5 AND lines='[]'::jsonb AND custom_lines='[]'::jsonb",[id,actor,JSON.stringify(lines),version,own.version]);
     if(changed.rowCount!==1)return fail('DINE_IN_GROUP_RESTORE_DRAFT_CHANGED');
     await c.query('INSERT INTO tala_integration_v2.dine_in_group_restorations(review_id,customer_id,restored_version) VALUES($1,$2,$3)',[rid,actor,version]);
     return {reviewId:rid,version,restored:true as const,replayed:false,checkoutAuthorized:false as const};

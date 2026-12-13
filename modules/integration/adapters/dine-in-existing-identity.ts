@@ -51,6 +51,14 @@ export function createDineInExistingIdentityService(config:CatalogLabConfig&{qrK
        (status='delivered' AND payment_status='paid') OR (status='cancelled' AND payment_status IN ('failed','refunded')))) LIMIT 1`,
     [scope.sessionId,scope.storeId,scope.branchId,scope.tableId]);
    if(result.rowCount)throw new IntegrationError('DINE_IN_CLOSE_PENDING_ORDER');
+   // Require actual M6 compensation, not only the earlier M1 refund commit.
+   const refunded=(await config.ordersPool.query<{id:string}>(`SELECT id FROM tala_core_v2.orders WHERE fulfillment='dine_in' AND dine_in_session_id=$1 AND status='cancelled' AND payment_status='refunded'`,[scope.sessionId])).rows;
+   for(const order of refunded){
+    const bindings=(await config.integrationPool.query<{intent_id:string}>(`SELECT i.intent_id FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.dine_in_checkout_bindings b USING(intent_id) WHERE i.m1_order_id=$1 AND i.state='verified' AND b.session_id=$2 AND b.store_id=$3 AND b.branch_id=$4`,[order.id,scope.sessionId,scope.storeId,scope.branchId])).rows;
+    if(bindings.length!==1)throw new IntegrationError('DINE_IN_CLOSE_PENDING_COMPENSATION');
+    const released=await config.restaurantsPool.query(`SELECT 1 FROM tala_restaurants_v2.order_stock_holds h WHERE h.hold_id=$1 AND h.store_id=$2 AND h.branch_id=$3 AND h.state='released' AND h.m1_order_id IS NULL AND EXISTS(SELECT 1 FROM tala_restaurants_v2.order_stock_hold_events e WHERE e.hold_id=h.hold_id AND e.event_type='inventory.confirmed' AND e.order_id=$4) AND EXISTS(SELECT 1 FROM tala_restaurants_v2.order_stock_hold_events e WHERE e.hold_id=h.hold_id AND e.event_type='inventory.released')`,[bindings[0]!.intent_id,scope.storeId,scope.branchId,order.id]);
+    if(released.rowCount!==1)throw new IntegrationError('DINE_IN_CLOSE_PENDING_COMPENSATION');
+   }
   },
   async authenticateCustomer(credential){
    await boundary();

@@ -55,7 +55,7 @@ const operationId=(visitId,code,updateId)=>{
 };
 function cartText(cart){
  const own=cart.ownQuote,group=cart.quote;
- return 'Tu selección de prueba:\n'+(own?.lines?.length?own.lines.map(l=>l.quantity+' × '+l.name+' · '+money(BigInt(l.unitMinor)*BigInt(l.quantity))).join('\n').slice(0,1800):'Aún no tienes productos.')+'\nTu total estimado: '+money(own?.totalMinor??0)+' MXN\nTotal de la mesa: '+money(group?.totalMinor??0)+' MXN\nNo se reservó inventario ni se realizó ningún cobro.';
+ return 'Tu selección de prueba:\n'+(own?.lines?.length?own.lines.map(l=>l.quantity+' × '+l.name+' · '+money(BigInt(l.unitMinor)*BigInt(l.quantity))).join('\n'):'Aún no tienes productos.')+'\nTu total estimado: '+money(own?.totalMinor??0)+' MXN\nTotal de la mesa: '+money(group?.totalMinor??0)+' MXN\nNo se reservó inventario ni se realizó ningún cobro.';
 }
 async function showOwnCart(session,port,now){
  delete session.nativeMenuSelection;delete session.nativeCartEdit;
@@ -81,14 +81,14 @@ async function showOwnCart(session,port,now){
  if(custom.length){let estimate=null;try{if(typeof port.previewConfigured==='function')estimate=await port.previewConfigured();}catch{/* stored selections remain visible */}
  if(estimate&&estimate.ownVersion!==edit.ownVersion)throw Error('DINE_IN_MENU_CART_CHANGED');
  const totals=estimate?'\nTu total estimado: '+money(estimate.ownQuote?.totalMinor??0)+' MXN\nTotal estimado de la mesa: '+money(estimate.groupTotalMinor)+' MXN.':'\nNo hay cotización vigente.';
- await port.assertVisit();return {text:'Personalizaciones guardadas:\n'+custom.join('\n').slice(0,2300)+'\nProductos sin personalización:\n'+(labels.join('\n').slice(0,900)||'Ninguno')+totals+'\nRevisa la selección completa antes de confirmar.',reply_markup:{keyboard:[...edit.lines.map((_,i)=>[{text:'Editar '+(i+1)+' '+code},{text:'Quitar '+(i+1)+' '+code}]),...custom.map((_,i)=>[{text:'Quitar personalizacion '+(i+1)+' '+code}]),...(typeof port.previewReview==='function'?[[{text:'Revisar mi selección'},{text:'Revisar la mesa'}],[{text:'Ver revisión de mesa'}]]:[]),...(typeof port.restore==='function'?[[{text:'Recuperar mi carrito'}]]:[]),[{text:'Ver menú'}]],resize_keyboard:true,one_time_keyboard:true}};}
+ await port.assertVisit();return {text:'Personalizaciones guardadas:\n'+custom.join('\n')+'\nProductos sin personalización:\n'+(labels.join('\n')||'Ninguno')+totals+'\nRevisa la selección completa antes de confirmar.',reply_markup:{keyboard:[...edit.lines.map((_,i)=>[{text:'Editar '+(i+1)+' '+code},{text:'Quitar '+(i+1)+' '+code}]),...custom.map((_,i)=>[{text:'Quitar personalizacion '+(i+1)+' '+code}]),...(typeof port.previewReview==='function'?[[{text:'Revisar mi selección'},{text:'Revisar la mesa'}],[{text:'Ver revisión de mesa'}]]:[]),...(typeof port.restore==='function'?[[{text:'Recuperar mi carrito'}]]:[]),[{text:'Ver menú'}]],resize_keyboard:true,one_time_keyboard:true}};}
  if(typeof port.previewReview==='function'&&edit.lines.length){
   keyboard.unshift([{text:'Revisar mi selección',callback_data:'native:review:1:'+code},{text:'Revisar la mesa',callback_data:'native:review:2:'+code}],
    [{text:'Ver revisión de mesa',callback_data:'native:review:3:'+code}]);
  }
  if(typeof port.restore==='function')keyboard.push([{text:'Recuperar mi carrito',callback_data:'native:review:4:'+code}]);
  await port.assertVisit();
- return {text:(quote?cartText(quote):'Tu carrito requiere una nueva cotización. No hay total confirmado.')+(labels.length?'\n\nTus productos:\n'+labels.join('\n').slice(0,1800):''),...(keyboard.length?{reply_markup:{inline_keyboard:keyboard}}:{})};
+ return {text:(quote?cartText(quote):'Tu carrito requiere una nueva cotización. No hay total confirmado.')+(labels.length?'\n\nTus productos:\n'+labels.join('\n'):''),...(keyboard.length?{reply_markup:{inline_keyboard:keyboard}}:{})};
 }
 export async function nativeSelectionReply(raw,session,port,updateId,now=Date.now()){
  const intent=selectionIntent(raw);
@@ -111,10 +111,12 @@ export async function nativeSelectionReply(raw,session,port,updateId,now=Date.no
   if(!Number.isSafeInteger(updateId)||updateId<0)throw Error('DINE_IN_MENU_UPDATE_INVALID');
   const lines=own.ownLines.filter(l=>l.variantId!==selected.variantId);
   if(intent.kind==='change'){
-   const fresh=cleanOffer(await port.read({...port.visit,variantId:selected.variantId}));
-   if(!fresh||fresh.version!==selected.expectedVariantVersion||fresh.tracked&&fresh.stock<intent.quantity)return {text:'Cambió la disponibilidad o el precio. Quita el producto o vuelve a elegirlo desde el menú.'};
-   const modifiers=await port.describeModifiers(fresh);
-   if(modifiers.version!==fresh.version||modifiers.baseUnitMinor!==fresh.priceMinor||!Array.isArray(modifiers.groups)||modifiers.groups.length)return {text:'Cambió la configuración del producto. No modifiqué la cantidad.'};
+   if(intent.quantity>=selected.quantity){
+    const fresh=cleanOffer(await port.read({...port.visit,variantId:selected.variantId}));
+    if(!fresh||fresh.version!==selected.expectedVariantVersion||fresh.tracked&&fresh.stock<intent.quantity)return {text:'Cambió la disponibilidad o el precio. Quita el producto o vuelve a elegirlo desde el menú.'};
+    const modifiers=await port.describeModifiers(fresh);
+    if(modifiers.version!==fresh.version||modifiers.baseUnitMinor!==fresh.priceMinor||!Array.isArray(modifiers.groups)||modifiers.groups.length)return {text:'Cambió la configuración del producto. No modifiqué la cantidad.'};
+   }
    lines.push({...selected,quantity:intent.quantity});
   }
   await port.assertVisit();
@@ -132,7 +134,7 @@ export async function nativeSelectionReply(raw,session,port,updateId,now=Date.no
   await port.assertVisit();
   await port.saveCustomization({operationId:operationId(current.visitId,current.code,updateId),expectedVersion:current.ownVersion,line:{variantId:selected.variantId,quantity:pending.quantity,expectedVariantVersion:selected.version,schemaDigest:pending.schemaDigest,selections:pending.selections,expectedTotalMinor:pending.totalMinor}});
   delete session.nativeMenuSelection;delete session.nativeCartEdit;
-  return {text:'Guardé tu personalización en el borrador de la mesa. Todavía no se puede comprar ni se reservó inventario. Consulta Mi carrito para revisarla.'};
+  return {text:'Guardé tu personalización en el carrito de la mesa. Todavía no reservé inventario ni autoricé el pago. Consulta Mi carrito para revisar y confirmar.'};
  }
  const fresh=cleanOffer(await port.read(selected));
  if(!stable(selected,fresh)||fresh.tracked&&fresh.stock<intent.quantity)return {text:'Cambió el precio o disponibilidad. Consulta nuevamente el menú.'};
@@ -160,7 +162,7 @@ export async function nativeSelectionReply(raw,session,port,updateId,now=Date.no
    return {text:'Vista previa de '+intent.quantity+' × '+selected.name+'\n'+(preview.labels.join('\n')||'Sin extras')+'\nTotal estimado con servicio: '+money(preview.illustrativeTotalMinor)+' MXN.\nAún no guardé esta personalización en el carrito ni autoricé el pago.'};
   }
   session.nativeMenuSelection={...current,modifierDigest:modifiers.schemaDigest};
-  return {text:'Este producto tiene opciones de personalización:\n'+modifiers.groups.map((g,i)=>(i+1)+'. '+g.title+' (elige '+g.min+'–'+g.max+'):\n'+g.options.map((o,j)=>(j+1)+') '+o.title+' (+'+money(o.extraMinor)+')').join('\n')).join('\n').slice(0,2600)+'\nPara cotizar, indica los números de cada grupo separados por punto y coma (0 si es opcional). Ejemplo de formato: Personalizar '+intent.index+' '+intent.code+' cantidad 1 opciones '+modifiers.groups.map(g=>g.min===0?'0':Array.from({length:g.min},(_,i)=>i+1).join(',')).join(';')+'\nSolo vista previa. No agregué el producto.'};
+  return {text:'Este producto tiene opciones de personalización:\n'+modifiers.groups.map((g,i)=>(i+1)+'. '+g.title+' (elige '+g.min+'–'+g.max+'):\n'+g.options.map((o,j)=>(j+1)+') '+o.title+' (+'+money(o.extraMinor)+')').join('\n')).join('\n')+'\nPara cotizar, indica los números de cada grupo separados por punto y coma (0 si es opcional). Ejemplo de formato: Personalizar '+intent.index+' '+intent.code+' cantidad 1 opciones '+modifiers.groups.map(g=>g.min===0?'0':Array.from({length:g.min},(_,i)=>i+1).join(',')).join(';')+'\nSolo vista previa. No agregué el producto.'};
  }
  if(intent.kind==='customize')return {text:'El producto ya no tiene esas opciones. Consulta el menú nuevamente.'};
  if(intent.kind==='choose')return {text:'Elegiste '+selected.name+' — '+selected.label+'. ¿Cuántas unidades quieres? Se fijará la cantidad de este producto, no se sumará a la anterior.',reply_markup:{inline_keyboard:[1,2,3,6,10].map(n=>[{text:String(n)+' unidad(es)',callback_data:'native:set:'+intent.index+':'+intent.code+':'+n}])}};

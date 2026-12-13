@@ -105,8 +105,9 @@ export async function nativeConfiguredReviewReply(raw,session,port,now=Date.now(
   const p=await port.previewReview(action.mode);
   const text=describe(p);
   const code=randomBytes(4).toString('hex');
-  session.nativeConfiguredReview={visitId,operationId:randomUUID(),digest:p.draftDigest,mode:action.mode,code,expires:now+120000,kind:'freeze',plain:p.plain===true};
-  return {text:'Revisión de prueba '+(action.mode==='group'?'de toda la mesa':'de tu selección')+':\n'+text+'\nConfirmar solo congela esta revisión durante dos minutos. No autoriza pagos.',reply_markup:keyboard('Confirmar revision '+code)};
+  const minutes=action.mode==='group'?4:2;
+  session.nativeConfiguredReview={visitId,operationId:randomUUID(),digest:p.draftDigest,mode:action.mode,code,expires:now+minutes*60000,kind:'freeze',plain:p.plain===true};
+  return {text:'Revisión de prueba '+(action.mode==='group'?'de toda la mesa':'de tu selección')+':\n'+text+'\nConfirmar congela esta revisión durante '+minutes+' minutos. No autoriza pagos.',reply_markup:keyboard('Confirmar revision '+code)};
  }
  if(action.kind==='read'){
   const existing=cleanConfiguredReviewState(session.nativeConfiguredReview);
