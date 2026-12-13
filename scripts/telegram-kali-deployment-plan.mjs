@@ -6,9 +6,10 @@ import {execFileSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {lstat,realpath} from 'node:fs/promises';
+import {inspectMenuDigitalConfig} from './telegram-menu-digital-config.mjs';
 const [mode,sha]=process.argv.slice(2);
 function deny(){console.error('DEPLOY_PLAN_DENIED');process.exit(2);}
-if(!['--manifest','--inspect'].includes(mode)||!/^[a-f0-9]{40}$/.test(sha??''))deny();
+if(!['--manifest','--inspect','--inspect-menu-digital'].includes(mode)||!/^[a-f0-9]{40}$/.test(sha??''))deny();
 const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:8*1024*1024}).trim();
 const groups=[
  ['tala_core_v2_test','TELEGRAM_ORDERS_QUOTE_DB_URL',['migrations/','modules/integration/m1-extension/','modules/whatsapp/migrations/']],
@@ -54,9 +55,11 @@ const configGroups={
  compensation:{TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL:'I_APPROVE_SYNTHETIC_FULL_COUPON_REFUND_ONLY',TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL:'I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY'},
  delivery:{TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY',TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_DIGITAL_DELIVERY_ONLY',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'true',TALA_TELEGRAM_TRACKING_APPROVAL:'I_APPROVE_PRIVATE_LAB_ORDER_LOCATION_SHARE_ONLY'}
 };
-const report={source:sha,commercialReady:false,executed:false,databases:[],flags:{},media:'NOT_CONFIGURED',merchantScope:'NOT_CHECKED',history:'REQUIRES_REVIEWED_BASELINE_AND_CHECKSUMS'};
+const menuProfile=mode==='--inspect-menu-digital';
+const report={source:sha,profile:menuProfile?'menu-digital-private-test':'legacy-pilot',commercialReady:false,executed:false,databases:[],flags:{},media:'NOT_CONFIGURED',merchantScope:'NOT_CHECKED',history:'REQUIRES_REVIEWED_BASELINE_AND_CHECKSUMS'};
 let incomplete=false;
 try{
+ if(menuProfile){report.menuDigital=inspectMenuDigitalConfig(process.env);if(!report.menuDigital.ready)incomplete=true;}
  const base=url(process.env.TELEGRAM_STATE_DB_URL,'tala_integration_v2_test');
  const root=await connect(base,'tala_integration_v2_test');
  const available=new Set((await root.query("SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")).rows.map(r=>r.datname));
@@ -65,7 +68,7 @@ try{
   const entry={db:m.db,expectedMigrations:m.files.length,exists:available.has(m.db),configured:m.env?Boolean(process.env[m.env]):null};
   report.databases.push(entry);
   if(!entry.exists){entry.status='MISSING_DATABASE';incomplete=true;continue;}
-  const missing=Boolean(m.env&&!entry.configured);
+  const missing=Boolean(m.env&&!entry.configured&&(!menuProfile||m.env!=='TELEGRAM_DEMO_LOCATIONS_DB_URL'));
   if(missing)incomplete=true;
   try{
    const u=m.env&&entry.configured?url(process.env[m.env],m.db):new URL(base);u.pathname='/'+m.db;
@@ -81,7 +84,7 @@ try{
    entry.history='UNVERIFIED';
   }catch{entry.status='CONNECTION_DENIED';incomplete=true;}
  }
- for(const [name,flags] of Object.entries(configGroups)){
+ for(const [name,flags] of Object.entries(menuProfile?{}:configGroups)){
   report.flags[name]=Object.entries(flags).map(([key,expected])=>({key,status:process.env[key]===expected?'MATCH':process.env[key]?'INVALID':'MISSING'}));
   if(report.flags[name].some(x=>x.status!=='MATCH'))incomplete=true;
  }
@@ -92,7 +95,8 @@ try{
  }
  if(report.media!=='PRIVATE_ROOT')incomplete=true;
  const orders=connected.get('tala_core_v2_test'),restaurants=connected.get('tala_restaurants_v2_test');
- if(orders&&restaurants){
+ if(menuProfile){report.merchantScope='REQUIRES_AUTHENTICATED_M4_M1_M6_STAFF_PROBE';incomplete=true;}
+ else if(orders&&restaurants){
   try{
    const actors=(await orders.query("SELECT id FROM tala_core_v2.accounts WHERE email='telegram-demo-merchant@example.test' AND role='merchant' AND is_active")).rows;
    if(actors.length!==1)throw Error('FIXTURE');
