@@ -2,7 +2,7 @@
 import {cleanRecommendationPreference} from './recommendations.mjs';
 import {cleanOnboarding} from './onboarding.mjs';
 import {cleanNativeMenuPage} from './native-menu.mjs';
-import {cleanNativeMenuSelection} from './native-menu-selection.mjs';
+import {cleanNativeCartEdit,cleanNativeMenuSelection} from './native-menu-selection.mjs';
 import {createHmac,randomUUID} from 'node:crypto';
 import {openSync,closeSync,fsyncSync,writeFileSync,readFileSync,lstatSync,renameSync,unlinkSync,constants} from 'node:fs';
 import {cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket} from './catalog-cart.mjs';
@@ -23,6 +23,7 @@ export function cleanSession(s,restore=false){
  if(roles.has(s.role))out.role=s.role;
  const menu=cleanNativeMenuPage(s.nativeMenuPage);if(consent?.role==='customer'&&menu)out.nativeMenuPage=menu;
  const selection=cleanNativeMenuSelection(s.nativeMenuSelection);if(consent?.role==='customer'&&selection)out.nativeMenuSelection=selection;
+ const edit=cleanNativeCartEdit(s.nativeCartEdit);if(consent?.role==='customer'&&edit)out.nativeCartEdit=edit;
  if(s.welcomed===true)out.welcomed=true;
  // QR payload is not kept on disk; only bounded semantic state.
  if(plain(s.food)&&foods.has(s.food.food)){
