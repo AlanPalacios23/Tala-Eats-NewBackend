@@ -146,3 +146,16 @@ test('M3 coupon snapshot SQL independently rejects forged discount and preserves
   const a=await auditInternalLedger(pool,{orderIds:[orderId],limit:1});assert.equal(a.consistent,1);assert.equal(a.entries[0].totalMinor,'7760');
  }finally{await pool.end();}
 });
+
+test('M3 native table service: SQL checks exact policy and one held allocation',{skip:!enabled,timeout:30000},async()=>{
+ const pool=new Pool({connectionString:url});
+ try{
+  const table={currency:'MXN',policyVersion:'dine-in-2026-12-v1-17pct-7pct-cap2500',fulfillment:'dine_in',itemsMinor:'4000',merchantCommissionMinor:'680',merchantPayableMinor:'3320',serviceFeeMinor:'280',deliveryFeeMinor:'0',driverPayableMinor:'0',tipMinor:'0',totalMinor:'4280',platformGrossMinor:'960'};
+  const input={orderId:randomUUID(),restaurantId:randomUUID(),commandKey:key(),snapshot:table};
+  const results=await Promise.all([recordLabHeldAllocation(pool,input),recordLabHeldAllocation(pool,input)]);
+  assert.equal(results.filter(x=>!x.replayed).length,1);
+  assert.equal((await readMerchantFinancialBalance(pool,input.restaurantId)).pendingMinor,'3320');
+  const invalid={...table,merchantCommissionMinor:'679',merchantPayableMinor:'3321',platformGrossMinor:'959'};
+  assert.equal((await pool.query('SELECT tala_finance_v2.valid_snapshot($1::jsonb) AS ok',[JSON.stringify(invalid)])).rows[0].ok,false);
+ }finally{await pool.end();}
+});

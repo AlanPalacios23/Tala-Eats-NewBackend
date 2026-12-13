@@ -48,7 +48,7 @@ export function validateFinancialSnapshot(input){
   }
   if(!input||typeof input!=='object'||Array.isArray(input)||
     Object.keys(input).sort().join('|')!==EXPECTED_KEYS.join('|')||
-    input.currency!=='MXN'||!['pickup','delivery'].includes(input.fulfillment)||
+    input.currency!=='MXN'||!['pickup','delivery','dine_in'].includes(input.fulfillment)||
     typeof input.policyVersion!=='string'||
     !/^[A-Za-z0-9_.:-]{1,96}$/.test(input.policyVersion))
     throw new FinanceError('FINANCE_SNAPSHOT_INVALID');
@@ -63,6 +63,15 @@ export function validateFinancialSnapshot(input){
   if(input.fulfillment==='pickup'&&
     (m.deliveryFeeMinor!==0n||m.driverPayableMinor!==0n||m.tipMinor!==0n))
     throw new FinanceError('FINANCE_PICKUP_INVALID');
+  const dineInPolicy='dine-in-2026-12-v1-17pct-7pct-cap2500';
+  if(input.fulfillment==='dine_in'||input.policyVersion===dineInPolicy){
+    const fee=(m.itemsMinor*700n+5000n)/10000n;
+    if(input.fulfillment!=='dine_in'||input.policyVersion!==dineInPolicy||
+       m.deliveryFeeMinor!==0n||m.driverPayableMinor!==0n||m.tipMinor!==0n||
+       m.merchantCommissionMinor!==(m.itemsMinor*1700n+5000n)/10000n||
+       m.serviceFeeMinor!==(fee>2500n?2500n:fee))
+      throw new FinanceError('FINANCE_DINE_IN_INVALID');
+  }
   if(input.fulfillment==='delivery'&&
     (m.deliveryFeeMinor===0n||m.driverPayableMinor===0n))
     throw new FinanceError('FINANCE_DELIVERY_INVALID');

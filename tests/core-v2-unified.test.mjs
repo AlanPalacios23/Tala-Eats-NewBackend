@@ -57,7 +57,7 @@ test('Kali deployment planner pins all ten TEST database migration groups withou
  assert.ok(group('tala_integration_v2_test').some(x=>x.path.endsWith('040_dine_in_group_review_lab.sql')));
  assert.ok(group('tala_integration_v2_test').some(x=>x.path.endsWith('039_dine_in_group_cart_lab.sql')));
  assert.ok(group('tala_integration_v2_test').some(x=>x.path.endsWith('036_dine_in_table_sessions.sql')));
- assert.equal(group('tala_finance_v2_test').length,9);
+ assert.equal(group('tala_finance_v2_test').length,10);
  assert.equal(group('tala_locations_v2_test').length,2);
  assert.ok(group('tala_core_v2_test').some(x=>x.path.endsWith('007_food_modifiers_flows_lab.sql')));
  assert.ok(group('tala_payments_v2_test').some(x=>x.path.endsWith('005_hosted_terminal_evidence.sql')));
