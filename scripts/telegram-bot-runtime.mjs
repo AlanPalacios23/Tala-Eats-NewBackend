@@ -2,6 +2,7 @@ import {createDemoAccessRegistry,isWithdrawal} from '../src/modules/telegram/onb
 import {parseConfig,parseUpdate,telegramApi} from '../src/modules/telegram/pilot.mjs';
 import {createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
 import {respondToPilot} from '../src/modules/telegram/respond.mjs';
+import {sendNativeMenuReply,createNativeMenuPhotoSender} from '../src/modules/telegram/native-menu.mjs';
 import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
 import {miniAppConfig} from '../src/modules/telegram/miniapp-auth.mjs';
 import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
@@ -27,6 +28,8 @@ async function main(){
  const nativeRequested=Boolean(process.env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL||process.env.TELEGRAM_NATIVE_PHONE_KEY||process.env.TELEGRAM_NATIVE_M4_PEPPER);
  if(nativeRequested&&!pgStateRequested)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');
  const nativeIdentity=nativeRequested?await (await import('../modules/integration/adapters/telegram-native-identity-runtime.mjs')).openTelegramNativeIdentityLab(process.env,{token,allowed}):null;
+ if(process.env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL&&!nativeIdentity?.menu)throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
+ const nativePhotoSender=nativeIdentity?.menu?createNativeMenuPhotoSender(token):null;
  const catalog=process.env.TELEGRAM_CATALOG_DB_URL?await (await import('../modules/integration/adapters/telegram-catalog-runtime.ts')).openTelegramCatalogLab(process.env):null;
  const mini=miniAppConfig(process.env);
  const access=createDemoAccessRegistry();
@@ -51,6 +54,7 @@ async function main(){
  console.log('TELEGRAM_M1_QUOTE_LAB='+Boolean(catalog?.port?.preview));
  console.log('TELEGRAM_CUSTOMER_ACCESS_LAB='+Boolean(demoAccount));
  console.log('TELEGRAM_NATIVE_IDENTITY_LAB='+Boolean(nativeIdentity));
+ console.log('TELEGRAM_DINE_IN_NATIVE_MENU='+Boolean(nativeIdentity?.menu));
  console.log('TELEGRAM_TEST_ORDER_PREPARATION='+Boolean(demoAccount?.port.purchaseEnabled));
  console.log('TELEGRAM_OFFLINE_PAYMENT_LAB='+Boolean(demoAccount?.port.offlinePaymentEnabled));
  console.log('TELEGRAM_OPERATOR_FIXTURES='+Boolean(demoAccount?.operator));
@@ -81,6 +85,23 @@ async function main(){
      if(answer)try{await api('sendMessage',{chat_id:id,...answer});console.log('TELEGRAM_NATIVE_IDENTITY_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
      continue;
     }
+    // Native menu presentation is a separate read-only dine-in path. Never
+    // fall back to pickup search or the old DEMO cart when the visit is absent.
+    if(nativeIdentity?.menu&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&state.get(u.message.chat.id).onboarding?.role==='customer'&&nativeIdentity.menu.matches(u)){
+     const id=u.message.chat.id;
+     if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
+     await api('sendChatAction',{chat_id:id,action:'typing'}).catch(()=>{});
+     const answer=await serialize(async()=>{
+      const session=state.get(id);
+      const reply=await nativeIdentity.menu.handle(u,session,assistant);
+      if(!reply)return null;
+      try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+      return reply;
+     });
+     offset=u.update_id+1;
+     if(answer)try{await sendNativeMenuReply({api,photoSender:nativePhotoSender,chatId:id,reply:answer});console.log('TELEGRAM_NATIVE_MENU_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+     continue;
+    }
     const m=parseUpdate(u,allowed);
     if(!m){console.log('TELEGRAM_UPDATE_SKIPPED=NOT_ALLOWED_OR_UNSUPPORTED');offset=u.update_id+1;continue;}
     if(!m.callbackId&&(!Number.isSafeInteger(m.date)||m.date<started||m.date>Math.floor(Date.now()/1000)+60)){console.log('TELEGRAM_UPDATE_SKIPPED=STALE_OR_CLOCK');offset=u.update_id+1;continue;}
@@ -91,7 +112,10 @@ async function main(){
     const reply=await serialize(async()=>{
     const session=state.get(m.chatId);
     const beforeRole=session.onboarding?.role;
-    let answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),visualCatalogEnabled,onboarding:{access,subject:m.chatId,chatVerified:true}});
+    let answer;
+    if(nativeIdentity?.menu&&session.onboarding?.role==='customer'&&!isWithdrawal(m.text)&&!/^onboard:/.test(m.text)&&!/^\/start(?: |$)/.test(m.text)&&!/^role:(?:merchant|driver)$/.test(m.text)){
+     answer={text:'Puedo mostrarte el menú de tu mesa. Dime qué se te antoja, tu presupuesto o cuántas personas son. Las acciones de carrito desde este nuevo menú aún no están habilitadas.',reply_markup:{keyboard:[[{text:'Ver menú'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
+    }else answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),visualCatalogEnabled,onboarding:{access,subject:m.chatId,chatVerified:true}});
     if(nativeIdentity&&beforeRole!=='customer'&&session.onboarding?.role==='customer')answer={text:'¡Bienvenido! Para identificarte sin correo ni contraseña, registra tu cuenta de prueba. Solo admite contactos ficticios; no compartas datos reales.',reply_markup:{keyboard:[[{text:'Registrar mi cuenta'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
     // Persist before sending; if the process dies, do not apply the same mutation twice.
     try{if(!await state.commit(m.chatId,m.updateId,session,{withdrawal:isWithdrawal(m.text)}))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
