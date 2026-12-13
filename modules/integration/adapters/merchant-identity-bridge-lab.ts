@@ -67,7 +67,7 @@ function orderProjection(r:OrderRow){
  return {orderId:r.id,status:r.status,version:r.version,fulfillment:r.fulfillment,paymentMethod:r.payment_method,
   paymentStatus:r.payment_status,currency:r.currency,totalMinor:r.total_minor,createdAt:new Date(r.created_at).toISOString()};
 }
-async function withReadScope<T>(config:Config,input:Scope&{sessionToken:string},fn:(scope:Scope&{m1RestaurantId:string},m1:string)=>Promise<T>){
+async function withReadScope<T>(config:Config,input:Scope&{sessionToken:string},fn:(scope:Scope&{m1RestaurantId:string},m1:string,c:PoolClient)=>Promise<T>){
  await verifyConfig(config);const m4=await merchant(config,input.sessionToken);
  return tx(config,async c=>{
   await lock(c,m4);
@@ -75,7 +75,7 @@ async function withReadScope<T>(config:Config,input:Scope&{sessionToken:string},
   if(!binding)return fail('M11_IDENTITY_LINK_NOT_FOUND');
   if(binding.revoked)return fail('M11_IDENTITY_LINK_REVOKED');
   const scope=await verifyScope(config,c,m4,binding.m1_merchant_id,input);
-  return fn(scope,binding.m1_merchant_id);
+  return fn(scope,binding.m1_merchant_id,c);
  });
 }
 export function createMerchantIdentityBridgeLab(config:Config){
@@ -185,6 +185,27 @@ export function createMerchantIdentityBridgeLab(config:Config){
       orders:rows.rows.slice(0,limit).map(r=>({orderId:r.id,status:r.status,version:r.version,tableId:r.table_id,sessionId:r.session_id,createdAt:new Date(r.created_at).toISOString(),lines:r.lines})),
       truncated:rows.rows.length>limit,...flags,testOnly:true as const};
     }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+   });
+  },
+  /** Dine-in only: hold M11 merchant identity and active visit locks until
+   * the existing transactional M1 command commits. No PIN or driver needed. */
+  advanceDineInKitchenOrder:async(input:Scope&{sessionToken:string;orderId:string;tableId:string;sessionId:string;operationId:string;expectedVersion:string;target:MerchantOrderAction|'delivered'})=>{
+   if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_KITCHEN_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_KITCHEN_ONLY')return fail('DINE_IN_KITCHEN_DISABLED');
+   const id=validUuid(input.orderId),op=validUuid(input.operationId),tableId=validUuid(input.tableId),sessionId=validUuid(input.sessionId);
+   if(typeof input.expectedVersion!=='string'||!/^[1-9]\d{0,18}$/.test(input.expectedVersion)||BigInt(input.expectedVersion)>9223372036854775806n||!['confirmed','preparing','ready','delivered'].includes(input.target))return fail('M11_MERCHANT_COMMAND_INVALID');
+   return withReadScope(config,input,async(scope,m1,db)=>{
+    const checks=await Promise.all([config.usersPool,config.restaurantsPool,config.ordersPool,db].map(async p=>(await p.query<{local:boolean}>("SELECT inet_server_addr()=inet '127.0.0.1' AS local")).rows[0]?.local===true));
+    if(!checks.every(Boolean))return fail('M11_LAB_ONLY');
+    const table=(await db.query('SELECT 1 FROM tala_integration_v2.dine_in_tables WHERE id=$1 AND store_id=$2 AND branch_id=$3 AND enabled FOR SHARE',[tableId,scope.storeId,scope.branchId]));
+    if(table.rowCount!==1)return fail('DINE_IN_KITCHEN_VISIT_UNAVAILABLE');
+    const visit=await db.query('SELECT 1 FROM tala_integration_v2.dine_in_sessions WHERE id=$1 AND table_id=$2 AND store_id=$3 AND branch_id=$4 AND closed_at IS NULL FOR SHARE',[sessionId,tableId,scope.storeId,scope.branchId]);
+    if(visit.rowCount!==1)return fail('DINE_IN_KITCHEN_VISIT_UNAVAILABLE');
+    const found=await config.ordersPool.query('SELECT 1 FROM tala_core_v2.orders o WHERE o.restaurant_id=$1 AND '+activeMembership+' AND o.id=$3 AND o.fulfillment=\'dine_in\' AND o.dine_in_store_id=$4 AND o.dine_in_branch_id=$5 AND o.dine_in_table_id=$6 AND o.dine_in_session_id=$7',[scope.m1RestaurantId,m1,id,scope.storeId,scope.branchId,tableId,sessionId]);
+    if(!found.rowCount)return fail('M11_MERCHANT_ORDER_NOT_FOUND');
+    try{
+     const result=await advanceMerchantOrder(config.ordersPool,{orderId:id,actorId:m1,commandKey:op,expectedVersion:BigInt(input.expectedVersion),target:input.target,dineInContext:{storeId:scope.storeId,branchId:scope.branchId,tableId,sessionId}});
+     return {orderId:result.orderId,status:result.status,version:String(result.version),replayed:result.replayed,tableId,sessionId,commercialReady:false as const,testOnly:true as const,financialWrites:false as const};
+    }catch(e){if(e instanceof MerchantOrderError)throw new IntegrationError('M11_MERCHANT_'+e.code);throw e;}
    });
   },
   /** LAB-only kitchen action. M1 remains sole owner of state/event/outbox writes.
