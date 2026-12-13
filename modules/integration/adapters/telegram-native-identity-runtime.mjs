@@ -4,21 +4,31 @@
 import pg from 'pg';
 import {createTelegramContactRegistrationLab} from './telegram-contact-registration-lab.mjs';
 import {readAuthenticatedProfile} from '../../users/src/auth.ts';
-const allowedText=new Set(['Registrar mi cuenta','Mi cuenta','Cancelar registro','Desvincular mi número']);
+import {normalizeCustomerText,accountIntent} from '../../../src/modules/telegram/customer-intents.mjs';
+export function nativeIdentityAction(raw){
+ if(typeof raw!=='string'||raw.length>500||/[\u0000-\u001f\u007f]/.test(raw))return null;
+ const t=normalizeCustomerText(raw);
+ if(t==='cancelar registro')return 'Cancelar registro';
+ if(t==='desvincular mi numero')return 'Desvincular mi número';
+ if(!accountIntent(t))return null;
+ return /(?:crear|registrar|registrarme|darme de alta|hacerme una cuenta)/.test(t)?'Registrar mi cuenta':'Mi cuenta';
+}
 const menu={keyboard:[[{text:'Registrar mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true};
 export function createNativeIdentityChatHandler(config,port=createTelegramContactRegistrationLab(config)){
  return async function handle(update){
   const m=update?.message;
-  if(!m||m.chat?.type!=='private'||m.chat.id!==m.from?.id||m.from.is_bot!==false||!config.allowed.has(String(m.from.id))||(!m.contact&&!allowedText.has(m.text)))return null;
+  if(!m||m.chat?.type!=='private'||m.chat.id!==m.from?.id||m.from.is_bot!==false||!config.allowed.has(String(m.from.id))||(!m.contact&&!nativeIdentityAction(m.text)))return null;
+  const action=m.contact?null:nativeIdentityAction(m.text);
+  const command=action?{...update,message:{...m,text:action}}:update;
   try{
    if(m.contact){
     const registered=await port.register(update);
     if(!registered.registered)throw Error('TELEGRAM_NATIVE_ACCOUNT_DENIED');
     return {text:'¡Listo! Tu cuenta de prueba está vinculada a Telegram. Ya puedes identificarte aquí sin contraseña ni correo. No se habilitan compras reales.',reply_markup:{remove_keyboard:true}};
    }
-   if(m.text==='Registrar mi cuenta')return (await port.begin(update)).prompt;
-   if(m.text==='Cancelar registro'){await port.cancel(update);return {text:'Registro cancelado. No necesitas compartir tu número.',reply_markup:{remove_keyboard:true}};}
-   if(m.text==='Desvincular mi número'){await port.revoke(update);return {text:'Tu vínculo de prueba fue revocado. Para recuperarlo necesitarás una revisión independiente.',reply_markup:{remove_keyboard:true}};}
+   if(action==='Registrar mi cuenta')return (await port.begin(command)).prompt;
+   if(action==='Cancelar registro'){await port.cancel(command);return {text:'Registro cancelado. No necesitas compartir tu número.',reply_markup:{remove_keyboard:true}};}
+   if(action==='Desvincular mi número'){await port.revoke(command);return {text:'Tu vínculo de prueba fue revocado. Para recuperarlo necesitarás una revisión independiente.',reply_markup:{remove_keyboard:true}};}
    return await port.withCustomer(update,async token=>{
     const profile=await readAuthenticatedProfile(config.usersPool,{sessionToken:token,secret:config.usersPasswordPepper});
     return {text:'Tu cuenta de prueba está activa. Te identificamos por tu chat privado de Telegram.',reply_markup:{remove_keyboard:true}};
@@ -47,6 +57,6 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
  }
  try{
   const config={integrationPool:await connect(env.TELEGRAM_STATE_DB_URL,'tala_integration_v2_test'),usersPool:await connect(env.TELEGRAM_DEMO_USERS_DB_URL,'tala_users_v2_test'),ordersPool:await connect(env.TELEGRAM_ORDERS_QUOTE_DB_URL,'tala_core_v2_test'),botToken:token,allowed,phoneKey:Buffer.from(env.TELEGRAM_NATIVE_PHONE_KEY,'hex'),usersPasswordPepper:Buffer.from(env.TELEGRAM_NATIVE_M4_PEPPER,'hex')};
-  return {handle:createNativeIdentityChatHandler(config),close};
+  return {handle:createNativeIdentityChatHandler(config),matches:update=>Boolean(update?.message?.contact||nativeIdentityAction(update?.message?.text)),close};
  }catch(e){await close();throw e;}
 }
