@@ -1,0 +1,52 @@
+# Menú Inteligente V1.0 — preparación GO
+Referencia funcional certificada: 48889e4d180e0db4aa517c36aae350068e9dab92 (8/8).
+Este documento y las herramientas de revisión no autorizan despliegue ni operación comercial.
+## G0.1–G0.2: historial y plan forward-only
+Desde un checkout de preparación, no el proceso activo:
+```bash
+SHA="$(git rev-parse HEAD)"
+node scripts/telegram-kali-migration-history.mjs --manifest "$SHA"
+node scripts/telegram-kali-migration-history.mjs --template "$SHA"
+```
+La plantilla queda UNREVIEWED. Guardarla en un archivo privado; comparar cada base
+con el inventario real y registros originales. No deducir un SQL aplicado por
+la existencia de una tabla. Para cada base revisada, anotar estado
+REVIEWED_EXISTING o REVIEWED_ABSENT, hash SHA-256 de la evidencia revisada y
+los registros aplicados {path,blob,sha256} exactos. No copiar los 120 registros
+del manifiesto a ciegas. Un hueco, SQL desconocido, checksum cambiado o evidencia
+ausente bloquea el plan. El hash de evidencia es una referencia de auditoría,
+no autenticación automática de la base. No compartir secretos, filas o URLs.
+```bash
+node scripts/telegram-kali-migration-history.mjs --review "$SHA" /ruta/privada/historial.json
+```
+El resultado HISTORY_PLAN_REVIEWED es un plan, no autorización de ejecución.
+CI ensaya el plan en clusters desechables; Kali debe aportar evidencia propia.
+No ejecutar --prepare del instalador sobre datos existentes. No resembrar.
+No usar comandos de producción, 15435 ni 15445. El LAB previsto es PG18 loopback 15465.
+## G0.3–G0.6: condiciones aún abiertas
+1. Inventario real del checkout, DB, versiones, puertos, roles, configuración 600,
+   medios 700 y accesos M4/M1/M6. Confirmar que las claves de identidad y QR
+   existentes se conservan. No activar aprobaciones automáticamente.
+2. Ventana de mantenimiento autorizada, congelar todos los escritores LAB y
+   verificar respaldo de DB, medios y configuración. Restaurar en cluster aislado,
+   comparar datos/ACL/checksums y probar rollback; pg_restore --list no es restore.
+3. Solo tras revisión humana, preparar executor forward-only que journalice cada
+   SQL y su checksum en la misma transacción cuando sea posible; tratar
+   operaciones no transaccionales y creación de DB como pasos separados,
+   con inspección previa/posterior. No existe un ejecutor Kali autorizado aún.
+4. Arranque por SHA certificado, sin otro proceso con el mismo bot/token,
+   configuración privada exacta y prueba de dependencias. Política PM2 opt-in:
+   ensayar pérdida de conexión, parada y reinicio; no asumir recuperación del
+   servidor completo ni habilitar arranque automático sin aprobación.
+5. Ingreso HTTPS exclusivamente para POST /stripe/test/mesa y GET
+   /checkout/resultado y /checkout/cancelado. Denegar /mesa/* públicamente;
+   mantener panel local o acceso privado autenticado. Probar rutas negativas,
+   firma inválida y webhook real TEST sin compartir credenciales.
+6. Aceptación operativa con testers permitidos y números sintéticos: QR, mesa,
+   carrito, personalización, pago TEST, cocina, servicio, cierre, comprobante,
+   reembolso y recuperación. Verificar finanzas retenidas y ausencia de LIVE.
+## GO
+CI no certifica la configuración real. Mantener commercialReady=false, LIVE,
+payouts y HTTP comercial deshabilitados. GO privado requiere inventario,
+historial, restore, configuración y aprobación de mantenimiento; GO comercial
+requiere nueva certificación y retiro explícito de restricciones sintéticas.

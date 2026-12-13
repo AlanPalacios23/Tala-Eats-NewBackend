@@ -7,6 +7,7 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {existsSync,mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
+import {loadMigrationManifest,createHistoryTemplate,reviewMigrationHistory} from './telegram-kali-migration-history.mjs';
 const baseline='4ed902a39a63af399c93989e6fc00eab6096abff';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||!process.env.RUNNER_TEMP||!existsSync(process.env.RUNNER_TEMP)||!process.getuid?.()||process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||['CORE_V2_WRITES_ENABLED','CORE_V2_INTEGRATION_WRITES_ENABLED','CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED','CORE_V2_INTEGRATION_PAYOUTS_ENABLED'].some(k=>process.env[k]!=='false')||process.env.DATABASE_URL||process.env.STRIPE_SECRET_KEY||process.env.STRIPE_WEBHOOK_SECRET)throw Error('CI_REHEARSAL_ONLY');
 const git=(...args)=>execFileSync('git',args,{maxBuffer:8*1024*1024});
@@ -69,11 +70,31 @@ for(const db of oldDbs){
  execFileSync(bin+'pg_dump',['--format=custom','--no-password','--file',archive,'--dbname',db],{env:pgEnv,stdio:'pipe'});
  rollbackArchives.push({db,archive,sha256:createHash('sha256').update(readFileSync(archive)).digest('hex'),tables:tables.map(table=>[table,tableDigest(db,table)])});
 }
-// Forward-only missing steps, without reapplying historical DDL or seed.
-for(const m of after){
- create(m.db);
- for(const f of m.files)if(!applied.has(f.path))apply(m.db,f,sha);
+// Review the exact observed CI migration history using the same offline
+// planner as Kali. This proof is synthetic and not reusable for Kali.
+const reviewedManifest=loadMigrationManifest(sha),reviewedHistory=createHistoryTemplate(reviewedManifest);
+for(const group of reviewedHistory.databases){
+ group.state=created.has(group.db)?'REVIEWED_EXISTING':'REVIEWED_ABSENT';
+ group.applied=reviewedManifest.databases.find(g=>g.db===group.db).files.filter(f=>applied.has(f.path));
+ group.evidenceSha256=createHash('sha256').update(JSON.stringify({ciOnly:true,db:group.db,applied:group.applied})).digest('hex');
 }
+const upgrade=reviewMigrationHistory(reviewedManifest,reviewedHistory);
+assert.equal(upgrade.status,'HISTORY_PLAN_REVIEWED');assert.equal(upgrade.executionAuthorized,false);
+assert.equal(upgrade.databases.flatMap(g=>g.pending).length,newFiles.size-applied.size);
+// Forward-only missing steps, without reapplying historical DDL or seed.
+for(const m of upgrade.databases){
+ if(m.createDatabase)create(m.db);
+ for(const f of m.pending)apply(m.db,f,sha);
+}
+for(const group of reviewedHistory.databases){
+ group.state='REVIEWED_EXISTING';
+ group.applied=reviewedManifest.databases.find(g=>g.db===group.db).files.filter(f=>applied.has(f.path));
+ group.evidenceSha256=createHash('sha256').update(JSON.stringify({ciOnly:true,db:group.db,applied:group.applied})).digest('hex');
+}
+const repeatPlan=reviewMigrationHistory(reviewedManifest,reviewedHistory);
+assert.equal(repeatPlan.status,'HISTORY_PLAN_REVIEWED');
+assert.equal(repeatPlan.databases.flatMap(g=>g.pending).length,0);
+console.log('KALI_MIGRATION_HISTORY_CI_PASS');
 assert.equal(applied.size,newFiles.size);assert.equal(created.size,10);assert.deepEqual(fingerprint(),snapshots);
 for(const [db,table] of [[core,'tala_whatsapp_v2.food_modifier_schemas'],['tala_payments_v2_test','tala_payments_v2.hosted_test_terminal_evidence'],['tala_finance_v2_test','tala_finance_v2.held_reversals'],['tala_locations_v2_test','tala_locations_v2.saved_places'],['tala_integration_v2_test','tala_integration_v2.telegram_custom_checkout_reviews'],['tala_integration_v2_test','tala_integration_v2.crece_coupon_lab_consumptions'],['tala_integration_v2_test','tala_integration_v2.crece_sponsored_directory_events']]){
  assert.equal(sql(db,"SELECT to_regclass('"+table+"') IS NOT NULL"),'t',table);
