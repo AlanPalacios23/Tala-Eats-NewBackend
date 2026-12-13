@@ -30,7 +30,9 @@ async function main(){
  const catalog=process.env.TELEGRAM_CATALOG_DB_URL?await (await import('../modules/integration/adapters/telegram-catalog-runtime.ts')).openTelegramCatalogLab(process.env):null;
  const mini=miniAppConfig(process.env);
  const access=createDemoAccessRegistry();
- const accountRequested=Boolean(process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL||process.env.TELEGRAM_DEMO_USERS_DB_URL||process.env.TELEGRAM_DEMO_ACCOUNT_KEY);
+ const demoExplicit=Boolean(process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL||process.env.TELEGRAM_DEMO_ACCOUNT_KEY);
+ if(nativeIdentity&&demoExplicit)throw Error('TELEGRAM_NATIVE_DEMO_IDENTITY_CONFLICT');
+ const accountRequested=demoExplicit||(!nativeIdentity&&Boolean(process.env.TELEGRAM_DEMO_USERS_DB_URL));
  if(accountRequested&&(!pgStateRequested||!mini||!catalog?.port?.preview))throw Error('TELEGRAM_DEMO_ACCOUNT_PREREQUISITES');
  const demoAccount=accountRequested?await (await import('../modules/integration/adapters/telegram-demo-account-runtime.ts')).openTelegramDemoAccountLab(process.env,{token,allowed,returnOrigin:new URL(mini.url).origin}):null;
  let tail=Promise.resolve(),pending=0;
@@ -66,7 +68,7 @@ async function main(){
     if(offset!==undefined&&u.update_id<offset)continue;
     // Native contacts are handled before text parsing, never sent to Groq,
     // stored in conversation state, or logged. The normal pilot stays unchanged.
-    if(nativeIdentity&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&(u.message.contact||['Registrar mi cuenta','Mi cuenta','Cancelar registro','Desvincular mi número'].includes(u.message.text))){
+    if(nativeIdentity&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&nativeIdentity.matches(u)){
      const id=u.message.chat.id;
      if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
      const answer=await serialize(async()=>{
@@ -88,7 +90,9 @@ async function main(){
     await api('sendChatAction',{chat_id:m.chatId,action:'typing'}).catch(()=>{});
     const reply=await serialize(async()=>{
     const session=state.get(m.chatId);
-    const answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),visualCatalogEnabled,onboarding:{access,subject:m.chatId,chatVerified:true}});
+    const beforeRole=session.onboarding?.role;
+    let answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),visualCatalogEnabled,onboarding:{access,subject:m.chatId,chatVerified:true}});
+    if(nativeIdentity&&beforeRole!=='customer'&&session.onboarding?.role==='customer')answer={text:'¡Bienvenido! Para identificarte sin correo ni contraseña, registra tu cuenta de prueba. Solo admite contactos ficticios; no compartas datos reales.',reply_markup:{keyboard:[[{text:'Registrar mi cuenta'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
     // Persist before sending; if the process dies, do not apply the same mutation twice.
     try{if(!await state.commit(m.chatId,m.updateId,session,{withdrawal:isWithdrawal(m.text)}))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
     return answer;});
