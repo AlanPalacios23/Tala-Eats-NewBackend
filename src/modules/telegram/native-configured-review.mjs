@@ -8,6 +8,8 @@ export function configuredReviewIntent(raw){
  if(typeof raw!=='string'||raw.length>100)return null;
  const t=normalizeCustomerText(raw);
  if(t==='mi comprobante de mesa')return {kind:'receipt'};
+ const receipt=t.match(/^mi comprobante de mesa ([a-f0-9]{8})$/);
+ if(receipt)return {kind:'receipt',reference:receipt[1]};
  if(t==='recuperar mi carrito')return {kind:'restore'};
  if(t==='mi pedido de mesa')return {kind:'status'};
  if(t==='recuperar enlace de pago')return {kind:'recoverCheckout'};
