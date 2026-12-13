@@ -173,9 +173,11 @@ export function createMerchantIdentityBridgeLab(config:Config){
      await c.query('BEGIN READ ONLY');await c.query("SET LOCAL statement_timeout='5000ms'");
      const target=(await c.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
      if(target?.name!=='tala_core_v2_test'||target.local!==true)return fail('M11_LAB_ONLY');
-     const rows=await c.query<{id:string;status:string;version:string;table_id:string;session_id:string;created_at:Date;lines:{name:string;quantity:number}[]}>(`
+     const rows=await c.query<{id:string;status:string;version:string;table_id:string;session_id:string;created_at:Date;lines:{name:string;quantity:number;modifierLabels?:string[]}[]}>(`
       SELECT o.id,o.status,o.version::text,o.dine_in_table_id AS table_id,o.dine_in_session_id AS session_id,o.created_at,
-       COALESCE((SELECT jsonb_agg(jsonb_build_object('name',l.product_name_snapshot,'quantity',l.quantity) ORDER BY l.line_number)
+       COALESCE((SELECT jsonb_agg(jsonb_build_object('name',l.product_name_snapshot,'quantity',l.quantity) ||
+        CASE WHEN jsonb_typeof(o.price_snapshot->'lines'->(l.line_number-1)->'modifierLabels')='array'
+         THEN jsonb_build_object('modifierLabels',o.price_snapshot->'lines'->(l.line_number-1)->'modifierLabels') ELSE '{}'::jsonb END ORDER BY l.line_number)
         FROM tala_core_v2.order_lines l WHERE l.order_id=o.id),'[]'::jsonb) AS lines
       FROM tala_core_v2.orders o WHERE o.restaurant_id=$1 AND `+activeMembership+`
        AND o.dine_in_store_id=$3 AND o.dine_in_branch_id=$4 AND o.fulfillment='dine_in'

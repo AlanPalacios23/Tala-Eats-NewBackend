@@ -48,7 +48,7 @@ async function account(pool:pg.Pool,role:'merchant'|'courier'|'customer'){
 test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver accounts, revocation and guarded dispatch',{skip:!enabled,timeout:480000},async()=>{
  const usersPool=new pg.Pool({connectionString:urls.users}),ordersPool=new pg.Pool({connectionString:urls.orders}),restaurantsPool=new pg.Pool({connectionString:urls.restaurants}),integrationPool=new pg.Pool({connectionString:urls.integration}),paymentsPool=new pg.Pool({connectionString:urls.payments});
  const config={usersPool,ordersPool,restaurantsPool,integrationPool,paymentsPool,usersPasswordPepper:pepper};
- const flags={TALA_DINE_IN_CONFIGURED_CANCEL_APPROVAL:'',TALA_DINE_IN_CONFIGURED_PENDING_APPROVAL:'',TALA_DINE_IN_CONFIGURED_RESERVE_APPROVAL:'',TALA_DINE_IN_CONFIGURED_BIND_APPROVAL:'',TALA_DINE_IN_CONFIGURED_M1_APPROVAL:'',TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL:'',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'',TALA_TELEGRAM_DINE_IN_MENU_APPROVAL:'',TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL:'',TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL:'',TALA_DINE_IN_GROUP_RESTORE_APPROVAL:'',TALA_DINE_IN_GROUP_CHECKOUT_APPROVAL:'',TALA_DINE_IN_GROUP_REVIEW_APPROVAL:'',TALA_DINE_IN_GROUP_CART_APPROVAL:'',TALA_DINE_IN_CLOSE_APPROVAL:'',TALA_DINE_IN_KITCHEN_APPROVAL:'',TALA_DINE_IN_HOSTED_LINK_APPROVAL:'',TALA_DINE_IN_HOSTED_RECOVERY_WORKER_APPROVAL:'',TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY',TALA_DINE_IN_NONISSUANCE_APPROVAL:'',TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_DINE_IN_HOSTED_WINDOW_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY',TALA_DINE_IN_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_DINE_IN_UNISSUED_CANCEL_APPROVAL:'I_APPROVE_ISOLATED_UNISSUED_DINE_IN_CANCEL_ONLY',TALA_DINE_IN_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY',TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const flags={TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL:'',TALA_DINE_IN_CONFIGURED_CANCEL_APPROVAL:'',TALA_DINE_IN_CONFIGURED_PENDING_APPROVAL:'',TALA_DINE_IN_CONFIGURED_RESERVE_APPROVAL:'',TALA_DINE_IN_CONFIGURED_BIND_APPROVAL:'',TALA_DINE_IN_CONFIGURED_M1_APPROVAL:'',TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL:'',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'',TALA_TELEGRAM_DINE_IN_MENU_APPROVAL:'',TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL:'',TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL:'',TALA_DINE_IN_GROUP_RESTORE_APPROVAL:'',TALA_DINE_IN_GROUP_CHECKOUT_APPROVAL:'',TALA_DINE_IN_GROUP_REVIEW_APPROVAL:'',TALA_DINE_IN_GROUP_CART_APPROVAL:'',TALA_DINE_IN_CLOSE_APPROVAL:'',TALA_DINE_IN_KITCHEN_APPROVAL:'',TALA_DINE_IN_HOSTED_LINK_APPROVAL:'',TALA_DINE_IN_HOSTED_RECOVERY_WORKER_APPROVAL:'',TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY',TALA_DINE_IN_NONISSUANCE_APPROVAL:'',TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_DINE_IN_HOSTED_WINDOW_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY',TALA_DINE_IN_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_DINE_IN_UNISSUED_CANCEL_APPROVAL:'I_APPROVE_ISOLATED_UNISSUED_DINE_IN_CANCEL_ONLY',TALA_DINE_IN_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY',TALA_DINE_IN_PENDING_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_CHECKOUT_ONLY',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY',TALA_DINE_IN_INTENT_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_INTENT_ONLY',TALA_DINE_IN_TABLES_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let state:{close:()=>Promise<void>;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>}|undefined;
  try{
@@ -927,10 +927,53 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
     assert.equal((await inspectM6StockHold(restaurantsPool,binding.intentId))?.state,'released');
     assert.deepEqual((await integrationPool.query<{version:number;custom_lines:unknown[]}>('SELECT version,custom_lines FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$1 AND customer_id=$2',[nativeVisit.sessionId,aId])).rows[0],{version:savedDraft.ownVersion,custom_lines:savedDraft.customLines});
     assert.equal((await integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[binding.intentId])).rows[0]?.state,'expired');
+    // Same retained personalized draft, new explicit review, hosted TEST route.
+    const freshPreview=await group.previewConfiguredReview(token,nativeVisit.sessionId,'group');
+    const freshReview=await group.freezeConfiguredReview(token,{sessionId:nativeVisit.sessionId,operationId:uid(),mode:'group',expectedDraftDigest:freshPreview.draftDigest});
+    const hostedInput={sessionId:nativeVisit.sessionId,reviewId:freshReview.reviewId,expectedDraftDigest:freshReview.draftDigest,confirmed:true as const,hosted:true as const};
+    const newBinding=await group.bindConfiguredOrderPlan(token,hostedInput);
+    await assert.rejects(group.reserveConfiguredOrderPlan(token,hostedInput),denied('DINE_IN_CONFIGURED_HOSTED_DISABLED'));
+    process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_HOSTED_ONLY';
+    await group.reserveConfiguredOrderPlan(token,hostedInput);
+    const configuredOrder=await group.commitConfiguredPendingOrder(token,hostedInput);
+    const configuredPayment=await group.prepareConfiguredLocalPayment(token,hostedInput);
+    const checkoutInput={sessionToken:token,orderId:configuredOrder.orderId,paymentId:configuredPayment.paymentId,fulfillment:'dine_in' as const};
+    const configuredWindow=await persistOwnedHostedWindowLab(planConfig,checkoutInput);
+    const cs='cs_test_Configured'+randomBytes(12).toString('hex'),pi='pi_Configured'+randomBytes(12).toString('hex');
+    const meta={order_id:configuredOrder.orderId,m8_payment_id:configuredPayment.paymentId};
+    const hostedBase={...base,id:cs,amount_total:4280,client_reference_id:configuredOrder.orderId,metadata:meta,expires_at:Math.floor(Date.parse(configuredWindow.expiresAt)/1000)};
+    let remotePaid=false,configuredPosts=0;
+    const configuredClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{
+     if(options?.method==='POST'){configuredPosts++;assert.equal(new Headers(options.headers).get('Idempotency-Key'),'te-checkout-'+configuredPayment.paymentId);}
+     return Response.json({...hostedBase,status:remotePaid?'complete':'open',payment_status:remotePaid?'paid':'unpaid',payment_intent:remotePaid?pi:null,url:remotePaid?null:'https://checkout.stripe.com/c/pay/'+cs});
+    }});
+    assert.equal((await createDineInHostedSessionLab(planConfig,configuredClient,executeHost,checkoutInput)).sessionId,cs);
+    assert.equal(configuredPosts,1);
+    assert.ok(!(await merchant.listDineInKitchenOrders(kitchenInput)).orders.some(x=>x.orderId===configuredOrder.orderId));
+    const terminal={intentId:newBinding.intentId,secret,fulfillment:'dine_in' as const,
+     sessionEvent:signProviderEvent('checkout.session.completed',{...hostedBase,status:'complete',payment_status:'paid',payment_intent:pi}),
+     intentEvent:signProviderEvent('payment_intent.succeeded',{object:'payment_intent',id:pi,livemode:false,status:'succeeded',amount:4280,amount_received:4280,currency:'mxn',metadata:meta})};
+    await assert.rejects(reconcileHostedPaidLab(config,configuredClient,host,terminal),/REMOTE_PROOF_REQUIRED/);
+    remotePaid=true;
+    assert.equal((await reconcileHostedPaidLab(config,configuredClient,host,terminal)).status,'received');
+    const repeated=await reconcileHostedPaidLab(config,configuredClient,host,terminal);
+    assert.ok('replayed' in repeated&&repeated.replayed);
+    assert.equal((await inspectM6StockHold(restaurantsPool,newBinding.intentId))?.state,'confirmed');
+    const consumed=await group.readOwnDraft(token,nativeVisit.sessionId);
+    assert.equal(consumed.customLines.length,0);assert.equal(consumed.ownVersion,savedDraft.ownVersion+1);
+    const dish=(await merchant.listDineInKitchenOrders(kitchenInput)).orders.find(x=>x.orderId===configuredOrder.orderId);
+    assert.ok(dish);assert.equal(dish.status,'received');assert.deepEqual(dish.lines[0]?.modifierLabels,['Salsa: Verde']);
+    let orderVersion=dish.version;
+    for(const target of ['confirmed','preparing','ready','delivered'] as const){
+     const next=await merchant.advanceDineInKitchenOrder({...kitchenInput,orderId:configuredOrder.orderId,tableId:nativeTable.tableId,sessionId:nativeVisit.sessionId,operationId:uid(),expectedVersion:orderVersion,target});
+     assert.equal(next.status,target);orderVersion=next.version;
+    }
+    assert.equal((await integrationPool.query<{state:string}>('SELECT state FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[newBinding.intentId])).rows[0]?.state,'verified');
+
    }finally{
     await ordersPool.query('DELETE FROM tala_whatsapp_v2.food_modifier_schemas WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[scope.storeId,scope.branchId,variant.id]);
    }
-   assert.equal((await integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.dine_in_checkout_bindings WHERE session_id=$1',[nativeVisit.sessionId])).rows[0]?.n,1);
+   assert.equal((await integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.dine_in_checkout_bindings WHERE session_id=$1',[nativeVisit.sessionId])).rows[0]?.n,2);
    return {id:profile.id};
   });
   assert.equal(nativeProfile.id,aId);
