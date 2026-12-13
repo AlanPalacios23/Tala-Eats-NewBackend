@@ -102,7 +102,9 @@ test('native selection sets quantity through group cart, rejects stale choices a
 test('natural group language and unsupported group sizes',()=>{
  assert.equal(nativeMenuIntent('Somos 10 personas y tenemos $500').quantity,10);
  assert.equal(nativeMenuIntent('Somos 10 personas y tenemos $500').budgetMinor,50000);
- assert.equal(nativeMenuIntent('Somos 30 personas').invalidGroup,true);
+ assert.equal(nativeMenuIntent('Somos 30 personas').quantity,30);
+ assert.equal(nativeMenuIntent('Somos 200 personas').quantity,200);
+ assert.equal(nativeMenuIntent('Somos 201 personas').invalidGroup,true);
 });
 
 test('native inline buttons bind to bot, private sender and original message time',async()=>{
@@ -143,4 +145,28 @@ test('customization requires current schema and allowed options; price preview c
  assert.match((await nativeSelectionReply('Personalizar 1 '+code+' cantidad 2 opciones 0',session,p,2,now)).text,/no cumple/);
  const quoted=await nativeSelectionReply('Personalizar 1 '+code+' cantidad 2 opciones 2',session,p,3,now);
  assert.match(quoted.text,/\$85\.60/);assert.match(quoted.text,/no guardé/);assert.equal(previews,1);assert.equal(writes,0);
+});
+
+test('mixed suggestions for 30 people respect per-variant inventory, canonical totals and no write',async()=>{
+ const {suggestGroupCombinations}=await import('../src/modules/telegram/native-group-menu.mjs');
+ const {quoteOrder}=await import('../src/modules/orders/pricing.ts');
+ const a={...offer,stock:20},b={...offer,variantId:'00000000-0000-4000-8000-000000000005',name:'Quesadilla',priceMinor:'2500',stock:20};
+ const offers=[a,b];let calls=0;
+ const p=port({read:async o=>offers.find(x=>x.variantId===o.variantId),describeModifiers:async o=>({version:o.version,baseUnitMinor:o.priceMinor,groups:[]}),quoteCombination:async lines=>{
+  calls++;
+  const projected=lines.map(l=>({...l,unitMinor:offers.find(x=>x.variantId===l.variantId).priceMinor}));
+  const q=quoteOrder({lines:projected.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})),fulfillment:'dine_in',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  return {lines:projected,itemsMinor:String(q.itemsMinor),serviceFeeMinor:String(q.serviceFeeMinor),totalMinor:String(q.totalMinor),stockReserved:false,paymentAuthorized:false};
+ }});
+ const results=await suggestGroupCombinations(offers,p,30,90000);
+ assert.ok(results.length>0);assert.ok(calls<=4);
+ for(const c of results){assert.equal(c.lines.reduce((n,l)=>n+l.quantity,0),30);assert.ok(c.lines.every(l=>l.quantity<=20));assert.ok(BigInt(c.totalMinor)<=90000n);}
+ assert.deepEqual(await suggestGroupCombinations(offers,p,41,null),[]);
+ assert.deepEqual(await suggestGroupCombinations(offers,p,30,10000),[]);
+ assert.deepEqual(await suggestGroupCombinations(offers,{...p,quoteCombination:async()=>({totalMinor:'1',stockReserved:false,paymentAuthorized:false})},30,null),[]);
+ assert.deepEqual(await suggestGroupCombinations(offers,{...p,describeModifiers:async o=>({version:o.version,baseUnitMinor:o.priceMinor,groups:[{}]})},30,null),[]);
+ const reply=await nativeMenuReply('Somos 30 personas y tenemos $900',{}, {...p,page:async()=>({restaurant:{storeName:offer.storeName},table:'Mesa 30',offers,nextOffset:null})},null,now);
+ assert.match(reply.text,/Combinaciones para 30 unidades/);
+ assert.match(reply.text,/No se agregaron productos/);
+ assert.equal(reply.menuCards.length,0);
 });
