@@ -264,6 +264,51 @@ test('M1 native dine-in schema requires immutable table context and rejects cash
  }finally{await f.close();}
 });
 
+test('M1 configured table lines retain distinct options and exact totals without payment authorization',
+ {skip:!enabled,timeout:120000},async()=>{
+ const f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY',TALA_DINE_IN_CONFIGURED_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_ORDER_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,flags);
+ try{
+  const s=await setup(f.config,20,'Mesa personalizada'),buyer=await customer(f.config);
+  const variantId=s.cart.lines[0]!.variantId;
+  const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'500'},{id:'roja',title:'Roja',extraMinor:'0'}]}];
+  await f.config.ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[s.storeId,s.branchId,variantId,JSON.stringify(groups)]);
+  const {readModifierGroups,schemaDigest,applyModifierGroup,priceModifiers}=await import('../../../src/modules/whatsapp/modifiers.ts');
+  const c=await f.config.ordersPool.connect();
+  let definitions;
+  try{definitions=await readModifierGroups(c,{storeId:s.storeId,branchId:s.branchId,variantId});}finally{c.release();}
+  const digest=schemaDigest(definitions);
+  const lines=['verde','roja'].map(option=>{
+   const state=applyModifierGroup(definitions,undefined,'salsa',[option]),price=priceModifiers(definitions,state);
+   return {productId:s.m1ProductId,variantId,quantity:1,schemaDigest:digest,selections:state.selections,unitMinor:String(3500n+price.extraMinor),labels:price.labels};
+  });
+  const input:StripeLabOrderInput={restaurantId:s.restaurantId,fulfillment:'dine_in',idempotencyKey:id(),dineInContext:{storeId:s.storeId,branchId:s.branchId,tableId:id(),sessionId:id()},dineInVariantRefs:[{productId:s.m1ProductId,variantId}],lines:[{productId:s.m1ProductId,name:'Mesa personalizada — 500 g',quantity:2,unitMinor:'3500'}],dineInConfigured:{reviewId:id(),draftDigest:'a'.repeat(64),lines}};
+  delete process.env.TALA_DINE_IN_CONFIGURED_M1_APPROVAL;
+  await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input),isError('DINE_IN_CONFIGURED_M1_DISABLED'));
+  process.env.TALA_DINE_IN_CONFIGURED_M1_APPROVAL=flags.TALA_DINE_IN_CONFIGURED_M1_APPROVAL;
+  await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,{...input,dineInConfigured:{...input.dineInConfigured!,lines:[{...lines[0]!,unitMinor:'1'},lines[1]!]}}),isError('DINE_IN_CONFIGURED_M1_PRICE_CHANGED'));
+  await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,{...input,dineInConfigured:{...input.dineInConfigured!,lines:[lines[0]!]}}),isError('DINE_IN_CONFIGURED_M1_QUANTITY_MISMATCH'));
+  assert.deepEqual(await physical(f.config,s),{m6:20,m1:20});
+  const results=await Promise.all([createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input),createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input)]);
+  assert.equal(results.filter(x=>!x.replayed).length,1);assert.equal(results[0].orderId,results[1].orderId);assert.equal(results[0].totalMinor,'8025');
+  assert.deepEqual(await physical(f.config,s),{m6:20,m1:18});
+  const orderId=results[0].orderId;
+  const row=(await f.config.ordersPool.query<{price_snapshot:{lines:{productId:string;unitMinor:string;quantity:number;configurationId:string;modifierLabels:string[]}[];dineInConfiguredReview:{reviewId:string;draftDigest:string}};payment_status:string}>('SELECT price_snapshot,payment_status FROM tala_core_v2.orders WHERE id=$1',[orderId])).rows[0]!;
+  assert.equal(row.payment_status,'pending');assert.equal(row.price_snapshot.dineInConfiguredReview.reviewId,input.dineInConfigured!.reviewId);
+  assert.equal(row.price_snapshot.lines.length,2);assert.equal(new Set(row.price_snapshot.lines.map(l=>l.configurationId)).size,2);
+  assert.deepEqual(row.price_snapshot.lines.map(l=>l.unitMinor).sort(),['3500','4000']);
+  const {assertStoredM1OrderLines}=await import('../src/stored-order-lines.js');
+  await assertStoredM1OrderLines(f.config.ordersPool,orderId,row.price_snapshot);
+  const {requireApprovedDineInSnapshot}=await import('../src/policy-v3.js');
+  assert.throws(()=>requireApprovedDineInSnapshot(row.price_snapshot,'8025'),isError('M11_PRICING_POLICY_MISMATCH'));
+ }finally{
+  for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  await f.close();
+ }
+});
+
 test('LAB6 M6 authoritative branch reservation + real M1 order commit, sequential stock and exact replay',
  {skip:!enabled,timeout:120000},async()=>{
  const f=fixture();
