@@ -760,6 +760,16 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    const removed=await nativeSelectionReply('Quitar 1 '+chatState.nativeCartEdit!.code,chatState,chatPort,46);
    assert.match(removed.text,/Quité/);
    assert.equal((await group.readOwnDraft(token,nativeVisit.sessionId)).ownLines.length,0);
+   const beforeGuard=await group.readOwnDraft(token,nativeVisit.sessionId);
+   const requiredGroups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'500'}]}];
+   await ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[scope.storeId,scope.branchId,variant.id,JSON.stringify(requiredGroups)]);
+   try{
+    await assert.rejects(menu.quoteCombination([oneLine]),denied('DINE_IN_MODIFIER_CHECKOUT_NOT_SUPPORTED'));
+    await assert.rejects(group.replaceOwn(token,{sessionId:nativeVisit.sessionId,operationId:uid(),expectedVersion:beforeGuard.ownVersion,lines:[oneLine]}),denied('DINE_IN_MODIFIER_CHECKOUT_NOT_SUPPORTED'));
+    assert.deepEqual(await group.readOwnDraft(token,nativeVisit.sessionId),beforeGuard);
+   }finally{
+    await ordersPool.query('DELETE FROM tala_whatsapp_v2.food_modifier_schemas WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[scope.storeId,scope.branchId,variant.id]);
+   }
    assert.equal((await integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.dine_in_checkout_bindings WHERE session_id=$1',[nativeVisit.sessionId])).rows[0]?.n,0);
    return {id:profile.id};
   });
