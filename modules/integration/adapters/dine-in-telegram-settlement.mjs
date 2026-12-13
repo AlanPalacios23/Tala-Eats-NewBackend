@@ -1,6 +1,7 @@
 // Private Stripe TEST receiver. No browser return URL is evidence of payment.
 import {setTimeout as delay} from 'node:timers/promises';
 import {createServer} from 'node:http';
+import {classifyDineInPublicRoute,validDineInPorts} from './dine-in-http-boundary.mjs';
 import {verifyM8TestSignature,ingestM8StripeTestWebhook,createM8StripeTestClient} from './m8-test-boundary.ts';
 import {createCipheriv,createDecipheriv,createHash,randomBytes,hkdfSync} from 'node:crypto';
 import {runDineInHostedRecoveryWorkerLab} from './hosted-recovery-worker-lab.ts';
@@ -34,9 +35,9 @@ function enabled(){
     process.env.CORE_V2_WRITES_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_WRITES_ENABLED!=='false')
   throw Error('DINE_IN_SETTLEMENT_DISABLED');
 }
-export async function openTableSettlement(c,client,{secret,apiKey,port}){
+export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort}){
  enabled();
- if(!/^whsec_[A-Za-z0-9_]{16,}$/.test(secret??'')||!Number.isSafeInteger(port)||port<1024||port>65535)
+ if(!/^whsec_[A-Za-z0-9_]{16,}$/.test(secret??'')||!validDineInPorts(port,staffPort,Number(process.env.TELEGRAM_MINIAPP_PORT)))
   throw Error('DINE_IN_WEBHOOK_CONFIG');
  const refunds=await createM8StripeTestClient({apiKey});
  // Retain authenticated encrypted receipts while their intent is unresolved.
@@ -114,17 +115,18 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
   }
   return 503;
  }
- const staff=c.qrKey?await (await import('./dine-in-staff-http.mjs')).createDineInStaffHandler(c,port,intentId=>requestFullStripeTestCancellation(c,refunds,host,intentId),client):null;
+ const staff=c.qrKey?await (await import('./dine-in-staff-http.mjs')).createDineInStaffHandler(c,staffPort,intentId=>requestFullStripeTestCancellation(c,refunds,host,intentId),client):null;
+ const staffServer=staff?createServer({requestTimeout:15000,headersTimeout:10000},staff):null;
+ if(staffServer)staffServer.maxConnections=16;
  const server=createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
   const reply=code=>{res.writeHead(code,{'Cache-Control':'no-store'});res.end();};
-  const path=(req.url??'').split('?')[0];
-  if(staff&&path.startsWith('/mesa/'))return staff(req,res);
-  if(req.method==='GET'&&['/checkout/resultado','/checkout/cancelado'].includes(path)){
-   const message=path.endsWith('cancelado')?'Saliste de Stripe. Consulta tu pedido de mesa en Telegram para conocer su estado.':'Stripe terminó la sesión. El estado aparecerá en Telegram después de verificar el pago.';
+  const route=classifyDineInPublicRoute(req.method,req.url);
+  if(route==='result'||route==='cancelled'){
+   const message=route==='cancelled'?'Saliste de Stripe. Consulta tu pedido de mesa en Telegram para conocer su estado.':'Stripe terminó la sesión. El estado aparecerá en Telegram después de verificar el pago.';
    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"});
    return res.end('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Pago de mesa</title><main><h1>Pago de mesa</h1><p>'+message+'</p></main></html>');
   }
-  if(req.method!=='POST'||req.url!=='/stripe/test/mesa')return reply(404);
+  if(route!=='webhook')return reply(404);
   const signature=req.headers['stripe-signature'];
   if(typeof signature!=='string')return reply(400);
   try{
@@ -134,7 +136,9 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
   }catch{reply(503);}
  });
  server.maxConnections=16;
- await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
+ const listen=(s,p)=>new Promise((resolve,reject)=>{s.once('error',reject);s.listen(p,'127.0.0.1',resolve);});
+ try{await listen(server,port);if(staffServer)await listen(staffServer,staffPort);}
+ catch(error){await Promise.all([server,staffServer].filter(s=>s?.listening).map(s=>new Promise(resolve=>s.close(resolve))));throw error;}
  const controller=new AbortController();
  const failed=()=>console.error('DINE_IN_SETTLEMENT_RETRY');
  const worker=runDineInHostedRecoveryWorkerLab({config:c,client,host,webhookSecret:secret,readEvidence,
@@ -198,8 +202,8 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
   },
   async close(){
    clearInterval(timer);
-   await new Promise(resolve=>server.close(resolve));
    controller.abort();
+   await Promise.all([server,staffServer].filter(Boolean).map(s=>new Promise(resolve=>s.close(resolve))));
    await worker;
   }
  };

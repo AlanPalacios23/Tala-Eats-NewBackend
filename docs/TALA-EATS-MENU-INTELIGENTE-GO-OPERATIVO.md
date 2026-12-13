@@ -60,3 +60,6 @@ node scripts/telegram-kali-backup-verify.mjs /ruta/privada/predeploy-XXXX SHA_OR
 La verificación es de solo lectura, deniega archivos alterados, symlinks y permisos
 inseguros. No prueba que los dumps puedan restaurarse: el ensayo con el respaldo
 real sigue siendo obligatorio. Los manifiestos v1 requieren revisión independiente.
+
+## G0.5 — Separación de listeners
+El receptor TEST escucha en 127.0.0.1:TALA_DINE_IN_STRIPE_TEST_PORT (ejemplo 18289). Cocina requiere un puerto distinto TALA_DINE_IN_STAFF_PORT (ejemplo 18290), también loopback. El primero solo admite webhook POST y retornos GET explícitos; nunca despacha /mesa/*, ni siquiera con Host local. No publicar el segundo en Cloudflare. Verificar ocupación de puertos y túnel real antes de arrancar; los valores son ejemplos, no inventario de Kali.

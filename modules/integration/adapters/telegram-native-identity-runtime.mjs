@@ -88,7 +88,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
     const qrKey=env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY'&&/^[a-f0-9]{64}$/.test(env.TELEGRAM_DINE_IN_QR_KEY??'')?Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex'):undefined;
     settlement=await openTableSettlement({...menuConfig,financePool,qrKey,botUsername},client,{
      secret:env.TALA_DINE_IN_STRIPE_TEST_SIGNING_SECRET,apiKey:env.TELEGRAM_CONFIGURED_STRIPE_TEST_KEY,
-     port:Number(env.TALA_DINE_IN_STRIPE_TEST_PORT)
+     port:Number(env.TALA_DINE_IN_STRIPE_TEST_PORT),staffPort:Number(env.TALA_DINE_IN_STAFF_PORT)
     });
     const prepare=async(group,sessionToken,sessionId,request)=>{
      if(request.plain){

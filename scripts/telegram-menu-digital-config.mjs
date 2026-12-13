@@ -1,4 +1,5 @@
 // Read-only checks for the complete private Menú Digital TEST profile. Never return secrets.
+import {validDineInPorts} from '../modules/integration/adapters/dine-in-http-boundary.mjs';
 export const MENU_DIGITAL_FLAGS=Object.freeze({
   "NODE_ENV": "test",
   "CORE_V2_INTEGRATION_RUNTIME": "isolated-lab",
@@ -79,7 +80,8 @@ export function inspectMenuDigitalConfig(env){
  check('TELEGRAM_CONFIGURED_STRIPE_TEST_KEY',v=>/^sk_test_[A-Za-z0-9_]{12,}$/.test(v??''));
  check('TALA_DINE_IN_STRIPE_TEST_SIGNING_SECRET',v=>/^whsec_[A-Za-z0-9_]{16,}$/.test(v??''));
  check('TELEGRAM_CHECKOUT_RETURN_ORIGIN',v=>{const u=new URL(v);return u.protocol==='https:'&&!u.username&&!u.password&&u.pathname==='/'&&!u.search&&!u.hash;});
- check('TALA_DINE_IN_STRIPE_TEST_PORT',v=>/^\d+$/.test(v??'')&&Number(v)>=1024&&Number(v)<=65535&&Number(v)!==Number(env.TELEGRAM_MINIAPP_PORT));
+ check('TALA_DINE_IN_STRIPE_TEST_PORT',v=>/^\d+$/.test(v??'')&&validDineInPorts(Number(v),Number(env.TALA_DINE_IN_STAFF_PORT),Number(env.TELEGRAM_MINIAPP_PORT)));
+ check('TALA_DINE_IN_STAFF_PORT',v=>/^\d+$/.test(v??'')&&validDineInPorts(Number(env.TALA_DINE_IN_STRIPE_TEST_PORT),Number(v),Number(env.TELEGRAM_MINIAPP_PORT)));
  for(const key of ['STRIPE_SECRET_KEY','STRIPE_WEBHOOK_SECRET','DATABASE_URL','TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL','TELEGRAM_DEMO_ACCOUNT_KEY'])checks.push({key,status:env[key]?'FORBIDDEN':'MATCH'});
  return {profile:'menu-digital-private-test',ready:checks.every(c=>c.status==='MATCH'),commercialReady:false,checks};
 }
