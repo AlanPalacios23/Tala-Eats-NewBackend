@@ -9,6 +9,14 @@ export function cleanNativeMenuSelection(v){
  if(offers.some(x=>!x)||offers.some((x,i)=>offers.findIndex(y=>y.variantId===x.variantId)!==i))return null;
  return {visitId:v.visitId,code:v.code,expires:v.expires,ownVersion:v.ownVersion,offers};
 }
+// A callback is trusted only from the authenticated bot's private message,
+// within the original offer window; its data cannot provide actor or price.
+export function nativeSelectionCallback(update,botId,allowed,now=Date.now()){
+ const q=update?.callback_query,m=q?.message,f=q?.from;
+ const match=typeof q?.data==='string'?q.data.match(/^native:(choose|set):([1-6]):([a-f0-9]{8})(?::([1-9]|[1-9]\d|100))?$/):null;
+ if(!match||(match[1]==='set')!==Boolean(match[4])||!Number.isSafeInteger(update.update_id)||update.update_id<0||typeof q.id!=='string'||!q.id.length||q.id.length>128||!Number.isSafeInteger(f?.id)||f.is_bot!==false||!allowed.has(String(f.id))||m?.chat?.type!=='private'||m.chat.id!==f.id||m.from?.id!==botId||m.from.is_bot!==true||!Number.isSafeInteger(m.date)||m.date*1000>now+60000||now-m.date*1000>=300000||m.forward_origin||m.is_automatic_forward)return null;
+ return {update_id:update.update_id,message:{message_id:m.message_id,date:m.date,from:f,chat:m.chat,text:'Elegir '+match[2]+' '+match[3]+(match[4]?' cantidad '+match[4]:'')},callbackId:q.id};
+}
 export function selectionIntent(raw){
  if(typeof raw!=='string')return null;
  const t=raw.trim().toLowerCase();
@@ -41,7 +49,7 @@ export async function nativeSelectionReply(raw,session,port,updateId,now=Date.no
  if(modifiers.groups.length){
   return {text:'Este producto tiene opciones de personalización:\n'+modifiers.groups.map(g=>g.title+': '+g.options.map(o=>o.title+' (+'+money(o.extraMinor)+')').join(', ')).join('\n').slice(0,2800)+'\nLa personalización todavía no puede guardarse en el carrito de mesa. No agregué el producto.'};
  }
- if(intent.kind==='choose')return {text:'Elegiste '+selected.name+' — '+selected.label+'. ¿Cuántas unidades quieres? Se fijará la cantidad de este producto, no se sumará a la anterior.',reply_markup:{keyboard:[1,2,3,6,10].map(n=>[{text:'Elegir '+intent.index+' '+intent.code+' cantidad '+n}]),resize_keyboard:true,one_time_keyboard:true}};
+ if(intent.kind==='choose')return {text:'Elegiste '+selected.name+' — '+selected.label+'. ¿Cuántas unidades quieres? Se fijará la cantidad de este producto, no se sumará a la anterior.',reply_markup:{inline_keyboard:[1,2,3,6,10].map(n=>[{text:String(n)+' unidad(es)',callback_data:'native:set:'+intent.index+':'+intent.code+':'+n}])}};
  if(!Number.isSafeInteger(updateId)||updateId<0)throw Error('DINE_IN_MENU_UPDATE_INVALID');
  const own=await port.cartPreview();
  if(own.ownVersion!==current.ownVersion)return {text:'Tu selección cambió desde que viste esta ficha. Vuelve a consultar el menú antes de modificarla.'};
