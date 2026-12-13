@@ -6,6 +6,9 @@ import {createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {IntegrationError,validUuid} from '../src/events.js';
+import {readOfferSnapshot} from '../../restaurants/src/catalog.js';
+import {readModifierGroups,applyModifierGroup,priceModifiers,schemaDigest,type ModifierSelection,type ModifierState} from '../../../src/modules/whatsapp/modifiers.ts';
+import {quoteOrder} from '../../../src/modules/orders/pricing.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import type {StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {normalizedCart,previewLinkedDineInQuote,resolveLinkedBuyer,type CatalogLabConfig,type LinkedCartLine} from './catalog-checkout-lab.js';
@@ -14,7 +17,12 @@ function guard(){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_GROUP_CART_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_CART_ONLY')return fail('DINE_IN_GROUP_CART_DISABLED');
 }
 type Scope={storeId:string;branchId:string};
-type Contribution={customer_id:string;version:number;lines:LinkedCartLine[]};
+type CustomDraftInput={variantId:string;quantity:number;expectedVariantVersion:number;schemaDigest:string;selections:ModifierSelection[];expectedTotalMinor:string};
+type CustomDraftLine=CustomDraftInput&{name:string;baseUnitMinor:string;extraUnitMinor:string;unitMinor:string;labels:string[];configurationId:string};
+type Contribution={customer_id:string;version:number;lines:LinkedCartLine[];custom_lines:CustomDraftLine[]};
+function customGate(){guard();if(process.env.TALA_DINE_IN_CUSTOM_DRAFT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CUSTOM_DRAFT_ONLY')return fail('DINE_IN_CUSTOM_DRAFT_DISABLED');}
+function noCustom(rows:Contribution[]){if(rows.some(r=>r.custom_lines.length))return fail('DINE_IN_CUSTOM_DRAFT_NOT_EXECUTABLE');}
+
 type ReviewMode='individual'|'group';
 type Quote=Awaited<ReturnType<typeof previewLinkedDineInQuote>>;
 type ReviewSnapshot={required:string[];lines:LinkedCartLine[];quote:Quote};
@@ -62,7 +70,8 @@ export async function verifyGroupCheckoutClaimLab(c:PoolClient,input:{reviewId:s
  if(!row||input.idempotencyKey!=='group-review-'+input.reviewId||new Date(row.expires_at).getTime()!==input.reviewExpires)return fail('DINE_IN_GROUP_REVIEW_UNAVAILABLE');
  if(JSON.stringify(canonicalLines(input.scope,row.snapshot.lines))!==JSON.stringify(canonicalLines(input.scope,input.cartLines))||row.snapshot.quote.totalMinor!==input.quote.totalMinor)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
  if(row.intent_id)return {intentId:row.intent_id,required:[] as string[]};
- const rows=(await c.query<Contribution>('SELECT customer_id,version,lines FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$1 ORDER BY customer_id',[input.sessionId])).rows.filter(r=>row.mode==='group'||r.customer_id===input.payerId);
+ const rows=(await c.query<Contribution>('SELECT customer_id,version,lines,custom_lines FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$1 ORDER BY customer_id',[input.sessionId])).rows.filter(r=>row.mode==='group'||r.customer_id===input.payerId);
+ noCustom(rows);
  if(revision(input.sessionId,input.sessionVersion,rows,input.quote,row.mode)!==row.draft_digest)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
  const required=rows.filter(r=>r.lines.length>0).map(r=>r.customer_id);
  if(!required.length||JSON.stringify(required)!==JSON.stringify(row.snapshot.required)||!required.includes(input.payerId))return fail('DINE_IN_GROUP_REVIEW_CHANGED');
@@ -76,9 +85,9 @@ export async function consumeGroupCheckoutClaimLab(c:PoolClient,input:{reviewId:
  const claim=await c.query('INSERT INTO tala_integration_v2.dine_in_group_checkout_claims(review_id,intent_id) VALUES($1,$2)',[input.reviewId,input.intentId]);
  if(claim.rowCount!==1)return fail('DINE_IN_GROUP_CLAIM_CONFLICT');
  const saved=await c.query(`INSERT INTO tala_integration_v2.dine_in_group_consumed_lines(review_id,session_id,customer_id,original_version,lines)
-  SELECT $1,session_id,customer_id,version,lines FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$2 AND customer_id=ANY($3::uuid[]) AND jsonb_array_length(lines)>0 AND version<2147483646`,[input.reviewId,input.sessionId,input.required]);
+  SELECT $1,session_id,customer_id,version,lines FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$2 AND customer_id=ANY($3::uuid[]) AND jsonb_array_length(lines)>0 AND jsonb_array_length(custom_lines)=0 AND version<2147483646`,[input.reviewId,input.sessionId,input.required]);
  if(saved.rowCount!==input.required.length)return fail('DINE_IN_GROUP_CLAIM_CONFLICT');
- const consumed=await c.query("UPDATE tala_integration_v2.dine_in_group_cart_contributions SET lines='[]'::jsonb,version=version+1,updated_at=clock_timestamp() WHERE session_id=$1 AND customer_id=ANY($2::uuid[]) AND jsonb_array_length(lines)>0 AND version<2147483646",[input.sessionId,input.required]);
+ const consumed=await c.query("UPDATE tala_integration_v2.dine_in_group_cart_contributions SET lines='[]'::jsonb,version=version+1,updated_at=clock_timestamp() WHERE session_id=$1 AND customer_id=ANY($2::uuid[]) AND jsonb_array_length(lines)>0 AND jsonb_array_length(custom_lines)=0 AND version<2147483646",[input.sessionId,input.required]);
  if(consumed.rowCount!==input.required.length)return fail('DINE_IN_GROUP_CLAIM_CONFLICT');
 }
 export function createDineInGroupCartLab(config:CatalogLabConfig){
@@ -109,7 +118,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
  async function read(c:PoolClient,id:string){
-  return (await c.query<Contribution>('SELECT customer_id,version,lines FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$1 ORDER BY customer_id',[id])).rows;
+  return (await c.query<Contribution>('SELECT customer_id,version,lines,custom_lines FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$1 ORDER BY customer_id',[id])).rows;
  }
  async function active(c:PoolClient,id:string){
   return (await c.query<ReviewRow>('SELECT r.review_id,r.payer_id,r.mode,r.draft_digest,r.snapshot,r.expires_at FROM tala_integration_v2.dine_in_group_reviews r WHERE r.session_id=$1 AND r.expires_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_group_checkout_claims g WHERE g.review_id=r.review_id) ORDER BY r.created_at DESC LIMIT 1',[id])).rows[0];
@@ -120,6 +129,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
  }
  async function selected(c:PoolClient,id:string,actor:string,scope:Scope,version:number,mode:ReviewMode){
   const all=await read(c,id),rows=mode==='group'?all:all.filter(r=>r.customer_id===actor);
+  noCustom(rows);
   const lines=aggregateDineInGroupLines(scope,rows.map(r=>r.lines));
   const quote=lines.length?await previewLinkedDineInQuote(config,{...scope,lines}):null;
   return {lines,quote,required:rows.filter(r=>r.lines.length>0).map(r=>r.customer_id),draftDigest:revision(id,version,rows,quote,mode)};
@@ -144,6 +154,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     if(await active(c,id))return fail('DINE_IN_GROUP_REVIEW_FROZEN');
     const all=await read(c,id),own=all.find(r=>r.customer_id===actor);
     if((own?.version??0)!==input.expectedVersion)return fail('DINE_IN_GROUP_VERSION_CONFLICT');
+    noCustom(all);
     const aggregate=aggregateDineInGroupLines(scope,[...all.filter(r=>r.customer_id!==actor).map(r=>r.lines),lines]);
     if(aggregate.length)await previewLinkedDineInQuote(config,{...scope,lines:aggregate});
     const version=input.expectedVersion+1;
@@ -154,19 +165,90 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     return {...result,replayed:false};
    });
   },
+  /** Durable owner-scoped configuration, strictly non-executable. Distinct
+   * option sets may coexist for one variant; no client-supplied price is stored. */
+  async saveOwnCustomization(credential:string,input:{sessionId:string;operationId:string;expectedVersion:number;line:CustomDraftInput}){
+   customGate();const id=validUuid(input.sessionId),op=validUuid(input.operationId),l=input.line;
+   if(!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<0||input.expectedVersion>=2147483646||!l||!Number.isSafeInteger(l.quantity)||l.quantity<1||l.quantity>10||!Number.isSafeInteger(l.expectedVariantVersion)||l.expectedVariantVersion<1||!/^[a-f0-9]{64}$/.test(l.schemaDigest)||!/^[1-9][0-9]{0,8}$/.test(l.expectedTotalMinor)||!Array.isArray(l.selections)||l.selections.length>8)return fail('DINE_IN_CUSTOM_DRAFT_INVALID');
+   const variantId=validUuid(l.variantId);
+   const seen=new Set<string>();
+   const selections=l.selections.map(x=>{
+    if(!x||typeof x.groupId!=='string'||!/^[a-z][a-z0-9_]{0,23}$/.test(x.groupId)||seen.has(x.groupId)||!Array.isArray(x.optionIds)||x.optionIds.length>8||new Set(x.optionIds).size!==x.optionIds.length||!x.optionIds.every(v=>typeof v==='string'&&/^[a-z][a-z0-9_]{0,23}$/.test(v)))return fail('DINE_IN_CUSTOM_DRAFT_INVALID');
+    seen.add(x.groupId);return {groupId:x.groupId,optionIds:[...x.optionIds].sort()};
+   }).sort((a,b)=>a.groupId.localeCompare(b.groupId));
+   const fingerprint=digest(['custom-draft-save:v1',id,input.expectedVersion,variantId,l.quantity,l.expectedVariantVersion,l.schemaDigest,selections,l.expectedTotalMinor]);
+   return transaction(credential,id,op,async(c,actor,scope)=>{
+    const prior=(await c.query<{request_digest:string;result:{version:number;line:CustomDraftLine}}>('SELECT request_digest,result FROM tala_integration_v2.dine_in_operations WHERE actor_id=$1 AND operation_id=$2',[actor,op])).rows[0];
+    if(prior){if(prior.request_digest!==fingerprint)return fail('DINE_IN_IDEMPOTENCY_CONFLICT');return {...prior.result,replayed:true,checkoutAuthorized:false as const};}
+    await assertNoPendingGroup(c,id);if(await active(c,id))return fail('DINE_IN_GROUP_REVIEW_FROZEN');
+    const all=await read(c,id),own=all.find(r=>r.customer_id===actor);
+    if((own?.version??0)!==input.expectedVersion)return fail('DINE_IN_GROUP_VERSION_CONFLICT');
+    const o=await readOfferSnapshot(config.restaurantsPool,{...scope,variantId});
+    if(!o.available||!o.track_stock||o.variant_version!==l.expectedVariantVersion||o.stock_quantity<l.quantity||o.currency!=='MXN')return fail('DINE_IN_CUSTOM_DRAFT_OFFER_CHANGED');
+    const mapped=(await c.query<{m1_product_id:string;m1_restaurant_id:string}>('SELECT m1_product_id,m1_restaurant_id FROM tala_integration_v2.variant_catalog_links WHERE m6_store_id=$1 AND m6_branch_id=$2 AND m6_variant_id=$3',[scope.storeId,scope.branchId,variantId])).rows[0];
+    if(!mapped)return fail('M11_VARIANT_NOT_MAPPED');
+    const db=await config.ordersPool.connect();
+    let line:CustomDraftLine;
+    try{
+     await db.query('BEGIN READ ONLY');await db.query("SET LOCAL statement_timeout='8000ms'");
+     const p=(await db.query<{name:string;price_minor:string;stock:number;is_available:boolean;is_open:boolean}>('SELECT p.name,p.price_minor::text,p.stock,p.is_available,r.is_open FROM tala_core_v2.catalog_products p JOIN tala_core_v2.restaurants r ON r.id=p.restaurant_id WHERE p.id=$1 AND r.id=$2',[mapped.m1_product_id,mapped.m1_restaurant_id])).rows[0];
+     if(!p||!p.is_available||!p.is_open||p.name!==o.product_name+' — '+o.variant_label||p.price_minor!==o.price_cents||p.stock!==o.stock_quantity)return fail('DINE_IN_CUSTOM_DRAFT_OFFER_CHANGED');
+     const groups=await readModifierGroups(db,{...scope,variantId});
+     if(!groups.length||schemaDigest(groups)!==l.schemaDigest)return fail('DINE_IN_CUSTOM_DRAFT_SCHEMA_CHANGED');
+     let state:ModifierState|undefined;
+     for(const x of selections)state=applyModifierGroup(groups,state,x.groupId,x.optionIds);
+     const priced=priceModifiers(groups,state);
+     if(!priced.valid)return fail('DINE_IN_CUSTOM_DRAFT_REQUIRED');
+     const unit=BigInt(o.price_cents)+priced.extraMinor;
+     const quote=quoteOrder({lines:[{unitMinor:unit,quantity:l.quantity}],fulfillment:'dine_in',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+     if(String(quote.totalMinor)!==l.expectedTotalMinor)return fail('DINE_IN_CUSTOM_DRAFT_PRICE_CHANGED');
+     const canonical=state?.selections??[];
+     line={variantId,quantity:l.quantity,expectedVariantVersion:l.expectedVariantVersion,schemaDigest:l.schemaDigest,selections:canonical,expectedTotalMinor:String(quote.totalMinor),name:p.name,baseUnitMinor:p.price_minor,extraUnitMinor:String(priced.extraMinor),unitMinor:String(unit),labels:priced.labels,configurationId:digest([variantId,l.schemaDigest,canonical])};
+     await db.query('COMMIT');
+    }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
+    const customLines=[...(own?.custom_lines??[]).filter(x=>x.configurationId!==line.configurationId),line].sort((a,b)=>a.configurationId.localeCompare(b.configurationId));
+    const plain=own?.lines??[];
+    if(plain.length+customLines.length>50)return fail('DINE_IN_GROUP_VARIANT_LIMIT');
+    const total=[...all.filter(r=>r.customer_id!==actor).flatMap(r=>[...r.lines,...r.custom_lines]),...plain,...customLines].filter(x=>x.variantId===variantId).reduce((n,x)=>n+x.quantity,0);
+    if(total>100||total>o.stock_quantity)return fail('DINE_IN_GROUP_QUANTITY_LIMIT');
+    const version=input.expectedVersion+1;
+    await c.query(`INSERT INTO tala_integration_v2.dine_in_group_cart_contributions(session_id,customer_id,version,lines,custom_lines) VALUES($1,$2,$3,$4::jsonb,$5::jsonb) ON CONFLICT(session_id,customer_id) DO UPDATE SET version=EXCLUDED.version,custom_lines=EXCLUDED.custom_lines,updated_at=clock_timestamp()`,[id,actor,version,JSON.stringify(plain),JSON.stringify(customLines)]);
+    const result={version,line};
+    await c.query('INSERT INTO tala_integration_v2.dine_in_operations(actor_id,operation_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)',[actor,op,fingerprint,JSON.stringify(result)]);
+    return {...result,replayed:false,checkoutAuthorized:false as const};
+   });
+  },
+  async removeOwnCustomization(credential:string,input:{sessionId:string;operationId:string;expectedVersion:number;configurationId:string}){
+   customGate();const id=validUuid(input.sessionId),op=validUuid(input.operationId);
+   if(!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<1||input.expectedVersion>=2147483646||!/^[a-f0-9]{64}$/.test(input.configurationId))return fail('DINE_IN_CUSTOM_DRAFT_INVALID');
+   return transaction(credential,id,op,async(c,actor)=>{
+    const fingerprint=digest(['custom-draft-remove:v1',id,input.expectedVersion,input.configurationId]);
+    const prior=(await c.query<{request_digest:string;result:{version:number}}>('SELECT request_digest,result FROM tala_integration_v2.dine_in_operations WHERE actor_id=$1 AND operation_id=$2',[actor,op])).rows[0];
+    if(prior){if(prior.request_digest!==fingerprint)return fail('DINE_IN_IDEMPOTENCY_CONFLICT');return {...prior.result,replayed:true,checkoutAuthorized:false as const};}
+    await assertNoPendingGroup(c,id);if(await active(c,id))return fail('DINE_IN_GROUP_REVIEW_FROZEN');
+    const own=(await read(c,id)).find(r=>r.customer_id===actor);
+    if(!own||own.version!==input.expectedVersion||!own.custom_lines.some(x=>x.configurationId===input.configurationId))return fail('DINE_IN_GROUP_VERSION_CONFLICT');
+    const version=own.version+1;
+    await c.query('UPDATE tala_integration_v2.dine_in_group_cart_contributions SET custom_lines=$4::jsonb,version=$3,updated_at=clock_timestamp() WHERE session_id=$1 AND customer_id=$2',[id,actor,version,JSON.stringify(own.custom_lines.filter(x=>x.configurationId!==input.configurationId))]);
+    const result={version};
+    await c.query('INSERT INTO tala_integration_v2.dine_in_operations(actor_id,operation_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)',[actor,op,fingerprint,JSON.stringify(result)]);
+    return {...result,replayed:false,checkoutAuthorized:false as const};
+   });
+  },
   /** Owner-only draft read, even when a price or stock change prevents a quote.
    * No group/customer identifiers and no permission to bypass review fences. */
   async readOwnDraft(credential:string,sessionId:string){
    const id=validUuid(sessionId);
    return transaction(credential,id,null,async(c,actor,scope)=>{
     const own=(await read(c,id)).find(r=>r.customer_id===actor);
-    return {sessionId:id,ownVersion:own?.version??0,ownLines:canonicalLines(scope,own?.lines??[]),checkoutAuthorized:false as const};
+    return {sessionId:id,ownVersion:own?.version??0,ownLines:canonicalLines(scope,own?.lines??[]),customLines:own?.custom_lines??[],checkoutAuthorized:false as const};
    });
   },
   async preview(credential:string,sessionId:string){
    const id=validUuid(sessionId);
    return transaction(credential,id,null,async(c,actor,scope,version)=>{
     const all=await read(c,id),own=all.find(r=>r.customer_id===actor);
+    noCustom(all);
     const lines=aggregateDineInGroupLines(scope,all.map(r=>r.lines));
     const quote=lines.length?await previewLinkedDineInQuote(config,{...scope,lines}):null;
     const ownLines=own?.lines??[];
