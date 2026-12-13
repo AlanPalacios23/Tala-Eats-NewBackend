@@ -159,6 +159,34 @@ export function createMerchantIdentityBridgeLab(config:Config){
     }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
    });
   },
+  /** Dine-in kitchen projection: exact frozen M1 branch/table context.
+   * Only paid active orders, no buyer/payment credentials or financial details.
+   * Reuses the merchant identity and membership lock, never creates a queue DB. */
+  listDineInKitchenOrders:async(input:Scope&{sessionToken:string;limit?:number})=>{
+   if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_KITCHEN_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_KITCHEN_ONLY')return fail('DINE_IN_KITCHEN_DISABLED');
+   const limit=input.limit??25;
+   if(!Number.isSafeInteger(limit)||limit<1||limit>50)return fail('M11_MERCHANT_PAGE_LIMIT_INVALID');
+   return withReadScope(config,input,async(scope,m1)=>{
+    const c=await config.ordersPool.connect();
+    try{
+     await c.query('BEGIN READ ONLY');await c.query("SET LOCAL statement_timeout='5000ms'");
+     const target=(await c.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+     if(target?.name!=='tala_core_v2_test'||target.local!==true)return fail('M11_LAB_ONLY');
+     const rows=await c.query<{id:string;status:string;version:string;table_id:string;session_id:string;created_at:Date;lines:{name:string;quantity:number}[]}>(`
+      SELECT o.id,o.status,o.version::text,o.dine_in_table_id AS table_id,o.dine_in_session_id AS session_id,o.created_at,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object('name',l.product_name_snapshot,'quantity',l.quantity) ORDER BY l.line_number)
+        FROM tala_core_v2.order_lines l WHERE l.order_id=o.id),'[]'::jsonb) AS lines
+      FROM tala_core_v2.orders o WHERE o.restaurant_id=$1 AND `+activeMembership+`
+       AND o.dine_in_store_id=$3 AND o.dine_in_branch_id=$4 AND o.fulfillment='dine_in'
+       AND o.payment_method='stripe' AND o.payment_status='paid' AND o.status IN ('received','confirmed','preparing','ready')
+      ORDER BY o.created_at,o.id LIMIT $5`,[scope.m1RestaurantId,m1,scope.storeId,scope.branchId,limit+1]);
+     await c.query('COMMIT');
+     return {storeId:scope.storeId,branchId:scope.branchId,
+      orders:rows.rows.slice(0,limit).map(r=>({orderId:r.id,status:r.status,version:r.version,tableId:r.table_id,sessionId:r.session_id,createdAt:new Date(r.created_at).toISOString(),lines:r.lines})),
+      truncated:rows.rows.length>limit,...flags,testOnly:true as const};
+    }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+   });
+  },
   /** LAB-only kitchen action. M1 remains sole owner of state/event/outbox writes.
    * The M11 binding lock is held until M1 returns. Cross-database checks
    * do not replace a future M1 transaction-bound account and branch guard.
