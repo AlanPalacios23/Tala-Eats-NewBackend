@@ -9,6 +9,7 @@ import {quoteOrder} from '../../../src/modules/orders/pricing.js';
 import {validateCart} from '../../../src/modules/orders/checkout.ts';
 import {readModifierGroups,schemaDigest,priceModifiers,type ModifierSelection} from '../../../src/modules/whatsapp/modifiers.ts';
 import {IntegrationError,validUuid} from '../src/events.js';
+import {canonicalConfiguredEvidence,priceConfiguredOrderLines,type DineInConfigurationEvidence} from './dine-in-configured-lines.js';
 import {buildCouponOrderSnapshot,COUPON_ORDER_POLICY,type CouponApplication} from '../src/crece-coupon-order-policy.js';
 
 export type FrozenOfferLine={
@@ -20,7 +21,7 @@ export type DineInVariantRef={productId:string;variantId:string};
 export type DineInOrderContext={storeId:string;branchId:string;tableId:string;sessionId:string};
 export type StripeLabOrderInput={
  restaurantId:string,lines:FrozenOfferLine[],idempotencyKey:string,
- fulfillment?:'pickup'|'delivery'|'dine_in',deliveryAddress?:string,deliveryPricing?:DeliveryPricingEvidence,customization?:CustomOrderEvidence,dineInContext?:DineInOrderContext,dineInVariantRefs?:DineInVariantRef[]
+ fulfillment?:'pickup'|'delivery'|'dine_in',deliveryAddress?:string,deliveryPricing?:DeliveryPricingEvidence,customization?:CustomOrderEvidence,dineInContext?:DineInOrderContext,dineInVariantRefs?:DineInVariantRef[],dineInConfigured?:DineInConfigurationEvidence
 };
 const guard=()=>{
  if(process.env.NODE_ENV==='production')
@@ -51,7 +52,7 @@ function canonical(input:StripeLabOrderInput){
   if(!input.dineInContext||input.deliveryAddress!==undefined||input.deliveryPricing!==undefined||input.customization!==undefined)throw new IntegrationError('DINE_IN_M1_CONTEXT_INVALID');
   dineInContext={storeId:validUuid(input.dineInContext.storeId),branchId:validUuid(input.dineInContext.branchId),tableId:validUuid(input.dineInContext.tableId),sessionId:validUuid(input.dineInContext.sessionId)};
  }else{
-  if(input.dineInContext!==undefined||input.dineInVariantRefs!==undefined)throw new IntegrationError('DINE_IN_M1_CONTEXT_INVALID');
+  if(input.dineInContext!==undefined||input.dineInVariantRefs!==undefined||input.dineInConfigured!==undefined)throw new IntegrationError('DINE_IN_M1_CONTEXT_INVALID');
   validateCart({restaurantId,fulfillment,...(deliveryAddress===undefined?{}:{deliveryAddress}),
    lines:lines.map(x=>({productId:x.productId,quantity:x.quantity}))});
  }
@@ -70,12 +71,14 @@ function canonical(input:StripeLabOrderInput){
   dineInVariantRefs=refs.map(r=>({productId:validUuid(r.productId),variantId:validUuid(r.variantId)}));
   if(new Set(dineInVariantRefs.map(r=>r.variantId)).size!==lines.length||new Set(dineInVariantRefs.map(r=>r.productId)).size!==lines.length||!lines.every(l=>dineInVariantRefs!.some(r=>r.productId===l.productId)))throw new IntegrationError('DINE_IN_M1_VARIANT_REFS_REQUIRED');
  }
- return {restaurantId,lines,idempotencyKey:input.idempotencyKey,fulfillment,deliveryAddress,deliveryPricing,customization:custom,dineInContext,dineInVariantRefs};
+ const dineInConfigured=input.dineInConfigured===undefined?undefined:canonicalConfiguredEvidence(input.dineInConfigured,lines,dineInVariantRefs??[]);
+ if(dineInConfigured&&(!dineInContext||!dineInVariantRefs))throw new IntegrationError('DINE_IN_M1_CONTEXT_INVALID');
+ return {restaurantId,lines,idempotencyKey:input.idempotencyKey,fulfillment,deliveryAddress,deliveryPricing,customization:custom,dineInContext,dineInVariantRefs,dineInConfigured};
 }
 const hashInput=(input:ReturnType<typeof canonical>)=>createHash('sha256')
  .update(JSON.stringify({restaurantId:input.restaurantId,
   fulfillment:input.fulfillment,paymentMethod:'stripe',lines:[...input.lines]
-  .sort((a,b)=>a.productId.localeCompare(b.productId)),...(input.fulfillment==='delivery'?{deliveryAddress:input.deliveryAddress}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{}),...(input.customization?{customization:input.customization}:{}),...(input.dineInContext?{dineInContext:input.dineInContext}:{})})).digest('hex');
+  .sort((a,b)=>a.productId.localeCompare(b.productId)),...(input.fulfillment==='delivery'?{deliveryAddress:input.deliveryAddress}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{}),...(input.customization?{customization:input.customization}:{}),...(input.dineInContext?{dineInContext:input.dineInContext}:{}),...(input.dineInConfigured?{dineInConfigured:input.dineInConfigured,dineInVariantRefs:[...input.dineInVariantRefs!].sort((a,b)=>a.productId.localeCompare(b.productId))}:{})})).digest('hex');
 async function gated(c:{query:Pool['query']}){
  guard();
  const db=await c.query<{name:string}>('SELECT current_database() AS name');
@@ -145,13 +148,14 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
   // An already committed order remains replayable with its original snapshot.
   if(input.dineInContext){
    if(!input.dineInVariantRefs)throw new IntegrationError('DINE_IN_M1_VARIANT_REFS_REQUIRED');
-   for(const ref of input.dineInVariantRefs){
+   if(!input.dineInConfigured)for(const ref of input.dineInVariantRefs){
     const groups=await readModifierGroups(c,{storeId:input.dineInContext.storeId,branchId:input.dineInContext.branchId,variantId:ref.variantId});
     if(groups.length)throw new IntegrationError('DINE_IN_MODIFIER_CHECKOUT_NOT_SUPPORTED');
    }
   }
   const priced=[];
-  for(const l of input.lines){
+  if(input.dineInConfigured)priced.push(...await priceConfiguredOrderLines(c,input.dineInContext!,input.lines,input.dineInVariantRefs!,input.dineInConfigured));
+  else for(const l of input.lines){
    const custom=input.customization?.lines.find(x=>x.productId===l.productId);
    if(!custom){priced.push({...l});continue;}
    const groups=await readModifierGroups(c,{storeId:input.customization!.storeId,branchId:input.customization!.branchId,variantId:custom.variantId});
@@ -175,7 +179,7 @@ export async function createLabM1StripeAwaitingPayment(pool:Pool,buyerId:string,
    driverPayableMinor:money(quote.driverPayableMinor),
    tipMinor:money(quote.tipMinor),totalMinor:money(quote.totalMinor),
    platformGrossMinor:money(quote.platformGrossMinor),
-   lines:priced,...(input.customization?{customizationEvidenceId:input.customization.evidenceId}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{})
+   lines:priced,...(input.dineInConfigured?{dineInConfiguredReview:{reviewId:input.dineInConfigured.reviewId,draftDigest:input.dineInConfigured.draftDigest}}:{}),...(input.customization?{customizationEvidenceId:input.customization.evidenceId}:{}),...(input.deliveryPricing?{deliveryPricing:input.deliveryPricing}:{})
   };
   const snapshot=input.customization?.coupon?buildCouponOrderSnapshot(baseSnapshot,input.customization.coupon):baseSnapshot;
   const totalMinor=input.customization?.coupon?.customerTotalMinor??money(quote.totalMinor);
