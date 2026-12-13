@@ -1,5 +1,5 @@
 // Trusted table menu choices; cart writes use only the existing M11 group port.
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {cleanOffer} from './catalog-cart.mjs';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const money=v=>{const n=BigInt(v);return '$'+n/100n+'.'+String(n%100n).padStart(2,'0');};
@@ -11,17 +11,25 @@ export function cleanNativeMenuSelection(v){
 }
 // A callback is trusted only from the authenticated bot's private message,
 // within the original offer window; its data cannot provide actor or price.
+export function cleanNativeCartEdit(v){
+ if(!v||!uuid.test(v.visitId??'')||!/^[a-f0-9]{8}$/.test(v.code??'')||!Number.isSafeInteger(v.expires)||!Number.isSafeInteger(v.ownVersion)||v.ownVersion<0||!Array.isArray(v.lines)||v.lines.length>50)return null;
+ const lines=v.lines.map(l=>l&&uuid.test(l.variantId??'')&&Number.isSafeInteger(l.quantity)&&l.quantity>=1&&l.quantity<=100&&Number.isSafeInteger(l.expectedVariantVersion)&&l.expectedVariantVersion>=1?{variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.expectedVariantVersion}:null);
+ if(lines.some(x=>!x)||new Set(lines.map(x=>x.variantId)).size!==lines.length)return null;
+ return {visitId:v.visitId,code:v.code,expires:v.expires,ownVersion:v.ownVersion,lines};
+}
 export function nativeSelectionCallback(update,botId,allowed,now=Date.now()){
  const q=update?.callback_query,m=q?.message,f=q?.from;
- const match=typeof q?.data==='string'?q.data.match(/^native:(choose|set):([1-6]):([a-f0-9]{8})(?::([1-9]|[1-9]\d|100))?$/):null;
- if(!match||(match[1]==='set')!==Boolean(match[4])||!Number.isSafeInteger(update.update_id)||update.update_id<0||typeof q.id!=='string'||!q.id.length||q.id.length>128||!Number.isSafeInteger(f?.id)||f.is_bot!==false||!allowed.has(String(f.id))||m?.chat?.type!=='private'||m.chat.id!==f.id||m.from?.id!==botId||m.from.is_bot!==true||!Number.isSafeInteger(m.date)||m.date*1000>now+60000||now-m.date*1000>=300000||m.forward_origin||m.is_automatic_forward)return null;
- return {update_id:update.update_id,message:{message_id:m.message_id,date:m.date,from:f,chat:m.chat,text:'Elegir '+match[2]+' '+match[3]+(match[4]?' cantidad '+match[4]:'')},callbackId:q.id};
+ const match=typeof q?.data==='string'?q.data.match(/^native:(choose|set|edit|remove|change):([1-9]|[1-4]\d|50):([a-f0-9]{8})(?::([1-9]|[1-9]\d|100))?$/):null;
+ if(!match||(['set','change'].includes(match[1]))!==Boolean(match[4])||(['choose','set'].includes(match[1])&&Number(match[2])>6)||!Number.isSafeInteger(update.update_id)||update.update_id<0||typeof q.id!=='string'||!q.id.length||q.id.length>128||!Number.isSafeInteger(f?.id)||f.is_bot!==false||!allowed.has(String(f.id))||m?.chat?.type!=='private'||m.chat.id!==f.id||m.from?.id!==botId||m.from.is_bot!==true||!Number.isSafeInteger(m.date)||m.date*1000>now+60000||now-m.date*1000>=300000||m.forward_origin||m.is_automatic_forward)return null;
+ return {update_id:update.update_id,message:{message_id:m.message_id,date:m.date,from:f,chat:m.chat,text:({choose:'Elegir',set:'Elegir',edit:'Editar',remove:'Quitar',change:'Editar'})[match[1]]+' '+match[2]+' '+match[3]+(match[4]?' cantidad '+match[4]:'')},callbackId:q.id};
 }
 export function selectionIntent(raw){
  if(typeof raw!=='string')return null;
  const t=raw.trim().toLowerCase();
  const m=t.match(/^elegir ([1-6]) ([a-f0-9]{8})(?: cantidad ([1-9]|[1-9]\d|100))?$/);
  if(m)return {kind:m[3]?'set':'choose',index:Number(m[1]),code:m[2],quantity:Number(m[3]??1)};
+ const edit=t.match(/^(editar|quitar) ([1-9]|[1-4]\d|50) ([a-f0-9]{8})(?: cantidad ([1-9]|[1-9]\d|100))?$/);
+ if(edit&&!(edit[1]==='quitar'&&edit[4]))return {kind:edit[1]==='quitar'?'remove':edit[4]?'change':'edit',index:Number(edit[2]),code:edit[3],quantity:Number(edit[4]??1)};
  if(/^(?:ver (?:mi )?carrito|mi carrito|carrito)$/.test(t))return {kind:'cart'};
  return null;
 }
@@ -34,11 +42,54 @@ function cartText(cart){
  const own=cart.ownQuote,group=cart.quote;
  return 'Tu selección de prueba:\n'+(own?.lines?.length?own.lines.map(l=>l.quantity+' × '+l.name+' · '+money(BigInt(l.unitMinor)*BigInt(l.quantity))).join('\n'):'Aún no tienes productos.')+'\nTu total estimado: '+money(own?.totalMinor??0)+' MXN\nTotal de la mesa: '+money(group?.totalMinor??0)+' MXN\nNo se reservó inventario ni se realizó ningún cobro.';
 }
+async function showOwnCart(session,port,now){
+ delete session.nativeMenuSelection;delete session.nativeCartEdit;
+ const own=typeof port.readOwnDraft==='function'?await port.readOwnDraft():await port.cartPreview();
+ const code=randomBytes(4).toString('hex');
+ const edit=cleanNativeCartEdit({visitId:port.visit.sessionId,code,expires:now+300000,ownVersion:own.ownVersion,lines:own.ownLines});
+ if(!edit)throw Error('DINE_IN_MENU_CART_INVALID');
+ session.nativeCartEdit=edit;
+ let quote=null;try{quote=await port.cartPreview();}catch{/* unavailable quote; removal remains possible */}
+ if(quote&&quote.ownVersion!==edit.ownVersion)throw Error('DINE_IN_MENU_CART_CHANGED');
+ const keyboard=[];
+ const labels=[];
+ for(let i=0;i<edit.lines.length;i++){
+  const l=edit.lines[i];
+  const q=quote?.ownQuote?.lines?.find(x=>x.variantId===l.variantId);
+  const name=q?.name??('Producto '+(i+1)+' (requiere revisión)');
+  labels.push((i+1)+'. '+l.quantity+' × '+name);
+  keyboard.push([{text:'Editar '+(i+1),callback_data:'native:edit:'+(i+1)+':'+code},{text:'Quitar '+(i+1),callback_data:'native:remove:'+(i+1)+':'+code}]);
+ }
+ await port.assertVisit();
+ return {text:(quote?cartText(quote):'Tu carrito requiere una nueva cotización. No hay total confirmado.')+(labels.length?'\n\nTus productos:\n'+labels.join('\n').slice(0,1800):''),...(keyboard.length?{reply_markup:{inline_keyboard:keyboard}}:{})};
+}
 export async function nativeSelectionReply(raw,session,port,updateId,now=Date.now()){
  const intent=selectionIntent(raw);
  if(!intent)return null;
  if(typeof port.cartPreview!=='function'||typeof port.cartReplace!=='function')return {text:'La selección de productos aún no está habilitada en este entorno.'};
- if(intent.kind==='cart')return {text:cartText(await port.cartPreview())};
+ if(intent.kind==='cart')return showOwnCart(session,port,now);
+ if(['edit','remove','change'].includes(intent.kind)){
+  const edit=cleanNativeCartEdit(session.nativeCartEdit);
+  if(!edit||edit.visitId!==port.visit.sessionId||edit.code!==intent.code||edit.expires<=now||!edit.lines[intent.index-1])return {text:'Esta edición caducó. Abre Mi carrito nuevamente.'};
+  const selected=edit.lines[intent.index-1];
+  const own=await port.readOwnDraft();
+  if(own.ownVersion!==edit.ownVersion)return {text:'Tu carrito cambió. Abre Mi carrito nuevamente.'};
+  if(intent.kind==='edit')return {text:'¿Qué cantidad quieres conservar? También puedes quitar el producto.',reply_markup:{inline_keyboard:[...[1,2,3,6,10,20].map(n=>[{text:String(n)+' unidad(es)',callback_data:'native:change:'+intent.index+':'+intent.code+':'+n}]),[{text:'Quitar producto',callback_data:'native:remove:'+intent.index+':'+intent.code}]]}};
+  if(!Number.isSafeInteger(updateId)||updateId<0)throw Error('DINE_IN_MENU_UPDATE_INVALID');
+  const lines=own.ownLines.filter(l=>l.variantId!==selected.variantId);
+  if(intent.kind==='change'){
+   const fresh=cleanOffer(await port.read({...port.visit,variantId:selected.variantId}));
+   if(!fresh||fresh.version!==selected.expectedVariantVersion||fresh.tracked&&fresh.stock<intent.quantity)return {text:'Cambió la disponibilidad o el precio. Quita el producto o vuelve a elegirlo desde el menú.'};
+   const modifiers=await port.describeModifiers(fresh);
+   if(modifiers.version!==fresh.version||modifiers.baseUnitMinor!==fresh.priceMinor||!Array.isArray(modifiers.groups)||modifiers.groups.length)return {text:'Cambió la configuración del producto. No modifiqué la cantidad.'};
+   lines.push({...selected,quantity:intent.quantity});
+  }
+  await port.assertVisit();
+  await port.cartReplace({operationId:operationId(edit.visitId,edit.code,updateId),expectedVersion:edit.ownVersion,lines});
+  delete session.nativeMenuSelection;delete session.nativeCartEdit;
+  const result=await showOwnCart(session,port,now);
+  return {...result,text:(intent.kind==='remove'?'Quité el producto.':'Actualicé la cantidad.')+'\n'+result.text};
+ }
  const current=cleanNativeMenuSelection(session.nativeMenuSelection);
  if(!current||current.visitId!==port.visit.sessionId||current.code!==intent.code||current.expires<=now||!current.offers[intent.index-1])return {text:'Esta ficha ya no está vigente. Vuelve a consultar el menú.'};
  const selected=current.offers[intent.index-1];
@@ -57,6 +108,6 @@ export async function nativeSelectionReply(raw,session,port,updateId,now=Date.no
  lines.push({variantId:selected.variantId,quantity:intent.quantity,expectedVariantVersion:selected.version});
  await port.assertVisit();
  await port.cartReplace({operationId:operationId(current.visitId,current.code,updateId),expectedVersion:current.ownVersion,lines});
- delete session.nativeMenuSelection;
+ delete session.nativeMenuSelection;delete session.nativeCartEdit;
  return {text:'Guardé tu cantidad en el carrito de la mesa.\n'+cartText(await port.cartPreview()),reply_markup:{keyboard:[[{text:'Ver menú'}],[{text:'Mi carrito'}]],resize_keyboard:true,one_time_keyboard:true}};
 }
