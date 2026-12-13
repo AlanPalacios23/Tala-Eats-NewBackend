@@ -25,7 +25,7 @@ async function main(){
  if(hook?.url)throw Error('TELEGRAM_EXISTING_WEBHOOK');
  let running=true,offset,failures=0,lastPollLog=0;
  const pgStateRequested=Boolean(process.env.TELEGRAM_STATE_DB_URL||process.env.TALA_TELEGRAM_STATE_APPROVAL);
- const state=pgStateRequested?await (await import('../modules/integration/adapters/telegram-pg-state.mjs')).openTelegramPostgresState(process.env,{botId:me.id,token,allowed}):openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
+ const state=pgStateRequested?await (await import('../modules/integration/adapters/telegram-pg-state.mjs')).openTelegramPostgresState(process.env,{botId:me.id,token,allowed,onLost:()=>{console.error('TELEGRAM_PG_STATE_LEASE_LOST_FATAL');process.exit(78);}}):openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
  const nativeRequested=Boolean(process.env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL||process.env.TELEGRAM_NATIVE_PHONE_KEY||process.env.TELEGRAM_NATIVE_M4_PEPPER);
  if(nativeRequested&&!pgStateRequested)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');
  const nativeIdentity=nativeRequested?await (await import('../modules/integration/adapters/telegram-native-identity-runtime.mjs')).openTelegramNativeIdentityLab(process.env,{token,allowed,botUsername:me.username}):null;
@@ -174,4 +174,4 @@ async function main(){
   }
  }}finally{if(noticeTimer)clearInterval(noticeTimer);await noticeRun;server?.close();await demoAccount?.close();await nativeIdentity?.close();await catalog?.close();await state.close?.();}
 }
-main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(['TELEGRAM_STATE_COMMIT_FAILED','TELEGRAM_HTTP_409','TELEGRAM_HTTP_401','TELEGRAM_EXISTING_WEBHOOK','TELEGRAM_BOT_INVALID'].includes(e?.message)?78:1);});
+main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(['TELEGRAM_STATE_COMMIT_FAILED','TELEGRAM_HTTP_409','TELEGRAM_HTTP_401','TELEGRAM_EXISTING_WEBHOOK','TELEGRAM_BOT_INVALID','TELEGRAM_PG_STATE_BUSY','TELEGRAM_PG_STATE_LOST'].includes(e?.message)?78:1);});

@@ -1,4 +1,5 @@
-// Bounded restart profile for one private Telegram pilot only.
+// Private pilot: PM2 bounds consecutive unstable starts, not lifetime restarts.
+// Fatal state/identity/lease loss (78) stops for manual review.
 const path=require('node:path');
 const os=require('node:os');
 const root=path.resolve(__dirname,'..');

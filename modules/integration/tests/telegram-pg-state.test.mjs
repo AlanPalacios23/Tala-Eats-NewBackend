@@ -9,7 +9,7 @@ test('Telegram PostgreSQL private state: restart, duplicate prevention, isolatio
  await assert.rejects(openTelegramPostgresState({...env,TALA_TELEGRAM_STATE_APPROVAL:''},cfg),/LAB_ONLY/);
  let state=await openTelegramPostgresState(env,cfg);
  try{
-  await assert.rejects(openTelegramPostgresState(env,cfg),/START_FAILED/);
+  await assert.rejects(openTelegramPostgresState(env,cfg),/STATE_BUSY/);
   const s={role:'customer',food:{food:'tacos',without:'cebolla'},rawText:'not persisted'};
   assert.equal(await state.commit(123456789,1,s),true);
   assert.equal(await state.commit(123456789,1,{}),false);
@@ -54,4 +54,33 @@ test('Telegram PostgreSQL: explicit consent audit is atomic, versioned, append-o
   assert.deepEqual((await records()).map(x=>x.kind),['accepted','withdrawn','accepted']);
   assert.deepEqual(state.get(987654321),{});
  }finally{await Promise.all([state.close(),pool.end()]);}
+});
+
+test('Telegram PostgreSQL lease loss fences the old worker and a new worker recovers durable state',{skip:!url,timeout:30000},async()=>{
+ const env={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:url};
+ const cfg={botId:randomInt(1000000,2000000000),token:'synthetic-lease-recovery-token',allowed:new Set(['123456789'])};
+ const pool=new pg.Pool({connectionString:url,max:1});
+ let lostCount=0,notifyLost;
+ const lost=new Promise(resolve=>{notifyLost=resolve;});
+ let state,replacement,timer;
+ try{
+  state=await openTelegramPostgresState(env,{...cfg,onLost:()=>{lostCount++;notifyLost();}});
+  await state.commit(123456789,1,{food:{food:'tacos',without:'cebolla'}});
+  const key='telegram-state:'+cfg.botId;
+  const lock=(await pool.query("SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=1 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND ((classid::bigint << 32) | objid::bigint)=hashtextextended($1,9201)",[key])).rows;
+  assert.equal(lock.length,1);
+  assert.equal((await pool.query('SELECT pg_terminate_backend($1) AS ok',[lock[0].pid])).rows[0].ok,true);
+  await Promise.race([lost,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('LEASE_LOSS_CALLBACK_TIMEOUT')),5000);})]);
+  assert.equal(lostCount,1);
+  assert.throws(()=>state.get(123456789),/STATE_LOST/);
+  await assert.rejects(state.commit(123456789,2,{}),/STATE_LOST/);
+  await state.close();
+  replacement=await openTelegramPostgresState(env,{...cfg,onLost:()=>{lostCount++;}});
+  assert.equal(replacement.seen(123456789,1),true);
+  assert.equal(replacement.get(123456789).food.without,'cebolla');
+  assert.equal(await replacement.commit(123456789,1,{}),false);
+  assert.equal(await replacement.commit(123456789,2,{}),true);
+  await replacement.close();replacement=undefined;
+  assert.equal(lostCount,1,'intentional close must not raise a fatal lease-loss alert');
+ }finally{clearTimeout(timer);await Promise.allSettled([state?.close(),replacement?.close(),pool.end()]);}
 });
