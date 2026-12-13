@@ -143,19 +143,23 @@ export async function openTableSettlement(c,client,{secret,apiKey,port}){
   WHERE (received_at_ms IS NULL AND expires_at<=clock_timestamp()) OR EXISTS (SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i
   WHERE i.intent_id=e.intent_id AND i.state IN ('verified','expired'))`).catch(failed),30000);
  return {
-  async order(sessionToken,sessionId,confirmId){
+  async order(sessionToken,sessionId,confirmId,receiptRef){
+   if(receiptRef!==undefined&&(sessionId!==null||confirmId!==undefined||!(/^[a-f0-9]{8}$/.test(receiptRef))))throw Error('DINE_IN_RECEIPT_REFERENCE_INVALID');
    enabled();
    const actor=await requireLabAccountRole(c.usersPool,{sessionToken,secret:c.usersPasswordPepper,allowedRoles:['customer']});
    const db=await c.integrationPool.connect();
    let intent,buyer;
    try{
     buyer=await resolveLinkedBuyer(c,sessionToken,db);
-    intent=(await db.query(`SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,b.session_id FROM tala_integration_v2.stripe_test_checkout_intents i
+    const candidates=(await db.query(`SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,b.session_id FROM tala_integration_v2.stripe_test_checkout_intents i
      JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id
      WHERE i.m1_buyer_id=$1 AND i.m4_customer_id=$2 AND b.customer_id=$2 AND ($3::uuid IS NULL OR b.session_id=$3)
      AND i.m1_order_id IS NOT NULL AND ($4::uuid IS NULL OR i.m1_order_id=$4)
      AND ($3::uuid IS NOT NULL OR i.state='verified')
-     ORDER BY i.created_at DESC,i.intent_id DESC LIMIT 1`,[buyer,actor.userId,sessionId,confirmId??null])).rows[0];
+     AND ($5::text IS NULL OR left(i.m1_order_id::text,8)=$5)
+     ORDER BY i.created_at DESC,i.intent_id DESC LIMIT 2`,[buyer,actor.userId,sessionId,confirmId??null,receiptRef??null])).rows;
+    if(receiptRef&&candidates.length!==1)return null;
+    intent=candidates[0];
    }finally{db.release();}
    if(!intent){
     if(confirmId)throw Error('DINE_IN_REFUND_UNAVAILABLE');
