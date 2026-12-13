@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {executeReviewedUpgrade} from '../scripts/telegram-reviewed-upgrade.mjs';
+import {executeReviewedUpgrade,inspectReviewedUpgrade} from '../scripts/telegram-reviewed-upgrade.mjs';
 const source='a'.repeat(40),f={path:'migrations/001_test.sql',blob:'b'.repeat(40),sha256:'c'.repeat(64)},db='tala_core_v2_test';
 const manifest={source,databases:[{db,files:[f]}]},plan={candidate:source,status:'HISTORY_PLAN_REVIEWED',databases:[{db,status:'REVIEWED_PLAN_ONLY',alreadyApplied:0,createDatabase:true,pending:[f]}]};
 test('guarded upgrade records only missing steps and stops on ambiguous creation',async()=>{
@@ -11,4 +11,10 @@ test('guarded upgrade records only missing steps and stops on ambiguous creation
 });
 test('quiescence failure prevents any writes',async()=>{
  let writes=0;await assert.rejects(executeReviewedUpgrade(manifest,plan,{inspect:async()=>[{db,exists:false,rows:[]}],assertQuiescent:async()=>{throw Error('BUSY');},createDatabase:async()=>writes++,apply:async()=>writes++}),/BUSY/);assert.equal(writes,0);
+});
+
+test('inspection and execution both reject unexpected existing or missing databases',()=>{
+ assert.throws(()=>inspectReviewedUpgrade(manifest,plan,[{db,exists:true,rows:[]}]),/DENIED/);
+ const prior={...plan,databases:[{...plan.databases[0],createDatabase:false}]};
+ assert.throws(()=>inspectReviewedUpgrade(manifest,prior,[{db,exists:false,rows:[]}]),/DENIED/);
 });

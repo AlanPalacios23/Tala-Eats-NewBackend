@@ -3,10 +3,9 @@
  */
 import {reconcileJournalResume} from './telegram-migration-resume.mjs';
 const deny=()=>{throw Error('REVIEWED_UPGRADE_DENIED');};
-export async function executeReviewedUpgrade(manifest,plan,ops){
+export function inspectReviewedUpgrade(manifest,plan,original){
  if(plan?.status!=='HISTORY_PLAN_REVIEWED'||plan.candidate!==manifest.source)deny();
- const original=await ops.inspect();
- let current=reconcileJournalResume(manifest,plan,original);
+ const current=reconcileJournalResume(manifest,plan,original);
  for(const target of plan.databases){
   const live=original.find(g=>g.db===target.db);
   if(!live||typeof live.exists!=='boolean')deny();
@@ -15,6 +14,11 @@ export async function executeReviewedUpgrade(manifest,plan,ops){
    if(!live.exists&&live.rows.length)deny();
   }else if(!live.exists)deny();
  }
+ return current;
+}
+export async function executeReviewedUpgrade(manifest,plan,ops){
+ const original=await ops.inspect();
+ let current=inspectReviewedUpgrade(manifest,plan,original);
  let applied=0,created=0;
  for(const group of current.databases){
   if(!group.remaining.length)continue;
@@ -31,7 +35,7 @@ export async function executeReviewedUpgrade(manifest,plan,ops){
  await ops.assertQuiescent();
  const final=await ops.inspect();
  if(final.some(g=>!g.exists))deny();
- current=reconcileJournalResume(manifest,plan,final);
+ current=inspectReviewedUpgrade(manifest,plan,final);
  if(current.remaining!==0)deny();
  return {candidate:manifest.source,applied,created,remaining:0,status:'REVIEWED_UPGRADE_APPLIED',commercialReady:false};
 }

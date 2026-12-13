@@ -49,7 +49,7 @@ export async function verifyPrivateBackup(folder,{expectedSource,expectedManifes
   if(!digest.test(a.sha256??'')||!Number.isSafeInteger(a.bytes)||a.bytes<12||a.bytes>131072)deny();
   if((await read('media/'+a.objectKey,{limit:131072,expectedSize:a.bytes})).sha256!==a.sha256)deny();mediaVerified++;
  }
- return {source:m.source,manifestSha256:raw.sha256,archivesVerified:archives.size,metadataVerified:files.size,mediaVerified,integrityVerified:true,restoreVerified:false,commercialReady:false,executionAuthorized:false};
+ return {source:m.source,manifestSha256:raw.sha256,archivesVerified:archives.size,archiveDatabases:[...archives].sort(),metadataVerified:files.size,mediaVerified,integrityVerified:true,restoreVerified:false,commercialReady:false,executionAuthorized:false};
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  try{

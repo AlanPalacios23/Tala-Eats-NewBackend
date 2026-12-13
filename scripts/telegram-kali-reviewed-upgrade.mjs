@@ -8,12 +8,11 @@ import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
 import {lstat,realpath,readFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {resolve,join,basename} from 'node:path';
+import {resolve,join} from 'node:path';
 import {parseEnv} from 'node:util';
 import {loadMigrationManifest,reviewMigrationHistory} from './telegram-kali-migration-history.mjs';
 import {buildJournaledMigration} from './telegram-migration-journal.mjs';
-import {reconcileJournalResume} from './telegram-migration-resume.mjs';
-import {executeReviewedUpgrade} from './telegram-reviewed-upgrade.mjs';
+import {inspectReviewedUpgrade,executeReviewedUpgrade} from './telegram-reviewed-upgrade.mjs';
 import {verifyPrivateBackup} from './telegram-kali-backup-verify.mjs';
 const deny=()=>{throw Error('KALI_REVIEWED_UPGRADE_DENIED');};
 const hash=b=>createHash('sha256').update(b).digest('hex'),sha=/^[a-f0-9]{40}$/,digest=/^[a-f0-9]{64}$/;
@@ -38,18 +37,19 @@ try{
  if(u.protocol!=='postgresql:'||u.hostname!=='127.0.0.1'||u.port!=='15465'||u.pathname!=='/tala_integration_v2_test'||u.username!=='tala_telegram_lab'||!u.password||u.search||u.hash)deny();
  const pgEnv={PATH:'/usr/bin:/bin',HOME:home,LANG:'C.UTF-8',PGHOST:'127.0.0.1',PGPORT:'15465',PGUSER:'tala_telegram_lab',PGPASSWORD:decodeURIComponent(u.password),PGCONNECT_TIMEOUT:'5',PGOPTIONS:'-c statement_timeout=120000'};
  const targetDir=await realpath(join(home,'.local/share/tala-telegram-lab/data'));
- if(targetDir!==join(home,'.local/share/tala-telegram-lab/data'))deny();
+ if(targetDir!==join(home,'.local/share/tala-telegram-lab/data')||!/^\/[A-Za-z0-9_./-]+$/.test(targetDir))deny();
  await privatePath(targetDir,true);
  const {Pool}=createRequire(resolve('modules/integration/package.json'))('pg');
  const controlUrl=new URL(u);controlUrl.pathname='/postgres';
  pool=new Pool({connectionString:controlUrl.href,max:1,connectionTimeoutMillis:3000,statement_timeout:5000});pool.on('error',()=>{});
  control=await pool.connect();let lost=false;control.on('error',()=>{lost=true;});control.on('end',()=>{lost=true;});
- const identity=(await control.query("SELECT current_database() AS db, current_user AS actor, inet_server_addr()=inet '127.0.0.1' AS local,inet_server_port() AS port,current_setting('server_version_num')::int AS version,current_setting('data_directory') AS directory")).rows[0];
- if(identity.db!=='postgres'||identity.actor!=='tala_telegram_lab'||!identity.local||identity.port!==15465||identity.version<180000||identity.version>=190000||identity.directory!==targetDir)deny();
+ const identity=(await control.query("SELECT current_database() AS db, current_user AS actor, inet_server_addr()=inet '127.0.0.1' AS local,inet_server_port() AS port,current_setting('server_version_num')::int AS version,current_setting('data_directory') AS directory, (SELECT system_identifier::text FROM pg_control_system()) AS cluster")).rows[0];
+ if(identity.db!=='postgres'||identity.actor!=='tala_telegram_lab'||!identity.local||identity.port!==15465||identity.version<180000||identity.version>=190000||identity.directory!==targetDir||!/^\d{1,20}$/.test(identity.cluster??''))deny();
  const names=manifest.databases.map(g=>g.db);
  const run=(db,input)=>{
   if(!names.includes(db))deny();
-  const result=spawnSync('/usr/lib/postgresql/18/bin/psql',['-X','-qAt','-v','ON_ERROR_STOP=1','--no-password','-d',db],{env:pgEnv,input,encoding:'utf8',timeout:180000,maxBuffer:4*1024*1024});
+  const guard="DO $guard$ BEGIN IF current_database()<>'"+db+"' OR current_user<>'tala_telegram_lab' OR inet_server_addr() IS DISTINCT FROM inet '127.0.0.1' OR inet_server_port()<>15465 OR current_setting('data_directory')<>'"+targetDir+"' OR (SELECT system_identifier::text FROM pg_control_system())<>'"+identity.cluster+"' THEN RAISE EXCEPTION 'KALI_TARGET_CHANGED'; END IF; END $guard$;\n";
+  const result=spawnSync('/usr/lib/postgresql/18/bin/psql',['-X','-qAt','-v','ON_ERROR_STOP=1','--no-password','-d',db],{env:pgEnv,input:guard+input,encoding:'utf8',timeout:180000,maxBuffer:4*1024*1024});
   if(result.status!==0)deny();return result.stdout.trim();
  };
  const inspect=async()=>{
@@ -62,7 +62,7 @@ try{
   });
  };
  if(mode==='--inspect'){
-  const inventory=await inspect(),resume=reconcileJournalResume(manifest,plan,inventory);
+  const inventory=await inspect(),resume=inspectReviewedUpgrade(manifest,plan,inventory);
   console.log(JSON.stringify({...resume,inventory:inventory.map(g=>({db:g.db,exists:g.exists,journalEntries:g.rows.length})),commercialReady:false},null,2));
  }else{
   // Explicitly reviewed maintenance evidence; never self-generate a PASS.
@@ -71,7 +71,9 @@ try{
   if(approved.version!==1||approved.source!==source||approved.configSha256!==hash(config)||approved.historySha256!==hash(raw)||approved.restoreVerified!==true||approved.writersStopped!==true||approved.commercialReady!==false||!Number.isFinite(reviewed)||reviewed>now||now-reviewed>86400000||!sha.test(approved.backupSource??'')||!digest.test(approved.backupManifestSha256??'')||!digest.test(approved.restoreEvidenceSha256??'')||!/^predeploy-[A-Za-z0-9]+$/.test(approved.backupId??''))deny();
   const evidence=await readFile(await privatePath(join(reviewDir,'restore.json')));
   if(hash(evidence)!==approved.restoreEvidenceSha256)deny();
-  await verifyPrivateBackup(join(home,'.local/share/tala-telegram-lab/backups',approved.backupId),{expectedSource:approved.backupSource,expectedManifestSha256:approved.backupManifestSha256});
+  const backup=await verifyPrivateBackup(join(home,'.local/share/tala-telegram-lab/backups',approved.backupId),{expectedSource:approved.backupSource,expectedManifestSha256:approved.backupManifestSha256});
+  const requiredArchives=plan.databases.filter(g=>!g.createDatabase).map(g=>g.db).sort();
+  if(JSON.stringify(backup.archiveDatabases)!==JSON.stringify(requiredArchives))deny();
   const lock=(await control.query("SELECT pg_try_advisory_lock(hashtextextended('tala-kali-reviewed-upgrade-v1',0)) AS ok")).rows[0]?.ok;if(lock!==true)deny();
   const assertQuiescent=async()=>{
    if(lost)deny();

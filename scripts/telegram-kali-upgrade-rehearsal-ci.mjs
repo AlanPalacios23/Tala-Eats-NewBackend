@@ -10,6 +10,7 @@ import {createHash} from 'node:crypto';
 import {loadMigrationManifest,createHistoryTemplate,reviewMigrationHistory} from './telegram-kali-migration-history.mjs';
 import {buildJournaledMigration} from './telegram-migration-journal.mjs';
 import {reconcileJournalResume} from './telegram-migration-resume.mjs';
+import {executeReviewedUpgrade} from './telegram-reviewed-upgrade.mjs';
 const baseline='4ed902a39a63af399c93989e6fc00eab6096abff';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||!process.env.RUNNER_TEMP||!existsSync(process.env.RUNNER_TEMP)||!process.getuid?.()||process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||['CORE_V2_WRITES_ENABLED','CORE_V2_INTEGRATION_WRITES_ENABLED','CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED','CORE_V2_INTEGRATION_PAYOUTS_ENABLED'].some(k=>process.env[k]!=='false')||process.env.DATABASE_URL||process.env.STRIPE_SECRET_KEY||process.env.STRIPE_WEBHOOK_SECRET)throw Error('CI_REHEARSAL_ONLY');
 const git=(...args)=>execFileSync('git',args,{maxBuffer:8*1024*1024});
@@ -90,30 +91,36 @@ function journalRun(db,f,injectRollback=false){
 }
 function readJournals(){
  return reviewedManifest.databases.map(g=>{
-  if(!created.has(g.db)||sql(g.db,"SELECT to_regclass('tala_upgrade_audit.applied_migrations') IS NULL")==='t')return {db:g.db,rows:[]};
-  return {db:g.db,rows:JSON.parse(sql(g.db,"SELECT coalesce(json_agg(json_build_object('path',path,'blob',blob,'sha256',sha256,'source',source)),'[]'::json) FROM tala_upgrade_audit.applied_migrations"))};
+  if(!created.has(g.db)||sql(g.db,"SELECT to_regclass('tala_upgrade_audit.applied_migrations') IS NULL")==='t')return {db:g.db,exists:created.has(g.db),rows:[]};
+  return {db:g.db,exists:true,rows:JSON.parse(sql(g.db,"SELECT coalesce(json_agg(json_build_object('path',path,'blob',blob,'sha256',sha256,'source',source)),'[]'::json) FROM tala_upgrade_audit.applied_migrations"))};
  });
 }
 assert.equal(reconcileJournalResume(reviewedManifest,upgrade,readJournals()).remaining,newFiles.size-applied.size);
-let testedInterruption=false;
-for(const m of upgrade.databases){
- if(m.createDatabase)create(m.db);
- for(const f of m.pending){
+let testedInterruption=false,executed=0;
+const operations={
+ inspect:async()=>readJournals(),
+ assertQuiescent:async()=>assert.equal(sql(core,"SELECT count(*) FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND datname LIKE 'tala_%_v2_test' AND backend_type='client backend'"),'0'),
+ createDatabase:async db=>create(db),
+ apply:async(db,f)=>{
   assert.ok(!applied.has(f.path));
   if(!testedInterruption){
-   const failed=journalRun(m.db,f,true);assert.notEqual(failed.status,0);assert.match(failed.stderr??'',/division by zero/);
-   assert.equal(sql(m.db,"SELECT to_regclass('tala_upgrade_audit.applied_migrations') IS NULL"),'t');
+   const failed=journalRun(db,f,true);assert.notEqual(failed.status,0);assert.match(failed.stderr??'',/division by zero/);
+   assert.equal(sql(db,"SELECT to_regclass('tala_upgrade_audit.applied_migrations') IS NULL"),'t');
    testedInterruption=true;
   }
-  const result=journalRun(m.db,f);
+  const result=journalRun(db,f);
   if(result.status!==0){console.error('JOURNALED_MIGRATION_FAILED '+f.path);console.error(result.stderr?.slice(-2500));throw Error('JOURNALED_MIGRATION_FAILED');}
-  applied.add(f.path);
-  // Replay from a new psql connection. SQL must not execute again.
-  const replay=journalRun(m.db,f);assert.equal(replay.status,0,replay.stderr);assert.match(replay.stdout??'',/MIGRATION_JOURNAL_REPLAY/);
-  assert.equal(sql(m.db,"SELECT count(*) FROM tala_upgrade_audit.applied_migrations WHERE path='"+f.path+"' AND sha256='"+f.sha256+"'"),'1');
+  applied.add(f.path);executed++;
+  const replay=journalRun(db,f);assert.equal(replay.status,0,replay.stderr);assert.match(replay.stdout??'',/MIGRATION_JOURNAL_REPLAY/);
+  assert.equal(sql(db,"SELECT count(*) FROM tala_upgrade_audit.applied_migrations WHERE path='"+f.path+"' AND sha256='"+f.sha256+"'"),'1');
   console.log('UPGRADE_MIGRATION_PASS '+f.path);
  }
-}
+};
+const first=await executeReviewedUpgrade(reviewedManifest,upgrade,operations);
+assert.equal(first.applied,newFiles.size-initialCount);assert.equal(first.created,5);
+const replayUpgrade=await executeReviewedUpgrade(reviewedManifest,upgrade,operations);
+assert.equal(replayUpgrade.applied,0);assert.equal(replayUpgrade.created,0);assert.equal(executed,newFiles.size-initialCount);
+console.log('KALI_SHARED_UPGRADE_EXECUTOR_REPLAY_PASS');
 assert.ok(testedInterruption);
 assert.equal(reconcileJournalResume(reviewedManifest,upgrade,readJournals()).remaining,0);
 console.log('KALI_MIGRATION_JOURNAL_RESUME_PASS');
