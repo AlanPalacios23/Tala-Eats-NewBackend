@@ -6,7 +6,7 @@ const files=readdirSync(new URL('../modules/integration/migrations/',import.meta
 test('unified LAB has one ordered migration series and preserves Telegram migrations',()=>{
  const ids=files.map(x=>Number(x.split('_')[0]));
  assert.deepEqual(ids,Array.from({length:44},(_,i)=>i+1));
- assert.equal(files.filter(x=>x.includes('_telegram_')).length,7);
+ assert.equal(files.filter(x=>x.includes('_telegram_')).length,9);
  assert.ok(files.includes('032_telegram_custom_checkout_reviews_lab.sql'));
  assert.ok(files.includes('033_crece_coupon_application_lab.sql'));
  assert.ok(files.includes('034_crece_coupon_consumption_lab.sql'));
