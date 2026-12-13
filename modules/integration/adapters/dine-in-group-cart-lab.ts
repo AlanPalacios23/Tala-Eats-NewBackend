@@ -17,6 +17,10 @@ type ReviewMode='individual'|'group';
 type Quote=Awaited<ReturnType<typeof previewLinkedDineInQuote>>;
 type ReviewSnapshot={required:string[];lines:LinkedCartLine[];quote:Quote};
 type ReviewRow={review_id:string;payer_id:string;mode:ReviewMode;draft_digest:string;snapshot:ReviewSnapshot;expires_at:Date};
+export function groupCheckoutGate(){
+ reviewGate();
+ if(process.env.TALA_DINE_IN_GROUP_CHECKOUT_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_CHECKOUT_ONLY')return fail('DINE_IN_GROUP_CHECKOUT_DISABLED');
+}
 function reviewGate(){
  guard();
  if(process.env.TALA_DINE_IN_GROUP_REVIEW_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_REVIEW_ONLY')return fail('DINE_IN_GROUP_REVIEW_DISABLED');
@@ -45,6 +49,32 @@ export function aggregateDineInGroupLines(scope:Scope,contributions:ReadonlyArra
  }
  if(combined.size>50)return fail('DINE_IN_GROUP_VARIANT_LIMIT');
  return canonicalLines(scope,[...combined.values()]);
+}
+/** Called only inside the canonical checkout binding transaction, with the
+ * visit table already locked. A replay must match the original intent. */
+export async function verifyGroupCheckoutClaimLab(c:PoolClient,input:{reviewId:string;sessionId:string;payerId:string;scope:Scope;sessionVersion:number;cartLines:LinkedCartLine[];quote:Quote;reviewExpires:number;idempotencyKey:string}){
+ groupCheckoutGate();
+ const row=(await c.query<ReviewRow&{intent_id:string|null}>(`SELECT r.review_id,r.payer_id,r.mode,r.draft_digest,r.snapshot,r.expires_at,g.intent_id
+ FROM tala_integration_v2.dine_in_group_reviews r LEFT JOIN tala_integration_v2.dine_in_group_checkout_claims g ON g.review_id=r.review_id
+ WHERE r.review_id=$1 AND r.session_id=$2 AND r.payer_id=$3 AND r.expires_at>clock_timestamp()`,[input.reviewId,input.sessionId,input.payerId])).rows[0];
+ if(!row||input.idempotencyKey!=='group-review-'+input.reviewId||new Date(row.expires_at).getTime()!==input.reviewExpires)return fail('DINE_IN_GROUP_REVIEW_UNAVAILABLE');
+ if(JSON.stringify(canonicalLines(input.scope,row.snapshot.lines))!==JSON.stringify(canonicalLines(input.scope,input.cartLines))||row.snapshot.quote.totalMinor!==input.quote.totalMinor)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
+ if(row.intent_id)return {intentId:row.intent_id,required:[] as string[]};
+ const rows=(await c.query<Contribution>('SELECT customer_id,version,lines FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$1 ORDER BY customer_id',[input.sessionId])).rows.filter(r=>row.mode==='group'||r.customer_id===input.payerId);
+ if(revision(input.sessionId,input.sessionVersion,rows,input.quote,row.mode)!==row.draft_digest)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
+ const required=rows.filter(r=>r.lines.length>0).map(r=>r.customer_id);
+ if(!required.length||JSON.stringify(required)!==JSON.stringify(row.snapshot.required)||!required.includes(input.payerId))return fail('DINE_IN_GROUP_REVIEW_CHANGED');
+ const approvals=(await c.query<{customer_id:string}>('SELECT customer_id FROM tala_integration_v2.dine_in_group_review_approvals WHERE review_id=$1',[input.reviewId])).rows.map(r=>r.customer_id);
+ if(!required.every(id=>approvals.includes(id)))return fail('DINE_IN_GROUP_APPROVALS_REQUIRED');
+ return {intentId:null,required};
+}
+export async function consumeGroupCheckoutClaimLab(c:PoolClient,input:{reviewId:string;intentId:string;sessionId:string;required:string[]}){
+ groupCheckoutGate();
+ if(!input.required.length)return fail('DINE_IN_GROUP_REVIEW_CHANGED');
+ const claim=await c.query('INSERT INTO tala_integration_v2.dine_in_group_checkout_claims(review_id,intent_id) VALUES($1,$2)',[input.reviewId,input.intentId]);
+ if(claim.rowCount!==1)return fail('DINE_IN_GROUP_CLAIM_CONFLICT');
+ const consumed=await c.query("UPDATE tala_integration_v2.dine_in_group_cart_contributions SET lines='[]'::jsonb,version=version+1,updated_at=clock_timestamp() WHERE session_id=$1 AND customer_id=ANY($2::uuid[]) AND jsonb_array_length(lines)>0 AND version<2147483646",[input.sessionId,input.required]);
+ if(consumed.rowCount!==input.required.length)return fail('DINE_IN_GROUP_CLAIM_CONFLICT');
 }
 export function createDineInGroupCartLab(config:CatalogLabConfig){
  async function transaction<T>(credential:string,sessionId:string,operationId:string|null,work:(c:PoolClient,actor:string,scope:Scope,version:number)=>Promise<T>){
@@ -77,7 +107,11 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
   return (await c.query<Contribution>('SELECT customer_id,version,lines FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$1 ORDER BY customer_id',[id])).rows;
  }
  async function active(c:PoolClient,id:string){
-  return (await c.query<ReviewRow>('SELECT review_id,payer_id,mode,draft_digest,snapshot,expires_at FROM tala_integration_v2.dine_in_group_reviews WHERE session_id=$1 AND expires_at>clock_timestamp() ORDER BY created_at DESC LIMIT 1',[id])).rows[0];
+  return (await c.query<ReviewRow>('SELECT r.review_id,r.payer_id,r.mode,r.draft_digest,r.snapshot,r.expires_at FROM tala_integration_v2.dine_in_group_reviews r WHERE r.session_id=$1 AND r.expires_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_group_checkout_claims g WHERE g.review_id=r.review_id) ORDER BY r.created_at DESC LIMIT 1',[id])).rows[0];
+ }
+ async function assertNoPendingGroup(c:PoolClient,id:string){
+  const pending=await c.query("SELECT 1 FROM tala_integration_v2.dine_in_group_checkout_claims g JOIN tala_integration_v2.dine_in_group_reviews r ON r.review_id=g.review_id JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=g.intent_id WHERE r.session_id=$1 AND i.state NOT IN ('verified','expired') LIMIT 1",[id]);
+  if(pending.rowCount)return fail('DINE_IN_GROUP_CHECKOUT_PENDING');
  }
  async function selected(c:PoolClient,id:string,actor:string,scope:Scope,version:number,mode:ReviewMode){
   const all=await read(c,id),rows=mode==='group'?all:all.filter(r=>r.customer_id===actor);
@@ -101,6 +135,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
     const lines=canonicalLines(scope,input.lines),fingerprint=digest(['group-cart-replace:v1',id,input.expectedVersion,lines]);
     const prior=(await c.query<{request_digest:string;result:{sessionId:string;version:number;lines:LinkedCartLine[];checkoutAuthorized:false}}>('SELECT request_digest,result FROM tala_integration_v2.dine_in_operations WHERE actor_id=$1 AND operation_id=$2',[actor,op])).rows[0];
     if(prior){if(prior.request_digest!==fingerprint)return fail('DINE_IN_IDEMPOTENCY_CONFLICT');return {...prior.result,replayed:true};}
+    await assertNoPendingGroup(c,id);
     if(await active(c,id))return fail('DINE_IN_GROUP_REVIEW_FROZEN');
     const all=await read(c,id),own=all.find(r=>r.customer_id===actor);
     if((own?.version??0)!==input.expectedVersion)return fail('DINE_IN_GROUP_VERSION_CONFLICT');
@@ -142,6 +177,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig){
      if(!existing||existing.review_id!==op||existing.payer_id!==actor)return fail('DINE_IN_GROUP_REVIEW_EXPIRED');
      return {...await project(c,existing,actor),replayed:true};
     }
+    await assertNoPendingGroup(c,id);
     if(existing)return fail('DINE_IN_GROUP_REVIEW_FROZEN');
     const fresh=await selected(c,id,actor,scope,version,mode);
     if(!fresh.quote||!fresh.required.includes(actor))return fail('DINE_IN_GROUP_REVIEW_EMPTY');
