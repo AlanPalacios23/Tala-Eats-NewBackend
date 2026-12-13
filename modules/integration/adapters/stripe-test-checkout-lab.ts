@@ -242,6 +242,7 @@ export async function bindDineInCheckoutIntentLab(config:StripeTestLabConfig,inp
  const groupReviewId=input.groupReviewId===undefined?null:validUuid(input.groupReviewId);
  if(groupReviewId){groupCheckoutGate();if(input.hosted!==true||input.idempotencyKey!=='group-review-'+groupReviewId)throw new IntegrationError('DINE_IN_GROUP_REVIEW_INVALID');}
  else if(typeof input.idempotencyKey==='string'&&input.idempotencyKey.startsWith('group-review-'))throw new IntegrationError('DINE_IN_GROUP_REVIEW_INVALID');
+ if(typeof input.idempotencyKey==='string'&&input.idempotencyKey.startsWith('configured-review-'))throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_NOT_EXECUTABLE');
  if(!validKey(input.idempotencyKey)||!Number.isSafeInteger(input.sessionVersion)||input.sessionVersion<1||
   !/^[a-f0-9]{64}$/.test(input.reviewDigest)||!Number.isSafeInteger(input.reviewExpires)||input.reviewExpires<=Date.now()||
   input.reviewExpires>Date.now()+300000||!/^[1-9][0-9]{0,8}$/.test(input.expectedTotalMinor)||BigInt(input.expectedTotalMinor)>100000000n)
@@ -320,13 +321,14 @@ export async function readBoundGroupCheckoutLab(config:StripeTestLabConfig,input
   if(d?.db!==name||d.local!==true)throw new IntegrationError('M11_LAB_ONLY');
  }
  return holdLock(config,input.m4SessionToken,key,async(c,buyerId,m4Id)=>{
-  const row=(await c.query<{intent_id:string;state:string;m1_order_id:string|null;m8_payment_id:string|null;request_hash:string;store_id:string;branch_id:string;version:number;review_digest:string;review_expires_at:Date;expected_total_minor:string;snapshot:{lines:LinkedPickupCart['lines']}}>(`SELECT i.intent_id,i.state,i.m1_order_id,i.m8_payment_id,i.request_hash,b.store_id,b.branch_id,s.version,b.review_digest,b.review_expires_at,b.expected_total_minor::text,r.snapshot
+  const row=(await c.query<{intent_id:string;state:string;m1_order_id:string|null;m8_payment_id:string|null;request_hash:string;store_id:string;branch_id:string;version:number;review_digest:string;review_expires_at:Date;expected_total_minor:string;snapshot:{kind?:string;lines:LinkedPickupCart['lines']}}>(`SELECT i.intent_id,i.state,i.m1_order_id,i.m8_payment_id,i.request_hash,b.store_id,b.branch_id,s.version,b.review_digest,b.review_expires_at,b.expected_total_minor::text,r.snapshot
    FROM tala_integration_v2.dine_in_group_reviews r JOIN tala_integration_v2.dine_in_group_checkout_claims g ON g.review_id=r.review_id
    JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=g.intent_id
    JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id AND b.session_id=r.session_id AND b.customer_id=r.payer_id
    JOIN tala_integration_v2.dine_in_sessions s ON s.id=r.session_id JOIN tala_integration_v2.dine_in_tables t ON t.id=s.table_id
    WHERE r.review_id=$1 AND r.session_id=$2 AND r.payer_id=$3 AND i.m1_buyer_id=$4 AND i.idempotency_key=$5 AND s.closed_at IS NULL AND t.enabled`,[reviewId,sessionId,m4Id,buyerId,key])).rows[0];
   if(!row||await resolveLinkedBuyer(config,input.m4SessionToken,c)!==buyerId)throw new IntegrationError('DINE_IN_GROUP_REVIEW_UNAVAILABLE');
+  if(row.snapshot.kind==='configured_preview_v1')throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_NOT_EXECUTABLE');
   const cart=normalizedCart({storeId:row.store_id,branchId:row.branch_id,lines:row.snapshot.lines});
   const mode:DineInIntentMode={fulfillment:'dine_in',sessionId,sessionVersion:row.version,reviewDigest:row.review_digest,reviewExpires:new Date(row.review_expires_at).getTime(),hosted:true};
   if(cartDigest(cart,mode)!==row.request_hash)throw new IntegrationError('DINE_IN_GROUP_CLAIM_CONFLICT');
@@ -397,6 +399,7 @@ export async function expireUncommittedDineInCheckoutLab(config:StripeTestLabCon
 async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:PickupInput,mode:IntentMode,
  finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false,pricing?:DeliveryPricingEvidence,placeRef?:{placeId:string;version:number},custom?:CustomOrderEvidence){
  assertLab();
+ if(typeof input.idempotencyKey==='string'&&input.idempotencyKey.startsWith('configured-review-'))throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_NOT_EXECUTABLE');
  if(!validKey(input.idempotencyKey))
   throw new IntegrationError('M11_STRIPE_KEY_INVALID');
  const cart=normalizedCart(input.cart);
