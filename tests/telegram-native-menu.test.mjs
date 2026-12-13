@@ -66,3 +66,41 @@ test('transport uses multipart native photo and honest fallback, never sends bas
  assert.match(messages.at(-1).body.text,/Foto no disponible/);
  assert.ok(!JSON.stringify(messages).includes('base64'));
 });
+
+test('native table deep link requires explicit matching confirmation, no secret in output',async()=>{
+ const {createNativeTableChat}=await import('../src/modules/telegram/native-table-chat.mjs');
+ const qr='t1_'+('A'.repeat(43));let joins=0,time=100;
+ const registration={withCustomer:async(u,work)=>work('internal-session')};
+ const tables={previewTable:async()=>({sessionId,label:'Mesa 10'}),joinSession:async(token,input)=>{assert.equal(input.qrToken,qr);assert.equal(input.confirmedSessionId,sessionId);joins++;return {joined:true};}};
+ const host=createNativeTableChat({tables,registration,allowed:new Set(['123','456']),clock:()=>time});
+ const update=(id,text)=>({message:{from:{id,is_bot:false},chat:{id,type:'private'},text}});
+ const prompt=await host.handle(update(123,'/start '+qr));
+ assert.ok(!JSON.stringify(prompt).includes(qr));assert.equal(joins,0);
+ const confirmation=prompt.reply_markup.keyboard[0][0].text;
+ assert.match((await host.handle(update(456,confirmation))).text,/caducó/);
+ assert.equal(joins,0);
+ assert.match((await host.handle(update(123,confirmation))).text,/Ya estás/);assert.equal(joins,1);
+ await host.handle(update(123,confirmation));assert.equal(joins,1);
+ const second=await host.handle(update(123,'/start '+qr));time+=120001;
+ await host.handle(update(123,second.reply_markup.keyboard[0][0].text));assert.equal(joins,1);
+});
+test('native selection sets quantity through group cart, rejects stale choices and modifier bypass',async()=>{
+ const {nativeSelectionReply}=await import('../src/modules/telegram/native-menu-selection.mjs');
+ const session={};let version=0,lines=[],writes=0,groups=[];
+ const p=port({cartPreview:async()=>({ownVersion:version,ownLines:lines,ownQuote:null,quote:null}),cartReplace:async input=>{assert.equal(input.expectedVersion,version);lines=input.lines;version++;writes++;},describeModifiers:async()=>({version:offer.version,baseUnitMinor:offer.priceMinor,groups})});
+ await nativeMenuReply('Menú',session,p,null,now);
+ const code=session.nativeMenuSelection.code;
+ assert.match((await nativeSelectionReply('Elegir 1 '+code,session,p,100,now)).text,/Cuántas/);assert.equal(writes,0);
+ assert.match((await nativeSelectionReply('Elegir 1 '+code+' cantidad 10',session,p,101,now)).text,/Guardé/);assert.equal(writes,1);assert.equal(lines[0].quantity,10);
+ assert.match((await nativeSelectionReply('Elegir 1 '+code+' cantidad 10',session,p,101,now)).text,/no está vigente/);assert.equal(writes,1);
+ await nativeMenuReply('Menú',session,p,null,now);const next=session.nativeMenuSelection.code;
+ groups=[{title:'Salsa',options:[{title:'Verde',extraMinor:'0'}]}];
+ assert.match((await nativeSelectionReply('Elegir 1 '+next+' cantidad 1',session,p,102,now)).text,/No agregué/);assert.equal(writes,1);
+ groups=[];version++;
+ assert.match((await nativeSelectionReply('Elegir 1 '+next+' cantidad 1',session,p,103,now)).text,/cambió/);assert.equal(writes,1);
+});
+test('natural group language and unsupported group sizes',()=>{
+ assert.equal(nativeMenuIntent('Somos 10 personas y tenemos $500').quantity,10);
+ assert.equal(nativeMenuIntent('Somos 10 personas y tenemos $500').budgetMinor,50000);
+ assert.equal(nativeMenuIntent('Somos 30 personas').invalidGroup,true);
+});
