@@ -1,7 +1,7 @@
 // Single-worker private pilot storage. No raw messages, names, phone numbers or credentials.
 import {cleanRecommendationPreference} from './recommendations.mjs';
 import {cleanOnboarding} from './onboarding.mjs';
-import {cleanConfiguredReviewState} from './native-configured-review.mjs';
+import {cleanConfiguredReviewState,cleanTableRefund} from './native-configured-review.mjs';
 import {cleanNativeMenuPage} from './native-menu.mjs';
 import {cleanNativeCartEdit,cleanNativeMenuSelection} from './native-menu-selection.mjs';
 import {createHmac,randomUUID} from 'node:crypto';
@@ -25,6 +25,7 @@ export function cleanSession(s,restore=false){
  const menu=cleanNativeMenuPage(s.nativeMenuPage);if(consent?.role==='customer'&&menu)out.nativeMenuPage=menu;
  const selection=cleanNativeMenuSelection(s.nativeMenuSelection);if(consent?.role==='customer'&&selection)out.nativeMenuSelection=selection;
  const edit=cleanNativeCartEdit(s.nativeCartEdit);if(consent?.role==='customer'&&edit)out.nativeCartEdit=edit;
+ const refund=cleanTableRefund(s.nativeTableRefund);if(consent?.role==='customer'&&refund)out.nativeTableRefund=refund;
  const configured=cleanConfiguredReviewState(s.nativeConfiguredReview);if(consent?.role==='customer'&&configured)out.nativeConfiguredReview=configured;
  if(s.welcomed===true)out.welcomed=true;
  // QR payload is not kept on disk; only bounded semantic state.

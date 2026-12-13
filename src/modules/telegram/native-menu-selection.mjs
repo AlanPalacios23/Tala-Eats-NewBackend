@@ -26,8 +26,12 @@ export function cleanNativeCartEdit(v){
 }
 export function nativeSelectionCallback(update,botId,allowed,now=Date.now()){
  const q=update?.callback_query,m=q?.message,f=q?.from;
- const match=typeof q?.data==='string'?q.data.match(/^native:(choose|set|edit|remove|change):([1-9]|[1-4]\d|50):([a-f0-9]{8})(?::([1-9]|[1-9]\d|100))?$/):null;
+ const match=typeof q?.data==='string'?q.data.match(/^native:(choose|set|edit|remove|change|review):([1-9]|[1-4]\d|50):([a-f0-9]{8})(?::([1-9]|[1-9]\d|100))?$/):null;
  if(!match||(['set','change'].includes(match[1]))!==Boolean(match[4])||(['choose','set'].includes(match[1])&&Number(match[2])>6)||!Number.isSafeInteger(update.update_id)||update.update_id<0||typeof q.id!=='string'||!q.id.length||q.id.length>128||!Number.isSafeInteger(f?.id)||f.is_bot!==false||!allowed.has(String(f.id))||m?.chat?.type!=='private'||m.chat.id!==f.id||m.from?.id!==botId||m.from.is_bot!==true||!Number.isSafeInteger(m.date)||m.date*1000>now+60000||now-m.date*1000>=300000||m.forward_origin||m.is_automatic_forward)return null;
+ if(match[1]==='review'){
+  const text=['Revisar mi selección','Revisar la mesa','Ver revisión de mesa'][Number(match[2])-1];
+  return text?{update_id:update.update_id,message:{message_id:m.message_id,date:m.date,from:f,chat:m.chat,text},callbackId:q.id}:null;
+ }
  return {update_id:update.update_id,message:{message_id:m.message_id,date:m.date,from:f,chat:m.chat,text:({choose:'Elegir',set:'Elegir',edit:'Editar',remove:'Quitar',change:'Editar'})[match[1]]+' '+match[2]+' '+match[3]+(match[4]?' cantidad '+match[4]:'')},callbackId:q.id};
 }
 export function selectionIntent(raw){
@@ -75,7 +79,11 @@ async function showOwnCart(session,port,now){
  if(custom.length){let estimate=null;try{if(typeof port.previewConfigured==='function')estimate=await port.previewConfigured();}catch{/* stored selections remain visible */}
  if(estimate&&estimate.ownVersion!==edit.ownVersion)throw Error('DINE_IN_MENU_CART_CHANGED');
  const totals=estimate?'\nTu total estimado: '+money(estimate.ownQuote?.totalMinor??0)+' MXN\nTotal estimado de la mesa: '+money(estimate.groupTotalMinor)+' MXN.':'\nNo hay cotización vigente.';
- await port.assertVisit();return {text:'Personalizaciones guardadas, no cobrables todavía:\n'+custom.join('\n').slice(0,2300)+'\nProductos sin personalización guardados: '+edit.lines.length+totals+'\nNo hay total de compra confirmado. Quita las personalizaciones antes de editar o revisar el carrito normal.',reply_markup:{keyboard:[...custom.map((_,i)=>[{text:'Quitar personalizacion '+(i+1)+' '+code}]),...(typeof port.previewReview==='function'?[[{text:'Revisar mi selección'},{text:'Revisar la mesa'}],[{text:'Ver revisión de mesa'}]]:[]),[{text:'Ver menú'}]],resize_keyboard:true,one_time_keyboard:true}};}
+ await port.assertVisit();return {text:'Personalizaciones guardadas:\n'+custom.join('\n').slice(0,2300)+'\nProductos sin personalización guardados: '+edit.lines.length+totals+'\nRevisa la selección completa antes de confirmar.',reply_markup:{keyboard:[...custom.map((_,i)=>[{text:'Quitar personalizacion '+(i+1)+' '+code}]),...(typeof port.previewReview==='function'?[[{text:'Revisar mi selección'},{text:'Revisar la mesa'}],[{text:'Ver revisión de mesa'}]]:[]),[{text:'Ver menú'}]],resize_keyboard:true,one_time_keyboard:true}};}
+ if(typeof port.previewReview==='function'&&edit.lines.length){
+  keyboard.unshift([{text:'Revisar mi selección',callback_data:'native:review:1:'+code},{text:'Revisar la mesa',callback_data:'native:review:2:'+code}],
+   [{text:'Ver revisión de mesa',callback_data:'native:review:3:'+code}]);
+ }
  await port.assertVisit();
  return {text:(quote?cartText(quote):'Tu carrito requiere una nueva cotización. No hay total confirmado.')+(labels.length?'\n\nTus productos:\n'+labels.join('\n').slice(0,1800):''),...(keyboard.length?{reply_markup:{inline_keyboard:keyboard}}:{})};
 }
@@ -144,7 +152,7 @@ export async function nativeSelectionReply(raw,session,port,updateId,now=Date.no
     const pending=cleanPendingCustom({index:intent.index,quantity:intent.quantity,schemaDigest:preview.schemaDigest,totalMinor:preview.illustrativeTotalMinor,selections});
     if(!pending)throw Error('DINE_IN_MENU_MODIFIERS_CHANGED');
     session.nativeMenuSelection={...current,pendingCustom:pending};
-    return {text:'Vista previa de '+intent.quantity+' × '+selected.name+'\n'+(preview.labels.join('\n')||'Sin extras')+'\nTotal estimado con servicio: '+money(preview.illustrativeTotalMinor)+' MXN.\nPara guardar sin pagar, elige Guardar personalización. El checkout sigue deshabilitado.',reply_markup:{keyboard:[[{text:'Guardar personalizacion '+intent.index+' '+intent.code}],[{text:'Ver menú'}]],resize_keyboard:true,one_time_keyboard:true}};
+    return {text:'Vista previa de '+intent.quantity+' × '+selected.name+'\n'+(preview.labels.join('\n')||'Sin extras')+'\nTotal estimado con servicio: '+money(preview.illustrativeTotalMinor)+' MXN.\nPara guardar sin pagar, elige Guardar personalización.',reply_markup:{keyboard:[[{text:'Guardar personalizacion '+intent.index+' '+intent.code}],[{text:'Ver menú'}]],resize_keyboard:true,one_time_keyboard:true}};
    }
    return {text:'Vista previa de '+intent.quantity+' × '+selected.name+'\n'+(preview.labels.join('\n')||'Sin extras')+'\nTotal estimado con servicio: '+money(preview.illustrativeTotalMinor)+' MXN.\nAún no guardé esta personalización en el carrito ni autoricé el pago.'};
   }

@@ -306,3 +306,19 @@ CUSTOMER_NATIVE_IDENTITY_CORE=PASS_TEST; CUSTOMER_NATIVE_TABLE_ACCESS=PASS_TEST;
 - 159d41c: RC3, Pedidos y Telegram PASS; M11 en ejecución al corte, rehearsals PostgreSQL 16/18 PASS. No declarar certificación integral hasta terminar M11.
 - Reutiliza el worker de recuperación hosted y su scheduler no solapado con mantenimiento opcional: escanea en lotes acotados intentos locales caducados sin claim de proveedor; llama expiración existente o compensación ante orden ya persistida, no libera un claim remoto. Escanea pedidos de mesa pagados y servidos; llama el puente M3 idempotente si no hay asiento. Cursores independientes y rotativos; fallos quedan contabilizados y reintentables. Gate explícito TALA_DINE_IN_MAINTENANCE_APPROVAL=I_APPROVE_ISOLATED_DINE_IN_MAINTENANCE_ONLY, pool finance TEST y demás gates existentes. Fixture integrado comprueba recuperación y contabilidad automática con replay. No se inicia ningún proceso PM2 ni se configura un webhook real.
 - Pendientes: certificación CI del candidato, reembolso de pagos ya confirmados, fuente durable de evidencia remota y activación del worker en Kali TEST, prueba Stripe TEST real y piloto físico. COMMERCIAL_READY=false.
+
+## Menú digital de mesa en Telegram · desarrollo sobre 3ecb23f
+
+El carrito individual y el de mesa reutilizan la revisión ordinaria si todas las líneas son simples. Cuando hay personalizaciones se conserva el plan configurado. El pagador usa **Ver revisión de mesa** y **Pagar prueba** tras las aprobaciones. El enlace de Stripe TEST se entrega en el chat privado con la vista previa desactivada.
+
+**Mi pedido de mesa** consulta el último pedido del pagador en la visita activa. La opción de reembolso total se ofrece únicamente en estado recibido y pagado. La confirmación de dos minutos identifica visita y pedido. M1 bloquea el avance de cocina antes de pedir el reembolso a M8. La cancelación y la devolución de inventario M1/M6 requieren el hecho confirmado de Stripe TEST. Un fallo de proveedor requiere revisión del personal. Los pedidos ya confirmados por cocina quedan fuera de la cancelación automática. El servicio completado conserva el asiento retenido M3 del módulo existente.
+
+### Configuración del laboratorio
+
+- Aplicar la migración de integración `047_table_signed_inbox.sql` en `tala_integration_v2_test` y conservar la migración financiera 010. El bot utiliza las conexiones privadas existentes, incluidas `TELEGRAM_DEMO_PAYMENTS_DB_URL` y `TELEGRAM_DEMO_FINANCE_DB_URL`.
+- El perfil de checkout configurado utiliza `TELEGRAM_CONFIGURED_STRIPE_TEST_KEY` y `TELEGRAM_CHECKOUT_RETURN_ORIGIN`. Requiere también `TALA_DINE_IN_STRIPE_TEST_SIGNING_SECRET` y `TALA_DINE_IN_STRIPE_TEST_PORT` (1024–65535). Mantener los secretos fuera de Git. El receptor solo escucha en 127.0.0.1.
+- Reenviar al puerto local por POST a `/stripe/test/mesa` los eventos TEST `checkout.session.completed`, `checkout.session.expired`, `payment_intent.succeeded`, `refund.created`, `refund.updated` y `refund.failed`. Conservar el cuerpo original y Stripe-Signature. El retorno del navegador no confirma pagos.
+- El bot inicia el worker existente con mantenimiento y contabilidad al activar el checkout. Requiere las aprobaciones de laboratorio de pedidos, recuperación, mantenimiento, contabilidad y Stripe TEST comprobadas por los adaptadores. Mantener desactivadas escrituras comerciales, pagos LIVE, transferencias y HTTP público.
+- El buzón cifra los eventos de checkout y pago durante la vigencia de la firma (cinco minutos). Si falta evidencia o la conciliación sigue pendiente responde 503 para solicitar reenvío. Si se agota esa ventana, se necesita una entrega con firma vigente de cada evento faltante. El worker comprueba el estado remoto antes de entregar la comanda a cocina.
+
+Desarrollo sin ejecutar pruebas ni desplegar. Pendientes de verificación externa la configuración del reenvío de eventos, Stripe TEST y Kali TEST. COMMERCIAL_READY=false.

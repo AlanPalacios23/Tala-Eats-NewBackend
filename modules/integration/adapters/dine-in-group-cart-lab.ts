@@ -220,6 +220,24 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     return {restaurantId:verified.restaurantId,scope:{...scope,sessionId:id,tableId:visit.table_id},sessionVersion:version,reviewExpires:new Date(row.expires_at).getTime(),baseLines:base,variantRefs:refs,reserveLines:verified.baseOffers.map(x=>({variantId:x.variantId,quantity:x.quantity,expectedVersion:x.expectedVersion,expectedPriceMinor:x.unitMinor,expectedName:x.name})),evidence,previewOnly:true as const,checkoutAuthorized:false as const,stockReserved:false as const,paymentAuthorized:false as const};
  }
  return Object.freeze({
+  async previewChatReview(credential:string,sessionId:string,mode:ReviewMode){
+   reviewGate();const id=validUuid(sessionId);modeCheck(mode);
+   return transaction(credential,id,null,async(c,actor,scope,version)=>{
+    const plain=!(await read(c,id)).some(r=>(mode==='group'||r.customer_id===actor)&&r.custom_lines.length);
+    const fresh=plain?await selected(c,id,actor,scope,version,mode):await configuredSelection(c,id,actor,scope,version,mode);
+    if(!fresh.quote||!fresh.required.includes(actor))return fail('DINE_IN_GROUP_REVIEW_EMPTY');
+    return {...fresh.quote,plain,draftDigest:fresh.draftDigest};
+   });
+  },
+  async readChatReview(credential:string,sessionId:string){
+   reviewGate();const id=validUuid(sessionId);
+   return transaction(credential,id,null,async(c,actor)=>{
+    const row=await active(c,id);
+    if(!row||!row.snapshot.required.includes(actor))return null;
+    if(row.snapshot.kind==='configured_preview_v1'){customGate();return projectConfigured(c,row,actor);}
+    return {...await project(c,row,actor),plain:true};
+   });
+  },
   async previewConfiguredReview(credential:string,sessionId:string,mode:ReviewMode){
    customGate();reviewGate();const id=validUuid(sessionId);modeCheck(mode);
    return transaction(credential,id,null,async(c,actor,scope,version)=>{

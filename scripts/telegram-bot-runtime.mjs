@@ -63,7 +63,7 @@ async function main(){
  console.log('TELEGRAM_OPERATOR_FIXTURES='+Boolean(demoAccount?.operator));
  console.log('TELEGRAM_VISUAL_CATALOG='+visualCatalogEnabled);
  console.log('TELEGRAM_PRIVATE_ORDER_NOTICES='+Boolean(demoAccount?.port.offlinePaymentEnabled&&allowed.size===1));
- console.log('TELEGRAM_STRIPE_CHECKOUT_EXECUTION=false');
+ console.log('TELEGRAM_STRIPE_CHECKOUT_EXECUTION='+Boolean(nativeIdentity?.menu?.hostedTest));
  try{while(running){
   try{
    const updates=await api('getUpdates',{...(offset===undefined?{}:{offset}),timeout:25,allowed_updates:['message','callback_query'],limit:50});

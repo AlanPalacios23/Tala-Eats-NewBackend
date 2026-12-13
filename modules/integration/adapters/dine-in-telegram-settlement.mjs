@@ -1,0 +1,161 @@
+// Private Stripe TEST receiver. No browser return URL is evidence of payment.
+import {setTimeout as delay} from 'node:timers/promises';
+import {createServer} from 'node:http';
+import {verifyM8TestSignature,ingestM8StripeTestWebhook,createM8StripeTestClient} from './m8-test-boundary.ts';
+import {createCipheriv,createDecipheriv,randomBytes,hkdfSync} from 'node:crypto';
+import {runDineInHostedRecoveryWorkerLab} from './hosted-recovery-worker-lab.ts';
+import {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation} from './stripe-test-checkout-lab.ts';
+import {resolveLinkedBuyer} from './catalog-checkout-lab.ts';
+import {requireLabAccountRole} from '../../users/src/auth.ts';
+import {assertHostedExecutor} from './hosted-test-client-lab.ts';
+
+const host={authenticated:true,canReconcileHostedTest:true,canReconcileStripeTest:true,
+ canRequestFullStripeTestCancellation:true};
+function enabled(){
+ assertHostedExecutor();
+ if(process.env.TALA_WORKER_LOOP_APPROVAL!=='I_APPROVE_SYNTHETIC_WORKER_LOOP_ONLY'||
+    process.env.TALA_DINE_IN_EXPIRY_APPROVAL!=='I_APPROVE_ISOLATED_UNCOMMITTED_DINE_IN_EXPIRY_ONLY'||
+    process.env.TALA_DINE_IN_UNISSUED_CANCEL_APPROVAL!=='I_APPROVE_ISOLATED_UNISSUED_DINE_IN_CANCEL_ONLY'||
+    process.env.TALA_DINE_IN_CONFIGURED_CANCEL_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_CANCEL_ONLY'||
+    process.env.TALA_DINE_IN_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_NONISSUANCE_ONLY'||
+    process.env.TALA_DINE_IN_HOSTED_EXECUTOR_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_EXECUTOR_ONLY'||
+    process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY'||
+    process.env.TALA_DINE_IN_MAINTENANCE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_MAINTENANCE_ONLY'||
+    process.env.TALA_DINE_IN_HELD_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HELD_ONLY'||
+    process.env.TALA_DINE_IN_HOSTED_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECOVERY_ONLY'||
+    process.env.TALA_HOSTED_REMOTE_APPROVAL!=='I_APPROVE_REMOTE_STRIPE_TEST_SESSION_ONLY'||
+    process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||
+    process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY'||
+    process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_HOSTED_ONLY'||
+    process.env.TALA_TELEGRAM_FINANCE_APPROVAL!=='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY'||
+    process.env.CORE_V2_WRITES_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_WRITES_ENABLED!=='false')
+  throw Error('DINE_IN_SETTLEMENT_DISABLED');
+}
+export async function openTableSettlement(c,client,{secret,apiKey,port}){
+ enabled();
+ if(!/^whsec_[A-Za-z0-9_]{16,}$/.test(secret??'')||!Number.isSafeInteger(port)||port<1024||port>65535)
+  throw Error('DINE_IN_WEBHOOK_CONFIG');
+ const refunds=await createM8StripeTestClient({apiKey});
+ // Original bytes stay encrypted during the existing five-minute signature window.
+ const key=hkdfSync('sha256',secret,'tala-eats','dine-in-inbox-v1',32);
+ const pool=c.integrationPool;
+ await pool.query('SELECT intent_id FROM tala_integration_v2.table_signed_inbox LIMIT 0');
+ async function readEvidence({intentId}){
+  const rows=(await pool.query(`SELECT kind,event_id,sealed FROM tala_integration_v2.table_signed_inbox
+   WHERE intent_id=$1 AND expires_at>clock_timestamp()`,[intentId])).rows;
+  const events=new Map();
+  for(const {kind,event_id,sealed} of rows){
+   const cipher=createDecipheriv('aes-256-gcm',key,sealed.subarray(0,12));
+   cipher.setAAD(Buffer.from([intentId,kind,event_id].join('|')));
+   cipher.setAuthTag(sealed.subarray(12,28));
+   const data=JSON.parse(Buffer.concat([cipher.update(sealed.subarray(28)),cipher.final()]).toString());
+   events.set(kind,{raw:Buffer.from(data.body,'base64'),signature:data.signature});
+  }
+  const expired=events.get('checkout.session.expired'),sessionEvent=events.get('checkout.session.completed'),intentEvent=events.get('payment_intent.succeeded');
+  if(expired&&sessionEvent)throw Error('DINE_IN_CONFLICTING_EVIDENCE');
+  if(expired)return {kind:'expired',sessionEvent:expired};
+  return sessionEvent&&intentEvent?{kind:'paid',sessionEvent,intentEvent}:null;
+ }
+ async function receive(raw,signature){
+  enabled();
+  await verifyM8TestSignature(secret,raw,signature);
+  const event=JSON.parse(raw.toString('utf8')),obj=event.data?.object;
+  if(event.livemode!==false||!obj||obj.livemode===true)throw Error('DINE_IN_EVENT_DENIED');
+  const refund=['refund.created','refund.updated','refund.failed'].includes(event.type);
+  if(!refund&&!['checkout.session.completed','checkout.session.expired','payment_intent.succeeded'].includes(event.type))return 204;
+  const paymentId=refund?(await c.paymentsPool.query(
+   'SELECT r.payment_id FROM tala_payments_v2.stripe_test_refunds s JOIN tala_payments_v2.refunds r ON r.id=s.refund_id WHERE s.stripe_refund_id=$1',[obj.id])).rows[0]?.payment_id:obj.metadata?.m8_payment_id;
+  if(!paymentId)return refund&&obj.metadata?.m8_refund_id?503:204;
+  const row=(await c.integrationPool.query(`SELECT i.intent_id,i.state FROM tala_integration_v2.stripe_test_checkout_intents i
+   JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id
+   JOIN tala_integration_v2.hosted_checkout_claims q ON q.intent_id=i.intent_id
+   WHERE i.m8_payment_id=$1`,[paymentId])).rows[0];
+  if(!row)return 204;
+  const intentId=row.intent_id;
+  if(refund){
+   await ingestM8StripeTestWebhook(c.paymentsPool,secret,raw,signature);
+   if(obj.status==='succeeded')await reconcileFullStripeTestCancellation(c,host,intentId);
+   return 204;
+  }
+  if(['verified','expired'].includes(row.state))return 204;
+  const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
+  cipher.setAAD(Buffer.from([intentId,event.type,event.id].join('|')));
+  const body=cipher.update(JSON.stringify({body:raw.toString('base64'),signature}));
+  const end=cipher.final();
+  const sealed=Buffer.concat([iv,cipher.getAuthTag(),body,end]);
+  const stamp=Number(signature.split(',').find(field=>field.startsWith('t='))?.slice(2));
+  if(!Number.isSafeInteger(stamp))return 400;
+  await pool.query(`INSERT INTO tala_integration_v2.table_signed_inbox AS inbox(intent_id,kind,event_id,sealed,expires_at)
+    VALUES($1,$2,$3,$4,to_timestamp($5)+interval '5 minutes')
+    ON CONFLICT(intent_id,kind) DO UPDATE SET sealed=excluded.sealed,expires_at=excluded.expires_at
+    WHERE inbox.event_id=excluded.event_id AND inbox.expires_at<excluded.expires_at`,[intentId,event.type,event.id,sealed,stamp]);
+  // Allow one worker cycle for the companion event and the independent Stripe read.
+  // Keep provider retries active if verification has not finished.
+  for(let n=0;n<7;n++){
+   await delay(1000);
+   const done=await pool.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1 AND state IN ('verified','expired')",[intentId]);
+   if(done.rowCount)return 204;
+  }
+  return 503;
+ }
+ const server=createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
+  const reply=code=>{res.writeHead(code,{'Cache-Control':'no-store'});res.end();};
+  if(req.method!=='POST'||req.url!=='/stripe/test/mesa')return reply(404);
+  const signature=req.headers['stripe-signature'];
+  if(typeof signature!=='string')return reply(400);
+  try{
+   const chunks=[];let size=0;
+   for await(const chunk of req){size+=chunk.length;if(size>65536)return reply(413);chunks.push(chunk);}
+   reply(await receive(Buffer.concat(chunks),signature));
+  }catch{reply(503);}
+ });
+ server.maxConnections=16;
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
+ const controller=new AbortController();
+ const failed=()=>console.error('DINE_IN_SETTLEMENT_RETRY');
+ const worker=runDineInHostedRecoveryWorkerLab({config:c,client,host,webhookSecret:secret,readEvidence,
+  intervalMs:5000,signal:controller.signal,maintenance:{financePool:c.financePool},onFailure:failed}).catch(failed);
+ const timer=setInterval(()=>pool.query(`DELETE FROM tala_integration_v2.table_signed_inbox e
+  WHERE expires_at<=clock_timestamp() OR EXISTS (SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i
+  WHERE i.intent_id=e.intent_id AND i.state IN ('verified','expired'))`).catch(failed),30000);
+ return {
+  async order(sessionToken,sessionId,confirmId){
+   enabled();
+   const actor=await requireLabAccountRole(c.usersPool,{sessionToken,secret:c.usersPasswordPepper,allowedRoles:['customer']});
+   const db=await c.integrationPool.connect();
+   let intent;
+   try{
+    const buyer=await resolveLinkedBuyer(c,sessionToken,db);
+    intent=(await db.query(`SELECT i.intent_id,i.m1_order_id,i.m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents i
+     JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id
+     WHERE i.m1_buyer_id=$1 AND i.m4_customer_id=$2 AND b.customer_id=$2 AND b.session_id=$3
+     AND i.m1_order_id IS NOT NULL AND ($4::uuid IS NULL OR i.m1_order_id=$4)
+     ORDER BY i.created_at DESC,i.intent_id DESC LIMIT 1`,[buyer,actor.userId,sessionId,confirmId??null])).rows[0];
+   }finally{db.release();}
+   if(!intent){
+    if(confirmId)throw Error('DINE_IN_REFUND_UNAVAILABLE');
+    return null;
+   }
+   const row=(await c.ordersPool.query(`SELECT id,status,payment_status,total_minor::text FROM tala_core_v2.orders
+    WHERE id=$1 AND dine_in_session_id=$2 AND fulfillment='dine_in'`,[intent.m1_order_id,sessionId])).rows[0];
+   if(confirmId){
+    if(row?.id!==confirmId||row.status!=='received'||row.payment_status!=='paid')throw Error('DINE_IN_REFUND_UNAVAILABLE');
+    await requestFullStripeTestCancellation(c,refunds,host,intent.intent_id);
+   }
+   if(row?.status==='received'&&intent.m8_payment_id){
+    const refund=await c.paymentsPool.query(`SELECT r.state,s.stripe_refund_id IS NOT NULL AS sent
+     FROM tala_payments_v2.refunds r LEFT JOIN tala_payments_v2.stripe_test_refunds s ON s.refund_id=r.id
+     WHERE r.payment_id=$1 ORDER BY r.created_at DESC LIMIT 1`,[intent.m8_payment_id]);
+    const last=refund.rows[0];
+    if(last?.sent||last?.state==='failed')row.refund=last.state;
+   }
+   return row;
+  },
+  async close(){
+   clearInterval(timer);
+   await new Promise(resolve=>server.close(resolve));
+   controller.abort();
+   await worker;
+  }
+ };
+}

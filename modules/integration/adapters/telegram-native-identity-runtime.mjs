@@ -1,4 +1,4 @@
-/** Private synthetic chat registration host. No web endpoint, no Mini App,
+/** Private synthetic chat registration host. Optional loopback Stripe TEST receiver,
  * no real contact collection authorized. Enable only for controlled fixtures.
  */
 import pg from 'pg';
@@ -46,7 +46,8 @@ export function createNativeIdentityChatHandler(config,port=createTelegramContac
 export async function openTelegramNativeIdentityLab(env,{token,allowed}){
  if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CHAT_ONLY'||env.TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CONTACT_REGISTRATION_ONLY'||env.TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_NATIVE_IDENTITY_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_PHONE_KEY??'')||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_M4_PEPPER??''))throw Error('TELEGRAM_NATIVE_CHAT_DISABLED');
  const pools=[];
- const close=()=>Promise.allSettled(pools.map(p=>p.end()));
+ let settlement=null;
+ const close=async()=>{await settlement?.close();await Promise.allSettled(pools.map(p=>p.end()));};
  async function connect(raw,name){
   const u=new URL(raw??'');
   if(u.protocol!=='postgresql:'||u.hostname!=='127.0.0.1'||u.port!=='15465'||u.pathname!=='/'+name||u.username!=='tala_telegram_lab'||!u.password||u.search||u.hash)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');
@@ -82,7 +83,18 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
     const returnOrigin=new URL(env.TELEGRAM_CHECKOUT_RETURN_ORIGIN);
     if(returnOrigin.protocol!=='https:'||returnOrigin.username||returnOrigin.password||returnOrigin.pathname!=='/'||returnOrigin.search||returnOrigin.hash)throw Error('TELEGRAM_CHECKOUT_RETURN_ORIGIN_INVALID');
     const planConfig={...menuConfig,returnOrigin:returnOrigin.origin};
-    checkout=async(group,sessionToken,sessionId,request)=>{
+    const financePool=await connect(env.TELEGRAM_DEMO_FINANCE_DB_URL,'tala_finance_v2_test');
+    const {openTableSettlement}=await import('./dine-in-telegram-settlement.mjs');
+    settlement=await openTableSettlement({...menuConfig,financePool},client,{
+     secret:env.TALA_DINE_IN_STRIPE_TEST_SIGNING_SECRET,apiKey:env.TELEGRAM_CONFIGURED_STRIPE_TEST_KEY,
+     port:Number(env.TALA_DINE_IN_STRIPE_TEST_PORT)
+    });
+    const prepare=async(group,sessionToken,sessionId,request)=>{
+     if(request.plain){
+      const {bindReviewedGroupCheckoutLab,prepareDineInPendingCheckoutLab}=await import('./stripe-test-checkout-lab.ts');
+      const bound=await bindReviewedGroupCheckoutLab(menuConfig,{...request,m4SessionToken:sessionToken,sessionId});
+      return prepareDineInPendingCheckoutLab(menuConfig,{...bound.plan,m4SessionToken:sessionToken});
+     }
      const input={...request,sessionId,hosted:true};
      const bound=await group.bindConfiguredOrderPlan(sessionToken,input);
      if(!['started','reserved','order_created','payment_created'].includes(bound.state)||bound.plan.reviewExpires<=Date.now())throw Error('DINE_IN_INTENT_NOT_PREPARABLE');
@@ -93,12 +105,16 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
      }
      if(!paymentId)paymentId=(await group.prepareConfiguredLocalPayment(sessionToken,input)).paymentId;
      if(!orderId||!paymentId)throw Error('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+     return {intentId:bound.intentId,orderId,paymentId};
+    };
+    checkout=async(group,sessionToken,sessionId,request)=>{
+     const {intentId,orderId,paymentId}=await prepare(group,sessionToken,sessionId,request);
      const p={sessionToken,orderId,paymentId,fulfillment:'dine_in'};
      const window=await persistOwnedHostedWindowLab(planConfig,p);
      const issued=await createDineInHostedSessionLab(planConfig,client,{authenticated:true,canCreateHostedTest:true},p);
      if(issued.status!=='open')throw Error('M13_HOSTED_LINK_UNAVAILABLE');
      const verified=await prepareOwnedCheckoutPlanLab(planConfig,p);
-     if(verified.intentId!==bound.intentId)throw Error('M13_HOSTED_WINDOW_CONFLICT');
+     if(verified.intentId!==intentId)throw Error('M13_HOSTED_WINDOW_CONFLICT');
      return client.readOpenLink(issued.sessionId,verified.snapshot,Math.floor(Date.parse(window.expiresAt)/1000));
     };
    }
@@ -120,12 +136,23 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
     const tables=createDineInExistingIdentityService({...menuConfig,qrKey:Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex')});
     tableChat=createNativeTableChat({tables,registration,allowed});
    }
-   menu={matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text)||configuredReviewIntent(update?.message?.text))),async handle(update,session,assistant){
+   menu={hostedTest:Boolean(checkout),matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text)||configuredReviewIntent(update?.message?.text))),async handle(update,session,assistant){
     try{return await registration.withCustomer(update,async sessionToken=>{
      const base=await scoped.forCustomer(sessionToken);
      const port=group?{...base,cartPreview:()=>group.preview(sessionToken,base.visit.sessionId),readOwnDraft:()=>group.readOwnDraft(sessionToken,base.visit.sessionId),cartReplace:input=>group.replaceOwn(sessionToken,{...input,sessionId:base.visit.sessionId}),describeModifiers:ref=>modifierFactory(config.ordersPool,base,'dine_in').describe(ref),previewModifiers:input=>modifierFactory(config.ordersPool,base,'dine_in').preview(input),...(customDraft?{previewConfigured:()=>group.previewConfiguredDraft(sessionToken,base.visit.sessionId),saveCustomization:input=>group.saveOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId}),removeCustomization:input=>group.removeOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId})}:{})}:base;
-     const chatPort=configuredReview?{...port,previewReview:mode=>group.previewConfiguredReview(sessionToken,base.visit.sessionId,mode),freezeReview:input=>group.freezeConfiguredReview(sessionToken,{...input,sessionId:base.visit.sessionId}),readActiveReview:()=>group.readActiveConfiguredReview(sessionToken,base.visit.sessionId),approveReview:input=>group.approveConfiguredReview(sessionToken,{...input,sessionId:base.visit.sessionId}),...(checkout?{checkoutReview:input=>checkout(group,sessionToken,base.visit.sessionId,input)}:{})}:port;
-     if(configuredReviewIntent(update.message.text))return nativeConfiguredReviewReply(update.message.text,session,chatPort);
+     const sessionId=base.visit.sessionId;
+     const chatPort=configuredReview?{
+      ...port,
+      ...(checkout?{
+       checkoutReview:input=>checkout(group,sessionToken,sessionId,input),
+       order:confirmId=>settlement.order(sessionToken,sessionId,confirmId)
+      }:{}),
+      previewReview:mode=>group.previewChatReview(sessionToken,sessionId,mode),
+      freezeReview:input=>(input.plain?group.freezeReview:group.freezeConfiguredReview)(sessionToken,{...input,sessionId}),
+      readActiveReview:()=>group.readChatReview(sessionToken,sessionId),
+      approveReview:input=>(input.plain?group.approveReview:group.approveConfiguredReview)(sessionToken,{...input,sessionId})
+     }:port;
+     if(configuredReviewIntent(update.message.text))return await nativeConfiguredReviewReply(update.message.text,session,chatPort);
      return selectionIntent(update.message.text)?nativeSelectionReply(update.message.text,session,chatPort,update.update_id):nativeMenuReply(update.message.text,session,chatPort,assistant);
     });}
     catch(e){
