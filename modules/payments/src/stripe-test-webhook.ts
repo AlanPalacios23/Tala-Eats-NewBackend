@@ -71,7 +71,28 @@ function parseEvent(raw:Buffer):VerifiedEvent|null{
 export async function ingestStripeTestWebhook(pool:Pool,secret:string,
  raw:Buffer,signature:string){
  verifyStripeTestSignature(secret,raw,signature);
+ return applyVerifiedEvent(pool,parseEvent(raw));
+}
+/** Private TEST recovery only. The M11 host authenticates the sealed receipt
+ * and supplies its original ingress time, not a provider/client timestamp.
+ * The standard HTTP webhook entry still enforces freshness at delivery. */
+export async function ingestReceivedStripeTestWebhook(pool:Pool,secret:string,
+ raw:Buffer,signature:string,receivedAt:number){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||
+    process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||
+    process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||
+    process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||
+    process.env.TALA_DINE_IN_DURABLE_INBOX_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY'||
+    !Number.isSafeInteger(receivedAt)||receivedAt<0||receivedAt>Date.now())
+  throw new PaymentError('M8_STRIPE_SIGNATURE_INVALID');
+ const target=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+ if(target?.db!=='tala_payments_v2_test'||target.local!==true)throw new PaymentError('M8_STRIPE_SIGNATURE_INVALID');
+ verifyStripeTestSignature(secret,raw,signature,receivedAt);
  const event=parseEvent(raw);
+ if(event?.type!=='payment_intent.succeeded')throw new PaymentError('M8_STRIPE_WEBHOOK_INVALID');
+ return applyVerifiedEvent(pool,event);
+}
+async function applyVerifiedEvent(pool:Pool,event:VerifiedEvent|null){
  if(!event)return Object.freeze({ignored:true as const,applied:false});
  return tx(pool,async c=>{
   const refund=event.type.startsWith('refund.');
