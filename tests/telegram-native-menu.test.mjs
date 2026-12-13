@@ -239,3 +239,47 @@ test('configured chat checkout is payer-only, explicitly confirmed and retryable
  assert.doesNotMatch(malicious.text,/example\.test/);
  assert.match((await nativeConfiguredReviewReply(confirmation,session,p,now+60001)).text,/no está vigente/);
 });
+
+
+test('large table review and receipt preserve every line before approval controls',async()=>{
+ const {nativeConfiguredReviewReply,tableReceiptReply}=await import('../src/modules/telegram/native-configured-review.mjs');
+ const lines=Array.from({length:35},(_,i)=>({name:'Platillo '+i+' '+('detalle '.repeat(18)),quantity:1,unitMinor:'100',labels:['Salsa verde']}));
+ const quote={lines,itemsMinor:'3500',serviceFeeMinor:'245',totalMinor:'3745'};
+ const session={},digest='a'.repeat(64);
+ const p=port({previewReview:async()=>({...quote,draftDigest:digest})});
+ const reply=await nativeConfiguredReviewReply('Revisar la mesa',session,p,now);
+ assert.ok(reply.text.length>3500);
+ const sent=[];
+ await sendNativeMenuReply({api:async(method,body)=>{assert.equal(method,'sendMessage');sent.push(body);},chatId:123,reply});
+ assert.equal(sent.map(x=>x.text).join(''),reply.text);
+ assert.ok(sent.every(x=>x.text.length<=3500));
+ assert.ok(sent.slice(0,-1).every(x=>!x.reply_markup));
+ assert.equal(sent.at(-1).reply_markup.keyboard[0][0].text,'Confirmar revision '+session.nativeConfiguredReview.code);
+ const interrupted=[];
+ await assert.rejects(sendNativeMenuReply({api:async(_method,body)=>{interrupted.push(body);throw Error('network');},chatId:123,reply}),/network/);
+ assert.equal(interrupted.length,1);assert.equal(interrupted[0].reply_markup,undefined);
+ const receipt=tableReceiptReply({orderId:sessionId,paymentStatus:'paid',itemsMinor:'3500',serviceFeeMinor:'245',totalMinor:'3745',lines:lines.map(l=>({...l,modifierLabels:l.labels,lineTotalMinor:'100'}))});
+ assert.match(receipt.text,/Platillo 34/);assert.match(receipt.text,/Salsa verde/);
+});
+
+test('mixed cart exposes ordinary controls and participant recovery without discarding custom lines',async()=>{
+ const {nativeSelectionReply}=await import('../src/modules/telegram/native-menu-selection.mjs');
+ const session={};let version=1,plain=[{variantId,quantity:1,expectedVariantVersion:1}];
+ const custom=[{configurationId:'b'.repeat(64),quantity:1,name:'Otro platillo',labels:['Sin cebolla']}];
+ const p=port({readOwnDraft:async()=>({ownVersion:version,ownLines:plain,customLines:custom}),cartPreview:async()=>{throw Error('mixed');},cartReplace:async input=>{assert.equal(input.expectedVersion,version);plain=input.lines;version++;},restore:async()=>true});
+ const view=await nativeSelectionReply('Mi carrito',session,p,1,now);
+ const buttons=view.reply_markup.keyboard.flat().map(x=>x.text);
+ assert.ok(buttons.some(x=>x.startsWith('Quitar 1 ')));
+ assert.ok(buttons.includes('Recuperar mi carrito'));
+ const removed=await nativeSelectionReply(buttons.find(x=>x.startsWith('Quitar 1 ')),session,p,2,now);
+ assert.equal(plain.length,0);assert.match(removed.text,/Sin cebolla/);
+});
+
+test('native checkout recovery never invokes a fresh checkout or returns a foreign URL',async()=>{
+ const {nativeConfiguredReviewReply}=await import('../src/modules/telegram/native-configured-review.mjs');
+ let recoveries=0;const p=port({previewReview:async()=>{},recoverCheckout:async()=>{recoveries++;return {url:'https://checkout.stripe.com/c/pay/cs_test_Recover123',paymentConfirmed:false,testOnly:true};},checkoutReview:async()=>{throw Error('unexpected purchase');}});
+ const reply=await nativeConfiguredReviewReply('Recuperar enlace de pago',{},p,now);
+ assert.match(reply.text,/misma compra/);assert.equal(recoveries,1);assert.equal(reply.protect_content,true);
+ const bad=await nativeConfiguredReviewReply('Recuperar enlace de pago',{}, {...p,recoverCheckout:async()=>({url:'https://example.test/c/pay/cs_test_Recover123',testOnly:true,paymentConfirmed:false})},now);
+ assert.doesNotMatch(bad.text,/example\.test/);
+});
