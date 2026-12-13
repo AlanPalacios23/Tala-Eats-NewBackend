@@ -150,8 +150,9 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
    }
    menu={hostedTest:Boolean(checkout),matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text)||configuredReviewIntent(update?.message?.text))),async handle(update,session,assistant){
     try{return await registration.withCustomer(update,async sessionToken=>{
-     if(configuredReviewIntent(update.message.text)?.kind==='receipt')
-      return tableReceiptReply(settlement?await settlement.order(sessionToken,null):null);
+     const receiptRequest=configuredReviewIntent(update.message.text);
+     if(receiptRequest?.kind==='receipt')
+      return tableReceiptReply(settlement?await settlement.order(sessionToken,null,undefined,receiptRequest.reference):null);
      const base=await scoped.forCustomer(sessionToken);
      const port=group?{...base,cartPreview:()=>group.preview(sessionToken,base.visit.sessionId),readOwnDraft:()=>group.readOwnDraft(sessionToken,base.visit.sessionId),cartReplace:input=>group.replaceOwn(sessionToken,{...input,sessionId:base.visit.sessionId}),describeModifiers:ref=>modifierFactory(config.ordersPool,base,'dine_in').describe(ref),previewModifiers:input=>modifierFactory(config.ordersPool,base,'dine_in').preview(input),...(customDraft?{previewConfigured:()=>group.previewConfiguredDraft(sessionToken,base.visit.sessionId),saveCustomization:input=>group.saveOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId}),removeCustomization:input=>group.removeOwnCustomization(sessionToken,{...input,sessionId:base.visit.sessionId})}:{})}:base;
      const sessionId=base.visit.sessionId;
@@ -184,7 +185,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
   const notifyTableOrders=settlement?async send=>{
    const messages={received:'El pago de mesa fue confirmado. Cocina recibió tu pedido.',
     confirmed:'Cocina confirmó tu pedido.',preparing:'Están preparando tu pedido.',
-    ready:'Tu pedido está listo para servir.',delivered:'Tu pedido fue servido. Escribe «Mi comprobante de mesa» para ver el desglose.',
+    ready:'Tu pedido está listo para servir.',delivered:'Tu pedido fue servido.',
     cancelled:'Tu pedido de mesa se canceló.'};
    for(const recipient of allowed){
     try{
@@ -212,7 +213,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed}){
          const marked=await db.query(`INSERT INTO tala_integration_v2.dine_in_telegram_notices(intent_id,status)
           VALUES($1,$2) ON CONFLICT DO NOTHING`,[intent.intent_id,status]);
          if(marked.rowCount)await send(Number(recipient),{text:(status!==order.status?'Actualización anterior: ':'')+messages[status]+
-          (status==='cancelled'&&order.payment_status==='refunded'?' Stripe TEST confirmó el reembolso total.':'')+'\nPedido '+intent.m1_order_id.slice(0,8)});
+          (status==='cancelled'&&order.payment_status==='refunded'?' Stripe TEST confirmó el reembolso total.':'')+'\nPedido '+intent.m1_order_id.slice(0,8)+(status==='delivered'||status==='cancelled'&&order.payment_status==='refunded'?'\nEscribe «Mi comprobante de mesa '+intent.m1_order_id.slice(0,8)+'» para ver el desglose.':'')});
         });
        }
       }catch{console.error('TELEGRAM_TABLE_NOTICE_RETRY');}
