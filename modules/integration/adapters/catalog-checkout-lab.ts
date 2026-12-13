@@ -14,6 +14,7 @@ import {createCashOrder,previewCart,type CreateInput}
  from '../../../src/modules/orders/checkout.ts';
 import {IntegrationError,validUuid} from '../src/events.js';
 import {quoteOrder} from '../../../src/modules/orders/pricing.js';
+import {readModifierGroups} from '../../../src/modules/whatsapp/modifiers.ts';
 
 export type CatalogQuoteLabConfig={integrationPool:Pool,restaurantsPool:Pool,ordersPool:Pool};
 export type CatalogLabConfig=CatalogQuoteLabConfig&{usersPool:Pool,usersPasswordPepper:Buffer};
@@ -298,11 +299,30 @@ export async function previewLinkedM6M1Checkout(config:CatalogQuoteLabConfig,inp
  * integer pricing. Only call from an authenticated session adapter.
  * Does not reserve stock, freeze a purchase or authorize payment.
  */
+/** Canonical plain dine-in quote cannot silently omit configured options.
+ * Existing customized pickup evidence is not valid for a table. */
+export async function assertPlainDineInCatalogLab(config:CatalogQuoteLabConfig,input:LinkedPickupCart){
+ noProduction();quoteConfigGuard(config);
+ const cart=normalizedCart(input);
+ await dbGate(config.ordersPool,allowedDatabases.orders);
+ const c=await config.ordersPool.connect();
+ try{
+  await c.query('BEGIN READ ONLY');
+  await c.query("SET LOCAL statement_timeout='8000ms'");
+  await c.query("SET LOCAL lock_timeout='3000ms'");
+  for(const line of cart.lines){
+   const groups=await readModifierGroups(c,{storeId:cart.storeId,branchId:cart.branchId,variantId:line.variantId});
+   if(groups.length)throw new IntegrationError('DINE_IN_MODIFIER_CHECKOUT_NOT_SUPPORTED');
+  }
+  await c.query('COMMIT');
+ }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+}
 export async function previewLinkedDineInQuote(config:CatalogQuoteLabConfig,input:LinkedPickupCart){
  noProduction();quoteConfigGuard(config);
  const cart=normalizedCart(input);
  await Promise.all([dbGate(config.ordersPool,allowedDatabases.orders),dbGate(config.restaurantsPool,allowedDatabases.restaurants)]);
  return gated(config.integrationPool,async c=>{
+  await assertPlainDineInCatalogLab(config,cart);
   const {verified}=await verifiedCatalogLines(config,cart,c,'dine_in');
   const q=quoteOrder({fulfillment:'dine_in',lines:verified.map(x=>({unitMinor:BigInt(x.unitMinor),quantity:x.quantity})),deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
   return {policyVersion:q.policyVersion,itemsMinor:String(q.itemsMinor),serviceFeeMinor:String(q.serviceFeeMinor),deliveryFeeMinor:String(q.deliveryFeeMinor),tipMinor:String(q.tipMinor),totalMinor:String(q.totalMinor),
