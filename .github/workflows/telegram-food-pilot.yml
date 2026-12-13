@@ -24,6 +24,13 @@ jobs:
       - run: npm --prefix modules/integration install --include=dev --ignore-scripts --no-audit --no-fund
       - run: bash -n deploy/kali-telegram-bot.sh
       - run: bash deploy/kali-telegram-bot.sh --check
+      - name: Rehearse private PM2 recovery with synthetic worker
+        timeout-minutes: 4
+        run: |
+          set -Eeuo pipefail
+          prefix="$RUNNER_TEMP/tala-pm2-ci"
+          npm install --prefix "$prefix" --no-save --ignore-scripts --no-audit --no-fund pm2@7.1.4
+          node scripts/telegram-pm2-recovery-ci.mjs "$prefix/node_modules/.bin/pm2"
       - run: node --check scripts/telegram-bot-runtime.mjs
       - run: node --check modules/integration/adapters/telegram-pg-state.mjs
 

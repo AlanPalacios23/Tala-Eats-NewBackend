@@ -9,6 +9,7 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {loadMigrationManifest,createHistoryTemplate,reviewMigrationHistory} from './telegram-kali-migration-history.mjs';
 import {buildJournaledMigration} from './telegram-migration-journal.mjs';
+import {reconcileJournalResume} from './telegram-migration-resume.mjs';
 const baseline='4ed902a39a63af399c93989e6fc00eab6096abff';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||!process.env.RUNNER_TEMP||!existsSync(process.env.RUNNER_TEMP)||!process.getuid?.()||process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||['CORE_V2_WRITES_ENABLED','CORE_V2_INTEGRATION_WRITES_ENABLED','CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED','CORE_V2_INTEGRATION_PAYOUTS_ENABLED'].some(k=>process.env[k]!=='false')||process.env.DATABASE_URL||process.env.STRIPE_SECRET_KEY||process.env.STRIPE_WEBHOOK_SECRET)throw Error('CI_REHEARSAL_ONLY');
 const git=(...args)=>execFileSync('git',args,{maxBuffer:8*1024*1024});
@@ -87,6 +88,13 @@ function journalRun(db,f,injectRollback=false){
  const input=buildJournaledMigration({db,file:f,source:sha,sql:git('show',sha+':'+f.path).toString('utf8'),injectRollback});
  return spawnSync(bin+'psql',['-X','-q','-v','ON_ERROR_STOP=1','--no-password','-d',db],{env:pgEnv,input,encoding:'utf8',maxBuffer:4*1024*1024});
 }
+function readJournals(){
+ return reviewedManifest.databases.map(g=>{
+  if(!created.has(g.db)||sql(g.db,"SELECT to_regclass('tala_upgrade_audit.applied_migrations') IS NULL")==='t')return {db:g.db,rows:[]};
+  return {db:g.db,rows:JSON.parse(sql(g.db,"SELECT coalesce(json_agg(json_build_object('path',path,'blob',blob,'sha256',sha256,'source',source)),'[]'::json) FROM tala_upgrade_audit.applied_migrations"))};
+ });
+}
+assert.equal(reconcileJournalResume(reviewedManifest,upgrade,readJournals()).remaining,newFiles.size-applied.size);
 let testedInterruption=false;
 for(const m of upgrade.databases){
  if(m.createDatabase)create(m.db);
@@ -107,6 +115,8 @@ for(const m of upgrade.databases){
  }
 }
 assert.ok(testedInterruption);
+assert.equal(reconcileJournalResume(reviewedManifest,upgrade,readJournals()).remaining,0);
+console.log('KALI_MIGRATION_JOURNAL_RESUME_PASS');
 console.log('KALI_MIGRATION_JOURNAL_ROLLBACK_REPLAY_PASS');
 for(const group of reviewedHistory.databases){
  group.state='REVIEWED_EXISTING';
