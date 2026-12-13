@@ -30,8 +30,8 @@ export function nativeMenuIntent(raw){
   return {query:food??'',quantity:people?Number(people[1]):1,budgetMinor:limit,assist:recommendation&&!food};
  }
  if(food&&/^que .+ (?:tienen|hay|ofrecen)$/.test(t))return {query:food,quantity:1,budgetMinor:null};
- const explicit=t.match(/^(?:busca|buscar|muestrame|ver|ensename)\s+([\p{L}\p{N} ,'-]{2,80})$/u)?.[1];
- if(explicit&&queryOK(explicit))return {query:explicit,quantity:1,budgetMinor:null};
+ const explicit=t.match(/^(?:(?:quiero|me gustaria) )?(?:busca|buscar|muestrame|ver|ensename)\s+([\p{L}\p{N} ,'-]{2,80})$/u)?.[1];
+ if(explicit&&queryOK(explicit)){const q=explicit.replace(/^(?:los|las|el|la) /,'');return {query:q,quantity:1,budgetMinor:null};}
  const intent=naturalFoodIntent(t);
  if(intent?.kind==='search'&&queryOK(intent.query))return {query:intent.query==='comida'?'':intent.query,quantity:1,budgetMinor:null,assist:intent.query==='comida'};
  if(intent?.kind==='discover')return {query:'',quantity:1,budgetMinor:null};
@@ -65,10 +65,10 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   if(hint?.intent==='search'&&allowedHints.has(hint.query))query=hint.query;
  }
  delete session.nativeMenuPage;
- const page=await port.page(query,offset);
+ const page=await port.page(query,offset,budgetMinor!==null?'price':'category');
  if(!page||!Array.isArray(page.offers)||!page.restaurant)throw Error('TELEGRAM_NATIVE_MENU_INVALID');
  const cards=[],choices=[];
- delete session.nativeMenuSelection;
+ delete session.nativeMenuSelection;delete session.nativeCartEdit;
  for(const rawOffer of page.offers.slice(0,6)){
   const o=cleanOffer(rawOffer);
   if(!o||o.storeId!==port.visit.storeId||o.branchId!==port.visit.branchId)continue;
@@ -93,7 +93,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   for(let i=0;i<cards.length;i++)cards[i].reply_markup={inline_keyboard:[[{text:'Elegir producto',callback_data:'native:choose:'+(i+1)+':'+code}]]};
  }
  const heading=clean(page.restaurant?.storeName,80)+' · '+clean(page.table,80);
- return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré opciones disponibles en esta página con esos criterios.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':''),menuCards:cards};
+ return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré opciones disponibles en esta página con esos criterios.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':''),menuCards:cards,reply_markup:{keyboard:[[{text:'Ver menú'},{text:'Bebidas'},{text:'Postres'}],...(hasNext?[[{text:'Más opciones'}]]:[]),...(typeof port.cartPreview==='function'?[[{text:'Mi carrito'}]]:[])],resize_keyboard:true,one_time_keyboard:true}};
 }
 export async function sendNativeMenuReply({api,photoSender,chatId,reply}){
  // Only this host-owned rendering path can upload bounded verified local bytes.
