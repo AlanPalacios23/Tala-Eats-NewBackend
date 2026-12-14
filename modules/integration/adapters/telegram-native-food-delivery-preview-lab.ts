@@ -9,7 +9,8 @@ import {createWhatsAppFoodCatalogLab} from './whatsapp-food-catalog-lab.js';
 import {quoteWithDeliveryPricing,resolveDistanceTariff,type DistanceTariffConfig} from './delivery-tariff-lab.js';
 
 type Config=Parameters<typeof resolveCoveredDeliveryAddress>[0]&DistanceTariffConfig&{reviewKey:Buffer};
-type Input={placeId:string;placeVersion:number;cart:LinkedPickupCart};
+type Choice={variantId:string;schemaDigest:string;selections:import('../../../src/modules/whatsapp/modifiers.ts').ModifierSelection[]};
+type Input={placeId:string;placeVersion:number;cart:LinkedPickupCart;choices?:Choice[]};
 type Review={fingerprint:string;expires:number;signature:string};
 const hex=/^[a-f0-9]{64}$/;
 const REVIEW_TTL=300000;
@@ -44,10 +45,18 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    const resolved=await resolveCoveredDeliveryAddress(config,scoped);
    if(resolved.deliveryAddress!==place.data.addressLine||JSON.stringify(resolved.destination)!==JSON.stringify(place.data.point))throw Error('TELEGRAM_NATIVE_DELIVERY_PLACE_CHANGED');
    const mapped=await previewLinkedM6M1Checkout(config,cart,{fulfillment:'delivery',deliveryAddress:resolved.deliveryAddress});
-   // Until configured delivery checkout exists, never silently drop modifiers.
+   const choices=input.choices??[];
+   if(!Array.isArray(choices)||choices.length>cart.lines.length||new Set(choices.map(c=>c?.variantId)).size!==choices.length||choices.some(c=>!c||Object.keys(c).sort().join('|')!=='schemaDigest|selections|variantId'||!cart.lines.some(l=>l.variantId===c.variantId)||typeof c.schemaDigest!=='string'||!hex.test(c.schemaDigest)||!Array.isArray(c.selections)))throw Error('TELEGRAM_NATIVE_DELIVERY_MODIFIERS_INVALID');
+   const configured=[];
    for(const l of mapped.lines){
-    const m=await modifiers.describe({storeId:cart.storeId,branchId:cart.branchId,variantId:l.variantId});
-    if(!m.previewOnly||m.version!==l.expectedVersion||m.baseUnitMinor!==l.unitMinor||m.groups.length)throw Error('TELEGRAM_NATIVE_DELIVERY_MODIFIERS_REQUIRED');
+    const ref={storeId:cart.storeId,branchId:cart.branchId,variantId:l.variantId};
+    const m=await modifiers.describe(ref),choice=choices.find(c=>c.variantId===l.variantId);
+    if(!m.previewOnly||m.version!==l.expectedVersion||m.baseUnitMinor!==l.unitMinor||(!choice&&m.groups.length)|| (choice&&(!m.groups.length||choice.schemaDigest!==m.schemaDigest)))throw Error('TELEGRAM_NATIVE_DELIVERY_MODIFIERS_REQUIRED');
+    if(choice){
+     const p=await modifiers.preview({ref,expectedVersion:l.expectedVersion,expectedBaseUnitMinor:l.unitMinor,schemaDigest:choice.schemaDigest,quantity:l.quantity,selections:choice.selections});
+     if(!p.previewOnly||p.schemaDigest!==choice.schemaDigest||p.version!==l.expectedVersion||p.baseUnitMinor!==l.unitMinor||p.quantity!==l.quantity)throw Error('TELEGRAM_NATIVE_DELIVERY_MODIFIERS_CHANGED');
+     configured.push({variantId:l.variantId,schemaDigest:choice.schemaDigest,selections:choice.selections,labels:p.labels,unitMinor:p.illustrativeUnitMinor});
+    }
    }
    const latest=await resolveCoveredDeliveryAddress(config,scoped);
    if(JSON.stringify(latest)!==JSON.stringify(resolved))throw Error('TELEGRAM_NATIVE_DELIVERY_PLACE_CHANGED');
@@ -61,8 +70,9 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    const pricing=await resolveDistanceTariff(config,routeInput);
    if(config.deliveryTariff&&!pricing)throw Error('TELEGRAM_NATIVE_DISTANCE_UNAVAILABLE');
    if(JSON.stringify(await resolveDistanceTariff(config,routeInput))!==JSON.stringify(pricing))throw Error('TELEGRAM_NATIVE_DISTANCE_CHANGED');
-   const q=quoteWithDeliveryPricing(lines,'delivery',pricing);
-   const result={placeId:place.id,placeVersion:place.version,storeId:cart.storeId,branchId:cart.branchId,lines:mapped.lines,quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),source:pricing?'native_distance_lab_tariff':'native_fixed_lab_tariff',tariffVersion:pricing?.tariffVersion??TARIFF_VERSION,...(pricing?{pricing,tariff:config.deliveryTariff!.tariff}:{}),testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false};
+   const priced=mapped.lines.map(l=>({unitMinor:BigInt(configured.find(c=>c.variantId===l.variantId)?.unitMinor??l.unitMinor),quantity:l.quantity}));
+   const q=quoteWithDeliveryPricing(priced,'delivery',pricing);
+   const result={placeId:place.id,placeVersion:place.version,storeId:cart.storeId,branchId:cart.branchId,lines:mapped.lines,...(configured.length?{configured,baseQuote:Object.fromEntries(Object.entries(quoteWithDeliveryPricing(lines,'delivery',pricing)).map(([k,v])=>[k,String(v)]))}:{}),quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),source:pricing?'native_distance_lab_tariff':'native_fixed_lab_tariff',tariffVersion:pricing?.tariffVersion??TARIFF_VERSION,...(pricing?{pricing,tariff:config.deliveryTariff!.tariff}:{}),testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false};
    const fingerprint=mac(JSON.stringify(['native-food-delivery-v1',owner.actorId,cart,resolved,result]));
    return {result,fingerprint};
  }
