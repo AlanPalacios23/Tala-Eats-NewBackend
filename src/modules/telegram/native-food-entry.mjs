@@ -3,7 +3,7 @@
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {catalogCartReply,cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket} from './catalog-cart.mjs';
-import {nativeFoodModifierReply,nativeFoodCombinedCartReply,cleanFoodCombinedLines} from './native-food-modifiers.mjs';
+import {nativeFoodModifierReply,nativeFoodCombinedCartReply,cleanFoodCombinedLines,cleanNativeFoodCustomReview} from './native-food-modifiers.mjs';
 import {isWithdrawal} from './onboarding.mjs';
 export const NATIVE_FOOD_APPROVAL='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY';
 export const cleanNativeFoodMode=v=>v==='pickup'||v==='delivery'?v:null;
@@ -24,11 +24,12 @@ export function cleanNativeFoodBasket(value,restore=false){
  if(!restore){
   const choices=cleanCatalogChoices(value.catalogChoices);if(choices)out.catalogChoices=choices;
   const review=cleanCheckoutReview(value.catalogReview,cart);if(review&&!custom.length)out.catalogReview=review;
+  const signed=cleanNativeFoodCustomReview({...out,customReview:value.customReview});if(signed)out.customReview=signed;
  }
  return out;
 }
 const keyboard={keyboard:[[{text:'Ver restaurantes para recoger'}],[{text:'Pedir a domicilio'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true};
-export function createNativeFoodEntry({env,registration,allowed}){
+export function createNativeFoodEntry({env,registration,allowed,customReview}){
  if(env?.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!==NATIVE_FOOD_APPROVAL||typeof registration?.withCustomer!=='function'||!(allowed instanceof Set))throw Error('TELEGRAM_NATIVE_FOOD_DISABLED');
  function intent(update,session){
   const m=update?.message;
@@ -48,7 +49,7 @@ export function createNativeFoodEntry({env,registration,allowed}){
    const mode=intent(update,session);if(!mode)return null;
    if(typeof port?.discover!=='function')throw Error('TELEGRAM_NATIVE_FOOD_CATALOG_REQUIRED');
    try{
-    const result=await registration.withCustomer(update,async()=>{
+    const result=await registration.withCustomer(update,async token=>{
      if(mode==='table-return')return {next:null,reply:{text:'Volviste al servicio en mesa. Escanea el QR de tu mesa si todavía no tienes una visita activa.',reply_markup:{keyboard:[[{text:'Ver menú'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}}};
      if(mode==='delivery-entry')return {next:'delivery',reply:{text:'Estás en TALA EATS Food. La entrega a domicilio todavía no está habilitada en este piloto. Puedes consultar restaurantes para recoger; no se creó ningún pedido.',reply_markup:keyboard}};
      if(mode==='food-context'){
@@ -58,6 +59,8 @@ export function createNativeFoodEntry({env,registration,allowed}){
        // Never accept legacy callback payloads, payment commands or table actions here.
        if(!/^(?:catalog:|native:|demo:|role:)/.test(t)&&!/^\/?start\b/.test(t)&&!/^(?:pagar|quiero pagar|finalizar pedido)$/.test(t)){
         const working={role:'customer',...cleanNativeFoodBasket(session.nativeFoodBasket)};
+        const signed=customReview?{preview:input=>customReview.preview(token,input),confirm:(input,review)=>customReview.confirm(token,input,review)}:undefined;
+        if(!signed)delete working.customReview;
         // Cart edits must check modifiers too; absent modifier contract is not permission.
         const guarded={read:ref=>port.read(ref),search:q=>port.search(q),modifierPreview:port.modifierPreview??{describe:async()=>{throw Error('TELEGRAM_FOOD_MODIFIER_VERIFICATION_REQUIRED');}},...(typeof port.preview==='function'?{preview:cart=>port.preview(cart)}:{})};
         if(!guarded.preview)delete working.catalogReview;
@@ -67,7 +70,7 @@ export function createNativeFoodEntry({env,registration,allowed}){
          delete working.catalogReview;
          return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Primero revisa tu carrito con una cotización vigente validada por el backend. No se creó ningún pedido ni se solicitó un pago.',reply_markup:keyboard}};
         }
-        let answer=await nativeFoodModifierReply(raw,working,port)??await nativeFoodCombinedCartReply(raw,working,guarded);
+        let answer=await nativeFoodModifierReply(raw,working,port)??await nativeFoodCombinedCartReply(raw,working,guarded,signed);
         if(!answer){
          // Plain mutations use the existing helper, then validate against ALL configured lines.
          const custom=working.catalogCustomBasket;delete working.catalogCustomBasket;
