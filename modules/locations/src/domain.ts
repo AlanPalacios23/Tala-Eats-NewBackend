@@ -1,7 +1,6 @@
 import {createHash} from 'node:crypto';
 export class LocationError extends Error {
- readonly code:string;
- constructor(code:string){super(code);this.code=code;this.name='LocationError';}
+ constructor(readonly code:string){super(code);this.name='LocationError';}
 }
 export const CITIES=['tala','ameca','ahualulco','tequila','cuisillos','amatitan'] as const;
 export type City=typeof CITIES[number];
