@@ -6,7 +6,7 @@ export const NATIVE_FOOD_APPROVAL='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY';
 export function nativeFoodEntryIntent(raw){
  if(typeof raw!=='string'||raw.length>120||/[\u0000-\u001f\u007f]/.test(raw))return null;
  const t=normalizeCustomerText(raw);
- if(/^(?:tala eats food|food|quiero pedir comida para recoger|ver restaurantes para recoger|pedir para recoger|quiero recoger mi pedido)$/.test(t))return 'pickup-discovery';
+ if(/^(?:tala eats food|food|quiero pedir comida para recoger|ver restaurantes para recoger|pedir para recoger)$/.test(t))return 'pickup-discovery';
  if(/^(?:quiero pedir comida a domicilio|pedir a domicilio|quiero comida a domicilio|entrega a domicilio)$/.test(t))return 'delivery-entry';
  return null;
 }
