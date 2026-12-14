@@ -2774,7 +2774,7 @@ test('5I.2 synthetic sponsor approval is immutable, revocable, bounded and never
 
 test('Native Food pickup prepares one owned pending TEST order and durable window without a provider call',{skip:!enabled,timeout:120000},async()=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY'};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY',TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  try{
   const {createNativeFoodPickupPreparationLab}=await import('../adapters/telegram-native-food-pickup-preparation-lab.js');
@@ -2849,5 +2849,43 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   assert.equal(posts,2);
   assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
   assert.equal((await config.ordersPool.query<{payment_status:string}>('SELECT payment_status FROM tala_core_v2.orders WHERE id=$1',[pending.orderId])).rows[0]!.payment_status,'pending');
+  const {reconcileNativeFoodPickupPaidLab,reconcileNativeFoodPickupExpiredLab}=await import('../adapters/telegram-native-food-pickup-reconcile-lab.js');
+  const secret='whsec_talaNativeFoodFixture0000000000',piId='pi_Tala12345678';
+  const sign=(type:string,o:unknown)=>{
+   const raw=Buffer.from(JSON.stringify({id:'evt_Tala'+randomBytes(12).toString('hex'),livemode:false,type,data:{object:o}})),timestamp=Math.floor(Date.now()/1000);
+   return {raw,signature:'t='+timestamp+',v1='+createHmac('sha256',secret).update(timestamp+'.').update(raw).digest('hex')};
+  };
+  const sessionEvent=sign('checkout.session.completed',{...response,status:'complete',payment_status:'paid',payment_intent:piId});
+  const intentEvent=sign('payment_intent.succeeded',{id:piId,object:'payment_intent',livemode:false,status:'succeeded',currency:'mxn',amount:3745,amount_received:3745,metadata:response.metadata});
+  const reconcileHost={authenticated:true,canReconcileHostedTest:true},reconcileInput={intentId:pending.intentId,secret,sessionEvent,intentEvent};
+  await assert.rejects(reconcileNativeFoodPickupPaidLab(config,client,{authenticated:true},reconcileInput),/RECONCILE_DISABLED/);
+  await assert.rejects(reconcileNativeFoodPickupPaidLab(config,client,reconcileHost,{...reconcileInput,intentId:id()}),/TERMINAL_BINDING_REQUIRED/);
+  await assert.rejects(reconcileNativeFoodPickupPaidLab(config,client,reconcileHost,{...reconcileInput,intentEvent:{...intentEvent,signature:'invalid'}}));
+  paid=false;await assert.rejects(reconcileNativeFoodPickupPaidLab(config,client,reconcileHost,reconcileInput),/REMOTE_PROOF_REQUIRED/);
+  paid=true;
+  assert.equal((await reconcileNativeFoodPickupPaidLab(config,client,reconcileHost,reconcileInput)).status,'received');
+  const paidReplay=await reconcileNativeFoodPickupPaidLab(config,client,reconcileHost,reconcileInput);
+  assert.equal(paidReplay.status,'received');assert.equal('replayed' in paidReplay&&paidReplay.replayed,true);
+  assert.equal((await inspectM6StockHold(config.restaurantsPool,pending.intentId))?.state,'confirmed');
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  assert.equal((await paymentsPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type='FundsConfirmed.v1'",[pending.paymentId])).rows[0]!.n,1);
+  assert.equal(await restarted.recover(buyer.sessionToken,pending.orderId),null);
+  const expId='cs_test_Tala'+randomBytes(12).toString('hex'),expBase={...response,id:expId,client_reference_id:secondPending.orderId,metadata:{order_id:secondPending.orderId,m8_payment_id:secondPending.paymentId},expires_at:Math.floor(Date.parse(secondPending.checkoutExpiresAt)/1000),url:'https://checkout.stripe.com/c/pay/'+expId};
+  let expired=false,ambiguous=false;
+  const expTransport:typeof fetch=async()=>Response.json({...expBase,status:expired?'expired':'open',payment_status:'unpaid',payment_intent:ambiguous?piId:null});
+  const expClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:expTransport});
+  await issueNativeFoodPickupHostedLinkLab(config,expClient,host,{sessionToken:buyer.sessionToken,orderId:secondPending.orderId});
+  const expiredInput={intentId:secondPending.intentId,secret,sessionEvent:sign('checkout.session.expired',{...expBase,status:'expired',payment_status:'unpaid',payment_intent:null})};
+  await assert.rejects(reconcileNativeFoodPickupExpiredLab(config,expClient,reconcileHost,expiredInput),/EXPIRY_UNPROVEN/);
+  expired=true;ambiguous=true;
+  await assert.rejects(reconcileNativeFoodPickupExpiredLab(config,expClient,reconcileHost,expiredInput),/EXPIRY_UNPROVEN/);
+  assert.deepEqual(await physical(f.config,second),{m6:3,m1:3});
+  ambiguous=false;
+  const cancelled=await reconcileNativeFoodPickupExpiredLab(config,expClient,reconcileHost,expiredInput);
+  assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.inventoryRestored,true);
+  assert.equal((await reconcileNativeFoodPickupExpiredLab(config,expClient,reconcileHost,expiredInput)).replayed,true);
+  assert.deepEqual(await physical(f.config,second),{m6:4,m1:4});
+  assert.equal((await inspectM6StockHold(config.restaurantsPool,secondPending.intentId))?.state,'released');
+  assert.equal(await restarted.recover(buyer.sessionToken),null);
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([paymentsPool.end(),f.close()]);}
 });
