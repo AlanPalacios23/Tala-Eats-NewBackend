@@ -3068,5 +3068,44 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   await assert.rejects(config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_windows(intent_id,payment_id,request_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval \'35 minutes\')',[stranded.intentId,stranded.paymentId,'a'.repeat(64)]));
   await assert.rejects(config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[stranded.intentId]),/NATIVE_FOOD_NONISSUANCE_CONFLICT/);
 
+  const {createM8TestPayment}=await import('../adapters/m8-test-boundary.js');
+  // Exercise three durable crash boundaries without deleting immutable M8 evidence.
+  for(const stage of ['pointers_lost','before_payment','before_method'] as const){
+   const broken=await setup(f.config,4,'Tacos recuperación vencida '+stage+' '+id().slice(0,8));
+   const key='native-food-pickup-'+id();
+   let intentId:string,orderId:string,knownPayment:string|undefined;
+   if(stage==='pointers_lost'){
+    const pending=await reserveNative(config,{m4SessionToken:other.sessionToken,cart:broken.cart,idempotencyKey:key,expectedTotalMinor:'3745',reviewExpires:Date.now()+240000});
+    intentId=pending.intentId;orderId=pending.orderId;knownPayment=pending.paymentId;
+    await config.integrationPool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='reserved',m1_order_id=NULL,m8_payment_id=NULL WHERE intent_id=$1",[intentId]);
+   }else{
+    intentId=id();
+    const hash=createHash('sha256').update(JSON.stringify({...broken.cart,paymentMethod:'stripe_test',fulfillment:'pickup'})).digest('hex');
+    await config.integrationPool.query("INSERT INTO tala_integration_v2.stripe_test_checkout_intents(intent_id,m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id,state) VALUES($1,$2,$3,$4,$5,$6,$7,'reserved')",[intentId,other.m4Id,other.buyerId,key,hash,broken.storeId,broken.branchId]);
+    const name=(await config.ordersPool.query<{name:string}>('SELECT name FROM tala_core_v2.catalog_products WHERE id=$1',[broken.m1ProductId])).rows[0]!.name;
+    await reserveM6BranchStock(config.restaurantsPool,{holdId:intentId,storeId:broken.storeId,branchId:broken.branchId,fulfillment:'pickup',lines:[{variantId:broken.variantId,quantity:1,expectedVersion:2,expectedPriceMinor:'3500',expectedName:name}]});
+    const order=await createLabM1StripeAwaitingPayment(config.ordersPool,other.buyerId,{restaurantId:broken.restaurantId,lines:[{productId:broken.m1ProductId,quantity:1,name,unitMinor:'3500'}],idempotencyKey:key,fulfillment:'pickup'});
+    orderId=order.orderId;assert.equal(order.totalMinor,'3745');
+    if(stage==='before_method'){
+     const pay=await createM8TestPayment(paymentsPool,{actorId:other.m4Id,canCreatePayments:true},{operationId:intentId,orderRef:orderId,customerRef:other.m4Id,amountCents:3745,currency:'MXN'});
+     knownPayment=pay.id;
+     await config.integrationPool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='payment_created',m1_order_id=$2,m8_payment_id=$3 WHERE intent_id=$1",[intentId,orderId,knownPayment]);
+    }
+   }
+   await assert.rejects(cancelUnissuedNativeFoodPickupLab(config,cancelHost,intentId,'expired'),/HOLD_STILL_ACTIVE/);
+   assert.deepEqual(await physical(f.config,broken),{m6:3,m1:3});
+   await config.restaurantsPool.query('UPDATE tala_restaurants_v2.order_stock_holds SET expires_at=clock_timestamp()-interval \'1 minute\' WHERE hold_id=$1',[intentId]);
+   assert.equal((await cancelUnissuedNativeFoodPickupLab(config,cancelHost,intentId,'expired')).replayed,false);
+   assert.equal((await cancelUnissuedNativeFoodPickupLab(config,cancelHost,intentId,'expired')).replayed,true);
+   const rows=(await paymentsPool.query<{id:string;state:string}>('SELECT id,state FROM tala_payments_v2.payments WHERE order_ref=$1',[orderId])).rows;
+   assert.equal(rows.length,1);assert.equal(rows[0]!.state,'canceled');
+   if(knownPayment)assert.equal(rows[0]!.id,knownPayment);
+   assert.equal((await paymentsPool.query('SELECT 1 FROM tala_payments_v2.hosted_test_nonissuance WHERE payment_id=$1 AND intent_id=$2',[rows[0]!.id,intentId])).rowCount,1);
+   assert.equal((await config.integrationPool.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1 AND state='expired' AND m1_order_id=$2 AND m8_payment_id=$3",[intentId,orderId,rows[0]!.id])).rowCount,1);
+   assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[intentId])).rowCount,0);
+   assert.deepEqual(await physical(f.config,broken),{m6:4,m1:4});
+   assert.equal(await restarted.recover(other.sessionToken),null);
+  }
+
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([paymentsPool.end(),f.close()]);}
 });
