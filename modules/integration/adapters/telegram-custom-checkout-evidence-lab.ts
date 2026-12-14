@@ -1,6 +1,7 @@
 /** Durable, host-only review evidence; no checkout execution. */
 import {createHash,randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
+import {requireLabAccountRole} from '../../users/src/auth.js';
 import {createTelegramCustomizedCheckoutLab} from './telegram-customized-checkout-lab.js';
 type Config=Parameters<typeof createTelegramCustomizedCheckoutLab>[0];
 type Service=ReturnType<typeof createTelegramCustomizedCheckoutLab>;
@@ -59,4 +60,22 @@ export function createTelegramCustomCheckoutEvidenceLab(c:Config){
    return tx(c.integrationPool,async db=>{const r=(await db.query<Row>(select+'WHERE id=$1 AND actor_id=$2',[evidenceId,actorId])).rows[0];return r?receipt(r,true):null;});
   }
  };
+}
+
+/** Native Telegram confirmation bridge. The caller supplies the server cart
+ * within registration.withCustomer; actor is independently resolved in M4.
+ * Retries derive the same operation from the signed review, not chat state.
+ * This never reserves stock, coupon capacity or a payment. */
+export async function recordNativeFoodCustomReviewLab(c:Config&{usersPool:Pool;usersPasswordPepper:Buffer},sessionToken:string,input:Input,review:Review){
+ guard(c);
+ if(process.env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_EVIDENCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_EVIDENCE_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')return fail('NATIVE_DISABLED');
+ const db=(await c.usersPool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+ if(db?.name!=='tala_users_v2_test'||db.local!==true)return fail('DB_ONLY');
+ const actor=await requireLabAccountRole(c.usersPool,{sessionToken,secret:c.usersPasswordPepper,allowedRoles:['customer']});
+ if(!review||!hex.test(review.fingerprint??'')||!hex.test(review.signature??'')||!Number.isSafeInteger(review.expires)||review.expires<=Date.now()||review.expires>Date.now()+300000)return fail('INPUT_INVALID');
+ const digest=hash(JSON.stringify(['native-food-confirm-v1',actor.userId,review.fingerprint,review.signature,review.expires]));
+ const operationId=[digest.slice(0,8),digest.slice(8,12),'4'+digest.slice(13,16),'8'+digest.slice(17,20),digest.slice(20,32)].join('-');
+ const receipt=await createTelegramCustomCheckoutEvidenceLab(c).record(actor.userId,operationId,input,review);
+ if(receipt.expired||receipt.snapshot.reviewConfirmed!==true||Date.parse(receipt.expiresAt)!==review.expires)return fail('EXPIRED');
+ return {...receipt.snapshot,review,evidenceId:receipt.evidenceId,replayed:receipt.replayed};
 }
