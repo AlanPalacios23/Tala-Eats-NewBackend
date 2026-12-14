@@ -47,7 +47,7 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    const mapped=await previewLinkedM6M1Checkout(config,cart,{fulfillment:'delivery',deliveryAddress:resolved.deliveryAddress});
    const choices=input.choices??[];
    if(!Array.isArray(choices)||choices.length>cart.lines.length||new Set(choices.map(c=>c?.variantId)).size!==choices.length||choices.some(c=>!c||Object.keys(c).sort().join('|')!=='schemaDigest|selections|variantId'||!cart.lines.some(l=>l.variantId===c.variantId)||typeof c.schemaDigest!=='string'||!hex.test(c.schemaDigest)||!Array.isArray(c.selections)))throw Error('TELEGRAM_NATIVE_DELIVERY_MODIFIERS_INVALID');
-   const configured=[];
+   const configured:Array<Choice&{labels:string[];unitMinor:string}>=[];
    for(const l of mapped.lines){
     const ref={storeId:cart.storeId,branchId:cart.branchId,variantId:l.variantId};
     const m=await modifiers.describe(ref),choice=choices.find(c=>c.variantId===l.variantId);
