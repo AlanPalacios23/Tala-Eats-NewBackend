@@ -2781,6 +2781,10 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   const s=await setup(f.config,4,'Tacos nativo DEMO '+id().slice(0,8)),buyer=await customer(f.config);
   const config={...f.config,paymentsPool,returnOrigin:'https://example.test'};
   const preparation=createNativeFoodPickupPreparationLab(config);
+  const other=await customer(f.config);
+  assert.equal(await preparation.recover(buyer.sessionToken),null);
+  await assert.rejects(preparation.recover('not-a-session'));
+  await assert.rejects(preparation.recover(buyer.sessionToken,'bad-id'),/ORDER_INVALID/);
   const review={id:id(),status:'confirmed' as const,expires:Date.now()+240000,totalMinor:'3745'};
   const input={cart:s.cart,review,confirmed:true as const};
   assert.throws(()=>createNativeFoodPickupPreparationLab({...config,returnOrigin:'http://example.test'}),/RETURN_ORIGIN_INVALID/);
@@ -2797,11 +2801,21 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   assert.equal(pending.totalMinor,'3745');assert.equal(pending.status,'awaiting_payment');assert.equal(pending.paymentConfirmed,false);assert.equal(pending.providerSessionCreated,false);assert.equal(pending.executable,false);
   const replay=await preparation.prepare(buyer.sessionToken,input);
   assert.deepEqual(replay,pending);
+  const restarted=createNativeFoodPickupPreparationLab(config);
+  assert.deepEqual(await restarted.recover(buyer.sessionToken),pending);
+  assert.deepEqual(await restarted.recover(buyer.sessionToken,pending.orderId),pending);
+  assert.equal(await restarted.recover(other.sessionToken,pending.orderId),null);
+  assert.equal(await restarted.recover(buyer.sessionToken,id()),null);
   assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
   const rows=await config.integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1 AND payment_id=$2',[pending.intentId,pending.paymentId]);
   assert.equal(rows.rows[0]!.n,1);
   assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[pending.intentId])).rowCount,0);
   const order=(await config.ordersPool.query<{status:string;payment_status:string}>('SELECT status,payment_status FROM tala_core_v2.orders WHERE id=$1',[pending.orderId])).rows[0]!;
   assert.equal(order.status,'awaiting_payment');assert.equal(order.payment_status,'pending');
+  const second=await setup(f.config,4,'Tacos otro nativo DEMO '+id().slice(0,8));
+  const secondPending=await preparation.prepare(buyer.sessionToken,{cart:second.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true});
+  await assert.rejects(restarted.recover(buyer.sessionToken),/MULTIPLE_PENDING/);
+  assert.deepEqual(await restarted.recover(buyer.sessionToken,secondPending.orderId),secondPending);
+  assert.deepEqual(await restarted.recover(buyer.sessionToken,pending.orderId),pending);
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([paymentsPool.end(),f.close()]);}
 });
