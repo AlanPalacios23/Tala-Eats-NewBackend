@@ -3,13 +3,15 @@
  * no fabricated events, new Checkout POST, or inference from missing data.
  */
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
-import {listDineInHostedRecoveryLab} from './hosted-recovery-queue-lab.js';
+import {listDineInHostedRecoveryLab,listNativeFoodHostedRecoveryLab} from './hosted-recovery-queue-lab.js';
 import {reconcileHostedPaidLab,reconcileHostedExpiredLab} from './hosted-paid-reconcile-lab.js';
 import {expireUncommittedDineInCheckoutLab,cancelExpiredUnissuedDineInCheckoutLab,reconcileFullStripeTestCancellation,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {recordCompletedDineInHeldLab} from './completed-digital-pickup-finance-lab.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 import type {Pool} from 'pg';
 import {runLabTickLoop} from '../src/lab-tick-loop.js';
+import {reconcileNativeFoodPickupInboxLab} from './telegram-native-food-pickup-reconcile-lab.js';
+import {createNativeFoodSignedInboxLab} from './telegram-native-food-signed-inbox-lab.js';
 
 type Host={authenticated?:boolean;canReconcileHostedTest?:boolean};
 type Signed={raw:Buffer;signature:string;receivedAt?:number};
@@ -152,5 +154,44 @@ export async function runDineInHostedRecoveryWorkerLab(o:Options&{intervalMs:num
    refundCursor=refunds.nextCursor??undefined;failures+=refunds.failed;
   }
   if(failures)try{o.onFailure?.();}catch{/* no private data in logs */}
+ }});
+}
+
+type NativeOptions=Omit<Options,'readEvidence'|'maintenance'>;
+function assertNativeWorker(o:NativeOptions){
+ assertHostedExecutor();
+ if(process.env.TALA_TELEGRAM_NATIVE_FOOD_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECOVERY_ONLY'||o.host?.authenticated!==true||o.host.canReconcileHostedTest!==true)throw Error('NATIVE_FOOD_RECOVERY_WORKER_DISABLED');
+ // Validate the same receipt and scope gates even if the queue is empty.
+ createNativeFoodSignedInboxLab(o.config.integrationPool,o.host,o.webhookSecret);
+}
+/** Reconcile only persisted, authenticated evidence. No caller-supplied
+ * receipt timestamps, no Checkout POST and no cancellation on missing data. */
+export async function tickNativeFoodHostedRecoveryLab(o:NativeOptions,afterIntentId?:string){
+ assertNativeWorker(o);
+ const result={scanned:0,reconciled:0,waiting:0,failed:0,nextCursor:afterIntentId??null as string|null};
+ if(o.signal?.aborted)return result;
+ const page=await listNativeFoodHostedRecoveryLab(o.config.integrationPool,o.host,{limit:o.limit??25,...(afterIntentId?{afterIntentId}:{})});
+ for(const item of page.items){
+  if(o.signal?.aborted)return result;
+  assertNativeWorker(o);
+  result.scanned++;
+  try{
+   const recovered=await reconcileNativeFoodPickupInboxLab(o.config,o.client,o.host,{intentId:item.intentId,secret:o.webhookSecret});
+   if(recovered===null)result.waiting++;else result.reconciled++;
+  }catch{result.failed++;}
+  result.nextCursor=item.intentId;
+ }
+ result.nextCursor=page.nextCursor;
+ return result;
+}
+/** Use the common nonoverlapping scheduler. Durable evidence, not the
+ * in-memory cursor, is authoritative after restart. */
+export async function runNativeFoodHostedRecoveryWorkerLab(o:NativeOptions&{intervalMs:number;signal:AbortSignal;onFailure?:()=>void}){
+ assertNativeWorker(o);
+ let cursor:string|undefined;
+ return runLabTickLoop({intervalMs:o.intervalMs,signal:o.signal,...(o.onFailure?{onFailure:o.onFailure}:{}),tick:async()=>{
+  const result=await tickNativeFoodHostedRecoveryLab(o,cursor);
+  cursor=result.nextCursor??undefined;
+  if(result.failed)try{o.onFailure?.();}catch{/* no private evidence in logs */}
  }});
 }
