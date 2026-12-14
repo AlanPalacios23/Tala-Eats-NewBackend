@@ -11,6 +11,8 @@ import {hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
 import {resolveLinkedBuyer} from './catalog-checkout-lab.ts';
 import {requireLabAccountRole} from '../../users/src/auth.ts';
 import {assertHostedExecutor} from './hosted-test-client-lab.ts';
+import {readScopedDineInOrder} from './dine-in-order-scope.mjs';
+import {hasHostedEvidenceConflict} from './hosted-evidence-conflict.ts';
 
 const host={authenticated:true,canReconcileHostedTest:true,canReconcileStripeTest:true,
  canRequestFullStripeTestCancellation:true};
@@ -63,7 +65,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
    }else events.set(kind,{raw,signature:data.signature});
   }
   const expired=events.get('checkout.session.expired'),sessionEvent=events.get('checkout.session.completed'),intentEvent=events.get('payment_intent.succeeded');
-  if(expired&&sessionEvent)throw Error('DINE_IN_CONFLICTING_EVIDENCE');
+  if(hasHostedEvidenceConflict(events.keys()))throw Error('DINE_IN_CONFLICTING_EVIDENCE');
   if(expired)return {kind:'expired',sessionEvent:expired};
   return sessionEvent&&intentEvent?{kind:'paid',sessionEvent,intentEvent}:null;
  }
@@ -155,8 +157,9 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
    let intent,buyer;
    try{
     buyer=await resolveLinkedBuyer(c,sessionToken,db);
-    const candidates=(await db.query(`SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,b.session_id FROM tala_integration_v2.stripe_test_checkout_intents i
+    const candidates=(await db.query(`SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,b.session_id,b.store_id,b.branch_id,v.table_id FROM tala_integration_v2.stripe_test_checkout_intents i
      JOIN tala_integration_v2.dine_in_checkout_bindings b ON b.intent_id=i.intent_id
+     JOIN tala_integration_v2.dine_in_sessions v ON v.id=b.session_id AND v.store_id=b.store_id AND v.branch_id=b.branch_id
      WHERE i.m1_buyer_id=$1 AND i.m4_customer_id=$2 AND b.customer_id=$2 AND ($3::uuid IS NULL OR b.session_id=$3)
      AND i.m1_order_id IS NOT NULL AND ($4::uuid IS NULL OR i.m1_order_id=$4)
      AND ($3::uuid IS NOT NULL OR i.state='verified')
@@ -169,8 +172,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
     if(confirmId)throw Error('DINE_IN_REFUND_UNAVAILABLE');
     return null;
    }
-   const row=(await c.ordersPool.query(`SELECT id,status,payment_status,total_minor::text FROM tala_core_v2.orders
-    WHERE id=$1 AND dine_in_session_id=$2 AND fulfillment='dine_in'`,[intent.m1_order_id,intent.session_id])).rows[0];
+   const row=await readScopedDineInOrder(c.ordersPool,buyer,intent);
    if(confirmId){
     if(row?.id!==confirmId||row.status!=='received'||row.payment_status!=='paid')throw Error('DINE_IN_REFUND_UNAVAILABLE');
     await requestFullStripeTestCancellation(c,refunds,host,intent.intent_id);

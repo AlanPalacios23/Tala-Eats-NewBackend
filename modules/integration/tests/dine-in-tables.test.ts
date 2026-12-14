@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
+import {writeOwnGroupDraft} from '../adapters/dine-in-group-draft-write.js';
 import {createDineInTableService,dineInQrDigest,issueDineInQrToken} from '../src/dine-in-tables.js';
 const id=():string=>randomUUID();
 test('dine-in QR is opaque, channel-safe, operation-scoped and deterministic for replay',()=>{
@@ -56,6 +57,25 @@ test('dine-in permanent registry admits 20 concurrent guests, rejects excess and
   const winner=attempts[results.findIndex(x=>x.status==='fulfilled')]!;
   assert.equal((await service.joinSession(winner.customerId,winner.input)).joined,true);
   assert.equal((await service.joinSession(winner.customerId,{...winner.input,operationId:id()})).joined,true);
+  // Database-level version fences: stale inserts/updates cannot replace a
+  // participant's newer draft, and two participants have independent versions.
+  const draftClient=await pool.connect();
+  try{
+   await draftClient.query('BEGIN');
+   const participants=attempts.filter((_,index)=>results[index]?.status==='fulfilled');
+   const own={sessionId:session.sessionId,customerId:winner.customerId,expectedVersion:0,lines:[],customLines:[]};
+   assert.equal(await writeOwnGroupDraft(draftClient,own),1);
+   await assert.rejects(writeOwnGroupDraft(draftClient,own),/VERSION_CONFLICT/);
+   await assert.rejects(writeOwnGroupDraft(draftClient,{...own,expectedVersion:2}),/VERSION_CONFLICT/);
+   assert.equal(await writeOwnGroupDraft(draftClient,{...own,expectedVersion:1}),2);
+   const independent={...own,customerId:participants.find(x=>x.customerId!==winner.customerId)!.customerId};
+   assert.equal(await writeOwnGroupDraft(draftClient,independent),1);
+   await assert.rejects(writeOwnGroupDraft(draftClient,{...own,expectedVersion:1}),/VERSION_CONFLICT/);
+   const drafts=(await draftClient.query<{customer_id:string;version:number}>('SELECT customer_id,version FROM tala_integration_v2.dine_in_group_cart_contributions WHERE session_id=$1',[session.sessionId])).rows;
+   assert.equal(drafts.length,2);
+   assert.equal(drafts.find(x=>x.customer_id===own.customerId)?.version,2);
+   assert.equal(drafts.find(x=>x.customer_id===independent.customerId)?.version,1);
+  }finally{await draftClient.query('ROLLBACK');draftClient.release();}
   const count=await pool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.dine_in_participants WHERE session_id=$1',[session.sessionId]);
   assert.equal(count.rows[0]?.n,20);
   const rotation={...s,tableId:table.tableId,operationId:id(),expectedVersion:table.version};
@@ -81,6 +101,24 @@ test('dine-in permanent registry admits 20 concurrent guests, rejects excess and
   assert.equal(Object.hasOwn(staffPage.tables[0]!,'qrToken'),false);
   assert.equal(Object.hasOwn(staffPage.tables[0]!,'customerId'),false);
   await assert.rejects(restarted.listStaffTables(staff,other),/STAFF_FORBIDDEN/);
+  // Independent, legitimately authorized staff must not be able to use foreign
+  // table IDs or pagination cursors within their own valid branch.
+  const otherStaff=id();
+  const otherService=createDineInTableService({pool,qrKey:key,auth:{
+   ...auth,authorizeStaff:async(credential,scope)=>{
+    if(credential!==otherStaff||scope.storeId!==other.storeId||scope.branchId!==other.branchId)throw Error('STAFF_FORBIDDEN');
+    return {actorId:otherStaff};
+   }
+  }});
+  const foreign=await otherService.registerTable(otherStaff,{...other,operationId:id(),label:'Mesa otro comercio',capacity:6});
+  const foreignSession=await otherService.openSession(otherStaff,{...other,tableId:foreign.tableId,operationId:id()});
+  await assert.rejects(otherService.openSession(otherStaff,{...other,tableId:table.tableId,operationId:id()}),/TABLE_UNAVAILABLE/);
+  await assert.rejects(otherService.rotateQr(otherStaff,{...other,tableId:table.tableId,operationId:id(),expectedVersion:rotated.version}),/TABLE_UNAVAILABLE/);
+  await assert.rejects(otherService.listStaffTables(otherStaff,{...other,afterTableId:table.tableId}),/CURSOR_INVALID/);
+  assert.deepEqual((await otherService.listStaffTables(otherStaff,other)).tables.map(x=>x.tableId),[foreign.tableId]);
+  await assert.rejects(restarted.joinSession(winner.customerId,{qrToken:rotated.qrToken,confirmedSessionId:foreignSession.sessionId,operationId:id()}),/SESSION_CHANGED/);
+  await assert.rejects(restarted.readCustomerSession(winner.customerId,foreignSession.sessionId),/SESSION_UNAVAILABLE/);
+
   assert.equal((await restarted.joinSession(winner.customerId,{qrToken:rotated.qrToken,confirmedSessionId:session.sessionId,operationId:id()})).joined,true);
  }finally{await pool.end();}
 });

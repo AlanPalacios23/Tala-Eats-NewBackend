@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,chmod,writeFile,rm,symlink,mkdir} from 'node:fs/promises';
+import {mkdtemp,chmod,writeFile,rm,symlink,mkdir,link} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -23,6 +23,18 @@ test('backup verification checks private metadata, all required archives, media 
   await assert.rejects(verifyPrivateBackup(root,{...options,expectedManifestSha256:'b'.repeat(64)}));
   await write('pilot.env','changed');await assert.rejects(verifyPrivateBackup(root,options));await write('pilot.env','SYNTHETIC_PRIVATE_FIXTURE=not-a-key');
   await chmod(join(root,archives[0].file),0o644);await assert.rejects(verifyPrivateBackup(root,options));await chmod(join(root,archives[0].file),0o600);
+  // A matching manifest does not excuse missing, changed or aliased archives.
+  const archive=archives[0],archivePath=join(root,archive.file),archiveBytes='archive-fixture-core';
+  await write(archive.file,'tampered archive');await assert.rejects(verifyPrivateBackup(root,options));await write(archive.file,archiveBytes);
+  await rm(archivePath);await assert.rejects(verifyPrivateBackup(root,options));await write(archive.file,archiveBytes);
+  const alias=join(root,'archive-alias');await link(archivePath,alias);await assert.rejects(verifyPrivateBackup(root,options));await rm(alias);
+  await write('lab-role.json','{"changed":true}');await assert.rejects(verifyPrivateBackup(root,options));await write('lab-role.json','{}');
+  for(const bad of [{...m,archives:[...archives.slice(1),archives[1]]},{...m,archives:archives.slice(1)},{...m,media:[{...media[0],backedUp:false}]}]){
+   const badHash=await write('manifest.json',JSON.stringify(bad));
+   await assert.rejects(verifyPrivateBackup(root,{...options,expectedManifestSha256:badHash}));
+  }
+  await write('manifest.json',JSON.stringify(m));
+  assert.equal((await verifyPrivateBackup(root,options)).integrityVerified,true);
   await rm(join(root,mediaFile));await symlink(join(root,'pilot.env'),join(root,mediaFile));await assert.rejects(verifyPrivateBackup(root,options));
  }finally{await rm(root,{recursive:true,force:true});}
 });

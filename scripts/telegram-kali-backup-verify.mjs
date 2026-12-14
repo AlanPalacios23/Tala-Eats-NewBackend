@@ -18,12 +18,16 @@ export async function verifyPrivateBackup(folder,{expectedSource,expectedManifes
  async function read(relative,{limit,returnBytes=false,expectedSize}={}){
   const p=join(root,relative);if(!p.startsWith(root+sep)||await realpath(p)!==p)deny();
   for(let dir=dirname(p);dir!==root;dir=dirname(dir)){if(!dir.startsWith(root+sep))deny();await directory(dir);}
+  const before=await lstat(p);
+  const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs&&a.mode===b.mode&&a.uid===b.uid&&a.nlink===b.nlink;
+  if(!before.isFile()||before.isSymbolicLink())deny();
   const fd=await open(p,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{
-   const s=await fd.stat();if(!s.isFile()||s.uid!==uid||(s.mode&0o777)!==0o600||s.nlink!==1||s.size<1||(limit!==undefined&&s.size>limit)||(expectedSize!==undefined&&s.size!==expectedSize))deny();
+   const s=await fd.stat();if(!same(before,s)||!s.isFile()||s.uid!==uid||(s.mode&0o777)!==0o600||s.nlink!==1||s.size<1||(limit!==undefined&&s.size>limit)||(expectedSize!==undefined&&s.size!==expectedSize))deny();
    const hash=createHash('sha256'),chunks=[];let count=0;
    for await(const chunk of fd.createReadStream({autoClose:false})){hash.update(chunk);count+=chunk.length;if(returnBytes)chunks.push(chunk);if(count>s.size)deny();}
-   const after=await fd.stat();if(count!==s.size||after.size!==s.size||after.mtimeMs!==s.mtimeMs||after.ctimeMs!==s.ctimeMs)deny();
+   const after=await fd.stat(),named=await lstat(p);
+   if(count!==s.size||!same(s,after)||!same(after,named)||await realpath(p)!==p)deny();
    return {sha256:hash.digest('hex'),...(returnBytes?{bytes:Buffer.concat(chunks)}:{})};
   }finally{await fd.close();}
  }

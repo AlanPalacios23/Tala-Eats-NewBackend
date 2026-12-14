@@ -12,7 +12,7 @@ import {resolve,join} from 'node:path';
 import {parseEnv} from 'node:util';
 import {loadMigrationManifest,reviewMigrationHistory} from './telegram-kali-migration-history.mjs';
 import {buildJournaledMigration} from './telegram-migration-journal.mjs';
-import {inspectReviewedUpgrade,executeReviewedUpgrade} from './telegram-reviewed-upgrade.mjs';
+import {inspectConnectableDatabases,inspectReviewedUpgrade,executeReviewedUpgrade} from './telegram-reviewed-upgrade.mjs';
 import {verifyPrivateBackup} from './telegram-kali-backup-verify.mjs';
 const deny=()=>{throw Error('KALI_REVIEWED_UPGRADE_DENIED');};
 const hash=b=>createHash('sha256').update(b).digest('hex'),sha=/^[a-f0-9]{40}$/,digest=/^[a-f0-9]{64}$/;
@@ -54,7 +54,7 @@ try{
  };
  const inspect=async()=>{
   if(lost)deny();
-  const existing=new Set((await control.query('SELECT datname FROM pg_database WHERE datallowconn AND datname=ANY($1::text[])',[names])).rows.map(x=>x.datname));
+  const existing=inspectConnectableDatabases(names,(await control.query('SELECT datname,datallowconn FROM pg_database WHERE datname=ANY($1::text[])',[names])).rows);
   return manifest.databases.map(g=>{
    if(!existing.has(g.db))return {db:g.db,exists:false,rows:[]};
    const present=run(g.db,"SELECT to_regclass('tala_upgrade_audit.applied_migrations') IS NOT NULL;");

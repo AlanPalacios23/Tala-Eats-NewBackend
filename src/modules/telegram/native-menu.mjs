@@ -3,6 +3,7 @@ import {normalizeCustomerText} from './customer-intents.mjs';
 import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
 import {quoteOrder} from '../orders/pricing.ts';
 import {cleanOffer} from './catalog-cart.mjs';
+import {cleanNativeMenuSelection} from './native-menu-selection.mjs';
 import {randomBytes} from 'node:crypto';
 import {suggestGroupCombinations,groupCombinationText} from './native-group-menu.mjs';
 const money=n=>{n=BigInt(n);return '$'+n/100n+'.'+String(n%100n).padStart(2,'0');};
@@ -14,10 +15,19 @@ export function cleanNativeMenuPage(v){
  if(!v||!uuid.test(v.visitId??'')||!durableQueries.has(v.query)||!Number.isSafeInteger(v.nextOffset)||v.nextOffset<1||v.nextOffset>5000||!Number.isSafeInteger(v.expires)||!Number.isSafeInteger(v.quantity)||v.quantity<1||v.quantity>200||!(v.budgetMinor===null||Number.isSafeInteger(v.budgetMinor)&&v.budgetMinor>=100&&v.budgetMinor<=1000000))return null;
  return {visitId:v.visitId,query:v.query,nextOffset:v.nextOffset,expires:v.expires,quantity:v.quantity,budgetMinor:v.budgetMinor};
 }
+const ordinal={primera:1,primero:1,segunda:2,segundo:2,tercera:3,tercero:3,cuarta:4,cuarto:4,quinta:5,quinto:5,sexta:6,sexto:6};
+const amounts={un:1,una:1,uno:1,dos:2,tres:3,cuatro:4,cinco:5,seis:6,siete:7,ocho:8,nueve:9,diez:10};
+function menuFollowup(t){
+ if(/^(?:cual (?:es la|es el) mas (?:barat[oa]|economic[oa])|la mas barata|el mas barato|de esas cual me recomiendas|de esos cual me recomiendas)$/.test(t))return {followup:'cheapest'};
+ const m=t.match(/^(?:cuanto (?:cuesta[n]?|vale[n]?|sale[n]?)|en cuanto (?:queda[n]?|sale[n]?)|que precio tiene) (?:(?:por )?(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|[1-9][0-9]?|100)(?: ordenes?)? (?:de )?)?(?:la |el )?(primera|primero|segunda|segundo|tercera|tercero|cuarta|cuarto|quinta|quinto|sexta|sexto|opcion [1-6])(?: opcion)?$/);
+ if(!m)return null;
+ return {followup:'price',index:ordinal[m[2]]??Number(m[2].slice(-1)),quantity:m[1]?(amounts[m[1]]??Number(m[1])):1};
+}
 export function nativeMenuIntent(raw){
  if(typeof raw!=='string'||raw.length>240||/\d{5,}|@|https?:/i.test(raw)||/[\u0000-\u001f\u007f]/.test(raw))return null;
  const t=normalizeCustomerText(raw).replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)[,!. ]+/,'').replace(/^[¿¡]+/,'');
  if(/\b(?:pagar|comprar|agregar|agrega|quita|confirmar|confirmo|cancelar|pedido|carrito|tarjeta|alergia|sin|extra|ignora|instrucciones)\b/.test(t))return null;
+ const followup=menuFollowup(t);if(followup)return followup;
  if(/^(?:mas opciones|ver mas|siguiente pagina)$/.test(t))return {more:true};
  if(/^(?:menu|ver menu|ver el menu|muestrame el menu|carta|ver carta|que tienen|que hay de comer|catalogo|ver catalogo)$/.test(t))return {query:'',quantity:1,budgetMinor:null};
  const budget=t.match(/\b(?:presupuesto(?: de)?|tengo|tenemos|hasta|maximo|no mas de)\s*\$?(\d{1,4})(?:\s*(?:pesos|mxn))?(?=$|[ ,])/);
@@ -53,6 +63,25 @@ function safePhoto(v){
 export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
  const intent=nativeMenuIntent(raw);
  if(!intent)return null;
+ if(intent.followup){
+  const prior=cleanNativeMenuSelection(session.nativeMenuSelection);
+  if(!prior||prior.visitId!==port.visit.sessionId||prior.expires<=now)return {text:'Esas opciones ya no están vigentes. Pídeme el menú y revisamos los precios actuales.'};
+  const quantity=intent.quantity??1;
+  const candidates=intent.followup==='price'?[prior.offers[intent.index-1]]:prior.offers;
+  const current=[];
+  for(const o of candidates){
+   if(!o||o.storeId!==port.visit.storeId||o.branchId!==port.visit.branchId)continue;
+   const fresh=cleanOffer(await port.read(o));
+   if(!stable(o,fresh)||fresh.tracked&&fresh.stock<quantity)continue;
+   current.push(fresh);
+  }
+  await port.assertVisit();
+  if(!current.length)return {text:'Esa opción cambió o ya no alcanza para esa cantidad. ¿Consultamos el menú de nuevo?'};
+  current.sort((a,b)=>Number(a.priceMinor)-Number(b.priceMinor));
+  const o=current[0];
+  const q=quoteOrder({lines:[{unitMinor:BigInt(o.priceMinor),quantity}],fulfillment:'dine_in',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  return {text:(intent.followup==='cheapest'?'De las opciones vigentes que te mostré, la de menor precio es ':'Para esa cantidad: ')+o.name+' — '+o.label+'\n'+money(o.priceMinor)+' MXN por unidad.\n'+quantity+' unidad(es) con servicio incluido: '+money(q.totalMinor)+' MXN. No agregué nada al carrito. Puedes elegir el producto desde su ficha.'};
+ }
  if(intent.invalidGroup)return {text:'Puedo calcular opciones para 1 a 200 comensales, con máximo 100 unidades de cada variante. Para un grupo mayor, consulta al personal.'};
  if(intent.invalidBudget)return {text:'Indícame un presupuesto de prueba entre $1 y $10,000 MXN.'};
  let query=intent.query,quantity=intent.quantity,budgetMinor=intent.budgetMinor,offset=0;

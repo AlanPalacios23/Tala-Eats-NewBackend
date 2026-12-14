@@ -304,3 +304,38 @@ test('large mixed carts show final customization and no false confirmed total',a
  const sent=[];await sendNativeMenuReply({api:async(_method,body)=>sent.push(body),chatId:123,reply});
  assert.equal(sent.map(x=>x.text).join(''),reply.text);assert.ok(sent.slice(0,-1).every(x=>!x.reply_markup));
 });
+
+test('native menu answers contextual price questions without changing the draft',async()=>{
+ const session={};
+ let writes=0;
+ const p=port({cartPreview:async()=>({ownVersion:0}),cartReplace:async()=>{writes++;}});
+ await nativeMenuReply('Menú',session,p,null,now);
+ const original=JSON.stringify(session.nativeMenuSelection);
+ assert.deepEqual(nativeMenuIntent('¿Cuánto cuestan dos de la primera?'),{followup:'price',index:1,quantity:2});
+ const answer=await nativeMenuReply('¿Cuánto cuestan dos de la primera?',session,p,null,now+1);
+ assert.match(answer.text,/Tacos al pastor/);assert.match(answer.text,/\$74\.90/);assert.match(answer.text,/No agregué nada/);
+ assert.equal(JSON.stringify(session.nativeMenuSelection),original);
+ assert.equal(writes,0);
+ assert.match((await nativeMenuReply('¿Cuál es la más barata?',session,p,null,now+1)).text,/menor precio/);
+ assert.match((await nativeMenuReply('¿Cuánto cuesta la primera?',session,port({read:async()=>({...offer,version:2})}),null,now+1)).text,/cambió/);
+ assert.match((await nativeMenuReply('¿Cuánto cuesta la primera?',session,port({visit:{storeId,branchId,sessionId:variantId}}),null,now+1)).text,/no están vigentes/);
+ assert.match((await nativeMenuReply('¿Cuánto cuesta la primera?',session,p,null,now+300001)).text,/no están vigentes/);
+ assert.equal(nativeMenuIntent('Agrega dos de la primera'),null);
+});
+
+test('native cart renders each line once and distinguishes unavailable estimates from an empty cart',async()=>{
+ const {nativeSelectionReply}=await import('../src/modules/telegram/native-menu-selection.mjs');
+ const lines=[{variantId,quantity:2,expectedVariantVersion:1}];
+ const ownQuote={lines:[{variantId,name:'Tacos al pastor',quantity:2,unitMinor:'3500'}],totalMinor:'7490'};
+ const p=port({readOwnDraft:async()=>({ownVersion:1,ownLines:lines}),cartPreview:async()=>({ownVersion:1,ownQuote,quote:{totalMinor:'7490'}}),cartReplace:async()=>{throw Error('unexpected write');}});
+ const view=await nativeSelectionReply('Mi carrito',{},p,1,now);
+ assert.equal(view.text.match(/Tacos al pastor/g).length,1);
+ assert.match(view.text,/\$70\.00 MXN/);
+ assert.match(view.text,/Tu total estimado: \$74\.90 MXN/);
+ const stale=await nativeSelectionReply('Mi carrito',{}, {...p,cartPreview:async()=>({ownVersion:1,ownQuote:null,quote:null})},1,now);
+ assert.match(stale.text,/No hay total confirmado/);
+ assert.doesNotMatch(stale.text,/\$0\.00/);
+ const empty=await nativeSelectionReply('Mi carrito',{}, {...p,readOwnDraft:async()=>({ownVersion:0,ownLines:[]}),cartPreview:async()=>({ownVersion:0,ownQuote:null,quote:null})},1,now);
+ assert.match(empty.text,/Aún no tienes productos/);
+ assert.equal(empty.reply_markup.keyboard[0][0].text,'Ver menú');
+});

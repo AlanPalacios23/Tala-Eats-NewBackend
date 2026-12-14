@@ -19,6 +19,7 @@ import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.
 import {requireConfiguredHostedGate,verifyBoundConfiguredOrderLab} from './configured-order-evidence-lab.js';
 import {createM8TestPayment} from './m8-test-boundary.js';
 import {configuredOrderGate,canonicalConfiguredEvidence,type DineInConfigurationLine} from '../m1-extension/dine-in-configured-lines.js';
+import {writeOwnGroupDraft} from './dine-in-group-draft-write.js';
 const fail=(code:string):never=>{throw new IntegrationError(code);};
 function guard(){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_GROUP_CART_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_GROUP_CART_ONLY')return fail('DINE_IN_GROUP_CART_DISABLED');
@@ -513,8 +514,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
      const aggregate=aggregateDineInGroupLines(scope,[...all.filter(r=>r.customer_id!==actor).map(r=>r.lines),lines]);
      if(aggregate.length)await previewLinkedDineInQuote(config,{...scope,lines:aggregate});
     }
-    await c.query(`INSERT INTO tala_integration_v2.dine_in_group_cart_contributions(session_id,customer_id,version,lines)
-     VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(session_id,customer_id) DO UPDATE SET version=EXCLUDED.version,lines=EXCLUDED.lines,updated_at=clock_timestamp()`,[id,actor,version,JSON.stringify(lines)]);
+    await writeOwnGroupDraft(c,{sessionId:id,customerId:actor,expectedVersion:input.expectedVersion,lines,customLines});
     const result={sessionId:id,version,lines,checkoutAuthorized:false as const};
     await c.query('INSERT INTO tala_integration_v2.dine_in_operations(actor_id,operation_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)',[actor,op,fingerprint,JSON.stringify(result)]);
     return {...result,replayed:false};
@@ -568,7 +568,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     if(total>100||total>o.stock_quantity)return fail('DINE_IN_GROUP_QUANTITY_LIMIT');
     const version=input.expectedVersion+1;
     await previewDineInConfiguredDraftLab(config,c,scope,configuredLines([...all.filter(r=>r.customer_id!==actor),{customer_id:actor,version,lines:plain,custom_lines:customLines}]));
-    await c.query(`INSERT INTO tala_integration_v2.dine_in_group_cart_contributions(session_id,customer_id,version,lines,custom_lines) VALUES($1,$2,$3,$4::jsonb,$5::jsonb) ON CONFLICT(session_id,customer_id) DO UPDATE SET version=EXCLUDED.version,custom_lines=EXCLUDED.custom_lines,updated_at=clock_timestamp()`,[id,actor,version,JSON.stringify(plain),JSON.stringify(customLines)]);
+    await writeOwnGroupDraft(c,{sessionId:id,customerId:actor,expectedVersion:input.expectedVersion,lines:plain,customLines});
     const result={version,line};
     await c.query('INSERT INTO tala_integration_v2.dine_in_operations(actor_id,operation_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)',[actor,op,fingerprint,JSON.stringify(result)]);
     return {...result,replayed:false,checkoutAuthorized:false as const};
@@ -585,7 +585,7 @@ export function createDineInGroupCartLab(config:CatalogLabConfig&Partial<Pick<St
     const own=(await read(c,id)).find(r=>r.customer_id===actor);
     if(!own||own.version!==input.expectedVersion||!own.custom_lines.some(x=>x.configurationId===input.configurationId))return fail('DINE_IN_GROUP_VERSION_CONFLICT');
     const version=own.version+1;
-    await c.query('UPDATE tala_integration_v2.dine_in_group_cart_contributions SET custom_lines=$4::jsonb,version=$3,updated_at=clock_timestamp() WHERE session_id=$1 AND customer_id=$2',[id,actor,version,JSON.stringify(own.custom_lines.filter(x=>x.configurationId!==input.configurationId))]);
+    await writeOwnGroupDraft(c,{sessionId:id,customerId:actor,expectedVersion:input.expectedVersion,lines:own.lines,customLines:own.custom_lines.filter(x=>x.configurationId!==input.configurationId)});
     const result={version};
     await c.query('INSERT INTO tala_integration_v2.dine_in_operations(actor_id,operation_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)',[actor,op,fingerprint,JSON.stringify(result)]);
     return {...result,replayed:false,checkoutAuthorized:false as const};

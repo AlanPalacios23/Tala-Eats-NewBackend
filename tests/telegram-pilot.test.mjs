@@ -1605,3 +1605,18 @@ test('reopened customer view consults persisted custom confirmation read-only wi
  assert.ok(find('Pedido #11111111'));
  assert.deepEqual(calls,[{initData:'fixture',action:'dashboard'},{initData:'fixture',action:'custom-recovery'}]);
 });
+
+test('Telegram poll cooldown honors bounded retry_after without retrying a send',async()=>{
+ const {telegramPollBackoff}=await import('../src/modules/telegram/pilot.mjs');
+ let calls=0;
+ const api=telegramApi('fake',async()=>{calls++;return new Response(JSON.stringify({ok:false,description:'private',parameters:{retry_after:65}}),{status:429});});
+ await assert.rejects(api('getUpdates'),e=>e.message==='TELEGRAM_HTTP_429'&&e.retryAfterSeconds===65&&telegramPollBackoff(e,1)===65000);
+ await assert.rejects(api('sendMessage'),/TELEGRAM_HTTP_429/);
+ assert.equal(calls,2);
+ for(const invalid of [-1,0,1.5,'65',86401]){
+  const rejected=telegramApi('fake',async()=>new Response(JSON.stringify({ok:false,parameters:{retry_after:invalid}}),{status:429}));
+  await assert.rejects(rejected('getUpdates'),e=>e.retryAfterSeconds===undefined&&telegramPollBackoff(e,1)===2000);
+ }
+ assert.equal(telegramPollBackoff(Object.assign(Error('TELEGRAM_HTTP_429'),{retryAfterSeconds:1}),4),16000);
+ assert.equal(telegramPollBackoff(Error('TELEGRAM_NETWORK'),10),30000);
+});
