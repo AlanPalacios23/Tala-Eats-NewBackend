@@ -12,6 +12,7 @@ import {getBranchAvailability} from '../../restaurants/src/stores.js';
 import {resolveLinkedBuyer,normalizedCart,previewLinkedDineInQuote,dineInQuoteDigest,type LinkedPickupCart,type CatalogLabConfig} from './catalog-checkout-lab.js';
 import {createDineInTableService} from '../src/dine-in-tables.js';
 import {IntegrationError,validUuid} from '../src/events.js';
+import {assertVerifiedCloseOrders} from './dine-in-close-evidence.js';
 function guard(){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_TABLES_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY')
   throw new IntegrationError('DINE_IN_IDENTITY_DISABLED');
@@ -51,6 +52,16 @@ export function createDineInExistingIdentityService(config:CatalogLabConfig&{qrK
        (status='delivered' AND payment_status='paid') OR (status='cancelled' AND payment_status IN ('failed','refunded')))) LIMIT 1`,
     [scope.sessionId,scope.storeId,scope.branchId,scope.tableId]);
    if(result.rowCount)throw new IntegrationError('DINE_IN_CLOSE_PENDING_ORDER');
+   // A terminal M11 payment intent must have a matching canonical terminal
+   // M1 order; the absence of an open order alone is not proof of service.
+   const verified=(await connection.query<{order_id:string|null;buyer_id:string;store_id:string;branch_id:string}>(`SELECT i.m1_order_id AS order_id,i.m1_buyer_id AS buyer_id,b.store_id,b.branch_id
+    FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.dine_in_checkout_bindings b USING(intent_id)
+    WHERE b.session_id=$1 AND i.state='verified'`,[scope.sessionId])).rows;
+   const terminal=(await config.ordersPool.query<{id:string;buyer_id:string}>(`SELECT id,buyer_id FROM tala_core_v2.orders
+    WHERE fulfillment='dine_in' AND payment_method='stripe' AND dine_in_session_id=$1 AND dine_in_store_id=$2 AND dine_in_branch_id=$3 AND dine_in_table_id=$4
+    AND ((status='delivered' AND payment_status='paid') OR (status='cancelled' AND payment_status='refunded'))`,
+    [scope.sessionId,scope.storeId,scope.branchId,scope.tableId])).rows;
+   assertVerifiedCloseOrders(scope,verified,terminal);
    // Require actual M6 compensation, not only the earlier M1 refund commit.
    const refunded=(await config.ordersPool.query<{id:string}>(`SELECT id FROM tala_core_v2.orders WHERE fulfillment='dine_in' AND dine_in_session_id=$1 AND status='cancelled' AND payment_status='refunded'`,[scope.sessionId])).rows;
    for(const order of refunded){
