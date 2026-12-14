@@ -4,8 +4,8 @@ import {createServer} from 'node:http';
 import {classifyDineInPublicRoute,validDineInPorts} from './dine-in-http-boundary.mjs';
 import {verifyM8TestSignature,ingestM8StripeTestWebhook,createM8StripeTestClient} from './m8-test-boundary.ts';
 import {createCipheriv,createDecipheriv,createHash,randomBytes,hkdfSync} from 'node:crypto';
-import {runDineInHostedRecoveryWorkerLab,runNativeFoodHostedRecoveryWorkerLab} from './hosted-recovery-worker-lab.ts';
-import {createNativeFoodSignedInboxLab,receiveNativeFoodWebhookIfScopedLab} from './telegram-native-food-signed-inbox-lab.ts';
+import {runDineInHostedRecoveryWorkerLab,runNativeFoodHostedRecoveryWorkerLab,runCustomHostedRecoveryWorkerLab} from './hosted-recovery-worker-lab.ts';
+import {createNativeFoodSignedInboxLab,receiveNativeFoodWebhookIfScopedLab,createCustomHostedSignedInboxLab,receiveCustomHostedWebhookIfScopedLab} from './telegram-native-food-signed-inbox-lab.ts';
 import {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation} from './stripe-test-checkout-lab.ts';
 import {readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
 import {hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
@@ -52,6 +52,9 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
  const nativeRequested=Boolean(process.env.TALA_TELEGRAM_NATIVE_FOOD_RECOVERY_WORKER_APPROVAL);
  if(nativeRequested&&(process.env.TALA_TELEGRAM_NATIVE_FOOD_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECOVERY_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY'))throw Error('TELEGRAM_NATIVE_FOOD_RECOVERY_DISABLED');
  const nativeInbox=nativeRequested?createNativeFoodSignedInboxLab(pool,host,secret):undefined;
+ const customRequested=Boolean(process.env.TALA_HOSTED_CUSTOM_RECOVERY_WORKER_APPROVAL);
+ if(customRequested&&(process.env.TALA_HOSTED_CUSTOM_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RECOVERY_ONLY'||!nativeRequested||!c.financePool))throw Error('M11_CUSTOM_HOSTED_RECOVERY_DISABLED');
+ const customInbox=customRequested?createCustomHostedSignedInboxLab(pool,host,secret):undefined;
  await pool.query('SELECT intent_id,received_at_ms,body_sha256 FROM tala_integration_v2.table_signed_inbox LIMIT 0');
  await pool.query('SELECT intent_id FROM tala_integration_v2.dine_in_telegram_notices LIMIT 0');
  async function readEvidence({intentId}){
@@ -88,6 +91,8 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
    // durably accepted them (or an existing terminal state is proven).
    const native=await receiveNativeFoodWebhookIfScopedLab(pool,host,secret,raw,signature,nativeInbox);
    if(native)return 204;
+   const custom=await receiveCustomHostedWebhookIfScopedLab(pool,host,secret,raw,signature,customInbox);
+   if(custom)return 204;
   }
   const paymentId=refund?(await c.paymentsPool.query(
    'SELECT r.payment_id FROM tala_payments_v2.stripe_test_refunds s JOIN tala_payments_v2.refunds r ON r.id=s.refund_id WHERE s.stripe_refund_id=$1',[obj.id])).rows[0]?.payment_id:obj.metadata?.m8_payment_id;
@@ -159,6 +164,8 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
   intervalMs:5000,signal:controller.signal,maintenance:{financePool:c.financePool},onFailure:failed}).catch(failed);
  const nativeWorker=nativeInbox?runNativeFoodHostedRecoveryWorkerLab({config:c,client,host,webhookSecret:secret,
   intervalMs:5000,signal:controller.signal,onFailure:failed}).catch(failed):null;
+ const customWorker=customInbox?runCustomHostedRecoveryWorkerLab({config:c,client,host,webhookSecret:secret,
+  intervalMs:5000,signal:controller.signal,onFailure:failed}).catch(failed):null;
  const timer=setInterval(()=>pool.query(`DELETE FROM tala_integration_v2.table_signed_inbox e
   WHERE (received_at_ms IS NULL AND expires_at<=clock_timestamp()) OR EXISTS (SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i
   WHERE i.intent_id=e.intent_id AND i.state IN ('verified','expired'))`).catch(failed),30000);
@@ -220,7 +227,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
    clearInterval(timer);
    controller.abort();
    await Promise.all([server,staffServer].filter(Boolean).map(s=>new Promise(resolve=>s.close(resolve))));
-   await Promise.all([worker,nativeWorker]);
+   await Promise.all([worker,nativeWorker,customWorker]);
   }
  };
 }
