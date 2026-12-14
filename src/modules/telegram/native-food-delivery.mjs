@@ -1,7 +1,9 @@
 // Delivery preview only. No raw destination, coordinates or address in chat state.
 import {createHash} from 'node:crypto';
 import {normalizeCustomerText} from './customer-intents.mjs';
-import {cleanCatalogCart,linkedPickupCart,validateMappedQuote} from './catalog-cart.mjs';
+import {cleanCatalogCart,cleanCustomBasket,linkedPickupCart,validateMappedQuote} from './catalog-cart.mjs';
+import {cleanFoodCombinedLines} from './native-food-modifiers.mjs';
+import {validateModifierGroups,schemaDigest,applyModifierGroup,priceModifiers} from '../whatsapp/modifiers.ts';
 import {quoteOrder} from '../orders/pricing.ts';
 import {deliveryFeeLab} from '../whatsapp/delivery-quote.ts';
 const say=text=>({text});
@@ -16,16 +18,16 @@ function cleanProof(p){
  return {fingerprint:p.fingerprint,expires:p.expires,signature:p.signature};
 }
 function cartDigest(basket){
- const cart=cleanCatalogCart(basket?.catalogCart??[]);
- if(!cart?.length||basket?.catalogCustomBasket?.length)return null;
- return createHash('sha256').update(JSON.stringify(cart)).digest('hex');
+ const plain=cleanCatalogCart(basket?.catalogCart??[]),custom=cleanCustomBasket(basket?.catalogCustomBasket??[]);
+ if(!plain||!custom||!cleanFoodCombinedLines(plain,custom)?.length)return null;
+ return createHash('sha256').update(JSON.stringify(custom.length?[plain,custom]:plain)).digest('hex');
 }
 export function cleanNativeDeliveryReview(basket,now=Date.now()){
  const r=basket?.deliveryReview,proof=cleanProof(r?.proof),digest=cartDigest(basket);
  if(!digest||!proof||proof.expires<=now||proof.expires>now+300000||r.digest!==digest||typeof r.placeId!=='string'||!uuid.test(r.placeId)||!Number.isSafeInteger(r.placeVersion)||r.placeVersion<1||!validVersion(r.tariffVersion)||typeof r.totalMinor!=='string'||!/^[1-9][0-9]{0,11}$/.test(r.totalMinor)||!['reviewed','confirmed'].includes(r.status))return null;
  return {digest,placeId:r.placeId,placeVersion:r.placeVersion,tariffVersion:r.tariffVersion,totalMinor:r.totalMinor,proof,status:r.status};
 }
-export async function nativeFoodDeliveryReply(raw,basket,delivery){
+export async function nativeFoodDeliveryReply(raw,basket,delivery,port){
  const t=normalizeCustomerText(raw);
  const show=/^(?:mis domicilios|ver domicilios|elegir domicilio|cotizar envio)$/.test(t);
  const selected=t.match(/^cotizar domicilio ([1-9]|1[0-5]) ([a-f0-9]{12})$/);
@@ -42,10 +44,11 @@ export async function nativeFoodDeliveryReply(raw,basket,delivery){
   if(show)return say('Tus domicilios de prueba:\n'+places.map((p,i)=>(i+1)+'. '+p.label).join('\n')+'\nElige un destino escribiendo «cotizar domicilio 1 '+key+'» (cambia el número según tu elección).');
   const p=confirm?places.find(x=>x.id===prior.placeId&&x.version===prior.placeVersion):places[Number(selected[1])-1];
   if(!p||(!confirm&&selected[2]!==key))return say('La lista de domicilios cambió. Consulta Mis domicilios nuevamente.');
-  if(basket?.catalogCustomBasket?.length)return say('La entrega de productos personalizados todavía requiere integración. No voy a omitir tus ingredientes ni calcular un total parcial.');
-  const cart=cleanCatalogCart(basket?.catalogCart??[]);
+  const custom=cleanCustomBasket(basket?.catalogCustomBasket??[]);
+  const cart=cleanFoodCombinedLines(basket?.catalogCart,custom);
+  if(custom?.length&&(!port?.modifierPreview||typeof delivery.confirm!=='function'))return say('No pude verificar los productos personalizados a domicilio. No voy a omitir tus ingredientes ni calcular un total parcial.');
   if(!cart?.length)return say('Tu carrito está vacío. Busca un platillo y agrega productos al carrito.');
-  const input={placeId:p.id,placeVersion:p.version,cart:linkedPickupCart(cart)};
+  const input={placeId:p.id,placeVersion:p.version,cart:linkedPickupCart(cart),...(custom.length?{choices:custom.map(l=>({variantId:l.variantId,schemaDigest:l.schemaDigest,selections:l.selections}))}:{})};
   const q=confirm?await delivery.confirm(input,prior.proof):await delivery.quote(input);
   if(!['native_fixed_lab_tariff','native_distance_lab_tariff'].includes(q?.source)||q.testOnly!==true||q.commercialReady!==false||q.coverageChecked!==true||q.orderCreated!==false||q.stockReserved!==false||q.paymentAuthorized!==false||q.placeId!==p.id||q.placeVersion!==p.version)throw Error('QUOTE_INVALID');
   const dynamic=q.source==='native_distance_lab_tariff';
@@ -58,16 +61,32 @@ export async function nativeFoodDeliveryReply(raw,basket,delivery){
    driverBase=deliveryFee;
    tariffNote='Distancia en línea recta de prueba: '+(p.distanceMeters/1000).toFixed(2)+' km. No es una ruta vial, ETA ni tarifa comercial.';
   }else if(q.pricing!==undefined||q.tariff!==undefined||(q.tariffVersion!==undefined&&q.tariffVersion!==tariffVersion))throw Error('QUOTE_INVALID');
-  const expected=quoteOrder({lines:cart.map(l=>({unitMinor:BigInt(l.priceMinor),quantity:l.quantity})),fulfillment:'delivery',deliveryFeeMinor:deliveryFee,driverBaseMinor:driverBase,tipMinor:0n});
-  // Reuse existing mapped quote validator; verify all remaining money fields too.
-  validateMappedQuote({...q,source:'real_m6_and_m1_read_contracts',m6StockReserved:false,paymentConfirmed:false},cart,expected);
+  const baseLines=cart.map(l=>({unitMinor:BigInt(l.priceMinor),quantity:l.quantity}));
+  const price=lines=>quoteOrder({lines,fulfillment:'delivery',deliveryFeeMinor:deliveryFee,driverBaseMinor:driverBase,tipMinor:0n});
+  const base=price(baseLines),priced=[...baseLines];
+  if(custom.length){
+   if(!Array.isArray(q.configured)||q.configured.length!==custom.length||!q.baseQuote)throw Error('MODIFIERS_INVALID');
+   for(const l of custom){
+    const m=await port.modifierPreview.describe({storeId:l.storeId,branchId:l.branchId,variantId:l.variantId});
+    const groups=validateModifierGroups(m.groups);
+    if(m.previewOnly!==true||m.commercialReady!==false||m.cartChanged!==false||m.stockReserved!==false||m.paymentConfirmed!==false||m.schemaDigest!==l.schemaDigest||schemaDigest(groups)!==l.schemaDigest||m.version!==l.version||m.baseUnitMinor!==l.priceMinor)throw Error('MODIFIERS_CHANGED');
+    let state;for(const sel of l.selections)state=applyModifierGroup(groups,state,sel.groupId,sel.optionIds);
+    const computed=priceModifiers(groups,state),unit=BigInt(l.priceMinor)+computed.extraMinor;
+    const matches=q.configured.filter(x=>x.variantId===l.variantId),line=matches[0];
+    if(!computed.valid||matches.length!==1||line.schemaDigest!==l.schemaDigest||JSON.stringify(line.selections)!==JSON.stringify(l.selections)||JSON.stringify(line.labels)!==JSON.stringify(l.labels)||JSON.stringify(computed.labels)!==JSON.stringify(l.labels)||line.unitMinor!==String(unit))throw Error('MODIFIERS_CHANGED');
+    priced[cart.findIndex(x=>x.variantId===l.variantId)]={unitMinor:unit,quantity:l.quantity};
+   }
+   for(const [k,v] of Object.entries(base))if(q.baseQuote[k]!==String(v))throw Error('QUOTE_INVALID');
+  }else if(q.configured!==undefined||q.baseQuote!==undefined)throw Error('QUOTE_INVALID');
+  const expected=price(priced);
+  validateMappedQuote({...q,quote:custom.length?q.baseQuote:q.quote,source:'real_m6_and_m1_read_contracts',m6StockReserved:false,paymentConfirmed:false},cart,base);
   for(const [k,v] of Object.entries(expected))if(q.quote[k]!==String(v))throw Error('QUOTE_INVALID');
   if(typeof delivery.confirm==='function'){
    const proof=cleanProof(q.review),now=Date.now();
    if(!proof||proof.expires<=now||proof.expires>now+300000||!validVersion(q.tariffVersion))throw Error('REVIEW_INVALID');
    if(confirm&&(q.estimateConfirmed!==true||JSON.stringify(proof)!==JSON.stringify(prior.proof)||prior.totalMinor!==String(expected.totalMinor)||prior.tariffVersion!==q.tariffVersion))throw Error('REVIEW_CHANGED');
    basket.deliveryReview={digest:cartDigest(basket),placeId:p.id,placeVersion:p.version,tariffVersion:q.tariffVersion,totalMinor:String(expected.totalMinor),proof,status:confirm?'confirmed':'reviewed'};
-   return say('Envío de prueba a '+p.label+' · Cobertura verificada\nProductos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nEnvío LAB: '+money(expected.deliveryFeeMinor)+'\nImporte de prueba: '+money(expected.totalMinor)+' MXN. '+(confirm?'Cotización firmada confirmada.':'Cotización firmada vigente durante cinco minutos. Escribe «confirmar envío» para aprobar solo el importe.')+' '+tariffNote+' No hay pedido, reserva ni pago.');
+   return say('Envío de prueba a '+p.label+' · Cobertura verificada\n'+(custom.length?custom.map(l=>l.quantity+' × '+l.name+' ('+(l.labels.join(', ')||'Sin extras')+')').join('\n')+'\n':'')+'Productos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nEnvío LAB: '+money(expected.deliveryFeeMinor)+'\nImporte de prueba: '+money(expected.totalMinor)+' MXN. '+(confirm?'Cotización firmada confirmada.':'Cotización firmada vigente durante cinco minutos. Escribe «confirmar envío» para aprobar solo el importe.')+' '+tariffNote+' No hay pedido, reserva ni pago.');
   }
   return say('Envío de prueba a '+p.label+' · Cobertura verificada\nProductos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nEnvío LAB: '+money(expected.deliveryFeeMinor)+'\nImporte de prueba: '+money(expected.totalMinor)+' MXN. Tarifa fija de laboratorio; no es una tarifa comercial ni una estimación de distancia. No hay pedido, reserva ni pago.');
  }catch(e){
