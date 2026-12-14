@@ -38,8 +38,9 @@ export function createNativeFoodPickupPreparationLab(c:CheckoutPlanLabConfig){
   async recover(sessionToken:string,orderId?:string){
    if(orderId!==undefined&&(typeof orderId!=='string'||!uuid.test(orderId)))throw Error('TELEGRAM_NATIVE_PICKUP_ORDER_INVALID');
    const owner=await ownedBuyer(sessionToken);
-   const rows=(await c.integrationPool.query<{intent_id:string;m1_order_id:string|null;m8_payment_id:string|null;state:string;expires_at:Date|null}>(`
-    SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,i.state,w.expires_at
+   const rows=(await c.integrationPool.query<{intent_id:string;m1_order_id:string|null;m8_payment_id:string|null;state:string;expires_at:Date|null;nonissuance:boolean}>(`
+    SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,i.state,w.expires_at,
+    EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=i.intent_id) AS nonissuance
     FROM tala_integration_v2.stripe_test_checkout_intents i
     LEFT JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id AND w.payment_id=i.m8_payment_id
     WHERE i.m4_customer_id=$1 AND i.m1_buyer_id=$2
@@ -50,7 +51,7 @@ export function createNativeFoodPickupPreparationLab(c:CheckoutPlanLabConfig){
    if(!rows.length)return null;
    if(rows.length!==1)throw Error('TELEGRAM_NATIVE_PICKUP_MULTIPLE_PENDING');
    const row=rows[0]!;
-   if(row.state!=='payment_created'||!row.m1_order_id||!row.m8_payment_id||!row.expires_at||row.expires_at.getTime()<=Date.now())throw Error('TELEGRAM_NATIVE_PICKUP_RECONCILIATION_REQUIRED');
+   if(row.nonissuance||row.state!=='payment_created'||!row.m1_order_id||!row.m8_payment_id||!row.expires_at||row.expires_at.getTime()<=Date.now())throw Error('TELEGRAM_NATIVE_PICKUP_RECONCILIATION_REQUIRED');
    const p={sessionToken,orderId:row.m1_order_id,paymentId:row.m8_payment_id};
    const plan=await prepareOwnedCheckoutPlanLab(c,p);
    if(plan.intentId!==row.intent_id)throw Error('TELEGRAM_NATIVE_PICKUP_PENDING_MISMATCH');
