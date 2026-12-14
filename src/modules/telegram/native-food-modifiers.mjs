@@ -36,7 +36,7 @@ function validateSignedQuote(q,input,details,expected,now){
  }
  return proof;
 }
-export async function nativeFoodModifierReply(raw,basket,port,now=Date.now()){
+export async function nativeFoodModifierReply(raw,basket,port,now=Date.now(),delivery=false){
  const t=normalizeCustomerText(raw);
  if(!/^(?:personalizar|cotizar personalizacion|guardar personalizacion|quitar personalizacion)(?: |$)/.test(t))return null;
  const remove=t.match(/^quitar personalizacion ([1-8])$/);
@@ -85,7 +85,7 @@ export async function nativeFoodModifierReply(raw,basket,port,now=Date.now()){
    basket.catalogCustomBasket=next;delete basket.catalogReview;
    return say('Guardé '+quantity+' × '+current.name+' con tu personalización en el carrito de prueba. Revisa Mi carrito para verificar toda la selección. No hay reserva ni pago.');
   }
-  return say('Cotización de personalización para recoger: '+quantity+' × '+current.name+'\n'+(priced.labels.join('\n')||'Sin extras')+'\nProductos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nTotal de prueba: '+money(expected.totalMinor)+' MXN.\nTodavía no se agregó al carrito ni se creó un pedido.\nPara guardar esta selección escribe «guardar personalización '+index+' '+code+' cantidad '+quantity+' opciones '+select[4]+'».');
+  return say((delivery?'Productos personalizados · vista previa sin envío: ':'Cotización de personalización para recoger: ')+quantity+' × '+current.name+'\n'+(priced.labels.join('\n')||'Sin extras')+'\nProductos: '+money(expected.itemsMinor)+ (delivery?' MXN.':'\nServicio: '+money(expected.serviceFeeMinor)+'\nTotal de prueba: '+money(expected.totalMinor)+' MXN.')+'\nTodavía no se agregó al carrito ni se creó un pedido.\nPara guardar esta selección escribe «guardar personalización '+index+' '+code+' cantidad '+quantity+' opciones '+select[4]+'».');
  }catch{return say('No pude validar esas opciones o su precio actual. Vuelve a buscar el producto y elige la personalización nuevamente. Tu carrito no cambió.');}
 }
 
