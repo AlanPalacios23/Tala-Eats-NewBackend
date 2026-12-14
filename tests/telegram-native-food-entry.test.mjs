@@ -112,3 +112,43 @@ test('Food refuses unverified modifiers and does not persist staged cart on fail
  await deny.handle(update('dame dos tacos'),port,session);
  assert.deepEqual(session,before);
 });
+
+test('Food only confirms a current canonical pickup review and never initiates a payment',async()=>{
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'50000',version:1,tracked:true,stock:9};
+ let mismatch=false,previews=0;
+ const port={discover:async()=>[],search:async()=>[offer],read:async()=>offer,modifierPreview:{describe:async()=>({previewOnly:true,version:1,baseUnitMinor:'50000',groups:[]})},preview:async cart=>{
+  previews++;
+  assert.deepEqual(cart,{storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,quantity:1,expectedVariantVersion:1}]});
+  return {source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,expectedVersion:1,unitMinor:'50000',quantity:1,name:'Tacos al pastor — Orden'}],quote:{policyVersion:'pilot-2026-12-v4-17pct-7pct-cap2500',itemsMinor:'50000',serviceFeeMinor:'2500',deliveryFeeMinor:'0',tipMinor:'0',totalMinor:mismatch?'52501':'52500'}};
+ }};
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'pickup'};
+ const entry=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>work('token')}});
+ await entry.handle(update('dame un taco al pastor'),port,session);
+ assert.equal(session.nativeFoodBasket.catalogCart.length,1);
+ const early=await entry.handle(update('sí, confirmo'),port,session);
+ assert.match(early.text,/Primero revisa/);assert.equal(previews,0);
+ const review=await entry.handle(update('Mi carrito'),port,session);
+ assert.match(review.text,/Total para recoger: \$525\.00 MXN/);assert.match(review.text,/aprobar únicamente esta cotización/);
+ assert.equal(session.nativeFoodBasket.catalogReview.status,'reviewed');
+ const confirmed=await entry.handle(update('sí, confirmo'),port,session);
+ assert.match(confirmed.text,/selección de prueba está confirmada/);assert.match(confirmed.text,/no se crea un pedido/);
+ assert.equal(session.nativeFoodBasket.catalogReview.status,'confirmed');assert.equal(previews,2);
+ const blocked=await entry.handle(update('pagar'),port,session);
+ assert.match(blocked.text,/pago y las entregas aún no están habilitados/);assert.equal(previews,2);
+ mismatch=true;
+ const bad=await entry.handle(update('confirmo'),port,session);
+ assert.match(bad.text,/No pude conciliar/);assert.equal(session.nativeFoodBasket.catalogReview,undefined);
+ mismatch=false;
+ await entry.handle(update('Mi carrito'),port,session);
+ session.nativeFoodBasket.catalogReview.expires=Date.now()-1;
+ assert.match((await entry.handle(update('confirmo'),port,session)).text,/Primero revisa/);
+ await entry.handle(update('Mi carrito'),port,session);
+ assert.equal(cleanSession(session,true).nativeFoodBasket.catalogReview,undefined);
+ await entry.handle(update('pedir a domicilio'),port,session);
+ assert.equal(session.nativeFoodBasket.catalogReview,undefined);
+ await entry.handle(update('ver restaurantes para recoger'),port,session);
+ await entry.handle(update('Mi carrito'),port,session);
+ const local={...port,preview:undefined};
+ await entry.handle(update('Mi carrito'),local,session);
+ assert.equal(session.nativeFoodBasket.catalogReview,undefined);
+});
