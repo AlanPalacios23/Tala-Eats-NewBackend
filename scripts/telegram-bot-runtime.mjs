@@ -28,12 +28,14 @@ async function main(){
  const state=pgStateRequested?await (await import('../modules/integration/adapters/telegram-pg-state.mjs')).openTelegramPostgresState(process.env,{botId:me.id,token,allowed,onLost:()=>{console.error('TELEGRAM_PG_STATE_LEASE_LOST_FATAL');process.exit(78);}}):openPilotState({directory:join(homedir(),'.config','tala-telegram'),botId:me.id,token,allowed});
  const nativeRequested=Boolean(process.env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL||process.env.TELEGRAM_NATIVE_PHONE_KEY||process.env.TELEGRAM_NATIVE_M4_PEPPER);
  if(nativeRequested&&!pgStateRequested)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');
+ if(process.env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL&&(!nativeRequested||!process.env.TELEGRAM_CATALOG_DB_URL))throw Error('TELEGRAM_NATIVE_FOOD_PREREQUISITES');
  const nativeIdentity=nativeRequested?await (await import('../modules/integration/adapters/telegram-native-identity-runtime.mjs')).openTelegramNativeIdentityLab(process.env,{token,allowed,botUsername:me.username}):null;
  if(process.env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL&&!nativeIdentity?.menu)throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
  if(process.env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL&&!nativeIdentity?.tableChat)throw Error('TELEGRAM_DINE_IN_QR_DISABLED');
  if(process.env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL&&!nativeIdentity?.menu)throw Error('TELEGRAM_DINE_IN_CART_DISABLED');
  const nativePhotoSender=nativeIdentity?.menu?createNativeMenuPhotoSender(token):null;
  const catalog=process.env.TELEGRAM_CATALOG_DB_URL?await (await import('../modules/integration/adapters/telegram-catalog-runtime.ts')).openTelegramCatalogLab(process.env):null;
+ if(process.env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL&&(!nativeIdentity?.foodEntry||!catalog?.port?.discover))throw Error('TELEGRAM_NATIVE_FOOD_PREREQUISITES');
  const mini=miniAppConfig(process.env);
  const access=createDemoAccessRegistry();
  const demoExplicit=Boolean(process.env.TALA_TELEGRAM_DEMO_ACCOUNT_APPROVAL||process.env.TELEGRAM_DEMO_ACCOUNT_KEY);
@@ -117,6 +119,22 @@ async function main(){
        reply=await nativeIdentity.tableChat.handle(u);
        delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
       }
+      if(!reply)return null;
+      try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+      return reply;
+     });
+     offset=u.update_id+1;
+     if(answer)try{await api('sendMessage',{chat_id:id,...answer});}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+     continue;
+    }
+    // Explicit Food entry is disjoint from table intents. Reuse native identity,
+    // keep the existing table/cart state untouched and never fall back to demo.
+    if(nativeIdentity?.foodEntry&&nativeIdentity.foodEntry.matches(u)&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&state.get(u.message.chat.id).onboarding?.role==='customer'){
+     const id=u.message.chat.id;
+     if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
+     const answer=await serialize(async()=>{
+      const session=state.get(id);
+      const reply=await nativeIdentity.foodEntry.handle(u,catalog.port);
       if(!reply)return null;
       try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
       return reply;
