@@ -2,6 +2,9 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
+import {requireApprovedV4Snapshot} from '../src/policy-v3.js';
+import {COUPON_ORDER_POLICY,requireCouponOrderSnapshot} from '../src/crece-coupon-order-policy.js';
+import type {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {createTelegramCustomizedCheckoutLab} from './telegram-customized-checkout-lab.js';
 type Config=Parameters<typeof createTelegramCustomizedCheckoutLab>[0];
 type Service=ReturnType<typeof createTelegramCustomizedCheckoutLab>;
@@ -78,4 +81,43 @@ export async function recordNativeFoodCustomReviewLab(c:Config&{usersPool:Pool;u
  const receipt=await createTelegramCustomCheckoutEvidenceLab(c).record(actor.userId,operationId,input,review);
  if(receipt.expired||receipt.snapshot.reviewConfirmed!==true||Date.parse(receipt.expiresAt)!==review.expires)return fail('EXPIRED');
  return {...receipt.snapshot,review,evidenceId:receipt.evidenceId,replayed:receipt.replayed};
+}
+
+type BoundIntent={intent_id:string;m4_customer_id:string;m1_buyer_id:string;idempotency_key:string;store_id:string;branch_id:string;m1_order_id:string|null};
+type BoundOrder={id:string;buyer_id:string;total_minor:string;price_snapshot:Record<string,unknown>};
+type BoundHold=NonNullable<Awaited<ReturnType<typeof inspectM6StockHold>>>;
+function stable(value:unknown):unknown{
+ if(Array.isArray(value))return value.map(stable);
+ if(value!==null&&typeof value==='object')return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,stable(v)]));
+ return value;
+}
+const equal=(a:unknown,b:unknown)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
+/** Read immutable review, not current catalog: already committed orders must
+ * remain verifiable even when a restaurant changes its menu or review expires.
+ * This verifies evidence only; it cannot authorize a charge or refund. */
+export async function verifyBoundCustomPickupLab(c:PoolClient,restaurantsPool:Pool,i:BoundIntent,o:BoundOrder,hold:BoundHold){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false')return fail('LAB_ONLY');
+ const id=identity(i.intent_id),evidenceId=identity(i.idempotency_key.startsWith('custom-review-')?i.idempotency_key.slice('custom-review-'.length):'');
+ if(i.m1_order_id!==o.id||i.m1_buyer_id!==o.buyer_id||o.price_snapshot.customizationEvidenceId!==evidenceId||hold.holdId!==id||(hold.orderId!==null&&hold.orderId!==o.id))return fail('BOUND_MISMATCH');
+ const saved=(await c.query<{snapshot:Snapshot}>('SELECT snapshot FROM tala_integration_v2.telegram_custom_checkout_reviews WHERE id=$1 AND actor_id=$2',[evidenceId,i.m4_customer_id])).rows[0]?.snapshot;
+ const scope=await restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,i.store_id,i.branch_id]);
+ if(!saved||scope.rowCount!==1||saved.reviewConfirmed!==true||saved.fulfillment!=='pickup'||saved.storeId!==i.store_id||saved.branchId!==i.branch_id||saved.finalTotalMinor!==o.total_minor||!Array.isArray(saved.lines)||!saved.lines.length||saved.lines.length!==hold.lines.length)return fail('BOUND_MISMATCH');
+ const snapshot=o.price_snapshot;
+ const coupon=snapshot.policyVersion===COUPON_ORDER_POLICY?requireCouponOrderSnapshot(snapshot,o.total_minor):null;
+ const money=coupon?coupon.base:requireApprovedV4Snapshot(snapshot,'pickup',o.total_minor);
+ if(!equal(saved.totals,money)||Boolean(saved.coupon)!==Boolean(coupon)||saved.additionalPlatformFundingMinor!=='0')return fail('BOUND_MISMATCH');
+ if(coupon){
+  const a=coupon.application,r=saved.coupon!;
+  if(r.ruleId!==a.ruleId||r.revision!==a.revision||r.code!==a.code||r.percentBps!==a.percentBps||r.discountMinor!==a.discountMinor||saved.platformNetMinor!==a.platformNetMinor||saved.merchantPayableMinor!==money.merchantPayableMinor)return fail('BOUND_MISMATCH');
+ }else if(saved.platformNetMinor!==money.platformGrossMinor||saved.merchantPayableMinor!==money.merchantPayableMinor)return fail('BOUND_MISMATCH');
+ const lines=snapshot.lines;
+ if(!Array.isArray(lines)||lines.length!==saved.lines.length||new Set(saved.lines.map(l=>l.productId)).size!==saved.lines.length||new Set(saved.lines.map(l=>l.variantId)).size!==saved.lines.length)return fail('BOUND_MISMATCH');
+ for(const l of saved.lines){
+  const h=hold.lines.filter(x=>x.variantId===l.variantId);
+  const stored=lines.filter(x=>x?.productId===l.productId);
+  if(h.length!==1||stored.length!==1||h[0]!.quantity!==l.quantity||h[0]!.variantVersion!==l.version||h[0]!.priceMinor!==l.baseUnitMinor||h[0]!.name!==l.name)return fail('BOUND_MISMATCH');
+  const expected={productId:l.productId,name:l.name,quantity:l.quantity,unitMinor:l.unitMinor,baseUnitMinor:l.baseUnitMinor,extraUnitMinor:l.extraUnitMinor,modifierSchemaDigest:l.schemaDigest,modifierSelections:l.selections,modifierLabels:l.labels};
+  if(!equal(stored[0],expected))return fail('BOUND_MISMATCH');
+ }
+ return {evidenceId,money,coupon};
 }
