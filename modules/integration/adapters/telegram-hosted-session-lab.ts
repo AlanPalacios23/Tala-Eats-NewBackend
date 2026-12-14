@@ -2,6 +2,7 @@
  * Keep the existing M8 hosted-payment freeze until signed payment binding
  * and stock compensation are certified. Never interpret Session creation as payment. */
 import {createHash} from 'node:crypto';
+import {createNativeFoodPickupPreparationLab} from './telegram-native-food-pickup-preparation-lab.js';
 import type {PoolClient} from 'pg';
 import {prepareOwnedCheckoutPlanLab,prepareRecoveredDineInPlanLab,type CheckoutPlanLabConfig} from './owned-checkout-plan-lab.js';
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
@@ -119,6 +120,66 @@ export async function recoverNativeDineInHostedLinkLab(c:CheckoutPlanLabConfig,c
   if(current.intentId!==plan.intentId||current.snapshot.totalMinor!==plan.snapshot.totalMinor)throw Error('M13_HOSTED_WINDOW_CONFLICT');
   return result;
  }finally{if(locked)try{await db.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}db.release(destroy);}
+}
+/** Native Food pickup only. The caller is an authenticated isolated host
+ * inside withCustomer. Recover the exact local order before contacting Stripe.
+ * No new order, stock hold, payment or window can be created here. */
+export async function issueNativeFoodPickupHostedLinkLab(c:CheckoutPlanLabConfig,client:Client,host:{authenticated?:boolean;canCreateHostedTest?:boolean},p:{sessionToken:string;orderId:string}){
+ assertHostedExecutor();
+ if(process.env.TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY'||process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||host?.authenticated!==true||host.canCreateHostedTest!==true)throw Error('TELEGRAM_NATIVE_PICKUP_HOSTED_DISABLED');
+ const recovery=createNativeFoodPickupPreparationLab(c);
+ const initial=await recovery.recover(p.sessionToken,p.orderId);
+ if(!initial)throw Error('TELEGRAM_NATIVE_PICKUP_ORDER_UNAVAILABLE');
+ const db=await c.integrationPool.connect();let lock:string|undefined,buyerLocked=false,intentLocked=false,destroy=false;
+ try{
+  const intent=(await db.query<{m1_buyer_id:string;idempotency_key:string}>("SELECT m1_buyer_id,idempotency_key FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1 AND m1_order_id=$2 AND m8_payment_id=$3 AND idempotency_key LIKE 'native-food-pickup-%'",[initial.intentId,initial.orderId,initial.paymentId])).rows[0];
+  if(!intent)throw Error('M13_HOSTED_INTENT_REQUIRED');
+  lock=intent.m1_buyer_id+'|'+intent.idempotency_key;
+  buyerLocked=(await db.query<{locked:boolean}>('SELECT pg_try_advisory_lock(hashtextextended($1,7651)) AS locked',[lock])).rows[0]?.locked===true;
+  if(!buyerLocked)throw Error('M13_HOSTED_BUSY');
+  // Also share the existing pickup executor's intent lock.
+  intentLocked=(await db.query<{locked:boolean}>('SELECT pg_try_advisory_lock(hashtextextended($1,8531)) AS locked',[initial.intentId])).rows[0]?.locked===true;
+  if(!intentLocked)throw Error('M13_HOSTED_BUSY');
+  const current=await recovery.recover(p.sessionToken,p.orderId);
+  if(!current||current.intentId!==initial.intentId||current.paymentId!==initial.paymentId||current.totalMinor!==initial.totalMinor||current.checkoutExpiresAt!==initial.checkoutExpiresAt)throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  const input={sessionToken:p.sessionToken,orderId:current.orderId,paymentId:current.paymentId};
+  const plan=await prepareOwnedCheckoutPlanLab(c,input);
+  if(plan.intentId!==current.intentId||plan.snapshot.totalMinor!==current.totalMinor)throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  const row=(await db.query<{request_hash:string;expires:number;session_id:string|null;claimed_at:number|null}>(`
+   SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id,floor(extract(epoch from q.created_at))::int AS claimed_at
+   FROM tala_integration_v2.hosted_checkout_windows w
+   LEFT JOIN tala_integration_v2.hosted_checkout_claims q USING(intent_id)
+   LEFT JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id)
+   WHERE w.intent_id=$1 AND w.payment_id=$2`,[plan.intentId,input.paymentId])).rows[0];
+  if(!row||row.expires!==Math.floor(Date.parse(current.checkoutExpiresAt)/1000)||row.expires<=Math.floor(Date.now()/1000))throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+  const body=new URLSearchParams(plan.request.body);body.set('expires_at',String(row.expires));
+  const digest=createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex');
+  if(digest!==row.request_hash||row.expires+300!==Math.floor(Date.parse(plan.holdExpiresAt)/1000))throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  let sessionId=row.session_id;
+  if(!sessionId){
+   if(row.expires-Math.floor(Date.now()/1000)<1800){
+    if(row.claimed_at===null)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+    const recovered=await client.findClaimedOpenSession(plan.snapshot,row.expires,row.claimed_at);
+    await client.readOpenLink(recovered,plan.snapshot,row.expires);
+    await db.query("INSERT INTO tala_integration_v2.hosted_checkout_sessions(intent_id,session_id) VALUES($1,$2) ON CONFLICT(intent_id) DO NOTHING",[plan.intentId,recovered]);
+    const saved=(await db.query<{session_id:string}>('SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[plan.intentId])).rows[0];
+    if(saved?.session_id!==recovered)throw Error('M13_HOSTED_SESSION_CONFLICT');
+    sessionId=recovered;
+   }else{
+    const issued=await executeBoundHostedSession(db,client,input,plan);
+    if(issued.status!=='open')throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+    sessionId=issued.sessionId;
+   }
+  }
+  const link=await client.readOpenLink(sessionId,plan.snapshot,row.expires);
+  const last=await recovery.recover(p.sessionToken,p.orderId);
+  if(!last||last.intentId!==current.intentId||last.paymentId!==current.paymentId||last.totalMinor!==current.totalMinor||last.checkoutExpiresAt!==current.checkoutExpiresAt||!last.providerSessionCreated)throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  return {...link,orderId:current.orderId,totalMinor:current.totalMinor,commercialReady:false as const,providerSessionCreated:true as const};
+ }finally{
+  if(intentLocked)try{await db.query('SELECT pg_advisory_unlock(hashtextextended($1,8531))',[initial.intentId]);}catch{destroy=true;}
+  if(buyerLocked)try{await db.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}
+  db.release(destroy);
+ }
 }
 async function executeBoundHostedSession(db:PoolClient,client:Client,p:{orderId:string;paymentId:string},plan:Awaited<ReturnType<typeof prepareOwnedCheckoutPlanLab>>){
   const row=(await db.query<{request_hash:string;expires:number;session_id:string|null}>(`SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id FROM tala_integration_v2.hosted_checkout_windows w LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=w.intent_id WHERE w.intent_id=$1 AND w.payment_id=$2`,[plan.intentId,p.paymentId])).rows[0];
