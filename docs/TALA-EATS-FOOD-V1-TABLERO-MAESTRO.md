@@ -113,3 +113,11 @@ Candidato acumulativo de desarrollo: `a251cc9c150f9205d5b7a626d1f64ce1b8ca31a6`,
 
 No incorporar módulos ajenos al recorrido de compra. Resolver CI antes de promover candidatos. El nuevo adaptador de recuperación no impide por sí solo iniciar una segunda revisión independiente: antes de exponer preparación en chat, aplicar barrera contra pedidos pendientes ambiguos, recuperación y reconciliación de reservas incompletas. Mantener autorización explícita y modo TEST; el pago pendiente nunca permite preparar el pedido. El documento es un inventario de capacidades y evidencias, no una certificación integral de Food.
 
+
+### Actualización posterior — PR #50 (14 de diciembre de 2026)
+
+- PR #47, SHA `eca3a8cd5539a4039579aacc8a65a8e8c45d8020`: **8/8 + Pedidos PASS**, [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49307023127). Esto certifica la suite del incremento, no un recorrido personalizado real completo.
+- PR #48, SHA `57471e9f97c9911f73da574e3c0087a577406467`: **8/8 + Pedidos PASS**, [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49307554875).
+- PR #49: 7/8 + Pedidos PASS; [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49308506116) aún en ejecución al corte.
+- [PR #50](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/50), SHA `fe20a8fd7b5b6b5f9a57329b6c4204e89539c074`, rama `codex/food-native-pickup-hosted`: nuevo candidato acumulativo, CI pendiente. `issueNativeFoodPickupHostedLinkLab` reutiliza el ejecutor hosted; recupera el pedido propio y la ventana original, locks comprador/clave e intento, claim durable, misma clave del proveedor, lectura de enlace abierto y revalidación de identidad. Cerca del vencimiento únicamente admite recuperación de una sesión reclamada, no nueva emisión. Pruebas PostgreSQL con transporte simulado: rechazo de tercero, pérdida de respuesta, reintento sin segundo pedido, no confundir estado remoto con pago confirmado.
+- F0.4 permanece abierto: barrera de compra duplicada entre revisiones, conciliación durable y compensación de vencidos, integración al chat y aceptación real Stripe TEST; después checkout personalizado y delivery. Ningún flujo comercial ni despliegue autorizado. No emitir enlaces desde el bot hasta completar estas guardas.
