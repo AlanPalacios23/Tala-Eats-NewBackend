@@ -2774,7 +2774,7 @@ test('5I.2 synthetic sponsor approval is immutable, revocable, bounded and never
 
 test('Native Food pickup prepares one owned pending TEST order and durable window without a provider call',{skip:!enabled,timeout:120000},async(t)=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY',TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DURABLE_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_DURABLE_EVIDENCE_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY'};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY',TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DURABLE_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_DURABLE_EVIDENCE_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  try{
   const {createNativeFoodPickupPreparationLab}=await import('../adapters/telegram-native-food-pickup-preparation-lab.js');
@@ -2946,5 +2946,42 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   assert.equal(thirdPosts,1);
   assert.deepEqual(await physical(f.config,third),{m6:3,m1:3});
   assert.equal((await paymentsPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type='FundsConfirmed.v1'",[thirdPending.paymentId])).rows[0]!.n,1);
+  const {cancelUnissuedNativeFoodPickupLab,reserveHostedStripeTestLabPickup:reserveNative}=await import('../adapters/stripe-test-checkout-lab.js');
+  const {prepareOwnedCheckoutPlanLab}=await import('../adapters/owned-checkout-plan-lab.js');
+  const cancelHost={authenticated:true,canCancelNativeFoodUnissued:true};
+  const fourth=await setup(f.config,4,'Tacos sin emisión DEMO '+id().slice(0,8));
+  const fourthReview={...review,id:id(),expires:Date.now()+240000};
+  const fourthInput={cart:fourth.cart,review:fourthReview,confirmed:true as const};
+  const fourthPending=await preparation.prepare(buyer.sessionToken,fourthInput);
+  await assert.rejects(cancelUnissuedNativeFoodPickupLab(config,{authenticated:true},fourthPending.intentId,'cancel_before_issue'),/NONISSUANCE_DISABLED/);
+  await assert.rejects(cancelUnissuedNativeFoodPickupLab(config,cancelHost,fourthPending.intentId,'expired'),/WINDOW_STILL_ACTIVE/);
+  assert.deepEqual(await physical(f.config,fourth),{m6:3,m1:3});
+  const cancelledLocal=await cancelUnissuedNativeFoodPickupLab(config,cancelHost,fourthPending.intentId,'cancel_before_issue');
+  assert.equal(cancelledLocal.status,'cancelled');assert.equal(cancelledLocal.inventoryRestored,true);assert.equal(cancelledLocal.replayed,false);
+  assert.equal((await cancelUnissuedNativeFoodPickupLab(config,cancelHost,fourthPending.intentId,'cancel_before_issue')).replayed,true);
+  assert.deepEqual(await physical(f.config,fourth),{m6:4,m1:4});
+  await assert.rejects(config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[fourthPending.intentId]),/NATIVE_FOOD_NONISSUANCE_CONFLICT/);
+  await assert.rejects(preparation.prepare(buyer.sessionToken,fourthInput));
+  assert.equal(await restarted.recover(buyer.sessionToken,fourthPending.orderId),null);
+  assert.equal((await paymentsPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_payments_v2.hosted_test_nonissuance WHERE payment_id=$1 AND intent_id=$2',[fourthPending.paymentId,fourthPending.intentId])).rows[0]!.n,1);
+  const fifth=await setup(f.config,4,'Tacos ventana histórica DEMO '+id().slice(0,8));
+  // Fixture models a genuinely expired window without changing any immutable window row.
+  const old=await reserveNative(config,{m4SessionToken:buyer.sessionToken,cart:fifth.cart,idempotencyKey:'native-food-pickup-'+id(),expectedTotalMinor:'3745',reviewExpires:Date.now()+240000});
+  const oldPlan=await prepareOwnedCheckoutPlanLab(config,{sessionToken:buyer.sessionToken,orderId:old.orderId,paymentId:old.paymentId});
+  const expiredAt=Math.floor(Date.now()/1000)-301;
+  await config.restaurantsPool.query('UPDATE tala_restaurants_v2.order_stock_holds SET expires_at=to_timestamp($2) WHERE hold_id=$1',[old.intentId,expiredAt+300]);
+  const oldBody=new URLSearchParams(oldPlan.request.body);oldBody.set('expires_at',String(expiredAt));
+  const oldHash=createHash('sha256').update(JSON.stringify([oldPlan.request.idempotencyKey,oldBody.toString()])).digest('hex');
+  await config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_windows(intent_id,payment_id,request_hash,expires_at) VALUES($1,$2,$3,to_timestamp($4))',[old.intentId,old.paymentId,oldHash,expiredAt]);
+  assert.equal((await cancelUnissuedNativeFoodPickupLab(config,cancelHost,old.intentId,'expired')).inventoryRestored,true);
+  assert.equal((await cancelUnissuedNativeFoodPickupLab(config,cancelHost,old.intentId,'expired')).replayed,true);
+  assert.deepEqual(await physical(f.config,fifth),{m6:4,m1:4});
+  const sixth=await setup(f.config,4,'Tacos claim incierto DEMO '+id().slice(0,8));
+  const claimed=await preparation.prepare(buyer.sessionToken,{cart:sixth.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true});
+  // Claim alone means possible remote issuance; never infer no payment.
+  await config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[claimed.intentId]);
+  await assert.rejects(cancelUnissuedNativeFoodPickupLab(config,cancelHost,claimed.intentId,'cancel_before_issue'),/NONISSUANCE_CONFLICT/);
+  assert.deepEqual(await physical(f.config,sixth),{m6:3,m1:3});
+
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([paymentsPool.end(),f.close()]);}
 });
