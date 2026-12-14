@@ -2774,7 +2774,7 @@ test('5I.2 synthetic sponsor approval is immutable, revocable, bounded and never
 
 test('Native Food pickup prepares one owned pending TEST order and durable window without a provider call',{skip:!enabled,timeout:120000},async(t)=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY',TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DURABLE_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_DURABLE_EVIDENCE_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY',TALA_TELEGRAM_NATIVE_FOOD_COMMITTED_RECOVERY_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_COMMITTED_RECOVERY_ONLY'};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY',TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DURABLE_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_DURABLE_EVIDENCE_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY',TALA_TELEGRAM_NATIVE_FOOD_COMMITTED_RECOVERY_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_COMMITTED_RECOVERY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_RECOVERY_WORKER_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_RECOVERY_ONLY'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  try{
   const {createNativeFoodPickupPreparationLab}=await import('../adapters/telegram-native-food-pickup-preparation-lab.js');
@@ -2925,6 +2925,18 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   assert.equal(firstReceipt.intentId,thirdPending.intentId);assert.equal(firstReceipt.recorded,true);
   assert.equal(await inbox.read(thirdPending.intentId),null);
   assert.equal(await reconcileNativeFoodPickupInboxLab(config,thirdClient,reconcileHost,{intentId:thirdPending.intentId,secret}),null);
+  const {tickNativeFoodHostedRecoveryLab}=await import('../adapters/hosted-recovery-worker-lab.js');
+  const {listNativeFoodHostedRecoveryLab}=await import('../adapters/hosted-recovery-queue-lab.js');
+  const worker={config,client:thirdClient,host:reconcileHost,webhookSecret:secret};
+  await assert.rejects(tickNativeFoodHostedRecoveryLab({...worker,host:{authenticated:true}}),/RECOVERY_WORKER_DISABLED/);
+  await assert.rejects(listNativeFoodHostedRecoveryLab(config.integrationPool,reconcileHost,{limit:0}),/RECOVERY_LIMIT/);
+  const page=await listNativeFoodHostedRecoveryLab(config.integrationPool,reconcileHost,{limit:1});
+  assert.deepEqual(page.items,[{intentId:thirdPending.intentId}]);
+  assert.equal(page.nextCursor,null);
+  assert.deepEqual((await listNativeFoodHostedRecoveryLab(config.integrationPool,reconcileHost,{afterIntentId:thirdPending.intentId})).items,[]);
+  assert.deepEqual(await tickNativeFoodHostedRecoveryLab(worker),{scanned:1,reconciled:0,waiting:1,failed:0,nextCursor:null});
+  const aborted=new AbortController();aborted.abort();
+  assert.deepEqual(await tickNativeFoodHostedRecoveryLab({...worker,signal:aborted.signal}),{scanned:0,reconciled:0,waiting:0,failed:0,nextCursor:null});
   assert.equal((await inbox.receive(thirdInput.intentEvent.raw,thirdInput.intentEvent.signature)).recorded,false);
   const conflict=sign('payment_intent.succeeded',{id:thirdPi,object:'payment_intent',livemode:false,status:'succeeded',currency:'mxn',amount:3745,amount_received:3745,metadata:thirdBase.metadata});
   await assert.rejects(inbox.receive(conflict.raw,conflict.signature),/INBOX_CONFLICT/);
@@ -2941,8 +2953,9 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
    await assert.rejects(reconcileNativeFoodPickupPaidLab(config,thirdClient,reconcileHost,thirdInput));
    const restartedInbox=createNativeFoodSignedInboxLab(config.integrationPool,reconcileHost,secret);
    assert.equal((await restartedInbox.read(thirdPending.intentId))?.kind,'paid');
-   const delayed=await reconcileNativeFoodPickupInboxLab(config,thirdClient,reconcileHost,{intentId:thirdPending.intentId,secret});
-   assert.equal(delayed?.status,'received');
+   const delayed=await tickNativeFoodHostedRecoveryLab(worker);
+   assert.deepEqual(delayed,{scanned:1,reconciled:1,waiting:0,failed:0,nextCursor:null});
+   assert.deepEqual(await tickNativeFoodHostedRecoveryLab(worker),{scanned:0,reconciled:0,waiting:0,failed:0,nextCursor:null});
   }finally{clock.mock.restore();}
   assert.equal(await inbox.read(thirdPending.intentId),null);
   assert.equal((await config.integrationPool.query<{session_id:string}>('SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[thirdPending.intentId])).rows[0]!.session_id,thirdSession);
