@@ -2401,6 +2401,34 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
    assert.equal((await config.ordersPool.query("SELECT count(*)::int AS n FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='order.payment.verified.test'",[first.orderId])).rows[0]?.n,1);
    assert.equal((await paymentsPool.query('SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1',[first.paymentId])).rows[0]?.n,1);
   }finally{if(originalApproval===undefined)delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;else process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL=originalApproval;}
+
+  const {prepareOwnedCustomHostedPickupLab}=await import('../adapters/owned-checkout-plan-lab.js');
+  const {cancelUnissuedHostedCustomCheckoutLab,cancelUnissuedCustomCheckoutLab}=await import('../adapters/stripe-test-checkout-lab.js');
+  const hostFlags={TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY',TALA_HOSTED_CUSTOM_PLAN_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY',TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL:'I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY'};
+  const previous=Object.fromEntries(Object.keys(hostFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,hostFlags);
+  try{
+   const hostedConfig={...config,returnOrigin:'https://checkout.example.test'};
+   const fresh=await createTelegramCustomizedCheckoutLab(config).preview(other.m4Id,input);
+   const e=await recordNativeFoodCustomReviewLab(config,other.sessionToken,input,fresh.review);
+   const args2={sessionToken:other.sessionToken,evidenceId:e.evidenceId};
+   await assert.rejects(prepareOwnedCustomHostedPickupLab(hostedConfig,{...args2,sessionToken:buyer.sessionToken}),/EVIDENCE_REQUIRED/);
+   const firstHosted=await prepareOwnedCustomHostedPickupLab(hostedConfig,args2);
+   const replayHosted=await prepareOwnedCustomHostedPickupLab(hostedConfig,args2);
+   assert.equal(firstHosted.orderId,replayHosted.orderId);assert.equal(firstHosted.paymentId,replayHosted.paymentId);assert.equal(firstHosted.checkoutExpiresAt,replayHosted.checkoutExpiresAt);
+   assert.equal(firstHosted.totalMinor,'8560');assert.equal(firstHosted.providerSessionCreated,false);assert.equal(firstHosted.paymentConfirmed,false);
+   assert.equal((await paymentsPool.query('SELECT method FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1',[firstHosted.paymentId])).rows[0]?.method,'hosted_checkout');
+   assert.deepEqual(await physical(config,row),{m6:0,m1:0});
+   await assert.rejects(prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:other.sessionToken,evidenceId:e.evidenceId}),/IDEMPOTENCY_CONFLICT/);
+   const host={authenticated:true,canCancelUnissuedCustom:true};
+   await assert.rejects(cancelUnissuedCustomCheckoutLab(config,host,firstHosted.intentId),/PROVIDER_UNCERTAIN/);
+   await assert.rejects(cancelUnissuedHostedCustomCheckoutLab(config,host,firstHosted.intentId,'expired'),/WINDOW_STILL_ACTIVE/);
+   const cancelled=await cancelUnissuedHostedCustomCheckoutLab(config,host,firstHosted.intentId,'cancel_before_issue');
+   assert.equal(cancelled.status,'cancelled');
+   assert.equal((await cancelUnissuedHostedCustomCheckoutLab(config,host,firstHosted.intentId,'cancel_before_issue')).replayed,true);
+   assert.deepEqual(await physical(config,row),{m6:2,m1:2});
+   await assert.rejects(config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[firstHosted.intentId]),/NONISSUANCE_CONFLICT/);
+   await assert.rejects(prepareOwnedCustomHostedPickupLab(hostedConfig,args2));
+  }finally{for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
  }finally{await paymentsPool.end();await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
 

@@ -14,6 +14,7 @@ import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
 import {checkCouponApplicationLab,couponSettlementGuard} from './crece-coupon-consumption-lab.js';
 import {COUPON_ORDER_POLICY} from '../src/crece-coupon-order-policy.js';
+import {reserveHostedCustomizedStripeTestLabPickup} from './stripe-test-checkout-lab.js';
 import {hostedCheckoutLabRequest,type CheckoutSnapshot} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
 export type CheckoutPlanLabConfig=CatalogLabConfig&{paymentsPool:Pool,returnOrigin:string};
 async function check(pool:Pool,name:string){
@@ -72,6 +73,7 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
   if(process.env.TALA_HOSTED_CUSTOM_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('M13_HOSTED_CUSTOM_PLAN_DISABLED');
   const db=await config.integrationPool.connect();
   try{
+   if((await db.query('SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1',[intent.intent_id])).rowCount)throw Error('M11_CUSTOM_HOSTED_NONISSUANCE_CONFLICT');
    const bound={...intent,m1_order_id:row.id,m8_payment_id:p.id};
    const evidence=await verifyBoundCustomPickupLab(db,config.restaurantsPool,bound,row,hold);
    if(discount){
@@ -93,7 +95,7 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
  const coupon=customEvidence?.coupon?.application;
  const snapshot:CheckoutSnapshot={orderId:row.id,paymentId:p.id,policyVersion:coupon?COUPON_ORDER_POLICY:verified.policyVersion,totalMinor:coupon?coupon.customerTotalMinor:verified.totalMinor,quote:{lines,fulfillment:mode,deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n},...(coupon?{coupon:{percentBps:coupon.percentBps,originalTotalMinor:coupon.originalTotalMinor,discountMinor:coupon.discountMinor,platformNetMinor:coupon.platformNetMinor}}:{})};
  const request=hostedCheckoutLabRequest(snapshot,config.returnOrigin);
- return {snapshot,request,holdExpiresAt:hold.expiresAt,intentId:intent.intent_id,executable:false as const,commercialReady:false as const};
+ return {snapshot,request,holdExpiresAt:hold.expiresAt,intentId:intent.intent_id,...(custom?{customPickup:true as const}:{}),executable:false as const,commercialReady:false as const};
 }
 /** Durable preflight only: never sends a request or creates a provider session.
  * Persist a fingerprint and a fixed deadline so later host retries cannot
@@ -101,11 +103,11 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
  */
 export async function persistOwnedHostedWindowLab(config:CheckoutPlanLabConfig,input:{sessionToken:string;orderId:string;paymentId:string;fulfillment?:'dine_in'}){
  if(!hostedWindowEnabled())throw Error('M13_HOSTED_WINDOW_DISABLED');
- if(input.fulfillment!=='dine_in')return persistWindow(config.integrationPool,input,await prepareOwnedCheckoutPlanLab(config,input));
- if(process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY')throw Error('DINE_IN_HOSTED_WINDOW_PERSISTENCE_DISABLED');
+ if(input.fulfillment==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY')throw Error('DINE_IN_HOSTED_WINDOW_PERSISTENCE_DISABLED');
+ const initial=await prepareOwnedCheckoutPlanLab(config,input);
+ if(input.fulfillment!=='dine_in'&&!initial.customPickup)return persistWindow(config.integrationPool,input,initial);
  // Initial authorized read identifies the lock; a second read under the
  // checkout lock is authoritative. Never persist a window after cancellation.
- const initial=await prepareOwnedCheckoutPlanLab(config,input);
  const c=await config.integrationPool.connect();let lock:string|undefined,destroy=false;
  try{
   const row=(await c.query<{m1_buyer_id:string;idempotency_key:string}>('SELECT m1_buyer_id,idempotency_key FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[initial.intentId])).rows[0];
@@ -125,4 +127,17 @@ async function persistWindow(db:Pool|PoolClient,input:{orderId:string;paymentId:
  const row=(await db.query<{payment_id:string;request_hash:string;expires:number}>("SELECT payment_id,request_hash,extract(epoch from expires_at)::int AS expires FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1::uuid",[plan.intentId])).rows[0];
  if(!row||row.payment_id!==input.paymentId||row.request_hash!==fingerprint||row.expires!==expiry)throw Error('M13_HOSTED_WINDOW_CONFLICT');
  return {orderId:input.orderId,paymentId:input.paymentId,expiresAt:new Date(expiry*1000).toISOString(),requestHash:fingerprint,providerSessionCreated:false as const,executable:false as const,commercialReady:false as const,testOnly:true as const};
+}
+
+/** Compose local method reservation with the frozen window, without contacting Stripe.
+ * Call only from a host that has already verified native customer consent. */
+export async function prepareOwnedCustomHostedPickupLab(config:CheckoutPlanLabConfig&{reviewKey:Buffer;financePool?:Pool},input:{sessionToken:string;evidenceId:string}){
+ let origin:URL;try{origin=new URL(config.returnOrigin);}catch{throw Error('M13_CHECKOUT_ORIGIN_INVALID');}
+ if(origin.protocol!=='https:'||origin.origin!==config.returnOrigin||origin.username||origin.password)throw Error('M13_CHECKOUT_ORIGIN_INVALID');
+ const pending=await reserveHostedCustomizedStripeTestLabPickup(config,{m4SessionToken:input.sessionToken,evidenceId:input.evidenceId});
+ const p={sessionToken:input.sessionToken,orderId:pending.orderId,paymentId:pending.paymentId};
+ const plan=await prepareOwnedCheckoutPlanLab(config,p);
+ if(plan.intentId!==pending.intentId||!plan.customPickup||plan.snapshot.totalMinor!==pending.totalMinor||pending.orderStatus!=='awaiting_payment'||pending.paymentStatus!=='pending')throw Error('M11_CUSTOM_HOSTED_PLAN_MISMATCH');
+ const window=await persistOwnedHostedWindowLab(config,p);
+ return {...pending,totalMinor:plan.snapshot.totalMinor,checkoutExpiresAt:window.expiresAt,executable:false as const,paymentConfirmed:false as const,commercialReady:false as const};
 }
