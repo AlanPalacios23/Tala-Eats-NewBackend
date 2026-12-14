@@ -349,12 +349,14 @@ test('native Food distance configuration is opt-in, bounded, synthetic and never
  assert.throws(()=>nativeFoodDistanceConfig({...e,NODE_ENV:'production'}),/DISABLED/);
  assert.throws(()=>nativeFoodDistanceConfig({...e,TELEGRAM_NATIVE_FOOD_TARIFF_MAX_METERS:'50001'}),/CONFIG/);
  assert.throws(()=>nativeFoodDistanceConfig({...e,TELEGRAM_NATIVE_FOOD_TARIFF_BASE_MINOR:''}),/CONFIG/);
- const c=nativeFoodDistanceConfig(e);
+ const c=nativeFoodDistanceConfig(e,async(origin,destination)=>destination.latitude===20.66?1111.95:16679.2);
  assert.equal(c.tariff.version,'distance-lab-test1');
  const origin={latitude:20.65,longitude:-103.7};
  const route=await c.syntheticRoute({origin,destination:{latitude:20.66,longitude:-103.7}});
  assert.equal(route.source,'synthetic_lab');assert.ok(route.distanceMeters>=1111&&route.distanceMeters<=1113);
  assert.equal(await c.syntheticRoute({origin,destination:{latitude:20.8,longitude:-103.7}}),null);
+ const invalid=nativeFoodDistanceConfig(e,async()=>NaN);
+ await assert.rejects(invalid.syntheticRoute({origin,destination:origin}),/DISTANCE_INVALID/);
 });
 test('Food distance quote checks tariff arithmetic and version before signing confirmation',async()=>{
  const {nativeFoodDeliveryReply}=await import('../src/modules/telegram/native-food-delivery.mjs');
