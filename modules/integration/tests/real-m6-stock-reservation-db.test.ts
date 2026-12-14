@@ -1264,7 +1264,7 @@ import {simulateTelegramCanonicalDeliveryPaymentLab} from '../adapters/telegram-
 test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip and revalidation',{skip:!enabled,timeout:120000},async()=>{
  assert.ok(process.env.LOCATIONS_CI_URL?.includes('/tala_locations_v2_test'),'M7 database required for delivery acceptance');
  const f=fixture(),locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL,max:8}),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL,max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY',TALA_DISTANCE_TARIFF_APPROVAL:'I_APPROVE_SYNTHETIC_DISTANCE_TARIFF_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY',TALA_DISTANCE_TARIFF_APPROVAL:'I_APPROVE_SYNTHETIC_DISTANCE_TARIFF_ONLY',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_DELIVERY_PREVIEW_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  type StatePort={commit:(id:number,updateId:number,session:unknown,opts?:{withdrawal:boolean})=>Promise<boolean>;close:()=>Promise<void>};
  let state:StatePort|undefined;
@@ -1303,6 +1303,51 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
   await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,review:{...q.review,signature:'0'.repeat(64)}}),/REVIEW_INVALID/);
   const remote=await saveTelegramDeliveryPlaceLab(config,{...cp,operationId:id(),data:{...data,label:'DEMO Fuera',point:{latitude:5,longitude:5}}});
   await assert.rejects(previewTelegramDeliveryLab(config,{...input,placeId:remote.id}),/OUTSIDE_COVERAGE/);
+  // Exercise the native Food port against the same real, encrypted M7 fixture,
+  // M4 role, M6 offer and M1 mirror. No Telegram DEMO purchase executor involved.
+  const {createNativeFoodDeliveryPreviewLab}=await import('../adapters/telegram-native-food-delivery-preview-lab.js');
+  let nativeMeters=3000;
+  const nativeConfig={...f.config,locationsPool,locationCipher:config.cipher,reviewKey:randomBytes(32),
+   deliveryTariff:{tariff:{version:'distance-lab-native-v1',baseMinor:2000,perKmMinor:500,maxMeters:5000},syntheticRoute:async()=>({source:'synthetic_lab' as const,distanceMeters:nativeMeters})}};
+  const native=createNativeFoodDeliveryPreviewLab(nativeConfig);
+  const nativeInput={placeId:place.id,placeVersion:places[0]!.version,cart:s.cart};
+  const owned=await native.places(buyer.sessionToken);
+  assert.ok(owned.some(x=>x.id===place.id));
+  assert.doesNotMatch(JSON.stringify(owned),/latitude|longitude|Destino ficticio/);
+  assert.deepEqual(await native.places(other.sessionToken),[]);
+  await assert.rejects(native.quote(other.sessionToken,nativeInput),/PLACE_CHANGED/);
+  await assert.rejects(native.quote(buyer.sessionToken,{...nativeInput,placeVersion:nativeInput.placeVersion+1}),/PLACE_CHANGED/);
+  const nativeQuote=await native.quote(buyer.sessionToken,nativeInput);
+  assert.equal(nativeQuote.source,'native_distance_lab_tariff');
+  assert.equal(nativeQuote.tariffVersion,'distance-lab-native-v1');
+  assert.equal(nativeQuote.pricing?.distanceMeters,3000);
+  assert.equal(nativeQuote.quote.deliveryFeeMinor,'3500');
+  assert.equal(nativeQuote.quote.driverPayableMinor,'3500');
+  assert.equal(nativeQuote.quote.totalMinor,'7245');
+  assert.equal(nativeQuote.orderCreated,false);assert.equal(nativeQuote.paymentAuthorized,false);assert.equal(nativeQuote.stockReserved,false);
+  assert.equal((await native.confirm(buyer.sessionToken,nativeInput,nativeQuote.review)).estimateConfirmed,true);
+  await assert.rejects(native.confirm(other.sessionToken,nativeInput,nativeQuote.review),/PLACE_CHANGED/);
+  await assert.rejects(native.confirm(buyer.sessionToken,nativeInput,{...nativeQuote.review,signature:'0'.repeat(64)}),/REVIEW_INVALID/);
+  const outside=owned.find(x=>x.id===remote.id)!;
+  assert.ok(outside);
+  await assert.rejects(native.quote(buyer.sessionToken,{...nativeInput,placeId:outside.id,placeVersion:outside.version}),/OUTSIDE_COVERAGE/);
+  nativeMeters=4000;
+  await assert.rejects(native.confirm(buyer.sessionToken,nativeInput,nativeQuote.review),/REVIEW_CHANGED/);
+  nativeMeters=6000;
+  await assert.rejects(native.quote(buyer.sessionToken,nativeInput),/QUOTE_UNAVAILABLE/);
+  nativeMeters=3000;
+  const nextTariff=createNativeFoodDeliveryPreviewLab({...nativeConfig,deliveryTariff:{...nativeConfig.deliveryTariff,tariff:{...nativeConfig.deliveryTariff.tariff,version:'distance-lab-native-v2'}}});
+  await assert.rejects(nextTariff.confirm(buyer.sessionToken,nativeInput,nativeQuote.review),/REVIEW_CHANGED/);
+  // The actual Kali host runs tsx and loads the immutable M7 geodesic implementation.
+  const {nativeFoodDistanceConfig}=await import(new URL('../adapters/telegram-native-food-distance-config.mjs',import.meta.url).href);
+  const actualTariff=nativeFoodDistanceConfig({...process.env,TALA_TELEGRAM_NATIVE_FOOD_DISTANCE_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_DISTANCE_ONLY',TELEGRAM_NATIVE_FOOD_TARIFF_VERSION:'distance-lab-native-geodesic',TELEGRAM_NATIVE_FOOD_TARIFF_BASE_MINOR:'2000',TELEGRAM_NATIVE_FOOD_TARIFF_PER_KM_MINOR:'500',TELEGRAM_NATIVE_FOOD_TARIFF_MAX_METERS:'5000'});
+  const actual=createNativeFoodDeliveryPreviewLab({...nativeConfig,deliveryTariff:actualTariff});
+  const actualQuote=await actual.quote(buyer.sessionToken,nativeInput);
+  assert.equal(actualQuote.tariffVersion,'distance-lab-native-geodesic');
+  assert.ok(actualQuote.pricing&&actualQuote.pricing.distanceMeters>=1570&&actualQuote.pricing.distanceMeters<=1574);
+  assert.equal(actualQuote.quote.deliveryFeeMinor,String(2000+Math.ceil(actualQuote.pricing!.distanceMeters*500/1000)));
+  assert.equal((await actual.confirm(buyer.sessionToken,nativeInput,actualQuote.review)).estimateConfirmed,true);
+  assert.deepEqual(await physical(f.config,s),{m6:5,m1:5});
   const canonical=await previewTelegramCanonicalDeliveryLab(config,input);
   assert.equal(canonical.totals.totalMinor,'7645');assert.equal(canonical.totals.tipMinor,'0');assert.equal(canonical.source,'canonical_fixed_lab_tariff');
   const paymentKey=randomBytes(32);

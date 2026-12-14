@@ -6,9 +6,9 @@ import {resolveCoveredDeliveryAddress} from './inventory-checkout-lab.js';
 import {previewLinkedM6M1Checkout,normalizedCart,type LinkedPickupCart} from './catalog-checkout-lab.js';
 import {createTelegramModifierPreviewLab} from './telegram-modifier-preview-lab.js';
 import {createWhatsAppFoodCatalogLab} from './whatsapp-food-catalog-lab.js';
-import {quoteWithDeliveryPricing} from './delivery-tariff-lab.js';
+import {quoteWithDeliveryPricing,resolveDistanceTariff,type DistanceTariffConfig} from './delivery-tariff-lab.js';
 
-type Config=Parameters<typeof resolveCoveredDeliveryAddress>[0]&{reviewKey:Buffer};
+type Config=Parameters<typeof resolveCoveredDeliveryAddress>[0]&DistanceTariffConfig&{reviewKey:Buffer};
 type Input={placeId:string;placeVersion:number;cart:LinkedPickupCart};
 type Review={fingerprint:string;expires:number;signature:string};
 const hex=/^[a-f0-9]{64}$/;
@@ -54,9 +54,15 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    const rechecked=await previewLinkedM6M1Checkout(config,cart,{fulfillment:'delivery',deliveryAddress:latest.deliveryAddress});
    if(JSON.stringify(rechecked)!==JSON.stringify(mapped))throw Error('TELEGRAM_NATIVE_DELIVERY_CART_CHANGED');
    // Existing M1 fixed LAB tariff, not a commercial tariff or distance claim.
-   const q=quoteWithDeliveryPricing(mapped.lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})),'delivery');
-   for(const key of ['policyVersion','itemsMinor','serviceFeeMinor','deliveryFeeMinor','tipMinor','totalMinor'] as const)if(mapped.quote[key]!==String(q[key]))throw Error('TELEGRAM_NATIVE_DELIVERY_QUOTE_DIVERGENCE');
-   const result={placeId:place.id,placeVersion:place.version,storeId:cart.storeId,branchId:cart.branchId,lines:mapped.lines,quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),source:'native_fixed_lab_tariff',tariffVersion:TARIFF_VERSION,testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false};
+   const lines=mapped.lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity}));
+   const fixed=quoteWithDeliveryPricing(lines,'delivery');
+   for(const key of ['policyVersion','itemsMinor','serviceFeeMinor','deliveryFeeMinor','tipMinor','totalMinor'] as const)if(mapped.quote[key]!==String(fixed[key]))throw Error('TELEGRAM_NATIVE_DELIVERY_QUOTE_DIVERGENCE');
+   const routeInput={storeId:cart.storeId,branchId:cart.branchId,destination:resolved.destination};
+   const pricing=await resolveDistanceTariff(config,routeInput);
+   if(config.deliveryTariff&&!pricing)throw Error('TELEGRAM_NATIVE_DISTANCE_UNAVAILABLE');
+   if(JSON.stringify(await resolveDistanceTariff(config,routeInput))!==JSON.stringify(pricing))throw Error('TELEGRAM_NATIVE_DISTANCE_CHANGED');
+   const q=quoteWithDeliveryPricing(lines,'delivery',pricing);
+   const result={placeId:place.id,placeVersion:place.version,storeId:cart.storeId,branchId:cart.branchId,lines:mapped.lines,quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),source:pricing?'native_distance_lab_tariff':'native_fixed_lab_tariff',tariffVersion:pricing?.tariffVersion??TARIFF_VERSION,...(pricing?{pricing,tariff:config.deliveryTariff!.tariff}:{}),testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false};
    const fingerprint=mac(JSON.stringify(['native-food-delivery-v1',owner.actorId,cart,resolved,result]));
    return {result,fingerprint};
  }
