@@ -2337,7 +2337,7 @@ test('5I.2 combined customized pickup checkout review binds options, Crece coupo
 });
 
 
-test('5I.2 persisted custom review creates one existing M1 pending pickup order with frozen modifiers and M6 hold, no provider call',{skip:!enabled||!(process.env.PAYMENTS_CI_URL??'').includes('/tala_payments_v2_test'),timeout:120000},async()=>{
+test('5I.2 persisted custom review creates one existing M1 pending pickup order with frozen modifiers and M6 hold, no provider call',{skip:!enabled||!(process.env.PAYMENTS_CI_URL??'').includes('/tala_payments_v2_test'),timeout:120000},async(t)=>{
  const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
  const {createTelegramCustomCheckoutEvidenceLab,recordNativeFoodCustomReviewLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
  const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
@@ -2430,7 +2430,7 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
    await assert.rejects(prepareOwnedCustomHostedPickupLab(hostedConfig,args2));
    const {reconcileHostedPaidLab,reconcileHostedExpiredLab}=await import('../adapters/hosted-paid-reconcile-lab.js');
    const {createHostedTestClient}=await import('../adapters/hosted-test-client-lab.js');
-   const terminalFlags={TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY'};
+   const terminalFlags={TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY',TALA_HOSTED_CUSTOM_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_DURABLE_INBOX_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_HOSTED_CUSTOM_RECOVERY_WORKER_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_RECOVERY_ONLY'};
    const savedFlags=Object.fromEntries(Object.keys(terminalFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,terminalFlags);
    try{
     const secret='whsec_'+randomBytes(24).toString('hex'),authority={authenticated:true,canReconcileHostedTest:true};
@@ -2439,6 +2439,9 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
      const t=Math.floor(Date.now()/1000),signature='t='+t+',v1='+createHmac('sha256',secret).update(String(t)+'.').update(raw).digest('hex');
      return {raw,signature};
     };
+    const {createCustomHostedSignedInboxLab,receiveCustomHostedWebhookIfScopedLab}=await import('../adapters/telegram-native-food-signed-inbox-lab.js');
+    const {tickCustomHostedRecoveryLab}=await import('../adapters/hosted-recovery-worker-lab.js');
+    const inbox=createCustomHostedSignedInboxLab(config.integrationPool,authority,secret);
     for(const terminal of ['expired','paid'] as const){
      const q=await createTelegramCustomizedCheckoutLab(config).preview(other.m4Id,input);
      const evidence=await createTelegramCustomCheckoutEvidenceLab(config).record(other.m4Id,id(),input,q.review);
@@ -2457,6 +2460,25 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
      await assert.rejects(settle(),/RESPONSE_INVALID/);
      assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[pending.intentId])).rowCount,0);
      mismatch=false;
+     const receive=(e:{raw:Buffer;signature:string})=>receiveCustomHostedWebhookIfScopedLab(config.integrationPool,authority,secret,e.raw,e.signature,inbox);
+     await assert.rejects(receiveCustomHostedWebhookIfScopedLab(config.integrationPool,authority,secret,common.sessionEvent.raw,common.sessionEvent.signature),/INBOX_DISABLED/);
+     await assert.rejects(receive({...common.sessionEvent,signature:'invalid'}));
+     assert.equal((await receive(common.sessionEvent))?.recorded,true);
+     assert.equal((await receive(common.sessionEvent))?.recorded,false);
+     if(terminal==='paid'){
+      assert.equal(await inbox.read(pending.intentId),null);
+      assert.equal((await receive(piEvent))?.recorded,true);
+     }
+     const proof=await inbox.read(pending.intentId);assert.ok(proof);
+     const worker={config:hostedConfig,client,host:authority,webhookSecret:secret};
+     const later=Date.now()+360000,clock=t.mock.method(Date,'now',()=>later);
+     try{
+      await assert.rejects(settle());
+      const fake={...common,sessionEvent:{...proof.sessionEvent,receivedAt:proof.sessionEvent.receivedAt+1}};
+      await assert.rejects(terminal==='paid'&&proof.kind==='paid'?reconcileHostedPaidLab(hostedConfig,client,authority,{...fake,intentEvent:proof.intentEvent}):reconcileHostedExpiredLab(hostedConfig,client,authority,fake),/RECEIPT_REQUIRED/);
+      const processed=await tickCustomHostedRecoveryLab(worker);assert.equal(processed.reconciled,1);assert.equal(processed.failed,0);
+      assert.equal(await inbox.read(pending.intentId),null);
+     }finally{clock.mock.restore();}
      const done=await settle();assert.equal(done.status,terminal==='paid'?'received':'cancelled');
      assert.equal((await settle()).status,done.status);
      assert.deepEqual(await physical(config,row),terminal==='paid'?{m6:0,m1:0}:{m6:2,m1:2});

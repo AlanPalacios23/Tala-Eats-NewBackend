@@ -13,8 +13,13 @@ type Evidence={kind:'expired';sessionEvent:Signed}|{kind:'paid';sessionEvent:Sig
 const kinds=['checkout.session.completed','checkout.session.expired','payment_intent.succeeded'] as const;
 type Kind=typeof kinds[number];
 const prefix=/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-function guard(host:Host){
+const customPrefix=/^custom-review-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+function guard(host:Host,custom=false){
  assertHostedExecutor();
+ if(custom){
+  if(process.env.TALA_HOSTED_CUSTOM_DURABLE_INBOX_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_DURABLE_INBOX_ONLY'||process.env.TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'||process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||process.env.TALA_DINE_IN_DURABLE_INBOX_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY'||host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('M11_CUSTOM_HOSTED_INBOX_DISABLED');
+  return;
+ }
  if(process.env.TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY'||process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_DURABLE_EVIDENCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_DURABLE_EVIDENCE_ONLY'||process.env.TALA_DINE_IN_DURABLE_INBOX_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY'||host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('TELEGRAM_NATIVE_INBOX_DISABLED');
 }
 function parse(raw:Buffer){
@@ -25,14 +30,17 @@ function parse(raw:Buffer){
  if((kind==='payment_intent.succeeded'&&(obj.object!=='payment_intent'||obj.status!=='succeeded'))||(kind==='checkout.session.completed'&&(obj.object!=='checkout.session'||obj.status!=='complete'||obj.payment_status!=='paid'))||(kind==='checkout.session.expired'&&(obj.object!=='checkout.session'||obj.status!=='expired'||obj.payment_status!=='unpaid'||obj.payment_intent!==null)))throw Error('TELEGRAM_NATIVE_INBOX_EVENT_INVALID');
  return {eventId:event.id as string,kind,paymentId:validUuid(obj.metadata?.m8_payment_id),orderId:validUuid(obj.metadata?.order_id)};
 }
-export function createNativeFoodSignedInboxLab(pool:Pool,host:Host,secret:string){
- guard(host);
+export function createNativeFoodSignedInboxLab(pool:Pool,host:Host,secret:string){return createPickupInbox(pool,host,secret,false);}
+export function createCustomHostedSignedInboxLab(pool:Pool,host:Host,secret:string){return createPickupInbox(pool,host,secret,true);}
+function createPickupInbox(pool:Pool,host:Host,secret:string,custom:boolean){
+ guard(host,custom);
  if(typeof secret!=='string'||!/^whsec_[A-Za-z0-9_]{16,}$/.test(secret))throw Error('TELEGRAM_NATIVE_INBOX_SECRET');
- const key=Buffer.from(hkdfSync('sha256',secret,'tala-eats','native-food-pickup-inbox-v1',32));
+ const domain=custom?'custom-review':'native-food-pickup';
+ const key=Buffer.from(hkdfSync('sha256',secret,'tala-eats',domain+'-inbox-v1',32));
  const hash=(raw:Buffer)=>createHash('sha256').update(raw).digest('hex');
- const aad=(intentId:string,kind:string,eventId:string)=>Buffer.from(['native-food-pickup',intentId,kind,eventId].join('|'));
+ const aad=(intentId:string,kind:string,eventId:string)=>Buffer.from([domain,intentId,kind,eventId].join('|'));
  async function local(){
-  guard(host);
+  guard(host,custom);
   const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
   if(d?.db!=='tala_integration_v2_test'||d.local!==true)throw Error('TELEGRAM_NATIVE_INBOX_DB_ONLY');
  }
@@ -43,10 +51,11 @@ export function createNativeFoodSignedInboxLab(pool:Pool,host:Host,secret:string
    JOIN tala_integration_v2.hosted_checkout_claims q ON q.intent_id=i.intent_id
    JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id AND w.payment_id=i.m8_payment_id
    WHERE ($1::uuid IS NULL OR i.intent_id=$1) AND ($2::uuid IS NULL OR i.m8_payment_id=$2) AND ($3::uuid IS NULL OR i.m1_order_id=$3)
-   AND i.idempotency_key LIKE 'native-food-pickup-%' AND i.state IN ('payment_created','verified','expired')
+   AND i.idempotency_key LIKE $4 AND i.state IN ('payment_created','verified','expired')
    AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=i.intent_id)
-   LIMIT 2`,[intentId,paymentId,orderId])).rows;
-  if(rows.length!==1||!prefix.test(rows[0]!.idempotency_key))throw Error('TELEGRAM_NATIVE_INBOX_SCOPE');
+   AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=i.intent_id)
+   LIMIT 2`,[intentId,paymentId,orderId,domain+'-%'])).rows;
+  if(rows.length!==1||!(custom?customPrefix:prefix).test(rows[0]!.idempotency_key))throw Error('TELEGRAM_NATIVE_INBOX_SCOPE');
   return rows[0]!;
  }
  return {
@@ -100,6 +109,12 @@ export function createNativeFoodSignedInboxLab(pool:Pool,host:Host,secret:string
  * Null means unrelated; known native events must never be acknowledged by
  * the table handler when the native consumer is disabled or scope is invalid. */
 export async function receiveNativeFoodWebhookIfScopedLab(pool:Pool,host:Host,secret:string,raw:Buffer,signature:string,inbox?:ReturnType<typeof createNativeFoodSignedInboxLab>){
+ return receiveScopedPickup(pool,host,secret,raw,signature,false,inbox);
+}
+export async function receiveCustomHostedWebhookIfScopedLab(pool:Pool,host:Host,secret:string,raw:Buffer,signature:string,inbox?:ReturnType<typeof createCustomHostedSignedInboxLab>){
+ return receiveScopedPickup(pool,host,secret,raw,signature,true,inbox);
+}
+async function receiveScopedPickup(pool:Pool,host:Host,secret:string,raw:Buffer,signature:string,custom:boolean,inbox?:ReturnType<typeof createPickupInbox>){
  assertHostedExecutor();
  if(host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('TELEGRAM_NATIVE_INBOX_DISABLED');
  if(!Buffer.isBuffer(raw)||raw.length<2||raw.length>65536||typeof signature!=='string'||signature.length>4096)throw Error('TELEGRAM_NATIVE_INBOX_EVENT_INVALID');
@@ -116,12 +131,12 @@ export async function receiveNativeFoodWebhookIfScopedLab(pool:Pool,host:Host,se
  if(d?.db!=='tala_integration_v2_test'||d.local!==true)throw Error('TELEGRAM_NATIVE_INBOX_DB_ONLY');
  const rows=(await pool.query<{intent_id:string}>(`
   SELECT intent_id FROM tala_integration_v2.stripe_test_checkout_intents
-  WHERE idempotency_key ~ '^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+  WHERE idempotency_key ~ $3
   AND (($1::uuid IS NOT NULL AND m8_payment_id=$1) OR ($2::uuid IS NOT NULL AND m1_order_id=$2))
-  LIMIT 2`,[paymentId,orderId])).rows;
+  LIMIT 2`,[paymentId,orderId,(custom?customPrefix:prefix).source])).rows;
  if(!rows.length)return null;
  if(rows.length!==1||!paymentId||!orderId)throw Error('TELEGRAM_NATIVE_INBOX_SCOPE');
- if(!inbox)throw Error('TELEGRAM_NATIVE_INBOX_DISABLED');
+ if(!inbox)throw Error(custom?'M11_CUSTOM_HOSTED_INBOX_DISABLED':'TELEGRAM_NATIVE_INBOX_DISABLED');
  const result=await inbox.receive(raw,signature);
  if(result.intentId!==rows[0]!.intent_id)throw Error('TELEGRAM_NATIVE_INBOX_SCOPE');
  return result;
