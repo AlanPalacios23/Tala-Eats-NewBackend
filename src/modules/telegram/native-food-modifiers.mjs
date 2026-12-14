@@ -1,17 +1,24 @@
-// Food pickup customization preview. No writes to cart, orders, inventory or payments.
+// Food pickup customization preview and authenticated draft staging. No order, stock or payment writes.
 import {createHash} from 'node:crypto';
 import {normalizeCustomerText} from './customer-intents.mjs';
-import {cleanCatalogChoices,cleanOffer,catalogChoiceKey} from './catalog-cart.mjs';
+import {cleanCatalogChoices,cleanOffer,catalogChoiceKey,cleanCatalogCart,cleanCustomBasket,linkedPickupCart,validateMappedQuote} from './catalog-cart.mjs';
 import {validateModifierGroups,schemaDigest,applyModifierGroup,priceModifiers} from '../whatsapp/modifiers.ts';
 import {quoteOrder} from '../orders/pricing.ts';
 const money=v=>{const n=BigInt(v);return '$'+n/100n+'.'+String(n%100n).padStart(2,'0');};
 const say=text=>({text});
 const flags=q=>q?.previewOnly===true&&q.cartChanged===false&&q.stockReserved===false&&q.paymentConfirmed===false&&q.commercialReady===false;
+export function cleanFoodCombinedLines(plain,custom){
+ const a=cleanCatalogCart(plain??[]),b=cleanCustomBasket(custom??[]);
+ return a&&b?cleanCatalogCart([...a,...b]):null;
+}
 export async function nativeFoodModifierReply(raw,basket,port,now=Date.now()){
  const t=normalizeCustomerText(raw);
- if(!/^(?:personalizar|cotizar personalizacion)(?: |$)/.test(t))return null;
+ if(!/^(?:personalizar|cotizar personalizacion|guardar personalizacion|quitar personalizacion)(?: |$)/.test(t))return null;
+ const remove=t.match(/^quitar personalizacion ([1-8])$/);
+ if(remove){const lines=cleanCustomBasket(basket.catalogCustomBasket??[]);if(!lines?.[Number(remove[1])-1])return say('No encontré esa personalización. Consulta Mi carrito.');basket.catalogCustomBasket=lines.filter((_,i)=>i!==Number(remove[1])-1);delete basket.catalogReview;return say('Quité la personalización de tu carrito de prueba.');}
  const show=t.match(/^personalizar ([1-8])$/);
- const select=t.match(/^cotizar personalizacion ([1-8]) ([a-f0-9]{12}) cantidad ([1-9]|10) opciones ([0-8](?:,[1-8]){0,7}(?:;[0-8](?:,[1-8]){0,7}){0,7})$/);
+ const save=t.startsWith('guardar personalizacion ');
+ const select=t.match(/^(?:cotizar|guardar) personalizacion ([1-8]) ([a-f0-9]{12}) cantidad ([1-9]|10) opciones ([0-8](?:,[1-8]){0,7}(?:;[0-8](?:,[1-8]){0,7}){0,7})$/);
  if(!show&&!select)return say('Busca un platillo y escribe «personalizar 1», usando el número de la opción.');
  if(!port.modifierPreview||typeof port.read!=='function')return say('Las personalizaciones aún no están disponibles en este catálogo.');
  const choices=cleanCatalogChoices(basket.catalogChoices),index=Number((show??select)[1]);
@@ -43,6 +50,54 @@ export async function nativeFoodModifierReply(raw,basket,port,now=Date.now()){
   const expected=quoteOrder({lines:[{unitMinor:unit,quantity}],fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
   const q=await port.modifierPreview.preview({ref,expectedVersion:current.version,expectedBaseUnitMinor:current.priceMinor,schemaDigest:digest,quantity,selections});
   if(!flags(q)||q.schemaDigest!==digest||q.version!==current.version||q.baseUnitMinor!==current.priceMinor||q.quantity!==quantity||q.currency!=='MXN'||q.extraUnitMinor!==String(priced.extraMinor)||q.illustrativeUnitMinor!==String(unit)||q.itemsMinor!==String(expected.itemsMinor)||q.serviceFeeMinor!==String(expected.serviceFeeMinor)||q.illustrativeTotalMinor!==String(expected.totalMinor)||JSON.stringify(q.labels)!==JSON.stringify(priced.labels))throw Error('DIVERGENCE');
-  return say('Cotización de personalización para recoger: '+quantity+' × '+current.name+'\n'+(priced.labels.join('\n')||'Sin extras')+'\nProductos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nTotal de prueba: '+money(expected.totalMinor)+' MXN.\nTodavía no se agregó al carrito ni se creó un pedido.');
+  if(save){
+   const prior=cleanCustomBasket(basket.catalogCustomBasket??[]);
+   if(!prior)throw Error('CART_INVALID');
+   const line=cleanCustomBasket([{...current,quantity,schemaDigest:digest,selections,labels:q.labels}])?.[0];
+   if(!line)throw Error('CART_INVALID');
+   const next=[...prior.filter(x=>x.variantId!==line.variantId),line];
+   if(!cleanFoodCombinedLines(basket.catalogCart,next))return say('El carrito debe pertenecer a una sola sucursal y no repetir variantes. Quita la variante anterior o vacía el carrito para cambiar de restaurante.');
+   basket.catalogCustomBasket=next;delete basket.catalogReview;
+   return say('Guardé '+quantity+' × '+current.name+' con tu personalización en el carrito de prueba. Revisa Mi carrito para verificar toda la selección. No hay reserva ni pago.');
+  }
+  return say('Cotización de personalización para recoger: '+quantity+' × '+current.name+'\n'+(priced.labels.join('\n')||'Sin extras')+'\nProductos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nTotal de prueba: '+money(expected.totalMinor)+' MXN.\nTodavía no se agregó al carrito ni se creó un pedido.\nPara guardar esta selección escribe «guardar personalización '+index+' '+code+' cantidad '+quantity+' opciones '+select[4]+'».');
  }catch{return say('No pude validar esas opciones o su precio actual. Vuelve a buscar el producto y elige la personalización nuevamente. Tu carrito no cambió.');}
+}
+
+/** Read-only aggregate preview. Never promote a customized estimate to checkout evidence. */
+export async function nativeFoodCombinedCartReply(raw,basket,port){
+ const t=normalizeCustomerText(raw),custom=cleanCustomBasket(basket.catalogCustomBasket??[]);
+ if(!custom?.length)return null;
+ if(/^(?:vaciar (?:mi |el )?carrito|quita todo)$/.test(t)){
+  basket.catalogCart=[];basket.catalogCustomBasket=[];delete basket.catalogChoices;delete basket.catalogReview;
+  return say('Vacié tu carrito de Food de prueba.');
+ }
+ if(!/^(?:mi carrito|carrito|ver (?:mi |el )?carrito|cuanto llevo|cuanto es|cuanto seria|cuanto sale|cual es el total|revisar (?:mi |el )?carrito|revisar pedido|confirmar pedido|confirmo|si,? confirmo)$/.test(t))return null;
+ delete basket.catalogReview;
+ const plain=cleanCatalogCart(basket.catalogCart??[]),all=cleanFoodCombinedLines(plain,custom);
+ const summary=(plain??[]).map((l,i)=>'Producto '+(i+1)+': '+l.quantity+' × '+l.name).concat(custom.map((l,i)=>'Personalización '+(i+1)+': '+l.quantity+' × '+l.name+' ('+(l.labels.join(', ')||'Sin extras')+')')).join('\n');
+ if(/^(?:confirmar pedido|confirmo|si,? confirmo)$/.test(t))return say('La confirmación integral de pedidos personalizados todavía no está habilitada. No se creó ningún pedido.');
+ try{
+  if(!all?.length||typeof port.preview!=='function'||!port.modifierPreview)throw Error('MAPPING_REQUIRED');
+  const base=quoteOrder({lines:all.map(l=>({unitMinor:BigInt(l.priceMinor),quantity:l.quantity})),fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  validateMappedQuote(await port.preview(linkedPickupCart(all)),all,base);
+  const priced=[];
+  for(const l of all){
+   const ref={storeId:l.storeId,branchId:l.branchId,variantId:l.variantId},fresh=cleanOffer(await port.read(ref));
+   if(!fresh||!Object.keys(ref).every(k=>fresh[k]===ref[k])||fresh.version!==l.version||fresh.priceMinor!==l.priceMinor||fresh.name!==l.name||fresh.label!==l.label||fresh.tracked&&fresh.stock<l.quantity)throw Error('STALE');
+   const m=await port.modifierPreview.describe(ref),groups=validateModifierGroups(m.groups),digest=schemaDigest(groups),configured=custom.find(x=>x.variantId===l.variantId);
+   if(!flags(m)||m.schemaDigest!==digest||m.version!==l.version||m.baseUnitMinor!==l.priceMinor)throw Error('STALE');
+   if(!configured){if(groups.length)throw Error('MODIFIERS_CHANGED');priced.push({unitMinor:BigInt(l.priceMinor),quantity:l.quantity});continue;}
+   if(configured.schemaDigest!==digest)throw Error('STALE');
+   let state;for(const sel of configured.selections)state=applyModifierGroup(groups,state,sel.groupId,sel.optionIds);
+   const price=priceModifiers(groups,state);if(!price.valid||JSON.stringify(price.labels)!==JSON.stringify(configured.labels))throw Error('STALE');
+   const unit=BigInt(l.priceMinor)+price.extraMinor,expected=quoteOrder({lines:[{unitMinor:unit,quantity:l.quantity}],fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+   const q=await port.modifierPreview.preview({ref,expectedVersion:l.version,expectedBaseUnitMinor:l.priceMinor,schemaDigest:digest,quantity:l.quantity,selections:configured.selections});
+   if(!flags(q)||q.schemaDigest!==digest||q.version!==l.version||q.baseUnitMinor!==l.priceMinor||q.quantity!==l.quantity||q.currency!=='MXN'||q.extraUnitMinor!==String(price.extraMinor)||q.illustrativeUnitMinor!==String(unit)||q.itemsMinor!==String(expected.itemsMinor)||q.serviceFeeMinor!==String(expected.serviceFeeMinor)||q.illustrativeTotalMinor!==String(expected.totalMinor)||JSON.stringify(q.labels)!==JSON.stringify(price.labels))throw Error('DIVERGENCE');
+   priced.push({unitMinor:unit,quantity:l.quantity});
+  }
+  validateMappedQuote(await port.preview(linkedPickupCart(all)),all,base);
+  const q=quoteOrder({lines:priced,fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  return say('Carrito Food · Recogida de prueba\n'+summary+'\nProductos con extras: '+money(q.itemsMinor)+'\nServicio: '+money(q.serviceFeeMinor)+'\nImporte estimado de toda la selección: '+money(q.totalMinor)+' MXN. Falta la revisión firmada del pedido personalizado; no hay reserva, confirmación ni pago.');
+ }catch{return say('Tu selección se conservó:\n'+summary+'\nNo pude verificar el importe completo. Revisa los productos y sus personalizaciones. No hay total confirmado ni pago.');}
 }
