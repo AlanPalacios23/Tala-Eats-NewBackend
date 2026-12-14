@@ -1,4 +1,5 @@
 /** Native identity Food delivery read-only preview. No DEMO account, offline payment or checkout. */
+import {createHmac,timingSafeEqual} from 'node:crypto';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {listPlaces} from '../../locations/src/places.js';
 import {resolveCoveredDeliveryAddress} from './inventory-checkout-lab.js';
@@ -7,7 +8,12 @@ import {createTelegramModifierPreviewLab} from './telegram-modifier-preview-lab.
 import {createWhatsAppFoodCatalogLab} from './whatsapp-food-catalog-lab.js';
 import {quoteWithDeliveryPricing} from './delivery-tariff-lab.js';
 
-type Config=Parameters<typeof resolveCoveredDeliveryAddress>[0];
+type Config=Parameters<typeof resolveCoveredDeliveryAddress>[0]&{reviewKey:Buffer};
+type Input={placeId:string;placeVersion:number;cart:LinkedPickupCart};
+type Review={fingerprint:string;expires:number;signature:string};
+const hex=/^[a-f0-9]{64}$/;
+const REVIEW_TTL=300000;
+const TARIFF_VERSION='fixed-lab-v1-3900-3200';
 export const NATIVE_DELIVERY_APPROVAL='I_APPROVE_SYNTHETIC_NATIVE_DELIVERY_PREVIEW_ONLY';
 function guard(){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL!==NATIVE_DELIVERY_APPROVAL||process.env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY'||process.env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY')throw Error('TELEGRAM_NATIVE_DELIVERY_DISABLED');
@@ -15,6 +21,9 @@ function guard(){
 const synthetic=(p:Awaited<ReturnType<typeof listPlaces>>[number])=>p.data.city==='tala'&&/^DEMO [a-zA-Z0-9 _-]{1,45}$/.test(p.data.label)&&p.data.addressLine.startsWith('Destino ficticio ')&&p.data.reference===''&&p.data.postalCode===null;
 export function createNativeFoodDeliveryPreviewLab(config:Config){
  guard();
+ if(!Buffer.isBuffer(config.reviewKey)||config.reviewKey.length!==32)throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_KEY');
+ const key=Buffer.from(config.reviewKey);
+ const mac=(value:string)=>createHmac('sha256',key).update(value).digest('hex');
  const modifiers=createTelegramModifierPreviewLab(config.ordersPool,createWhatsAppFoodCatalogLab(config.restaurantsPool));
  async function owned(sessionToken:string){
   guard();
@@ -23,14 +32,13 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    if(row?.db!==name||row.local!==true)throw Error('TELEGRAM_NATIVE_DELIVERY_DB_ONLY');
   }
   const actor=await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
-  return (await listPlaces(config.locationsPool,config.locationCipher,{actorId:actor.userId})).filter(synthetic);
+  return {actorId:actor.userId,places:(await listPlaces(config.locationsPool,config.locationCipher,{actorId:actor.userId})).filter(synthetic)};
  }
- return {
-  async places(sessionToken:string){return (await owned(sessionToken)).map(p=>({id:p.id,version:p.version,label:p.data.label}));},
-  async quote(sessionToken:string,input:{placeId:string;placeVersion:number;cart:LinkedPickupCart}){
+ async function calculate(sessionToken:string,input:Input){
    const cart=normalizedCart(input.cart);
    if(cart.lines.length>8||cart.lines.some(l=>l.quantity>10))throw Error('TELEGRAM_NATIVE_DELIVERY_CART_LIMIT');
-   const place=(await owned(sessionToken)).find(p=>p.id===input.placeId&&p.version===input.placeVersion);
+   const owner=await owned(sessionToken);
+   const place=owner.places.find(p=>p.id===input.placeId&&p.version===input.placeVersion);
    if(!place)throw Error('TELEGRAM_NATIVE_DELIVERY_PLACE_CHANGED');
    const scoped={sessionToken,cart,placeId:place.id,expectedPlaceVersion:place.version};
    const resolved=await resolveCoveredDeliveryAddress(config,scoped);
@@ -48,7 +56,24 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    // Existing M1 fixed LAB tariff, not a commercial tariff or distance claim.
    const q=quoteWithDeliveryPricing(mapped.lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})),'delivery');
    for(const key of ['policyVersion','itemsMinor','serviceFeeMinor','deliveryFeeMinor','tipMinor','totalMinor'] as const)if(mapped.quote[key]!==String(q[key]))throw Error('TELEGRAM_NATIVE_DELIVERY_QUOTE_DIVERGENCE');
-   return {placeId:place.id,placeVersion:place.version,storeId:cart.storeId,branchId:cart.branchId,lines:mapped.lines,quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),source:'native_fixed_lab_tariff',testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false};
+   const result={placeId:place.id,placeVersion:place.version,storeId:cart.storeId,branchId:cart.branchId,lines:mapped.lines,quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),source:'native_fixed_lab_tariff',tariffVersion:TARIFF_VERSION,testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false};
+   const fingerprint=mac(JSON.stringify(['native-food-delivery-v1',owner.actorId,cart,resolved,result]));
+   return {result,fingerprint};
+ }
+ return {
+  async places(sessionToken:string){return (await owned(sessionToken)).places.map(p=>({id:p.id,version:p.version,label:p.data.label}));},
+  async quote(sessionToken:string,input:Input){
+   const {result,fingerprint}=await calculate(sessionToken,input);
+   const expires=Date.now()+REVIEW_TTL;
+   return {...result,review:{fingerprint,expires,signature:mac(fingerprint+':'+expires)}};
+  },
+  async confirm(sessionToken:string,input:Input,review:Review){
+   guard();
+   if(!review||Object.keys(review).sort().join('|')!=='expires|fingerprint|signature'||typeof review.fingerprint!=='string'||!hex.test(review.fingerprint)||typeof review.signature!=='string'||!hex.test(review.signature)||!Number.isSafeInteger(review.expires)||review.expires<=Date.now()||review.expires>Date.now()+REVIEW_TTL)throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_INVALID');
+   if(!timingSafeEqual(Buffer.from(mac(review.fingerprint+':'+review.expires),'hex'),Buffer.from(review.signature,'hex')))throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_INVALID');
+   const {result,fingerprint}=await calculate(sessionToken,input);
+   if(fingerprint!==review.fingerprint||review.expires<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_CHANGED');
+   return {...result,review,estimateConfirmed:true};
   }
  };
 }
