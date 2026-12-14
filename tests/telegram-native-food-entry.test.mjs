@@ -341,3 +341,42 @@ test('native Food confirms only a current signed delivery quote and discards it 
  assert.equal(session.nativeFoodBasket.deliveryReview,undefined);assert.equal(session.nativeFoodMode,'pickup');
  assert.ok(quotes>=4);
 });
+
+test('native Food distance configuration is opt-in, bounded, synthetic and never silently defaults',async()=>{
+ const {nativeFoodDistanceConfig}=await import('../modules/integration/adapters/telegram-native-food-distance-config.mjs');
+ const e={...env,TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_DELIVERY_PREVIEW_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DISTANCE_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_DISTANCE_ONLY',TALA_DISTANCE_TARIFF_APPROVAL:'I_APPROVE_SYNTHETIC_DISTANCE_TARIFF_ONLY',TELEGRAM_NATIVE_FOOD_TARIFF_VERSION:'distance-lab-test1',TELEGRAM_NATIVE_FOOD_TARIFF_BASE_MINOR:'2000',TELEGRAM_NATIVE_FOOD_TARIFF_PER_KM_MINOR:'500',TELEGRAM_NATIVE_FOOD_TARIFF_MAX_METERS:'5000'};
+ assert.equal(nativeFoodDistanceConfig(env),undefined);
+ assert.throws(()=>nativeFoodDistanceConfig({...e,NODE_ENV:'production'}),/DISABLED/);
+ assert.throws(()=>nativeFoodDistanceConfig({...e,TELEGRAM_NATIVE_FOOD_TARIFF_MAX_METERS:'50001'}),/CONFIG/);
+ assert.throws(()=>nativeFoodDistanceConfig({...e,TELEGRAM_NATIVE_FOOD_TARIFF_BASE_MINOR:''}),/CONFIG/);
+ const c=nativeFoodDistanceConfig(e);
+ assert.equal(c.tariff.version,'distance-lab-test1');
+ const origin={latitude:20.65,longitude:-103.7};
+ const route=await c.syntheticRoute({origin,destination:{latitude:20.66,longitude:-103.7}});
+ assert.equal(route.source,'synthetic_lab');assert.ok(route.distanceMeters>=1111&&route.distanceMeters<=1113);
+ assert.equal(await c.syntheticRoute({origin,destination:{latitude:20.8,longitude:-103.7}}),null);
+});
+test('Food distance quote checks tariff arithmetic and version before signing confirmation',async()=>{
+ const {nativeFoodDeliveryReply}=await import('../src/modules/telegram/native-food-delivery.mjs');
+ const {quoteOrder}=await import('../src/modules/orders/pricing.ts');
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9,quantity:2};
+ const place={id:'44444444-4444-4444-8444-444444444444',version:1,label:'DEMO Centro'};
+ const basket={catalogCart:[offer]},proof={fingerprint:'a'.repeat(64),signature:'b'.repeat(64),expires:Date.now()+240000};
+ let version='distance-lab-test1',bad=false;
+ const response=()=>{
+  const fee=2625n,q=quoteOrder({lines:[{unitMinor:10000n,quantity:2}],fulfillment:'delivery',deliveryFeeMinor:fee,driverBaseMinor:fee,tipMinor:0n});
+  return {source:'native_distance_lab_tariff',tariffVersion:version,tariff:{version,baseMinor:2000,perKmMinor:500,maxMeters:5000},pricing:{source:'synthetic_lab',tariffVersion:version,distanceMeters:1250,deliveryFeeMinor:bad?'2626':'2625',driverBaseMinor:'2625'},testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false,placeId:place.id,placeVersion:1,storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,expectedVersion:1,unitMinor:offer.priceMinor,quantity:2,name:offer.name+' — '+offer.label}],quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),review:proof};
+ };
+ const delivery={places:async()=>[place],quote:async()=>response(),confirm:async()=>({...response(),estimateConfirmed:true})};
+ const shown=await nativeFoodDeliveryReply('Mis domicilios',basket,delivery);
+ const code=shown.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1],cmd='cotizar domicilio 1 '+code;
+ const reviewed=await nativeFoodDeliveryReply(cmd,basket,delivery);
+ assert.match(reviewed.text,/\$240\.25 MXN/);assert.match(reviewed.text,/1\.25 km/);assert.match(reviewed.text,/No es una ruta vial/);
+ assert.equal(basket.deliveryReview.tariffVersion,version);
+ assert.match((await nativeFoodDeliveryReply('confirmar envío',basket,delivery)).text,/firmada confirmada/);
+ version='distance-lab-test2';
+ assert.match((await nativeFoodDeliveryReply('confirmar envío',basket,delivery)).text,/No pude verificar/);
+ assert.equal(basket.deliveryReview,undefined);
+ bad=true;assert.match((await nativeFoodDeliveryReply(cmd,basket,delivery)).text,/No pude verificar/);
+ assert.equal(basket.deliveryReview,undefined);
+});
