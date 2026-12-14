@@ -272,3 +272,35 @@ test('Food confirms only a signed current mixed pickup review via the native act
  assert.equal(session.nativeFoodBasket.customReview,undefined);assert.equal(session.nativeFoodBasket.catalogCustomBasket,undefined);
  assert.ok(previews>=3);
 });
+
+test('Food delivery previews only owned versioned synthetic destinations and never authorizes payment',async()=>{
+ const {quoteOrder}=await import('../src/modules/orders/pricing.ts');
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9};
+ const place={id:'44444444-4444-4444-8444-444444444444',version:1,label:'DEMO Centro'};
+ let quotes=0,reads=0,version=1,failure='',wrong=false;
+ const port={discover:async()=>[]};
+ const deliveryPreview={places:async token=>{assert.equal(token,'native-token');reads++;return [{...place,version}];},quote:async(token,input)=>{
+  quotes++;assert.equal(token,'native-token');assert.equal(input.placeId,place.id);assert.equal(input.placeVersion,version);
+  assert.deepEqual(input.cart,{storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,quantity:2,expectedVariantVersion:1}]});
+  if(failure)throw Error(failure);
+  const q=quoteOrder({lines:[{unitMinor:10000n,quantity:2}],fulfillment:'delivery',deliveryFeeMinor:3900n,driverBaseMinor:3200n,tipMinor:0n});
+  return {source:'native_fixed_lab_tariff',testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false,placeId:place.id,placeVersion:version,storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,expectedVersion:1,unitMinor:offer.priceMinor,quantity:2,name:offer.name+' — '+offer.label}],quote:{...Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),...(wrong?{totalMinor:'25301'}:{})}};
+ }};
+ const entry=createNativeFoodEntry({env,allowed,deliveryPreview,registration:{withCustomer:async(u,work)=>work('native-token')}});
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[{...offer,quantity:2}]}};
+ await entry.handle(update('pedir a domicilio'),port,session);assert.equal(session.nativeFoodMode,'delivery');
+ const shown=await entry.handle(update('Mis domicilios'),port,session);
+ assert.match(shown.text,/DEMO Centro/);assert.doesNotMatch(shown.text,/44444444|native-token/);
+ const code=shown.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];
+ const cmd='cotizar domicilio 1 '+code;
+ const before=structuredClone(session);
+ const quoted=await entry.handle(update(cmd),port,session);
+ assert.match(quoted.text,/Cobertura verificada/);assert.match(quoted.text,/\$253\.00 MXN/);
+ assert.match(quoted.text,/no es una tarifa comercial/);assert.deepEqual(session,before);assert.equal(quotes,1);
+ wrong=true;assert.match((await entry.handle(update(cmd),port,session)).text,/No pude verificar/);wrong=false;
+ failure='M11_DELIVERY_OUTSIDE_COVERAGE';assert.match((await entry.handle(update(cmd),port,session)).text,/no está dentro de la cobertura/);failure='';
+ version=2;assert.match((await entry.handle(update(cmd),port,session)).text,/lista de domicilios cambió/);assert.equal(quotes,3);
+ const denied=createNativeFoodEntry({env,allowed,deliveryPreview,registration:{withCustomer:async()=>{throw Error('TELEGRAM_NATIVE_ACCOUNT_DENIED');}}});
+ const count=reads;await denied.handle(update('Mis domicilios'),port,session);assert.equal(reads,count);
+ await entry.handle(update('pagar'),port,session);assert.equal(quotes,3);
+});

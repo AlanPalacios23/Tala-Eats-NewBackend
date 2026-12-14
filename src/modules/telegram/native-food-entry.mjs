@@ -4,6 +4,7 @@ import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {catalogCartReply,cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket} from './catalog-cart.mjs';
 import {nativeFoodModifierReply,nativeFoodCombinedCartReply,cleanFoodCombinedLines,cleanNativeFoodCustomReview} from './native-food-modifiers.mjs';
+import {nativeFoodDeliveryReply} from './native-food-delivery.mjs';
 import {isWithdrawal} from './onboarding.mjs';
 export const NATIVE_FOOD_APPROVAL='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY';
 export const cleanNativeFoodMode=v=>v==='pickup'||v==='delivery'?v:null;
@@ -29,7 +30,7 @@ export function cleanNativeFoodBasket(value,restore=false){
  return out;
 }
 const keyboard={keyboard:[[{text:'Ver restaurantes para recoger'}],[{text:'Pedir a domicilio'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true};
-export function createNativeFoodEntry({env,registration,allowed,customReview}){
+export function createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview}){
  if(env?.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!==NATIVE_FOOD_APPROVAL||typeof registration?.withCustomer!=='function'||!(allowed instanceof Set))throw Error('TELEGRAM_NATIVE_FOOD_DISABLED');
  function intent(update,session){
   const m=update?.message;
@@ -51,9 +52,14 @@ export function createNativeFoodEntry({env,registration,allowed,customReview}){
    try{
     const result=await registration.withCustomer(update,async token=>{
      if(mode==='table-return')return {next:null,reply:{text:'Volviste al servicio en mesa. Escanea el QR de tu mesa si todavía no tienes una visita activa.',reply_markup:{keyboard:[[{text:'Ver menú'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}}};
+     if(mode==='delivery-entry'&&deliveryPreview)return {next:'delivery',reply:{text:'Estás en TALA EATS Food · Domicilio de prueba. Consulta «Mis domicilios» para cotizar el carrito actual. No se habilita el pago.',reply_markup:{keyboard:[[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}}};
      if(mode==='delivery-entry')return {next:'delivery',reply:{text:'Estás en TALA EATS Food. La entrega a domicilio todavía no está habilitada en este piloto. Puedes consultar restaurantes para recoger; no se creó ningún pedido.',reply_markup:keyboard}};
      if(mode==='food-context'){
       const current=cleanNativeFoodMode(session.nativeFoodMode);
+      if(current==='delivery'&&deliveryPreview){
+       const reply=await nativeFoodDeliveryReply(update.message.text,cleanNativeFoodBasket(session.nativeFoodBasket,true),{places:()=>deliveryPreview.places(token),quote:input=>deliveryPreview.quote(token,input)});
+       return {next:current,reply:{...reply,reply_markup:{keyboard:[[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}}};
+      }
       if(current==='pickup'&&typeof port.read==='function'&&typeof port.search==='function'){
        const raw=update.message.text,t=normalizeCustomerText(raw);
        // Never accept legacy callback payloads, payment commands or table actions here.

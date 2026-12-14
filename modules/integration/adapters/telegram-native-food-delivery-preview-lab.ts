@@ -1,0 +1,54 @@
+/** Native identity Food delivery read-only preview. No DEMO account, offline payment or checkout. */
+import {requireLabAccountRole} from '../../users/src/auth.js';
+import {listPlaces} from '../../locations/src/places.js';
+import {resolveCoveredDeliveryAddress} from './inventory-checkout-lab.js';
+import {previewLinkedM6M1Checkout,normalizedCart,type LinkedPickupCart} from './catalog-checkout-lab.js';
+import {createTelegramModifierPreviewLab} from './telegram-modifier-preview-lab.js';
+import {createWhatsAppFoodCatalogLab} from './whatsapp-food-catalog-lab.js';
+import {quoteWithDeliveryPricing} from './delivery-tariff-lab.js';
+
+type Config=Parameters<typeof resolveCoveredDeliveryAddress>[0];
+export const NATIVE_DELIVERY_APPROVAL='I_APPROVE_SYNTHETIC_NATIVE_DELIVERY_PREVIEW_ONLY';
+function guard(){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL!==NATIVE_DELIVERY_APPROVAL||process.env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY'||process.env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY')throw Error('TELEGRAM_NATIVE_DELIVERY_DISABLED');
+}
+const synthetic=(p:Awaited<ReturnType<typeof listPlaces>>[number])=>p.data.city==='tala'&&/^DEMO [a-zA-Z0-9 _-]{1,45}$/.test(p.data.label)&&p.data.addressLine.startsWith('Destino ficticio ')&&p.data.reference===''&&p.data.postalCode===null;
+export function createNativeFoodDeliveryPreviewLab(config:Config){
+ guard();
+ const modifiers=createTelegramModifierPreviewLab(config.ordersPool,createWhatsAppFoodCatalogLab(config.restaurantsPool));
+ async function owned(sessionToken:string){
+  guard();
+  for(const [pool,name] of [[config.locationsPool,'tala_locations_v2_test'],[config.usersPool,'tala_users_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test'],[config.integrationPool,'tala_integration_v2_test']] as const){
+   const row=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+   if(row?.db!==name||row.local!==true)throw Error('TELEGRAM_NATIVE_DELIVERY_DB_ONLY');
+  }
+  const actor=await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
+  return (await listPlaces(config.locationsPool,config.locationCipher,{actorId:actor.userId})).filter(synthetic);
+ }
+ return {
+  async places(sessionToken:string){return (await owned(sessionToken)).map(p=>({id:p.id,version:p.version,label:p.data.label}));},
+  async quote(sessionToken:string,input:{placeId:string;placeVersion:number;cart:LinkedPickupCart}){
+   const cart=normalizedCart(input.cart);
+   if(cart.lines.length>8||cart.lines.some(l=>l.quantity>10))throw Error('TELEGRAM_NATIVE_DELIVERY_CART_LIMIT');
+   const place=(await owned(sessionToken)).find(p=>p.id===input.placeId&&p.version===input.placeVersion);
+   if(!place)throw Error('TELEGRAM_NATIVE_DELIVERY_PLACE_CHANGED');
+   const scoped={sessionToken,cart,placeId:place.id,expectedPlaceVersion:place.version};
+   const resolved=await resolveCoveredDeliveryAddress(config,scoped);
+   if(resolved.deliveryAddress!==place.data.addressLine||JSON.stringify(resolved.destination)!==JSON.stringify(place.data.point))throw Error('TELEGRAM_NATIVE_DELIVERY_PLACE_CHANGED');
+   const mapped=await previewLinkedM6M1Checkout(config,cart,{fulfillment:'delivery',deliveryAddress:resolved.deliveryAddress});
+   // Until configured delivery checkout exists, never silently drop modifiers.
+   for(const l of mapped.lines){
+    const m=await modifiers.describe({storeId:cart.storeId,branchId:cart.branchId,variantId:l.variantId});
+    if(!m.previewOnly||m.version!==l.expectedVersion||m.baseUnitMinor!==l.unitMinor||m.groups.length)throw Error('TELEGRAM_NATIVE_DELIVERY_MODIFIERS_REQUIRED');
+   }
+   const latest=await resolveCoveredDeliveryAddress(config,scoped);
+   if(JSON.stringify(latest)!==JSON.stringify(resolved))throw Error('TELEGRAM_NATIVE_DELIVERY_PLACE_CHANGED');
+   const rechecked=await previewLinkedM6M1Checkout(config,cart,{fulfillment:'delivery',deliveryAddress:latest.deliveryAddress});
+   if(JSON.stringify(rechecked)!==JSON.stringify(mapped))throw Error('TELEGRAM_NATIVE_DELIVERY_CART_CHANGED');
+   // Existing M1 fixed LAB tariff, not a commercial tariff or distance claim.
+   const q=quoteWithDeliveryPricing(mapped.lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})),'delivery');
+   for(const key of ['policyVersion','itemsMinor','serviceFeeMinor','deliveryFeeMinor','tipMinor','totalMinor'] as const)if(mapped.quote[key]!==String(q[key]))throw Error('TELEGRAM_NATIVE_DELIVERY_QUOTE_DIVERGENCE');
+   return {placeId:place.id,placeVersion:place.version,storeId:cart.storeId,branchId:cart.branchId,lines:mapped.lines,quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),source:'native_fixed_lab_tariff',testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false};
+  }
+ };
+}
