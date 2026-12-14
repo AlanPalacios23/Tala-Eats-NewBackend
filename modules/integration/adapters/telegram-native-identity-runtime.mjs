@@ -86,6 +86,8 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    deliveryPreview=createNativeFoodDeliveryPreviewLab({...config,locationsPool,restaurantsPool,deliveryTariff,locationCipher:new PrivateLocationCipher(Buffer.from(env.TELEGRAM_NATIVE_FOOD_LOCATION_KEY,'hex')),reviewKey:Buffer.from(env.TELEGRAM_NATIVE_FOOD_DELIVERY_REVIEW_KEY,'hex')});
   }
   const pickupRequested=Boolean(env.TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL);
+  const customCheckoutRequested=Boolean(env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_APPROVAL);
+  if(customCheckoutRequested&&(env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_ONLY'||!pickupRequested||!durableCustom||!customReview||env.TALA_HOSTED_CUSTOM_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RECOVERY_ONLY'||env.TALA_HOSTED_CUSTOM_LINK_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_LINK_ONLY'||env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'||env.TALA_HOSTED_CUSTOM_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY'||env.TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY'||env.TALA_HOSTED_CUSTOM_DURABLE_INBOX_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_DURABLE_INBOX_ONLY'))throw Error('TELEGRAM_NATIVE_CUSTOM_CHAT_CHECKOUT_DISABLED');
   let menu=null,tableChat=null,pickupCheckout;
   if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL){
    if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY')throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
@@ -123,6 +125,29 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
      const {issueNativeFoodPickupHostedLinkLab}=await import('./telegram-hosted-session-lab.ts');
      const pickup=createNativeFoodPickupPreparationLab(planConfig);
      pickupCheckout={prepare:(token,input)=>pickup.prepare(token,input),recover:token=>pickup.recover(token),issue:(sessionToken,orderId)=>issueNativeFoodPickupHostedLinkLab(planConfig,client,{authenticated:true,canCreateHostedTest:true},{sessionToken,orderId})};
+     if(customCheckoutRequested){
+      const {prepareOwnedCustomHostedPickupLab,recoverOwnedCustomHostedPickupLab}=await import('./owned-checkout-plan-lab.ts');
+      const {issueCustomHostedPickupLinkLab}=await import('./telegram-hosted-session-lab.ts');
+      const {createTelegramCustomCheckoutEvidenceLab}=await import('./telegram-custom-checkout-evidence-lab.ts');
+      const {requireLabAccountRole}=await import('../../users/src/auth.ts');
+      const customConfig={...planConfig,financePool,reviewKey:Buffer.from(env.TELEGRAM_NATIVE_FOOD_REVIEW_KEY,'hex')};
+      const evidence=createTelegramCustomCheckoutEvidenceLab(customConfig);
+      const host={authenticated:true,canCreateHostedTest:true,canReconcileHostedTest:true};
+      pickupCheckout.recover=async token=>{
+       const plain=await pickup.recover(token),custom=await recoverOwnedCustomHostedPickupLab(customConfig,token);
+       if(plain&&custom)throw Error('TELEGRAM_NATIVE_PICKUP_MULTIPLE_PENDING');
+       return custom??plain;
+      };
+      pickupCheckout.prepareCustom=async(sessionToken,input)=>{
+       if(input?.confirmed!==true||!/^\d{1,9}$/.test(input.totalMinor??''))throw Error('TELEGRAM_NATIVE_CUSTOM_REVIEW_REQUIRED');
+       const actor=await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
+       const saved=await evidence.read(actor.userId,input.evidenceId);
+       if(!saved||saved.expired||saved.snapshot.finalTotalMinor!==input.totalMinor)throw Error('TELEGRAM_NATIVE_CUSTOM_REVIEW_REQUIRED');
+       const pending=await prepareOwnedCustomHostedPickupLab(customConfig,{sessionToken,evidenceId:input.evidenceId});
+       return {...pending,status:'awaiting_payment',customPickup:true,testOnly:true,commercialReady:false,paymentConfirmed:false};
+      };
+      pickupCheckout.issueCustom=(sessionToken,orderId)=>issueCustomHostedPickupLinkLab(customConfig,client,host,{sessionToken,orderId,webhookSecret:env.TALA_DINE_IN_STRIPE_TEST_SIGNING_SECRET});
+     }
     }
     const prepare=async(group,sessionToken,sessionId,request)=>{
      if(request.plain){
@@ -216,6 +241,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    }};
   }
   if(pickupRequested&&(!pickupCheckout||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_DISABLED');
+  if(customCheckoutRequested&&(!pickupCheckout?.prepareCustom||!pickupCheckout?.issueCustom))throw Error('TELEGRAM_NATIVE_CUSTOM_CHAT_CHECKOUT_DISABLED');
   const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout}):null;
   const notifyTableOrders=settlement?(await import('./dine-in-telegram-notices.mjs')).createDineInTelegramNotifier(config,registration,allowed):null;
   return {foodEntry,notifyTableOrders,handle:createNativeIdentityChatHandler(config,registration),matches:update=>Boolean(update?.message?.contact||nativeIdentityAction(update?.message?.text)),menu,tableChat,close};

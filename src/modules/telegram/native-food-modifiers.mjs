@@ -24,7 +24,9 @@ function cleanSignedReview(r){
 export function cleanNativeFoodCustomReview(basket){
  const r=basket.customReview,digest=customBasketDigest(basket),proof=cleanSignedReview(r?.proof);
  if(!digest||r?.digest!==digest||!proof||typeof r.totalMinor!=='string'||!/^[1-9][0-9]{0,11}$/.test(r.totalMinor)||!['reviewed','confirmed'].includes(r.status))return null;
- return {digest,proof,totalMinor:r.totalMinor,status:r.status};
+ const evidenceId=r.evidenceId;
+ if(evidenceId!==undefined&&(r.status!=='confirmed'||typeof evidenceId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(evidenceId)))return null;
+ return {digest,proof,totalMinor:r.totalMinor,status:r.status,...(evidenceId?{evidenceId}:{})};
 }
 function validateSignedQuote(q,input,details,expected,now){
  const proof=cleanSignedReview(q?.review);
@@ -131,7 +133,9 @@ export async function nativeFoodCombinedCartReply(raw,basket,port,signed){
    const verified=confirm?await signed.confirm(input,prior.proof):await signed.preview(input);
    const proof=validateSignedQuote(verified,input,details,q,Date.now());
    if(confirm&&(verified.reviewConfirmed!==true||JSON.stringify(proof)!==JSON.stringify(prior.proof)||prior.totalMinor!==String(q.totalMinor)))throw Error('SIGNED_REVIEW_CHANGED');
-   basket.customReview={digest:customBasketDigest(basket),proof,totalMinor:String(q.totalMinor),status:confirm?'confirmed':'reviewed'};
+   const evidenceId=verified.evidenceId;
+   if(evidenceId!==undefined&&(!confirm||typeof evidenceId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(evidenceId)))throw Error('SIGNED_REVIEW_EVIDENCE_INVALID');
+   basket.customReview={digest:customBasketDigest(basket),proof,totalMinor:String(q.totalMinor),status:confirm?'confirmed':'reviewed',...(evidenceId?{evidenceId}:{})};
    return say('Carrito Food · Recogida de prueba\n'+summary+'\nProductos con extras: '+money(q.itemsMinor)+'\nServicio: '+money(q.serviceFeeMinor)+'\nTotal validado: '+money(q.totalMinor)+' MXN.\n'+(confirm?'Cotización firmada confirmada.':'Revisión firmada vigente. Puedes decir «sí, confirmo» para aprobar esta cotización.')+' No se creó un pedido ni se solicitó un pago.');
   }
   return say('Carrito Food · Recogida de prueba\n'+summary+'\nProductos con extras: '+money(q.itemsMinor)+'\nServicio: '+money(q.serviceFeeMinor)+'\nImporte estimado de toda la selección: '+money(q.totalMinor)+' MXN. Falta la revisión firmada del pedido personalizado; no hay reserva, confirmación ni pago.');
