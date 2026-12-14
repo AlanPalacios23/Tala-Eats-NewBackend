@@ -2,7 +2,8 @@
  * discounted orders until the coupon-aware settlement path is certified. */
 import {APPROVED_POLICY_V4,requireApprovedV4Snapshot} from './policy-v3.js';
 import {IntegrationError,validUuid} from './events.js';
-export const COUPON_ORDER_POLICY='pilot-2026-12-v4-crece-platform-coupon-lab';
+import {COUPON_CHECKOUT_POLICY} from '../../../src/modules/whatsapp/stripe-checkout-contract.js';
+export const COUPON_ORDER_POLICY=COUPON_CHECKOUT_POLICY;
 export type CouponApplication={holdId:string;ruleId:string;revision:number;code:string;percentBps:number;discountMinor:string;originalTotalMinor:string;customerTotalMinor:string;platformNetMinor:string};
 const reject=():never=>{throw new IntegrationError('M11_CRECE_COUPON_ORDER_POLICY_MISMATCH');};
 export function requireCouponAllocation(raw:unknown,application:CouponApplication){
