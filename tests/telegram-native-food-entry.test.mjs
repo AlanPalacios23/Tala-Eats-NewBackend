@@ -304,3 +304,40 @@ test('Food delivery previews only owned versioned synthetic destinations and nev
  const count=reads;await denied.handle(update('Mis domicilios'),port,session);assert.equal(reads,count);
  await entry.handle(update('pagar'),port,session);assert.equal(quotes,3);
 });
+
+test('native Food confirms only a current signed delivery quote and discards it on restart or mode change',async()=>{
+ const {quoteOrder}=await import('../src/modules/orders/pricing.ts');
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9};
+ const place={id:'44444444-4444-4444-8444-444444444444',version:1,label:'DEMO Centro'};
+ let version=1,quotes=0,confirms=0,mismatch=false;
+ const proof={fingerprint:'a'.repeat(64),signature:'b'.repeat(64),expires:Date.now()+240000};
+ const port={discover:async()=>[]};
+ const response=(token,input)=>{
+  assert.equal(token,'native-token');assert.equal(input.placeId,place.id);assert.equal(input.placeVersion,version);
+  assert.deepEqual(input.cart,{storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,quantity:2,expectedVariantVersion:1}]});
+  const q=quoteOrder({lines:[{unitMinor:10000n,quantity:2}],fulfillment:'delivery',deliveryFeeMinor:3900n,driverBaseMinor:3200n,tipMinor:0n});
+  return {source:'native_fixed_lab_tariff',tariffVersion:'fixed-lab-v1-3900-3200',testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false,placeId:place.id,placeVersion:version,storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,expectedVersion:1,unitMinor:offer.priceMinor,quantity:2,name:offer.name+' — '+offer.label}],quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),review:{...proof}};
+ };
+ const deliveryPreview={places:async token=>{assert.equal(token,'native-token');return [{...place,version}];},quote:async(token,input)=>{quotes++;return response(token,input);},confirm:async(token,input,r)=>{confirms++;assert.deepEqual(r,proof);return {...response(token,input),estimateConfirmed:true,...(mismatch?{review:{...proof,signature:'c'.repeat(64)}}:{})};}};
+ const entry=createNativeFoodEntry({env,allowed,deliveryPreview,registration:{withCustomer:async(u,work)=>work('native-token')}});
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'delivery',nativeFoodBasket:{catalogCart:[{...offer,quantity:2}]}};
+ const select=async()=>{const shown=await entry.handle(update('Mis domicilios'),port,session);const code=shown.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];return entry.handle(update('cotizar domicilio 1 '+code),port,session);};
+ assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/Primero cotiza/);assert.equal(confirms,0);
+ const quote=await select();assert.match(quote.text,/Cotización firmada vigente/);assert.doesNotMatch(quote.text,/b{64}|native-token/);
+ assert.equal(session.nativeFoodBasket.deliveryReview.status,'reviewed');
+ assert.equal(cleanSession(session).nativeFoodBasket.deliveryReview.status,'reviewed');
+ assert.equal(cleanSession(session,true).nativeFoodBasket.deliveryReview,undefined);
+ assert.equal(cleanSession({...session,onboarding:undefined}).nativeFoodBasket,undefined);
+ assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/Cotización firmada confirmada/);assert.equal(confirms,1);
+ assert.equal(session.nativeFoodBasket.deliveryReview.status,'confirmed');
+ await entry.handle(update('pagar'),port,session);assert.equal(confirms,1);
+ mismatch=true;assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/No pude verificar/);assert.equal(session.nativeFoodBasket.deliveryReview,undefined);
+ mismatch=false;await select();session.nativeFoodBasket.deliveryReview.proof.expires=Date.now()-1;
+ assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/Primero cotiza/);assert.equal(confirms,2);
+ await select();version=2;
+ assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/lista de domicilios cambió/);assert.equal(confirms,2);
+ assert.equal(session.nativeFoodBasket.deliveryReview,undefined);
+ await select();await entry.handle(update('ver restaurantes para recoger'),port,session);
+ assert.equal(session.nativeFoodBasket.deliveryReview,undefined);assert.equal(session.nativeFoodMode,'pickup');
+ assert.ok(quotes>=4);
+});
