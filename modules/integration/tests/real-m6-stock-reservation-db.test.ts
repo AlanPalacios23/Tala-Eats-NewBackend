@@ -2426,6 +2426,20 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
    assert.equal(await recoverOwnedCustomHostedPickupLab(hostedConfig,buyer.sessionToken),null);
    await assert.rejects(recoverOwnedCustomHostedPickupLab(hostedConfig,other.sessionToken),/RECONCILIATION_REQUIRED/);
    await assert.rejects(recoverOwnedCustomHostedPickupLab(hostedConfig,other.sessionToken,true),/WINDOW_RECOVERY_DISABLED/);
+   const {repairCommittedCustomHostedPickupLab}=await import('../adapters/stripe-test-checkout-lab.js');
+   const committedFlag=process.env.TALA_HOSTED_CUSTOM_COMMITTED_RECOVERY_APPROVAL;
+   await config.integrationPool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='reserved',m1_order_id=NULL,m8_payment_id=NULL WHERE intent_id=$1",[incomplete.intentId]);
+   await assert.rejects(repairCommittedCustomHostedPickupLab(hostedConfig,{sessionToken:other.sessionToken,intentId:incomplete.intentId}),/RECOVERY_DISABLED/);
+   process.env.TALA_HOSTED_CUSTOM_COMMITTED_RECOVERY_APPROVAL='I_APPROVE_ISOLATED_HOSTED_CUSTOM_COMMITTED_RECOVERY_ONLY';
+   try{
+    await assert.rejects(repairCommittedCustomHostedPickupLab(hostedConfig,{sessionToken:buyer.sessionToken,intentId:incomplete.intentId}),/RECOVERY_REQUIRED/);
+    const recovered=await repairCommittedCustomHostedPickupLab(hostedConfig,{sessionToken:other.sessionToken,intentId:incomplete.intentId});
+    assert.equal(recovered.orderId,incomplete.orderId);assert.equal(recovered.paymentId,incomplete.paymentId);
+    assert.equal(recovered.totalMinor,'8560');
+    assert.deepEqual(await physical(config,row),{m6:0,m1:0});
+    assert.deepEqual(await repairCommittedCustomHostedPickupLab(hostedConfig,{sessionToken:other.sessionToken,intentId:incomplete.intentId}),recovered);
+    assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[incomplete.intentId])).rowCount,0);
+   }finally{if(committedFlag===undefined)delete process.env.TALA_HOSTED_CUSTOM_COMMITTED_RECOVERY_APPROVAL;else process.env.TALA_HOSTED_CUSTOM_COMMITTED_RECOVERY_APPROVAL=committedFlag;}
    const oldRecoveryFlag=process.env.TALA_HOSTED_CUSTOM_WINDOW_RECOVERY_APPROVAL;
    process.env.TALA_HOSTED_CUSTOM_WINDOW_RECOVERY_APPROVAL='I_APPROVE_ISOLATED_HOSTED_CUSTOM_WINDOW_RECOVERY_ONLY';
    try{
