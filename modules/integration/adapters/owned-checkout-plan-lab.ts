@@ -141,3 +141,27 @@ export async function prepareOwnedCustomHostedPickupLab(config:CheckoutPlanLabCo
  const window=await persistOwnedHostedWindowLab(config,p);
  return {...pending,totalMinor:plan.snapshot.totalMinor,checkoutExpiresAt:window.expiresAt,executable:false as const,paymentConfirmed:false as const,commercialReady:false as const};
 }
+
+/** Recover only a buyer's existing local custom reservation. No write,
+ * new deadline or inference that missing provider evidence means unpaid. */
+export async function recoverOwnedCustomHostedPickupLab(config:CheckoutPlanLabConfig,sessionToken:string){
+ if(!hostedWindowEnabled()||process.env.TALA_HOSTED_CUSTOM_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('M11_CUSTOM_HOSTED_PLAN_DISABLED');
+ await Promise.all([check(config.usersPool,'tala_users_v2_test'),check(config.integrationPool,'tala_integration_v2_test')]);
+ const actor=await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
+ const db=await config.integrationPool.connect();let buyer:string;
+ try{buyer=await resolveLinkedBuyer(config,sessionToken,db);}finally{db.release();}
+ const rows=(await config.integrationPool.query<{intent_id:string;m1_order_id:string|null;m8_payment_id:string|null;state:string;expires_at:Date|null;request_hash:string|null;nonissuance:boolean}>(`
+  SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,i.state,w.expires_at,w.request_hash,
+   EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=i.intent_id) AS nonissuance
+  FROM tala_integration_v2.stripe_test_checkout_intents i LEFT JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id AND w.payment_id=i.m8_payment_id
+  WHERE i.m1_buyer_id=$1 AND i.m4_customer_id=$2 AND i.idempotency_key ~ '^custom-review-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+   AND i.state IN ('started','reserved','order_created','payment_created','review') LIMIT 2`,[buyer,actor.userId])).rows;
+ if(!rows.length)return null;
+ if(rows.length!==1)throw Error('M11_CUSTOM_HOSTED_MULTIPLE_PENDING');
+ const r=rows[0]!;
+ if(r.nonissuance||r.state!=='payment_created'||!r.m1_order_id||!r.m8_payment_id||!r.expires_at||!r.request_hash||r.expires_at.getTime()<=Date.now())throw Error('M11_CUSTOM_HOSTED_RECONCILIATION_REQUIRED');
+ const plan=await prepareOwnedCheckoutPlanLab(config,{sessionToken,orderId:r.m1_order_id,paymentId:r.m8_payment_id});
+ const expires=Math.floor(r.expires_at.getTime()/1000),body=new URLSearchParams(plan.request.body);body.set('expires_at',String(expires));
+ if(!plan.customPickup||plan.intentId!==r.intent_id||expires+300!==Math.floor(Date.parse(plan.holdExpiresAt)/1000)||createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex')!==r.request_hash)throw Error('M11_CUSTOM_HOSTED_PLAN_MISMATCH');
+ return {intentId:r.intent_id,orderId:r.m1_order_id,paymentId:r.m8_payment_id,totalMinor:plan.snapshot.totalMinor,checkoutExpiresAt:r.expires_at.toISOString(),status:'awaiting_payment' as const,customPickup:true as const,testOnly:true as const,commercialReady:false as const,paymentConfirmed:false as const};
+}
