@@ -49,11 +49,11 @@ const validKey=(s:unknown):s is string=>
 type DineInIntentMode={fulfillment:'dine_in';sessionId:string;sessionVersion:number;reviewDigest:string;reviewExpires:number;hosted?:true};
 type IntentMode=LinkedFulfillment|DineInIntentMode;
 type DineInReviewInput=PickupInput&{sessionId:string;sessionVersion:number;reviewDigest:string;reviewExpires:number;expectedTotalMinor:string;hosted?:true};
-const cartDigest=(c:LinkedPickupCart,mode:IntentMode,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence)=>createHash('sha256')
+const cartDigest=(c:LinkedPickupCart,mode:IntentMode,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence,customHosted=false)=>createHash('sha256')
  .update(JSON.stringify({
   storeId:c.storeId,branchId:c.branchId,
   lines:[...c.lines].sort((a,b)=>a.variantId.localeCompare(b.variantId)),
-  paymentMethod:'stripe_test',fulfillment:mode.fulfillment,...(mode.fulfillment==='delivery'?{deliveryAddress:mode.deliveryAddress}:{}) ,...(pricing?{deliveryPricing:pricing}:{}),...(custom?{customization:custom}:{}),...(mode.fulfillment==='dine_in'?{dineIn:mode}:{})
+  paymentMethod:'stripe_test',fulfillment:mode.fulfillment,...(mode.fulfillment==='delivery'?{deliveryAddress:mode.deliveryAddress}:{}) ,...(pricing?{deliveryPricing:pricing}:{}),...(custom?{customization:custom}:{}),...(customHosted?{customHosted:true}:{}),...(mode.fulfillment==='dine_in'?{dineIn:mode}:{})
  })).digest('hex');
 async function db(pool:Pool,dbname:string){
  assertLab();
@@ -120,10 +120,10 @@ async function update(c:PoolClient,intentId:string,state:string,
  await event(c,intentId,state);
 }
 async function ensure(c:PoolClient,cart:LinkedPickupCart,
- buyerId:string,m4Id:string,key:string,mode:IntentMode,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence){
+ buyerId:string,m4Id:string,key:string,mode:IntentMode,pricing?:DeliveryPricingEvidence,custom?:CustomOrderEvidence,customHosted=false){
  const cash=await c.query('SELECT 1 FROM tala_integration_v2.inventory_checkout_intents WHERE buyer_m1_id=$1 AND idempotency_key=$2',[buyerId,key]);
  if(cash.rowCount)throw new IntegrationError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT');
- const digest=cartDigest(cart,mode,pricing,custom);
+ const digest=cartDigest(cart,mode,pricing,custom,customHosted);
  if(key.startsWith('native-food-pickup-')){
   if(mode.fulfillment!=='pickup'||!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(key))throw new IntegrationError('NATIVE_FOOD_CHECKOUT_KEY_INVALID');
   const active=await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key<>$2 AND idempotency_key LIKE 'native-food-pickup-%' AND state IN ('started','reserved','order_created','payment_created','review') LIMIT 1",[buyerId,key]);
@@ -220,7 +220,24 @@ export async function reserveHostedStripeTestLabPickup(config:StripeTestLabConfi
 /** Internal TEST pending order for a confirmed, persisted custom review.
  * Coupon-bearing reviews are denied until the settlement policy supports them.
  * No external Stripe API, payment confirmation, or public Telegram route. */
-export async function prepareCustomizedStripeTestLabPickup(config:StripeTestLabConfig&{reviewKey:Buffer},input:{m4SessionToken:string;evidenceId:string}){
+type CustomPickupConfig=StripeTestLabConfig&{reviewKey:Buffer;financePool?:Pool};
+type CustomPickupInput={m4SessionToken:string;evidenceId:string};
+export async function prepareCustomizedStripeTestLabPickup(config:CustomPickupConfig,input:CustomPickupInput){
+ return prepareCustomPickup(config,input,false);
+}
+/** Host-only reservation: no provider session or payment confirmation.
+ * Method is part of the immutable coordinator request hash, so an offline
+ * PI retry cannot change a previously committed hosted purchase. */
+export async function reserveHostedCustomizedStripeTestLabPickup(config:CustomPickupConfig,input:CustomPickupInput){
+ if(!hostedWindowEnabled()||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'||process.env.TALA_HOSTED_CUSTOM_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY'||process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL!=='I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('M11_CUSTOM_HOSTED_RESERVATION_DISABLED');
+ for(const [pool,name] of [[config.usersPool,'tala_users_v2_test'],[config.integrationPool,'tala_integration_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test'],[config.paymentsPool,'tala_payments_v2_test']] as const){
+  const d=(await pool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.name!==name||d.local!==true)throw Error('M11_CUSTOM_HOSTED_DB_ONLY');
+ }
+ await requireLabAccountRole(config.usersPool,{sessionToken:input.m4SessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
+ return prepareCustomPickup(config,input,true);
+}
+async function prepareCustomPickup(config:CustomPickupConfig,input:CustomPickupInput,hosted:boolean){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY')throw Error('M11_CUSTOM_ORDER_DISABLED');
  const user=await readAuthenticatedProfile(config.usersPool,{sessionToken:input.m4SessionToken,secret:config.usersPasswordPepper});
  if(!user)throw Error('M11_CUSTOM_ORDER_IDENTITY_REQUIRED');
@@ -229,14 +246,23 @@ export async function prepareCustomizedStripeTestLabPickup(config:StripeTestLabC
  const s=receipt.snapshot;
  let coupon:CouponApplication|undefined;
  if(s.coupon){
+  if(hosted){
+   couponSettlementGuard();
+   if(process.env.TALA_HOSTED_COUPON_CONTRACT_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY'||!config.financePool)throw Error('M11_CUSTOM_HOSTED_COUPON_DISABLED');
+   const d=(await config.financePool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+   if(d?.name!=='tala_finance_v2_test'||d.local!==true)throw Error('M11_CRECE_COUPON_FINANCE_DB_ONLY');
+  }
   if(process.env.TALA_TELEGRAM_CUSTOM_COUPON_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_DISCOUNTED_PENDING_ORDER_ONLY'||s.additionalPlatformFundingMinor!=='0')throw Error('M11_CUSTOM_ORDER_COUPON_NOT_SUPPORTED');
   const h=await reserveCustomizedCouponLab(config,input);
   coupon={holdId:h.holdId,ruleId:s.coupon.ruleId,revision:s.coupon.revision,code:s.coupon.code,percentBps:s.coupon.percentBps,discountMinor:s.coupon.discountMinor,originalTotalMinor:s.totals.totalMinor,customerTotalMinor:s.finalTotalMinor,platformNetMinor:s.platformNetMinor};
  }else if(s.finalTotalMinor!==s.totals.totalMinor)throw Error('M11_CUSTOM_ORDER_COUPON_NOT_SUPPORTED');
  const cart={storeId:s.storeId,branchId:s.branchId,lines:s.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.version}))};
  const custom:CustomOrderEvidence={evidenceId:receipt.evidenceId,storeId:s.storeId,branchId:s.branchId,lines:s.lines.map(l=>({productId:l.productId,variantId:l.variantId,baseUnitMinor:l.baseUnitMinor,unitMinor:l.unitMinor,schemaDigest:l.schemaDigest,selections:l.selections,labels:l.labels})),...(coupon?{coupon}:{})};
- const result=await prepareStripeTestCheckout(config,{m4SessionToken:input.m4SessionToken,cart,idempotencyKey:'custom-review-'+receipt.evidenceId,expectedTotalMinor:s.finalTotalMinor,reviewExpires:Date.parse(receipt.expiresAt)},{fulfillment:'pickup'},async()=>({providerSessionCreated:false as const}),false,undefined,undefined,custom);
- return {...result.summary,providerSessionCreated:false as const,paymentConfirmed:false as const,customizationEvidenceId:receipt.evidenceId};
+ const result=await prepareStripeTestCheckout(config,{m4SessionToken:input.m4SessionToken,cart,idempotencyKey:'custom-review-'+receipt.evidenceId,expectedTotalMinor:s.finalTotalMinor,reviewExpires:Date.parse(receipt.expiresAt)},{fulfillment:'pickup'},async(paymentId,m4Id,orderId,totalMinor)=>{
+  if(hosted)await reserveHostedCheckoutMethodLab(config.paymentsPool,{paymentId,customerId:m4Id,orderId,totalMinor});
+  return {providerSessionCreated:false as const};
+ },hosted,undefined,undefined,custom);
+ return {...result.summary,providerSessionCreated:false as const,paymentConfirmed:false as const,customizationEvidenceId:receipt.evidenceId,...(hosted?{methodReserved:true as const,method:'hosted_checkout' as const,totalMinor:s.finalTotalMinor}:{})};
 }
 /** Internal preparation only: atomically bind the EXISTING checkout intent
  * to an active table participant and exact reviewed quote, before any stock
@@ -434,7 +460,8 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
     if(!bound||await resolveLinkedBuyer(config,input.m4SessionToken,c)!==buyerId)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
     tableContext={storeId:cart.storeId,branchId:cart.branchId,tableId:bound.table_id,sessionId:mode.sessionId};
    }
-   const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode,pricing,custom);
+   const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode,pricing,custom,Boolean(hosted&&custom));
+   if(hosted&&custom&&(!['started','reserved','order_created','payment_created'].includes(i.state)||(await c.query('SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1',[i.intent_id])).rowCount))throw Error('M11_CUSTOM_HOSTED_NONISSUANCE_CONFLICT');
    if(i.idempotency_key.startsWith('native-food-pickup-')&&(!hosted||mode.fulfillment!=='pickup'||(await c.query('SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1',[i.intent_id])).rowCount))throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    if(custom?.coupon)await bindCustomizedCouponApplicationLab(c,{actorId:m4Id,evidenceId:custom.evidenceId,intentId:i.intent_id,storeId:cart.storeId,application:custom.coupon});
    if(placeRef){
