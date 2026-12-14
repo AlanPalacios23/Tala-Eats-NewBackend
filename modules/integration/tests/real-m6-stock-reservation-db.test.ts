@@ -2373,6 +2373,19 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
   const line=(await config.ordersPool.query('SELECT unit_minor::text,quantity FROM tala_core_v2.order_lines WHERE order_id=$1',[first.orderId])).rows[0];assert.equal(line.unit_minor,'4000');assert.equal(line.quantity,2);
   assert.deepEqual(await physical(config,row),{m6:2,m1:2});assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'reserved');
   assert.equal((await config.ordersPool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyer.buyerId])).rows[0]?.n,1);
+  const {verifyBoundCustomPickupLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
+  const evidenceDb=await config.integrationPool.connect();
+  try{
+   const intent={intent_id:first.intentId,m4_customer_id:buyer.m4Id,m1_buyer_id:buyer.buyerId,m1_order_id:first.orderId,idempotency_key:'custom-review-'+receipt.evidenceId,store_id:row.storeId,branch_id:row.branchId};
+   const order={id:first.orderId,buyer_id:buyer.buyerId,total_minor:stored.total_minor,price_snapshot:stored.price_snapshot};
+   const hold=await inspectM6StockHold(config.restaurantsPool,first.intentId);assert.ok(hold);
+   assert.equal((await verifyBoundCustomPickupLab(evidenceDb,config.restaurantsPool,intent,order,hold)).evidenceId,receipt.evidenceId);
+   await assert.rejects(verifyBoundCustomPickupLab(evidenceDb,config.restaurantsPool,{...intent,m4_customer_id:other.m4Id},order,hold),/BOUND_MISMATCH/);
+   const changed=structuredClone(order);changed.price_snapshot.lines[0]!.modifierLabels=['Salsa: otra'];
+   await assert.rejects(verifyBoundCustomPickupLab(evidenceDb,config.restaurantsPool,intent,changed,hold),/BOUND_MISMATCH/);
+   await assert.rejects(verifyBoundCustomPickupLab(evidenceDb,config.restaurantsPool,intent,order,{...hold,lines:hold.lines.map(l=>({...l,variantVersion:l.variantVersion+1}))}),/BOUND_MISMATCH/);
+   await assert.rejects(verifyBoundCustomPickupLab(evidenceDb,config.restaurantsPool,{...intent,branch_id:id()},order,hold),/BOUND_MISMATCH/);
+  }finally{evidenceDb.release();}
   const {simulateCustomizedPickupPaymentLab}=await import('../adapters/telegram-offline-payment-lab.js');
   const key=randomBytes(32),originalApproval=process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;
   try{
