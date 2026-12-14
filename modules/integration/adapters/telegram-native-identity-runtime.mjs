@@ -70,7 +70,16 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    const actor=async sessionToken=>(await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']})).userId;
    customReview={preview:async(token,input)=>reviews.preview(await actor(token),input),confirm:async(token,input,review)=>reviews.confirm(await actor(token),input,review)};
   }
-  const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview}):null;
+  let deliveryPreview;
+  if(env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL||env.TELEGRAM_NATIVE_FOOD_LOCATIONS_DB_URL||env.TELEGRAM_NATIVE_FOOD_LOCATION_KEY){
+   if(env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY'||env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_DELIVERY_PREVIEW_ONLY'||env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_FOOD_LOCATION_KEY??''))throw Error('TELEGRAM_NATIVE_DELIVERY_DISABLED');
+   const locationsPool=await connect(env.TELEGRAM_NATIVE_FOOD_LOCATIONS_DB_URL,'tala_locations_v2_test');
+   const restaurantsPool=await connect(env.TELEGRAM_CATALOG_DB_URL,'tala_restaurants_v2_test');
+   const {PrivateLocationCipher}=await import('../../locations/src/crypto.ts');
+   const {createNativeFoodDeliveryPreviewLab}=await import('./telegram-native-food-delivery-preview-lab.ts');
+   deliveryPreview=createNativeFoodDeliveryPreviewLab({...config,locationsPool,restaurantsPool,locationCipher:new PrivateLocationCipher(Buffer.from(env.TELEGRAM_NATIVE_FOOD_LOCATION_KEY,'hex'))});
+  }
+  const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview}):null;
   let menu=null,tableChat=null;
   if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL){
    if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY')throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
