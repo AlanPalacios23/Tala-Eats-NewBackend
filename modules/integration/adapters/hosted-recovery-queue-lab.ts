@@ -36,9 +36,20 @@ export async function listDineInHostedRecoveryLab(pool:Pool,host:{authenticated?
 
 /** Native pickup recovery uses the existing claim/window and signed inbox.
  * Only pending claimed checkouts are eligible; no inference from timeouts. */
-export async function listNativeFoodHostedRecoveryLab(pool:Pool,host:{authenticated?:boolean;canReconcileHostedTest?:boolean},input:{limit?:number;afterIntentId?:string}={}){
+type PickupHost={authenticated?:boolean;canReconcileHostedTest?:boolean};
+type PickupPage={limit?:number;afterIntentId?:string};
+export async function listNativeFoodHostedRecoveryLab(pool:Pool,host:PickupHost,input:PickupPage={}){
+ return listPickupRecovery(pool,host,input,false);
+}
+export async function listCustomHostedRecoveryLab(pool:Pool,host:PickupHost,input:PickupPage={}){
+ return listPickupRecovery(pool,host,input,true);
+}
+async function listPickupRecovery(pool:Pool,host:PickupHost,input:PickupPage,custom:boolean){
  assertHostedExecutor();
- if(process.env.TALA_TELEGRAM_NATIVE_FOOD_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECOVERY_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY'||host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('NATIVE_FOOD_RECOVERY_DISABLED');
+ if(host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('NATIVE_FOOD_RECOVERY_DISABLED');
+ if(custom){
+  if(process.env.TALA_HOSTED_CUSTOM_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RECOVERY_ONLY'||process.env.TALA_HOSTED_CUSTOM_DURABLE_INBOX_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_DURABLE_INBOX_ONLY'||process.env.TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY')throw Error('M11_CUSTOM_HOSTED_RECOVERY_DISABLED');
+ }else if(process.env.TALA_TELEGRAM_NATIVE_FOOD_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECOVERY_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY')throw Error('NATIVE_FOOD_RECOVERY_DISABLED');
  const limit=input.limit??25;
  if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('NATIVE_FOOD_RECOVERY_LIMIT');
  const after=input.afterIntentId===undefined?null:validUuid(input.afterIntentId);
@@ -53,12 +64,12 @@ export async function listNativeFoodHostedRecoveryLab(pool:Pool,host:{authentica
    JOIN tala_integration_v2.hosted_checkout_claims q ON q.intent_id=i.intent_id
    JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id AND w.payment_id=i.m8_payment_id
    WHERE i.state='payment_created' AND i.m1_order_id IS NOT NULL
-   AND i.idempotency_key ~ '^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+   AND i.idempotency_key ~ $3
    AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=i.intent_id)
    AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=i.intent_id)
    AND EXISTS(SELECT 1 FROM tala_integration_v2.table_signed_inbox e WHERE e.intent_id=i.intent_id)
    AND ($1::uuid IS NULL OR i.intent_id>$1::uuid)
-   ORDER BY i.intent_id LIMIT $2`,[after,limit+1])).rows;
+   ORDER BY i.intent_id LIMIT $2`,[after,limit+1,'^'+(custom?'custom-review-':'native-food-pickup-')+'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'])).rows;
   await db.query('COMMIT');
   const page=rows.slice(0,limit);
   return {items:page.map(r=>({intentId:r.intent_id})),nextCursor:rows.length>limit?page[page.length-1]!.intent_id:null,testOnly:true as const,commercialReady:false as const};
