@@ -1,7 +1,7 @@
 // Single-worker private pilot storage. No raw messages, names, phone numbers or credentials.
 import {cleanRecommendationPreference} from './recommendations.mjs';
 import {cleanOnboarding} from './onboarding.mjs';
-import {cleanNativeFoodMode} from './native-food-entry.mjs';
+import {cleanNativeFoodMode,cleanNativeFoodBasket} from './native-food-entry.mjs';
 import {cleanConfiguredReviewState,cleanTableRefund} from './native-configured-review.mjs';
 import {cleanNativeMenuPage} from './native-menu.mjs';
 import {cleanNativeCartEdit,cleanNativeMenuSelection} from './native-menu-selection.mjs';
@@ -23,7 +23,10 @@ export function cleanSession(s,restore=false){
  const recommendation=cleanRecommendationPreference(s.recommendation);if(recommendation)out.recommendation=recommendation;
  const consent=cleanOnboarding(s.onboarding);if(consent)out.onboarding=consent;
  if(roles.has(s.role))out.role=s.role;
- const mode=cleanNativeFoodMode(s.nativeFoodMode);if(consent?.role==='customer'&&s.role==='customer'&&mode)out.nativeFoodMode=mode;
+ const mode=cleanNativeFoodMode(s.nativeFoodMode);if(consent?.role==='customer'&&s.role==='customer'){
+  if(mode)out.nativeFoodMode=mode;
+  const basket=cleanNativeFoodBasket(s.nativeFoodBasket,restore||mode!=='pickup');if(basket)out.nativeFoodBasket=basket;
+ }
  const menu=cleanNativeMenuPage(s.nativeMenuPage);if(consent?.role==='customer'&&menu)out.nativeMenuPage=menu;
  const selection=cleanNativeMenuSelection(s.nativeMenuSelection);if(consent?.role==='customer'&&selection)out.nativeMenuSelection=selection;
  const edit=cleanNativeCartEdit(s.nativeCartEdit);if(consent?.role==='customer'&&edit)out.nativeCartEdit=edit;
