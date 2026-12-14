@@ -32,7 +32,7 @@ export async function nativeFoodDeliveryReply(raw,basket,delivery){
  const confirm=/^(?:confirmar envio|confirmo|si,? confirmo)$/.test(t);
  const prior=cleanNativeDeliveryReview(basket);
  if(confirm&&(!prior||typeof delivery.confirm!=='function')){if(basket)delete basket.deliveryReview;return say('Primero cotiza un domicilio y revisa el importe vigente. No se solicitó un pago.');}
- if(!show&&!selected&&!confirm)return say('Estás en Food · Domicilio de prueba. Prepara un carrito para recoger, vuelve a domicilio y escribe «Mis domicilios». Todavía no hay pedidos ni pagos.');
+ if(!show&&!selected&&!confirm)return say('Estás en Food · Domicilio de prueba. Busca un platillo, agrega productos y escribe «Mis domicilios». Todavía no hay pedidos ni pagos.');
  if(basket)delete basket.deliveryReview;
  try{
   const places=await delivery.places();
@@ -44,7 +44,7 @@ export async function nativeFoodDeliveryReply(raw,basket,delivery){
   if(!p||(!confirm&&selected[2]!==key))return say('La lista de domicilios cambió. Consulta Mis domicilios nuevamente.');
   if(basket?.catalogCustomBasket?.length)return say('La entrega de productos personalizados todavía requiere integración. No voy a omitir tus ingredientes ni calcular un total parcial.');
   const cart=cleanCatalogCart(basket?.catalogCart??[]);
-  if(!cart?.length)return say('Tu carrito está vacío. Agrega productos para recoger y luego vuelve a domicilio.');
+  if(!cart?.length)return say('Tu carrito está vacío. Busca un platillo y agrega productos al carrito.');
   const input={placeId:p.id,placeVersion:p.version,cart:linkedPickupCart(cart)};
   const q=confirm?await delivery.confirm(input,prior.proof):await delivery.quote(input);
   if(!['native_fixed_lab_tariff','native_distance_lab_tariff'].includes(q?.source)||q.testOnly!==true||q.commercialReady!==false||q.coverageChecked!==true||q.orderCreated!==false||q.stockReserved!==false||q.paymentAuthorized!==false||q.placeId!==p.id||q.placeVersion!==p.version)throw Error('QUOTE_INVALID');

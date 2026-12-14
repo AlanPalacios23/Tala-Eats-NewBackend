@@ -382,3 +382,34 @@ test('Food distance quote checks tariff arithmetic and version before signing co
  bad=true;assert.match((await nativeFoodDeliveryReply(cmd,basket,delivery)).text,/No pude verificar/);
  assert.equal(basket.deliveryReview,undefined);
 });
+
+test('native delivery can search, add, edit and review directly without pickup approval',async()=>{
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9};
+ let pickupPreviews=0,deliveryReads=0;
+ const port={discover:async()=>[{name:'DEMO',branchName:'Centro'}],search:async()=>[offer],read:async()=>offer,modifierPreview:{describe:async()=>({previewOnly:true,version:1,baseUnitMinor:'10000',groups:[]})},preview:async()=>{pickupPreviews++;throw Error('PICKUP_PREVIEW_MUST_NOT_RUN');}};
+ const deliveryPreview={places:async()=>{deliveryReads++;return [];},quote:async()=>{throw Error('NOT_REQUESTED');}};
+ const entry=createNativeFoodEntry({env,allowed,deliveryPreview,registration:{withCustomer:async(u,work)=>work('token')}});
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'}};
+ await entry.handle(update('pedir a domicilio'),port,session);
+ assert.equal(session.nativeFoodMode,'delivery');
+ assert.match((await entry.handle(update('busca tacos'),port,session)).text,/Tacos al pastor/);
+ assert.equal(cleanSession(session).nativeFoodBasket.catalogChoices.offers.length,1);
+ assert.equal(cleanSession(session,true).nativeFoodBasket.catalogChoices,undefined);
+ assert.match((await entry.handle(update('agrega 2 opcion 1'),port,session)).text,/Agregué 2/);
+ assert.equal(session.nativeFoodBasket.catalogCart[0].quantity,2);
+ const shown=await entry.handle(update('Mi carrito'),port,session);
+ assert.match(shown.text,/2 × Tacos al pastor/);assert.match(shown.text,/Mis domicilios/);assert.doesNotMatch(shown.text,/Total para recoger/);
+ assert.equal(session.nativeFoodBasket.catalogReview,undefined);
+ assert.match((await entry.handle(update('cambia producto 1 a 3'),port,session)).text,/actualicé/);
+ assert.equal(session.nativeFoodBasket.catalogCart[0].quantity,3);
+ assert.equal(cleanSession(session,true).nativeFoodBasket.catalogCart[0].quantity,3);
+ assert.match((await entry.handle(update('Mis domicilios'),port,session)).text,/No tienes domicilios ficticios/);
+ assert.equal(deliveryReads,1);
+ assert.match((await entry.handle(update('confirmo'),port,session)).text,/Primero cotiza/);
+ await entry.handle(update('pagar'),port,session);assert.equal(pickupPreviews,0);
+ assert.equal(session.nativeFoodBasket.catalogReview,undefined);
+ const denied=createNativeFoodEntry({env,allowed,deliveryPreview,registration:{withCustomer:async(u,work)=>{await work('token');throw Error('TELEGRAM_NATIVE_ACCOUNT_DENIED');}}});
+ const before=structuredClone(session);await denied.handle(update('quita producto 1'),port,session);assert.deepEqual(session,before);
+ assert.match((await entry.handle(update('quita producto 1'),port,session)).text,/quité/);
+ assert.deepEqual(session.nativeFoodBasket.catalogCart,[]);
+});
