@@ -53,9 +53,12 @@ const operationId=(visitId,code,updateId)=>{
  const s=createHash('sha256').update(JSON.stringify(['telegram-group-set:v1',visitId,code,updateId])).digest('hex');
  return s.slice(0,8)+'-'+s.slice(8,12)+'-4'+s.slice(13,16)+'-8'+s.slice(17,20)+'-'+s.slice(20,32);
 };
-function cartText(cart){
- const own=cart.ownQuote,group=cart.quote;
- return 'Tu selección de prueba:\n'+(own?.lines?.length?own.lines.map(l=>l.quantity+' × '+l.name+' · '+money(BigInt(l.unitMinor)*BigInt(l.quantity))).join('\n'):'Aún no tienes productos.')+'\nTu total estimado: '+money(own?.totalMinor??0)+' MXN\nTotal de la mesa: '+money(group?.totalMinor??0)+' MXN\nNo se reservó inventario ni se realizó ningún cobro.';
+function cartText(cart,labels){
+ const own=cart?.ownQuote,group=cart?.quote;
+ const details=labels.length?labels.join('\n'):'Aún no tienes productos. Explora el menú para elegir algo.';
+ const ownTotal=own?.totalMinor!=null?'Tu total estimado: '+money(own.totalMinor)+' MXN':labels.length?'Tu total estimado: no disponible':'Tu total estimado: $0.00 MXN';
+ const groupTotal=group?.totalMinor!=null?'Total estimado de la mesa: '+money(group.totalMinor)+' MXN':'Total estimado de la mesa: no disponible';
+ return ['Mi carrito',details,ownTotal+'\n'+groupTotal,...(!cart||labels.length&&!own?['No hay total confirmado. Puedes quitar productos o volver a consultar el menú.']:[]),'No se reservó inventario ni se realizó ningún cobro.'].join('\n\n');
 }
 async function showOwnCart(session,port,now){
  delete session.nativeMenuSelection;delete session.nativeCartEdit;
@@ -74,7 +77,8 @@ async function showOwnCart(session,port,now){
   let name=q?.name;
   if(!name){try{name=cleanOffer(await port.read({...port.visit,variantId:l.variantId}))?.name;}catch{/* unavailable catalog */}}
   name??='Producto '+(i+1)+' (requiere revisión)';
-  labels.push((i+1)+'. '+l.quantity+' × '+name);
+  const subtotal=q&&q.quantity===l.quantity&&typeof q.unitMinor==='string'&&/^[0-9]+$/.test(q.unitMinor)?' · '+money(BigInt(q.unitMinor)*BigInt(l.quantity))+' MXN':'';
+  labels.push((i+1)+'. '+l.quantity+' × '+name+subtotal);
   keyboard.push([{text:'Editar '+(i+1),callback_data:'native:edit:'+(i+1)+':'+code},...(edit.lines.length>45?[]:[{text:'Quitar '+(i+1),callback_data:'native:remove:'+(i+1)+':'+code}])]);
  }
  const custom=(own.customLines??[]).map((l,i)=>(i+1)+'. '+l.quantity+' × '+l.name+' ('+l.labels.join(', ')+')');
@@ -88,7 +92,7 @@ async function showOwnCart(session,port,now){
  }
  if(typeof port.restore==='function')keyboard.push([{text:'Recuperar mi carrito',callback_data:'native:review:4:'+code}]);
  await port.assertVisit();
- return {text:(quote?cartText(quote):'Tu carrito requiere una nueva cotización. No hay total confirmado.')+(labels.length?'\n\nTus productos:\n'+labels.join('\n'):''),...(keyboard.length?{reply_markup:{inline_keyboard:keyboard}}:{})};
+ return {text:cartText(quote,labels),reply_markup:keyboard.length?{inline_keyboard:keyboard}:{keyboard:[[{text:'Ver menú'}],[{text:'Bebidas'},{text:'Postres'}]],resize_keyboard:true,one_time_keyboard:true}};
 }
 export async function nativeSelectionReply(raw,session,port,updateId,now=Date.now()){
  const intent=selectionIntent(raw);
