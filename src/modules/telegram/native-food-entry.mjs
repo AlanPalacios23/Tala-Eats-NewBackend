@@ -37,24 +37,34 @@ const keyboard={keyboard:[[{text:'Ver restaurantes para recoger'}],[{text:'Pedir
 export function createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout}){
  if(env?.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!==NATIVE_FOOD_APPROVAL||typeof registration?.withCustomer!=='function'||!(allowed instanceof Set))throw Error('TELEGRAM_NATIVE_FOOD_DISABLED');
  if((pickupCheckout||env.TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL)&&(env.TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_CHAT_CHECKOUT_ONLY'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof pickupCheckout?.prepare!=='function'||typeof pickupCheckout?.recover!=='function'||typeof pickupCheckout?.issue!=='function'))throw Error('TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_DISABLED');
+ const customEnabled=env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_ONLY';
+ if((env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_APPROVAL||pickupCheckout?.prepareCustom||pickupCheckout?.issueCustom)&&(!customEnabled||!pickupCheckout||typeof pickupCheckout.prepareCustom!=='function'||typeof pickupCheckout.issueCustom!=='function'||typeof customReview?.confirm!=='function'||env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_EVIDENCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_EVIDENCE_ONLY'))throw Error('TELEGRAM_NATIVE_CUSTOM_CHAT_CHECKOUT_DISABLED');
  async function paymentReply(token,working,recoverOnly){
-  const reviewed=cleanCheckoutReview(working.catalogReview,working.catalogCart);
+  const reviewed=cleanCheckoutReview(working.catalogReview,working.catalogCart),signed=cleanNativeFoodCustomReview(working);
+  let expectedTotal,customPurchase=false;
   try{
    // Recover the authoritative pending order before any new preparation.
    let pending=await pickupCheckout.recover(token);
    const recovered=Boolean(pending);
    if(!pending){
     if(recoverOnly)return {text:'No encontré un pago pendiente recuperable en tu cuenta de prueba. Revisa tu carrito antes de iniciar otro pedido.',reply_markup:keyboard};
-    if(working.catalogCustomBasket?.length)return {text:'El pago de pedidos personalizados todavía no está conectado. Conservé tu carrito.',reply_markup:keyboard};
-    if(!reviewed||reviewed.status!=='confirmed'||reviewed.expires<=Date.now())return {text:'Primero revisa tu carrito y confirma la cotización vigente. Después escribe «Pagar».',reply_markup:keyboard};
-    pending=await pickupCheckout.prepare(token,{cart:linkedPickupCart(working.catalogCart),review:reviewed,confirmed:true});
+    if(working.catalogCustomBasket?.length){
+     if(!customEnabled)return {text:'El pago de pedidos personalizados todavía no está conectado. Conservé tu carrito.',reply_markup:keyboard};
+     if(!signed||signed.status!=='confirmed'||signed.proof.expires<=Date.now()||!signed.evidenceId)return {text:'Primero revisa y confirma la cotización personalizada vigente. Después escribe «Pagar».',reply_markup:keyboard};
+     expectedTotal=signed.totalMinor;customPurchase=true;
+     pending=await pickupCheckout.prepareCustom(token,{evidenceId:signed.evidenceId,totalMinor:expectedTotal,confirmed:true});
+    }else{
+     if(!reviewed||reviewed.status!=='confirmed'||reviewed.expires<=Date.now())return {text:'Primero revisa tu carrito y confirma la cotización vigente. Después escribe «Pagar».',reply_markup:keyboard};
+     expectedTotal=reviewed.totalMinor;
+     pending=await pickupCheckout.prepare(token,{cart:linkedPickupCart(working.catalogCart),review:reviewed,confirmed:true});
+    }
    }
-   if(!pending||pending.status!=='awaiting_payment'||pending.paymentConfirmed!==false||pending.testOnly!==true||pending.commercialReady!==false||typeof pending.orderId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(pending.orderId)||!/^[1-9][0-9]{0,8}$/.test(pending.totalMinor??'')||(!recovered&&pending.totalMinor!==reviewed.totalMinor))throw Error('TELEGRAM_NATIVE_PICKUP_PENDING_MISMATCH');
-   const link=await pickupCheckout.issue(token,pending.orderId);
+   if(!pending||pending.status!=='awaiting_payment'||pending.paymentConfirmed!==false||pending.testOnly!==true||pending.commercialReady!==false||typeof pending.orderId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(pending.orderId)||!/^[1-9][0-9]{0,8}$/.test(pending.totalMinor??'')||(!recovered&&(pending.totalMinor!==expectedTotal||Boolean(pending.customPickup)!==customPurchase))||(pending.customPickup===true&&!customEnabled))throw Error('TELEGRAM_NATIVE_PICKUP_PENDING_MISMATCH');
+   const link=await (pending.customPickup===true?pickupCheckout.issueCustom:pickupCheckout.issue)(token,pending.orderId);
    const url=new URL(link?.url);
    if(url.origin!=='https://checkout.stripe.com'||url.username||url.password||link.orderId!==pending.orderId||link.totalMinor!==pending.totalMinor||link.paymentConfirmed!==false||link.testOnly!==true||link.commercialReady!==false||link.providerSessionCreated!==true||!/^cs_test_[A-Za-z0-9_]{8,256}$/.test(link.sessionId??'')||!url.pathname.split('/').includes(link.sessionId)||link.expiresAt!==pending.checkoutExpiresAt||Date.parse(link.expiresAt)<=Date.now())throw Error('TELEGRAM_NATIVE_PICKUP_LINK_INVALID');
-   delete working.catalogReview;
-   if(!recovered){working.catalogCart=[];delete working.catalogChoices;}
+   delete working.catalogReview;delete working.customReview;
+   if(!recovered){working.catalogCart=[];delete working.catalogChoices;delete working.catalogCustomBasket;}
    const amount=(Number(pending.totalMinor)/100).toFixed(2);
    const text=[recovered?'Recuperé tu pedido pendiente de prueba.':'Tu pedido de prueba está reservado.','Pedido #'+pending.orderId.slice(0,8).toUpperCase(),'Total: $'+amount+' MXN','Pago pendiente de verificación. No se realizará un cobro real.'].join('\n');
    return {text,reply_markup:{inline_keyboard:[[{text:'Abrir Stripe Checkout TEST',url:url.href}]]}};
@@ -133,6 +143,8 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
         }
         if(answer){
          const reviewed=cleanCheckoutReview(working.catalogReview,working.catalogCart);
+         const signedReview=cleanNativeFoodCustomReview(working);
+         if(customEnabled&&confirm&&signedReview?.status==='confirmed'&&signedReview.evidenceId&&signedReview.proof.expires>Date.now())return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Cotización personalizada confirmada. Escribe «Pagar» para reservar tu pedido y abrir Stripe Checkout TEST. Aún no se creó ningún pedido ni se solicitó un pago.',reply_markup:keyboard}};
          if(pickupCheckout&&confirm&&reviewed?.status==='confirmed'&&reviewed.expires>Date.now()&&!working.catalogCustomBasket?.length){
           return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Cotización confirmada. Escribe «Pagar» para reservar tu pedido y abrir Stripe Checkout TEST. Aún no se creó ningún pedido ni se solicitó un pago.',reply_markup:keyboard}};
          }
