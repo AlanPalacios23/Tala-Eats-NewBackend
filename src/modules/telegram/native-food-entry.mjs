@@ -58,6 +58,7 @@ export function createNativeFoodEntry({env,registration,allowed}){
         const working={role:'customer',...cleanNativeFoodBasket(session.nativeFoodBasket)};
         // Cart edits must check modifiers too; absent modifier contract is not permission.
         const guarded={read:ref=>port.read(ref),search:q=>port.search(q),modifierPreview:port.modifierPreview??{describe:async()=>{throw Error('TELEGRAM_FOOD_MODIFIER_VERIFICATION_REQUIRED');}},...(typeof port.preview==='function'?{preview:cart=>port.preview(cart)}:{})};
+        if(!guarded.preview)delete working.catalogReview;
         const confirm=/^(?:confirmar pedido|confirmo|si,? confirmo)$/.test(t);
         // No confirmation from a local estimate or an expired/missing review.
         if(confirm&&(!guarded.preview||!cleanCheckoutReview(working.catalogReview,working.catalogCart)||working.catalogReview.expires<=Date.now())){
