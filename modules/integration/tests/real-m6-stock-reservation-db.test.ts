@@ -2774,7 +2774,7 @@ test('5I.2 synthetic sponsor approval is immutable, revocable, bounded and never
 
 test('Native Food pickup prepares one owned pending TEST order and durable window without a provider call',{skip:!enabled,timeout:120000},async(t)=>{
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY',TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DURABLE_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_DURABLE_EVIDENCE_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY'};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY',TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DURABLE_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_DURABLE_EVIDENCE_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY',TALA_TELEGRAM_NATIVE_FOOD_COMMITTED_RECOVERY_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_COMMITTED_RECOVERY_ONLY'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  try{
   const {createNativeFoodPickupPreparationLab}=await import('../adapters/telegram-native-food-pickup-preparation-lab.js');
@@ -3022,6 +3022,32 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   await assert.rejects(expireUncommittedNativeFoodPickupLab(config,cancelHost,next.intentId),/PARTIAL_RECONCILIATION_REQUIRED/);
   await cancelUnissuedNativeFoodPickupLab(config,cancelHost,next.intentId,'cancel_before_issue');
   assert.deepEqual(await physical(f.config,partial),{m6:4,m1:4});
+
+  // Crash after local M1 and M8 commits, before their pointers/window reach M11.
+  const committedFixture=await setup(f.config,4,'Tacos recuperación local DEMO '+id().slice(0,8));
+  const original=await reserveNative(config,{m4SessionToken:other.sessionToken,cart:committedFixture.cart,idempotencyKey:'native-food-pickup-'+id(),expectedTotalMinor:'3745',reviewExpires:Date.now()+240000});
+  const originalHold=await inspectM6StockHold(config.restaurantsPool,original.intentId);
+  assert.ok(originalHold);
+  await assert.rejects(restarted.recover(other.sessionToken),/RECONCILIATION_REQUIRED/);
+  await assert.rejects(restarted.repairCommitted(buyer.sessionToken,original.intentId),/COMMITTED_RECOVERY_REQUIRED/);
+  // Disposable CI fixture simulates missing pointers, never changes immutable evidence.
+  await config.integrationPool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='reserved',m1_order_id=NULL,m8_payment_id=NULL WHERE intent_id=$1",[original.intentId]);
+  delete process.env.TALA_TELEGRAM_NATIVE_FOOD_COMMITTED_RECOVERY_APPROVAL;
+  await assert.rejects(restarted.repairCommitted(other.sessionToken,original.intentId),/COMMITTED_RECOVERY_DISABLED/);
+  process.env.TALA_TELEGRAM_NATIVE_FOOD_COMMITTED_RECOVERY_APPROVAL=flags.TALA_TELEGRAM_NATIVE_FOOD_COMMITTED_RECOVERY_APPROVAL;
+  const repaired=await restarted.repairCommitted(other.sessionToken,original.intentId);
+  assert.equal(repaired.orderId,original.orderId);assert.equal(repaired.paymentId,original.paymentId);
+  assert.equal(repaired.checkoutExpiresAt,new Date((Math.floor(Date.parse(originalHold.expiresAt)/1000)-300)*1000).toISOString());
+  assert.deepEqual(await restarted.repairCommitted(other.sessionToken,original.intentId),repaired);
+  assert.deepEqual(await restarted.recover(other.sessionToken),repaired);
+  assert.deepEqual(await physical(f.config,committedFixture),{m6:3,m1:3});
+  assert.equal((await config.ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE restaurant_id=$1',[committedFixture.restaurantId])).rows[0]!.n,1);
+  assert.equal((await paymentsPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_payments_v2.payments WHERE order_ref=$1',[original.orderId])).rows[0]!.n,1);
+  assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[original.intentId])).rowCount,0);
+  assert.equal((await inspectM6StockHold(config.restaurantsPool,original.intentId))?.expiresAt,originalHold.expiresAt);
+  await cancelUnissuedNativeFoodPickupLab(config,cancelHost,original.intentId,'cancel_before_issue');
+  assert.deepEqual(await physical(f.config,committedFixture),{m6:4,m1:4});
+  await assert.rejects(restarted.repairCommitted(other.sessionToken,original.intentId),/COMMITTED_RECOVERY_REQUIRED/);
 
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([paymentsPool.end(),f.close()]);}
 });

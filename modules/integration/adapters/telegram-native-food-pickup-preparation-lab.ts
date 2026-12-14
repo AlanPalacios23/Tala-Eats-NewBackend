@@ -6,7 +6,7 @@ import {requireLabAccountRole} from '../../users/src/auth.js';
 import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Pickup,type LinkedPickupCart} from './catalog-checkout-lab.js';
 import {createWhatsAppFoodCatalogLab} from './whatsapp-food-catalog-lab.js';
 import {createTelegramModifierPreviewLab} from './telegram-modifier-preview-lab.js';
-import {reserveHostedStripeTestLabPickup} from './stripe-test-checkout-lab.js';
+import {reserveHostedStripeTestLabPickup,repairCommittedNativeFoodPickupLab} from './stripe-test-checkout-lab.js';
 import {prepareOwnedCheckoutPlanLab,persistOwnedHostedWindowLab,type CheckoutPlanLabConfig} from './owned-checkout-plan-lab.js';
 import {assertTelegramPurchasePreflight} from './telegram-purchase-lab.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
@@ -64,6 +64,18 @@ export function createNativeFoodPickupPreparationLab(c:CheckoutPlanLabConfig){
    const body=new URLSearchParams(plan.request.body);body.set('expires_at',String(Math.floor(window.expires_at.getTime()/1000)));
    if(createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex')!==window.request_hash)throw Error('TELEGRAM_NATIVE_PICKUP_WINDOW_CHANGED');
    return {intentId:row.intent_id,orderId:p.orderId,paymentId:p.paymentId,totalMinor:plan.snapshot.totalMinor,currency:'MXN' as const,status:'awaiting_payment' as const,checkoutExpiresAt:window.expires_at.toISOString(),providerSessionCreated:window.provider_created,paymentConfirmed:false as const,executable:false as const,testOnly:true as const,commercialReady:false as const};
+  },
+  /** Explicit recovery, never invoked by the read-only recover method.
+   * Reconstruct from durable local evidence, not a new conversational review. */
+  async repairCommitted(sessionToken:string,intentId:string){
+   if(typeof intentId!=='string'||!uuid.test(intentId))throw Error('TELEGRAM_NATIVE_PICKUP_ORDER_INVALID');
+   await ownedBuyer(sessionToken);
+   const pending=await repairCommittedNativeFoodPickupLab(c,{sessionToken,intentId});
+   const input={sessionToken,orderId:pending.orderId,paymentId:pending.paymentId};
+   const plan=await prepareOwnedCheckoutPlanLab(c,input);
+   if(plan.intentId!==pending.intentId||plan.snapshot.totalMinor!==pending.totalMinor)throw Error('TELEGRAM_NATIVE_PICKUP_PENDING_MISMATCH');
+   const window=await persistOwnedHostedWindowLab(c,input);
+   return {...pending,currency:'MXN' as const,status:'awaiting_payment' as const,checkoutExpiresAt:window.expiresAt,executable:false as const};
   },
   async prepare(sessionToken:string,input:Input){
    guard(c);
