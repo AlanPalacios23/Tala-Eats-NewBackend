@@ -2813,10 +2813,12 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   const order=(await config.ordersPool.query<{status:string;payment_status:string}>('SELECT status,payment_status FROM tala_core_v2.orders WHERE id=$1',[pending.orderId])).rows[0]!;
   assert.equal(order.status,'awaiting_payment');assert.equal(order.payment_status,'pending');
   const second=await setup(f.config,4,'Tacos otro nativo DEMO '+id().slice(0,8));
-  const secondPending=await preparation.prepare(buyer.sessionToken,{cart:second.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true});
-  await assert.rejects(restarted.recover(buyer.sessionToken),/MULTIPLE_PENDING/);
-  assert.deepEqual(await restarted.recover(buyer.sessionToken,secondPending.orderId),secondPending);
-  assert.deepEqual(await restarted.recover(buyer.sessionToken,pending.orderId),pending);
+  const secondInput={cart:second.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true as const};
+  await assert.rejects(preparation.prepare(buyer.sessionToken,secondInput),/PENDING_CHECKOUT_EXISTS/);
+  await assert.rejects(config.integrationPool.query(`INSERT INTO tala_integration_v2.stripe_test_checkout_intents(m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id)
+   SELECT m4_customer_id,m1_buyer_id,$2,request_hash,store_id,branch_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1`,[pending.intentId,'native-food-pickup-'+id()]),/ux_native_food_buyer_pending/);
+  assert.deepEqual(await physical(f.config,second),{m6:4,m1:4});
+  assert.deepEqual(await restarted.recover(buyer.sessionToken),pending);
   const {issueNativeFoodPickupHostedLinkLab}=await import('../adapters/telegram-hosted-session-lab.js');
   const sessionId='cs_test_Tala'+randomBytes(12).toString('hex'),expires=Math.floor(Date.parse(pending.checkoutExpiresAt)/1000);
   const url='https://checkout.stripe.com/c/pay/'+sessionId;
@@ -2870,6 +2872,8 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
   assert.equal((await paymentsPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type='FundsConfirmed.v1'",[pending.paymentId])).rows[0]!.n,1);
   assert.equal(await restarted.recover(buyer.sessionToken,pending.orderId),null);
+  const secondPending=await preparation.prepare(buyer.sessionToken,{...secondInput,review:{...secondInput.review,expires:Date.now()+240000}});
+  assert.deepEqual(await restarted.recover(buyer.sessionToken),secondPending);
   const expId='cs_test_Tala'+randomBytes(12).toString('hex'),expBase={...response,id:expId,client_reference_id:secondPending.orderId,metadata:{order_id:secondPending.orderId,m8_payment_id:secondPending.paymentId},expires_at:Math.floor(Date.parse(secondPending.checkoutExpiresAt)/1000),url:'https://checkout.stripe.com/c/pay/'+expId};
   let expired=false,ambiguous=false;
   let expiryPosts=0;
@@ -2982,6 +2986,22 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   await config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[claimed.intentId]);
   await assert.rejects(cancelUnissuedNativeFoodPickupLab(config,cancelHost,claimed.intentId,'cancel_before_issue'),/NONISSUANCE_CONFLICT/);
   assert.deepEqual(await physical(f.config,sixth),{m6:3,m1:3});
+
+  // Concurrent different reviews, even from two adapter instances, must
+  // produce only one reservation and one pending order.
+  const concurrent=await setup(f.config,4,'Tacos compras simultáneas DEMO '+id().slice(0,8));
+  const attempts=[preparation,restarted].map(port=>port.prepare(other.sessionToken,{cart:concurrent.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true}));
+  const outcomes=await Promise.allSettled(attempts);
+  const winners=outcomes.filter(x=>x.status==='fulfilled');
+  const losers=outcomes.filter(x=>x.status==='rejected');
+  assert.equal(winners.length,1);assert.equal(losers.length,1);
+  assert.match(String(losers[0]!.reason),/PENDING_CHECKOUT_EXISTS/);
+  const winner=winners[0]!.value;
+  assert.deepEqual(await preparation.recover(other.sessionToken),winner);
+  assert.deepEqual(await physical(f.config,concurrent),{m6:3,m1:3});
+  assert.equal((await config.ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE restaurant_id=$1',[concurrent.restaurantId])).rows[0]!.n,1);
+  await cancelUnissuedNativeFoodPickupLab(config,cancelHost,winner.intentId,'cancel_before_issue');
+  assert.deepEqual(await physical(f.config,concurrent),{m6:4,m1:4});
 
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([paymentsPool.end(),f.close()]);}
 });
