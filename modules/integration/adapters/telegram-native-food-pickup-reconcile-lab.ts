@@ -1,6 +1,7 @@
 /** Native Food terminal evidence boundary. Host-only, no chat authority.
  * Reuse the existing signed M8 and M11 pickup reconciliation implementation.
  * Never infer paid or expired from chat, a redirect, or a local timeout. */
+import {createNativeFoodSignedInboxLab} from './telegram-native-food-signed-inbox-lab.js';
 import {validUuid} from '../src/events.js';
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
 import {reconcileHostedPaidLab,reconcileHostedExpiredLab} from './hosted-paid-reconcile-lab.js';
@@ -39,10 +40,22 @@ async function requireNativePickup(c:StripeTestLabConfig,host:Host,intentId:stri
  if(method.rowCount!==1)throw Error('TELEGRAM_NATIVE_PICKUP_TERMINAL_BINDING_REQUIRED');
 }
 export async function reconcileNativeFoodPickupPaidLab(c:StripeTestLabConfig,client:Client,host:Host,input:PaidInput){
+ if(input.sessionEvent.receivedAt!==undefined||input.intentEvent.receivedAt!==undefined)throw Error('TELEGRAM_NATIVE_INBOX_RECEIPT_REQUIRED');
  await requireNativePickup(c,host,input.intentId);
  return reconcileHostedPaidLab(c,client,host,{intentId:input.intentId,secret:input.secret,sessionEvent:input.sessionEvent,intentEvent:input.intentEvent,nativePickupRecovery:true});
 }
 export async function reconcileNativeFoodPickupExpiredLab(c:StripeTestLabConfig,client:Client,host:Host,input:ExpiredInput){
+ if(input.sessionEvent.receivedAt!==undefined)throw Error('TELEGRAM_NATIVE_INBOX_RECEIPT_REQUIRED');
  await requireNativePickup(c,host,input.intentId);
  return reconcileHostedExpiredLab(c,client,host,{intentId:input.intentId,secret:input.secret,sessionEvent:input.sessionEvent,nativePickupRecovery:true});
+}
+
+/** A delayed event is eligible only after reading its authenticated receipt
+ * from the private encrypted inbox. The caller cannot provide receipt time. */
+export async function reconcileNativeFoodPickupInboxLab(c:StripeTestLabConfig,client:Client,host:Host,input:{intentId:string;secret:string}){
+ await requireNativePickup(c,host,input.intentId);
+ const evidence=await createNativeFoodSignedInboxLab(c.integrationPool,host,input.secret).read(input.intentId);
+ if(!evidence)return null;
+ if(evidence.kind==='paid')return reconcileHostedPaidLab(c,client,host,{intentId:input.intentId,secret:input.secret,sessionEvent:evidence.sessionEvent,intentEvent:evidence.intentEvent,nativePickupRecovery:true});
+ return reconcileHostedExpiredLab(c,client,host,{intentId:input.intentId,secret:input.secret,sessionEvent:evidence.sessionEvent,nativePickupRecovery:true});
 }

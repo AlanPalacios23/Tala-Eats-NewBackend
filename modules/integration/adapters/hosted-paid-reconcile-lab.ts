@@ -15,9 +15,9 @@ import {cancelExpiredHostedLabOrder} from '../m1-extension/stripe-test-orders.js
 import {inspectM6StockHold,releaseM6BranchStock} from '../m6-extension/reservations.js';
 const object=(v:unknown):Record<string,unknown>=>{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('M13_HOSTED_EVENT_INVALID');return v as Record<string,unknown>;};
 type Signed={raw:Buffer;signature:string;receivedAt?:number};
-async function signedEvent(secret:string,input:Signed,mode:'pickup'|'dine_in'){
+async function signedEvent(secret:string,input:Signed,mode:'pickup'|'dine_in',nativePickup=false){
  if(input.receivedAt!==undefined){
-  if(mode!=='dine_in')throw Error('M13_DURABLE_EVIDENCE_DENIED');
+  if(mode!=='dine_in'&&!(nativePickup&&process.env.TALA_TELEGRAM_NATIVE_FOOD_DURABLE_EVIDENCE_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_FOOD_DURABLE_EVIDENCE_ONLY'))throw Error('M13_DURABLE_EVIDENCE_DENIED');
   await verifyReceivedM8TestSignature(secret,input.raw,input.signature,input.receivedAt);
  }else await verifyM8TestSignature(secret,input.raw,input.signature);
  const e=object(JSON.parse(input.raw.toString('utf8'))),data=object(e.data),o=object(data.object);
@@ -53,7 +53,7 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
  const nativePickup=input.nativePickupRecovery===true;
  if(nativePickup&&(mode!=='pickup'||process.env.TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY'))throw Error('TELEGRAM_NATIVE_PICKUP_RECONCILE_DISABLED');
  if(mode==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY')throw Error('DINE_IN_HOSTED_RECONCILIATION_DISABLED');
- const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent,mode),pi=await signedEvent(input.secret,input.intentEvent,mode);
+ const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent,mode,nativePickup),pi=await signedEvent(input.secret,input.intentEvent,mode,nativePickup);
  if(e.type!=='checkout.session.completed'||e.o.object!=='checkout.session'||e.o.status!=='complete'||e.o.payment_status!=='paid'||pi.type!=='payment_intent.succeeded'||pi.o.object!=='payment_intent'||pi.o.status!=='succeeded')throw Error('M13_HOSTED_EVENT_INVALID');
  await Promise.all([local(c.integrationPool,'tala_integration_v2_test'),local(c.ordersPool,'tala_core_v2_test'),local(c.paymentsPool,'tala_payments_v2_test'),local(c.restaurantsPool,'tala_restaurants_v2_test')]);
  const row=(await c.integrationPool.query<{session_id:string;expires:number;m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;state:string;store_id:string;branch_id:string;idempotency_key:string;request_hash:string}>(`SELECT COALESCE(s.session_id,$2::text) AS session_id,extract(epoch from w.expires_at)::int AS expires,i.m1_order_id,i.m8_payment_id,i.m4_customer_id,i.m1_buyer_id,i.state,i.store_id,i.branch_id,i.idempotency_key,i.request_hash FROM tala_integration_v2.hosted_checkout_claims q JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=q.intent_id JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=q.intent_id LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=q.intent_id WHERE i.intent_id=$1 AND i.state IN ('payment_created','verified') AND (s.session_id IS NOT NULL OR ($2::text IS NOT NULL AND i.state='payment_created'))`,[id,(mode==='dine_in'||nativePickup)&&typeof e.o.id==='string'?e.o.id:null])).rows[0];
@@ -126,7 +126,7 @@ export async function reconcileHostedExpiredLab(c:StripeTestLabConfig,client:Ret
  const nativePickup=input.nativePickupRecovery===true;
  if(nativePickup&&(mode!=='pickup'||process.env.TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY'))throw Error('TELEGRAM_NATIVE_PICKUP_RECONCILE_DISABLED');
  if(mode==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY')throw Error('DINE_IN_HOSTED_RECONCILIATION_DISABLED');
- const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent,mode);
+ const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent,mode,nativePickup);
  if(e.type!=='checkout.session.expired'||e.o.object!=='checkout.session'||e.o.status!=='expired'||e.o.payment_status!=='unpaid'||e.o.payment_intent!==null)throw Error('M13_HOSTED_EXPIRY_UNPROVEN');
  await Promise.all([local(c.integrationPool,'tala_integration_v2_test'),local(c.ordersPool,'tala_core_v2_test'),local(c.paymentsPool,'tala_payments_v2_test'),local(c.restaurantsPool,'tala_restaurants_v2_test')]);
  const db=await c.integrationPool.connect();let lock:string|undefined,destroy=false;
