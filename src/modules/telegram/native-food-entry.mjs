@@ -54,12 +54,23 @@ export function createNativeFoodEntry({env,registration,allowed}){
       if(current==='pickup'&&typeof port.read==='function'&&typeof port.search==='function'){
        const raw=update.message.text,t=normalizeCustomerText(raw);
        // Never accept legacy callback payloads, payment commands or table actions here.
-       if(!/^(?:catalog:|native:|demo:|role:)/.test(t)&&!/^\/?start\b/.test(t)&&!/^(?:pagar|quiero pagar|finalizar pedido|confirmar pedido|confirmo|si,? confirmo)$/.test(t)){
+       if(!/^(?:catalog:|native:|demo:|role:)/.test(t)&&!/^\/?start\b/.test(t)&&!/^(?:pagar|quiero pagar|finalizar pedido)$/.test(t)){
         const working={role:'customer',...cleanNativeFoodBasket(session.nativeFoodBasket)};
         // Cart edits must check modifiers too; absent modifier contract is not permission.
         const guarded={read:ref=>port.read(ref),search:q=>port.search(q),modifierPreview:port.modifierPreview??{describe:async()=>{throw Error('TELEGRAM_FOOD_MODIFIER_VERIFICATION_REQUIRED');}},...(typeof port.preview==='function'?{preview:cart=>port.preview(cart)}:{})};
+        const confirm=/^(?:confirmar pedido|confirmo|si,? confirmo)$/.test(t);
+        // No confirmation from a local estimate or an expired/missing review.
+        if(confirm&&(!guarded.preview||!cleanCheckoutReview(working.catalogReview,working.catalogCart)||working.catalogReview.expires<=Date.now())){
+         delete working.catalogReview;
+         return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Primero revisa tu carrito con una cotización vigente validada por el backend. No se creó ningún pedido ni se solicitó un pago.',reply_markup:keyboard}};
+        }
         const answer=await catalogCartReply(t==='mi carrito'?'carrito':raw,working,guarded)??await catalogReply(raw,working,{discover:()=>port.discover(),search:q=>port.search(q)});
-        if(answer)return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:answer.text.replace(' Si estás de acuerdo, puedes decir «sí, confirmo».','')+'\n\nPuedes elegir por número, pedir una cantidad o escribir «Mi carrito». No hay reserva ni pago.',reply_markup:keyboard}};
+        if(answer){
+         const reviewed=cleanCheckoutReview(working.catalogReview,working.catalogCart);
+         const text=answer.text.replace(' Si estás de acuerdo, puedes decir «sí, confirmo».','');
+         const guidance=reviewed?.status==='reviewed'&&reviewed.expires>Date.now()&&text.includes('Cotización M6/M1 conciliada')?'\nPuedes decir «sí, confirmo» para aprobar únicamente esta cotización. El pago aún no está habilitado.':'';
+         return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:text+guidance+'\n\nPuedes elegir por número, pedir una cantidad o escribir «Mi carrito». No hay reserva ni pago.',reply_markup:keyboard}};
+        }
        }
       }
       return {next:current,reply:{text:'Estás en Food. El pago y las entregas aún no están habilitados aquí. Puedes consultar restaurantes para recoger o volver al menú de mesa.',reply_markup:keyboard}};
