@@ -2417,6 +2417,25 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
    const plainArgs={m4SessionToken:other.sessionToken,cart:plainRow.cart,idempotencyKey:'native-food-pickup-'+id(),expectedTotalMinor:'3745',reviewExpires:Date.now()+240000};
    const another=await createTelegramCustomizedCheckoutLab(config).preview(other.m4Id,{...input,cart:{...input.cart,lines:[{...input.cart.lines[0]!,quantity:1}]}});
    const anotherEvidence=await createTelegramCustomCheckoutEvidenceLab(config).record(other.m4Id,id(),{...input,cart:{...input.cart,lines:[{...input.cart.lines[0]!,quantity:1}]}},another.review);
+   const {reserveHostedCustomizedStripeTestLabPickup}=await import('../adapters/stripe-test-checkout-lab.js');
+   const {recoverOwnedCustomHostedPickupLab}=await import('../adapters/owned-checkout-plan-lab.js');
+   const incomplete=await reserveHostedCustomizedStripeTestLabPickup(hostedConfig,{m4SessionToken:other.sessionToken,evidenceId:e.evidenceId});
+   const originalHold=await inspectM6StockHold(config.restaurantsPool,incomplete.intentId);
+   assert.ok(originalHold);
+   assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[incomplete.intentId])).rowCount,0);
+   assert.equal(await recoverOwnedCustomHostedPickupLab(hostedConfig,buyer.sessionToken),null);
+   await assert.rejects(recoverOwnedCustomHostedPickupLab(hostedConfig,other.sessionToken),/RECONCILIATION_REQUIRED/);
+   await assert.rejects(recoverOwnedCustomHostedPickupLab(hostedConfig,other.sessionToken,true),/WINDOW_RECOVERY_DISABLED/);
+   const oldRecoveryFlag=process.env.TALA_HOSTED_CUSTOM_WINDOW_RECOVERY_APPROVAL;
+   process.env.TALA_HOSTED_CUSTOM_WINDOW_RECOVERY_APPROVAL='I_APPROVE_ISOLATED_HOSTED_CUSTOM_WINDOW_RECOVERY_ONLY';
+   try{
+    const recovered=await recoverOwnedCustomHostedPickupLab(hostedConfig,other.sessionToken,true);
+    assert.ok(recovered);assert.equal(recovered.orderId,incomplete.orderId);assert.equal(recovered.paymentId,incomplete.paymentId);
+    assert.equal(Date.parse(recovered.checkoutExpiresAt),Math.floor(Date.parse(originalHold.expiresAt)/1000)*1000-300000);
+    assert.deepEqual(await recoverOwnedCustomHostedPickupLab(hostedConfig,other.sessionToken,true),recovered);
+    assert.equal((await inspectM6StockHold(config.restaurantsPool,incomplete.intentId))?.expiresAt,originalHold.expiresAt);
+    assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[incomplete.intentId])).rowCount,0);
+   }finally{if(oldRecoveryFlag===undefined)delete process.env.TALA_HOSTED_CUSTOM_WINDOW_RECOVERY_APPROVAL;else process.env.TALA_HOSTED_CUSTOM_WINDOW_RECOVERY_APPROVAL=oldRecoveryFlag;}
    const firstHosted=await prepareOwnedCustomHostedPickupLab(hostedConfig,args2);
    await assert.rejects(reservePlain(hostedConfig,plainArgs),/PENDING_CHECKOUT_EXISTS/);
    assert.deepEqual(await physical(config,plainRow),{m6:4,m1:4});
