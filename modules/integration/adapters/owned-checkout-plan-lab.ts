@@ -11,6 +11,9 @@ import {resolveLinkedBuyer,type CatalogLabConfig} from './catalog-checkout-lab.j
 import {requireApprovedV4Snapshot,requireApprovedDineInSnapshot} from '../src/policy-v3.js';
 import {requireConfiguredHostedGate,verifyBoundConfiguredOrderLab} from './configured-order-evidence-lab.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
+import {verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
+import {checkCouponApplicationLab,couponSettlementGuard} from './crece-coupon-consumption-lab.js';
+import {COUPON_ORDER_POLICY} from '../src/crece-coupon-order-policy.js';
 import {hostedCheckoutLabRequest,type CheckoutSnapshot} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
 export type CheckoutPlanLabConfig=CatalogLabConfig&{paymentsPool:Pool,returnOrigin:string};
 async function check(pool:Pool,name:string){
@@ -62,14 +65,33 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
  if(!hold||hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now())throw Error('M13_HOSTED_HOLD_EXPIRED_OR_INVALID');
  if(mode==='dine_in'&&!recovering)hostedExpiryFromHold(hold.expiresAt);
  const configured=mode==='dine_in'&&intent.idempotency_key.startsWith('configured-review-');
- const verified=configured?await (async()=>{
+ const custom=mode==='pickup'&&(intent.idempotency_key.startsWith('custom-review-')||row.price_snapshot.customizationEvidenceId!==undefined);
+ const discount=row.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
+ if(discount&&!custom)throw Error('M13_HOSTED_COUPON_INVALID');
+ const customEvidence=custom?await (async()=>{
+  if(process.env.TALA_HOSTED_CUSTOM_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('M13_HOSTED_CUSTOM_PLAN_DISABLED');
+  const db=await config.integrationPool.connect();
+  try{
+   const bound={...intent,m1_order_id:row.id,m8_payment_id:p.id};
+   const evidence=await verifyBoundCustomPickupLab(db,config.restaurantsPool,bound,row,hold);
+   if(discount){
+    couponSettlementGuard();
+    const q=await checkCouponApplicationLab(db,bound,row);
+    const terminal=await db.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[q.application.holdId]);
+    if(terminal.rowCount||!evidence.coupon)throw Error('M13_HOSTED_COUPON_INVALID');
+   }
+   return evidence;
+  }finally{db.release();}
+ })():null;
+ const verified=customEvidence?.money??(configured?await (async()=>{
   requireConfiguredHostedGate();
   const evidenceDb=await config.integrationPool.connect();
   try{return (await verifyBoundConfiguredOrderLab(evidenceDb,intent,row,hold)).money;}finally{evidenceDb.release();}
- })():mode==='dine_in'?requireApprovedDineInSnapshot(row.price_snapshot,row.total_minor):requireApprovedV4Snapshot(row.price_snapshot,'pickup',row.total_minor);
+ })():mode==='dine_in'?requireApprovedDineInSnapshot(row.price_snapshot,row.total_minor):requireApprovedV4Snapshot(row.price_snapshot,'pickup',row.total_minor));
  await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
  const lines=(row.price_snapshot.lines as {unitMinor:string,quantity:number}[]).map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity}));
- const snapshot:CheckoutSnapshot={orderId:row.id,paymentId:p.id,policyVersion:verified.policyVersion,totalMinor:verified.totalMinor,quote:{lines,fulfillment:mode,deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}};
+ const coupon=customEvidence?.coupon?.application;
+ const snapshot:CheckoutSnapshot={orderId:row.id,paymentId:p.id,policyVersion:coupon?COUPON_ORDER_POLICY:verified.policyVersion,totalMinor:coupon?coupon.customerTotalMinor:verified.totalMinor,quote:{lines,fulfillment:mode,deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n},...(coupon?{coupon:{percentBps:coupon.percentBps,originalTotalMinor:coupon.originalTotalMinor,discountMinor:coupon.discountMinor,platformNetMinor:coupon.platformNetMinor}}:{})};
  const request=hostedCheckoutLabRequest(snapshot,config.returnOrigin);
  return {snapshot,request,holdExpiresAt:hold.expiresAt,intentId:intent.intent_id,executable:false as const,commercialReady:false as const};
 }
