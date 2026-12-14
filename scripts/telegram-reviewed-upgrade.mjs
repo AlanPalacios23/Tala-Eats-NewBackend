@@ -3,6 +3,16 @@
  */
 import {reconcileJournalResume} from './telegram-migration-resume.mjs';
 const deny=()=>{throw Error('REVIEWED_UPGRADE_DENIED');};
+// A database that exists but disallows connections is not an absent database.
+export function inspectConnectableDatabases(names,rows){
+ if(!Array.isArray(names)||!Array.isArray(rows)||new Set(names).size!==names.length)deny();
+ const expected=new Set(names),existing=new Set();
+ for(const row of rows){
+  if(!expected.has(row?.datname)||existing.has(row.datname)||row.datallowconn!==true)deny();
+  existing.add(row.datname);
+ }
+ return existing;
+}
 export function inspectReviewedUpgrade(manifest,plan,original){
  if(plan?.status!=='HISTORY_PLAN_REVIEWED'||plan.candidate!==manifest.source)deny();
  const current=reconcileJournalResume(manifest,plan,original);
