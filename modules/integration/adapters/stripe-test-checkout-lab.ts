@@ -916,16 +916,17 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
   let orderId=i.m1_order_id,paymentId=i.m8_payment_id;
   let missingNativeWindow=false,missingWindowExpiry:string|null=null;
   if(native){
-   if(!nativeReason||!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(i.idempotency_key)||!['payment_created','expired'].includes(i.state)||!orderId||!paymentId)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+   if(!nativeReason||!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(i.idempotency_key) )throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    const w=(await c.query<{expired:boolean;payment_id:string}>('SELECT expires_at<=clock_timestamp() AS expired,payment_id FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[id])).rows[0];
-   if(w&&w.payment_id!==paymentId)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+   if(w&&(!['payment_created','expired'].includes(i.state)||!orderId||!paymentId||w.payment_id!==paymentId))throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    if(!w){
     if(nativeReason!=='expired')throw Error('NATIVE_FOOD_WINDOW_STILL_ACTIVE');
     missingNativeWindow=true;
    }else if(nativeReason==='expired'&&!w.expired)throw Error('NATIVE_FOOD_WINDOW_STILL_ACTIVE');
    if((await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings WHERE intent_id=$1',[id])).rowCount)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    const committed=await m1ByKey(config.ordersPool,i.m1_buyer_id,i.idempotency_key);
-   if(!committed||committed.id!==orderId)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+   if(!committed||(orderId&&committed.id!==orderId)||(!orderId&&paymentId)||(!paymentId&&['payment_created','expired'].includes(i.state)))throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+   orderId=committed.id;
   }
   let dineInSessionId:string|undefined;
   if(mode==='dine_in'){
@@ -977,15 +978,31 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    // committed-but-unlinked local payment is returned, not duplicated.
    if(!paymentId){
     if(o.status!=='awaiting_payment'||o.payment_status!=='pending'||hold.state!=='reserved')throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
-    await update(c,id,'order_created',o.id);
+    if(!native)await update(c,id,'order_created',o.id);
     const pending=await createM8TestPayment(config.paymentsPool,{actorId:i.m4_customer_id,canCreatePayments:true},{operationId:id,orderRef:o.id,customerRef:i.m4_customer_id,amountCents:Number(o.total_minor),currency:'MXN'});
     paymentId=pending.id;
     // Do not advance an unexpected provider/terminal state.
     if(pending.state!=='pending')throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
-    await update(c,id,'payment_created',o.id,paymentId);
+    if(!native)await update(c,id,'payment_created',o.id,paymentId);
    }
   }
   if(!paymentId)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+  if(missingNativeWindow){
+   // Reuse the original M8 operation and its local method reservation. A crash
+   // before the method write must not strand stock. Never contact Stripe.
+   const canonical=await createM8TestPayment(config.paymentsPool,{actorId:i.m4_customer_id,canCreatePayments:true},{operationId:id,orderRef:o.id,customerRef:i.m4_customer_id,amountCents:Number(o.total_minor),currency:'MXN'});
+   if(canonical.id!==paymentId||!['pending','canceled'].includes(canonical.state))throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+   const method=(await config.paymentsPool.query<{method:string}>('SELECT method FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1',[paymentId])).rows[0];
+   if(!method){
+    if(canonical.state!=='pending'||(await config.paymentsPool.query('SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.refunds WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.verified_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.hosted_test_terminal_evidence WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.hosted_test_nonissuance WHERE payment_id=$1',[paymentId])).rowCount)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+    await reserveHostedCheckoutMethodLab(config.paymentsPool,{paymentId,orderId:o.id,customerId:i.m4_customer_id,totalMinor:o.total_minor});
+   }else if(method.method!=='hosted_checkout')throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+   if(i.state!=='payment_created'&&i.state!=='expired'||!i.m1_order_id||!i.m8_payment_id){
+    if(canonical.state!=='pending')throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+    if(!i.m1_order_id)await update(c,id,'order_created',o.id);
+    await update(c,id,'payment_created',o.id,paymentId);
+   }
+  }
   const m=await config.paymentsPool.connect();
   try{
    await m.query('BEGIN');await m.query("SET LOCAL lock_timeout='3000ms'");
