@@ -2,8 +2,8 @@
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
-import {catalogCartReply,cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview} from './catalog-cart.mjs';
-import {nativeFoodModifierReply} from './native-food-modifiers.mjs';
+import {catalogCartReply,cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket} from './catalog-cart.mjs';
+import {nativeFoodModifierReply,nativeFoodCombinedCartReply,cleanFoodCombinedLines} from './native-food-modifiers.mjs';
 import {isWithdrawal} from './onboarding.mjs';
 export const NATIVE_FOOD_APPROVAL='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY';
 export const cleanNativeFoodMode=v=>v==='pickup'||v==='delivery'?v:null;
@@ -19,10 +19,11 @@ export function nativeFoodEntryIntent(raw){
 export function cleanNativeFoodBasket(value,restore=false){
  if(!value||typeof value!=='object'||Array.isArray(value))return null;
  const cart=cleanCatalogCart(value.catalogCart??[]);if(!cart)return null;
- const out={catalogCart:cart};
+ const custom=cleanCustomBasket(value.catalogCustomBasket??[]);if(!custom||!cleanFoodCombinedLines(cart,custom))return null;
+ const out={catalogCart:cart,...(custom.length?{catalogCustomBasket:custom}:{})};
  if(!restore){
   const choices=cleanCatalogChoices(value.catalogChoices);if(choices)out.catalogChoices=choices;
-  const review=cleanCheckoutReview(value.catalogReview,cart);if(review)out.catalogReview=review;
+  const review=cleanCheckoutReview(value.catalogReview,cart);if(review&&!custom.length)out.catalogReview=review;
  }
  return out;
 }
@@ -62,11 +63,25 @@ export function createNativeFoodEntry({env,registration,allowed}){
         if(!guarded.preview)delete working.catalogReview;
         const confirm=/^(?:confirmar pedido|confirmo|si,? confirmo)$/.test(t);
         // No confirmation from a local estimate or an expired/missing review.
-        if(confirm&&(!guarded.preview||!cleanCheckoutReview(working.catalogReview,working.catalogCart)||working.catalogReview.expires<=Date.now())){
+        if(confirm&&!working.catalogCustomBasket?.length&&(!guarded.preview||!cleanCheckoutReview(working.catalogReview,working.catalogCart)||working.catalogReview.expires<=Date.now())){
          delete working.catalogReview;
          return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Primero revisa tu carrito con una cotización vigente validada por el backend. No se creó ningún pedido ni se solicitó un pago.',reply_markup:keyboard}};
         }
-        const answer=await nativeFoodModifierReply(raw,working,port)??await catalogCartReply(t==='mi carrito'?'carrito':raw,working,guarded)??await catalogReply(raw,working,{discover:()=>port.discover(),search:q=>port.search(q)});
+        let answer=await nativeFoodModifierReply(raw,working,port)??await nativeFoodCombinedCartReply(raw,working,guarded);
+        if(!answer){
+         // Plain mutations use the existing helper, then validate against ALL configured lines.
+         const custom=working.catalogCustomBasket;delete working.catalogCustomBasket;
+         const before=cleanNativeFoodBasket(working);
+         answer=await catalogCartReply(t==='mi carrito'?'carrito':raw,working,guarded)??await catalogReply(raw,working,{discover:()=>port.discover(),search:q=>port.search(q)});
+         if(custom?.length){
+          working.catalogCustomBasket=custom;
+          if(!cleanFoodCombinedLines(working.catalogCart,custom)){
+           working.catalogCart=before.catalogCart;delete working.catalogChoices;
+           answer={text:'No modifiqué el carrito: todos los productos deben ser de una sola sucursal y cada variante debe ser única.'};
+          }
+          delete working.catalogReview;
+         }
+        }
         if(answer){
          const reviewed=cleanCheckoutReview(working.catalogReview,working.catalogCart);
          const text=answer.text.replace(' Si estás de acuerdo, puedes decir «sí, confirmo».','');
