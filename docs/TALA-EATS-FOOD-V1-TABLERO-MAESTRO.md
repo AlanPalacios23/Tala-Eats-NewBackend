@@ -1,5 +1,7 @@
 # TALA EATS Food V1.0 — tablero maestro y evidencia de integración
 
+**Actualización:** consultar la sección 7 para el estado más reciente de los PR #44 y #46–49. Las secciones anteriores conservan el corte histórico y no deben interpretarse como el estado actual.
+
 Corte: 2026-12-14. Documento acumulativo que complementa TALA-EATS-FOOD-INTEGRACION-E2E.md (PR #36). No sustituye las evidencias de aceptación de un release. Todos los estados de este documento corresponden al SHA indicado, no a una promesa de funcionamiento comercial.
 
 ## 1. Alcance y decisiones vigentes
@@ -72,3 +74,42 @@ Ningún gate integral se declara PASS únicamente por contar PR aprobados. Imple
 ## 6. Aceptación y despliegue
 
 Conservar Kali como staging y Menú Inteligente congelado. Inventario de configuración y revisión de claves/roles, backup verificado y restauración, migraciones revisadas, aislamiento de red, PM2 único, release inmutable; luego Telegram/Stripe TEST y pruebas en dispositivos reales con consentimiento. No clonar datos sintéticos a producción. Documentar pruebas y rollback antes de promoción. Para producción limpia usar TALA-EATS-MIGRACION-LIMPIA-PRODUCCION.md (PR #35); el destino comercial requiere adaptadores, tarifas y autorizaciones independientes. No realizar cobros reales ni transferencias por cambiar flags o claves.
+
+
+## 7. Actualización acumulativa — 14 de diciembre, después de PR #45
+
+Candidato acumulativo de desarrollo: `a251cc9c150f9205d5b7a626d1f64ce1b8ca31a6`, rama `codex/food-native-pickup-recovery`, PR #49. Menú Inteligente conserva su base congelada. No hay merge, despliegue, operación comercial ni cobros reales.
+
+| PR | SHA | Resultado al corte |
+|---|---|---|
+| [#44](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/44) | 810936742d6898f16c58fab2910b5bad15f61e50 | 8/8 + Pedidos PASS; [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49227167820) confirma M7 original, geodesia, cobertura y ensayo PostgreSQL. |
+| [#46](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/46) | 4e96d3944ab8d8588c09c3a75ab0b63287caab9e | 8/8 + Pedidos PASS; [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49228171564). |
+| [#47](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/47) | eca3a8cd5539a4039579aacc8a65a8e8c45d8020 | 7/8 + Pedidos PASS; [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49307023127) en ejecución. SHA anterior falló TS7034/TS7005; corregido tipado de líneas configuradas. |
+| [#48](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/48) | 57471e9f97c9911f73da574e3c0087a577406467 | 7/8 + Pedidos PASS; [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49307554875) en ejecución. |
+| [#49](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/49) | a251cc9c150f9205d5b7a626d1f64ce1b8ca31a6 | Implementación registrada, CI pendiente. |
+
+### Funciones incorporadas desde el último corte
+
+- Carrito directo a domicilio: búsqueda, cantidades, edición, eliminación, recuperación del borrador y separación de revisión pickup; no se requiere cambiar de modalidad. CI #46 PASS.
+- Personalizaciones delivery: M12, revisión de opciones y suplementos, tarifa de servicio única, envío y firma del importe completo. Bloqueo ante divergencias y cambios. CI #47 todavía no completa M11; requiere ensayo real con líneas configuradas.
+- Preparación pickup normal: adaptador interno con identidad M4/M1, verificación de revisión vigente, comprobación de catálogo M6/M1, reserva mediante coordinador existente, pedido pendiente M1, método hosted M8 y ventana persistida. Clave de idempotencia por revisión y comprador. No realiza llamada a Stripe ni entrega enlace. No se conecta todavía al chat. Prueba PostgreSQL de repetición, importe inválido y stock.
+- Recuperación pickup: lectura de pedidos nativos pendientes por identidad M4/M1, referencia opcional de pedido, validación de estado, reserva, huella de petición hosted y vencimiento original. No emite otra sesión ni modifica inventario. Si existen varios pendientes sin referencia explícita, rechaza ambigüedad. Un pedido incompleto o vencido requiere reconciliación, no recreación. Prueba de reinicio y acceso cruzado añadida; CI pendiente.
+
+### Estado vigente de los gates
+
+| Gate | Estado |
+|---|---|
+| F0.1 | Cliente integrado; operadores merchant/courier pendientes de autorización nativa y alcance. |
+| F0.2 | Carrito pickup y delivery normal certificados en CI; personalización delivery en recertificación. |
+| F0.3 | Tarifa geodésica LAB certificada; falta alta controlada de domicilios y prueba real de personalizaciones delivery. Ruta vial y tarifas comerciales requieren aprobación independiente. |
+| F0.4 | Preparación y recuperación pickup normal implementadas, certificación pendiente. Falta emisión hosted, recuperación de respuesta remota incierta, conciliación de webhook/PI y expiración/compensación, así como ejecución de configurados y delivery. |
+| F0.5 | Integrar cola de restaurante pagada, aceptar/preparar/listo y PIN pickup. |
+| F0.6 | Integrar despacho de pedidos pagados y oferta/asignación. |
+| F0.7 | Integrar identidad repartidor, recogida, seguimiento y PIN entrega. |
+| F0.8 | Integrar cierre HELD, recibos, notificaciones y conciliación. |
+| F0.9 | Recorrido E2E real de LAB y aceptación en Kali; sin autorización comercial. |
+
+### Restricción de alcance
+
+No incorporar módulos ajenos al recorrido de compra. Resolver CI antes de promover candidatos. El nuevo adaptador de recuperación no impide por sí solo iniciar una segunda revisión independiente: antes de exponer preparación en chat, aplicar barrera contra pedidos pendientes ambiguos, recuperación y reconciliación de reservas incompletas. Mantener autorización explícita y modo TEST; el pago pendiente nunca permite preparar el pedido. El documento es un inventario de capacidades y evidencias, no una certificación integral de Food.
+
