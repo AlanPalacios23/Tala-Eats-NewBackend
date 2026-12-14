@@ -12,6 +12,7 @@ import {resolveLinkedBuyer} from './catalog-checkout-lab.ts';
 import {requireLabAccountRole} from '../../users/src/auth.ts';
 import {assertHostedExecutor} from './hosted-test-client-lab.ts';
 import {readScopedDineInOrder} from './dine-in-order-scope.mjs';
+import {hasHostedEvidenceConflict} from './hosted-evidence-conflict.ts';
 
 const host={authenticated:true,canReconcileHostedTest:true,canReconcileStripeTest:true,
  canRequestFullStripeTestCancellation:true};
@@ -64,7 +65,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
    }else events.set(kind,{raw,signature:data.signature});
   }
   const expired=events.get('checkout.session.expired'),sessionEvent=events.get('checkout.session.completed'),intentEvent=events.get('payment_intent.succeeded');
-  if(expired&&sessionEvent)throw Error('DINE_IN_CONFLICTING_EVIDENCE');
+  if(hasHostedEvidenceConflict(events.keys()))throw Error('DINE_IN_CONFLICTING_EVIDENCE');
   if(expired)return {kind:'expired',sessionEvent:expired};
   return sessionEvent&&intentEvent?{kind:'paid',sessionEvent,intentEvent}:null;
  }
