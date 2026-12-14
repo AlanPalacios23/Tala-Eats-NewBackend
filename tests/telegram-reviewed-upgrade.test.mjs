@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {executeReviewedUpgrade,inspectReviewedUpgrade} from '../scripts/telegram-reviewed-upgrade.mjs';
+import {executeReviewedUpgrade,inspectReviewedUpgrade,inspectConnectableDatabases} from '../scripts/telegram-reviewed-upgrade.mjs';
 const source='a'.repeat(40),f={path:'migrations/001_test.sql',blob:'b'.repeat(40),sha256:'c'.repeat(64)},db='tala_core_v2_test';
 const manifest={source,databases:[{db,files:[f]}]},plan={candidate:source,status:'HISTORY_PLAN_REVIEWED',databases:[{db,status:'REVIEWED_PLAN_ONLY',alreadyApplied:0,createDatabase:true,pending:[f]}]};
 test('guarded upgrade records only missing steps and stops on ambiguous creation',async()=>{
@@ -17,4 +17,17 @@ test('inspection and execution both reject unexpected existing or missing databa
  assert.throws(()=>inspectReviewedUpgrade(manifest,plan,[{db,exists:true,rows:[]}]),/DENIED/);
  const prior={...plan,databases:[{...plan.databases[0],createDatabase:false}]};
  assert.throws(()=>inspectReviewedUpgrade(manifest,prior,[{db,exists:false,rows:[]}]),/DENIED/);
+});
+
+test('inventory never treats a database with connections disabled as absent',()=>{
+ const other='tala_users_v2_test',names=[db,other];
+ assert.deepEqual([...inspectConnectableDatabases(names,[{datname:db,datallowconn:true}])],[db]);
+ assert.deepEqual([...inspectConnectableDatabases(names,[])],[]);
+ for(const rows of [
+  [{datname:db,datallowconn:true},{datname:other,datallowconn:false}],
+  [{datname:db,datallowconn:false}],
+  [{datname:db}],
+  [{datname:'unknown',datallowconn:true}],
+  [{datname:db,datallowconn:true},{datname:db,datallowconn:true}]
+ ])assert.throws(()=>inspectConnectableDatabases(names,rows),/DENIED/);
 });
