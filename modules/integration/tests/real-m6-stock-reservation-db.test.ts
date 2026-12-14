@@ -2916,13 +2916,20 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   await assert.rejects(issueNativeFoodPickupHostedLinkLab(config,thirdClient,host,{sessionToken:buyer.sessionToken,orderId:thirdPending.orderId}),/NETWORK_UNCERTAIN/);
   await assert.rejects(reconcileNativeFoodPickupPaidLab(config,thirdClient,reconcileHost,thirdInput),/REMOTE_PROOF_REQUIRED/);
   assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[thirdPending.intentId])).rowCount,0);
-  const {createNativeFoodSignedInboxLab}=await import('../adapters/telegram-native-food-signed-inbox-lab.js');
+  const {createNativeFoodSignedInboxLab,receiveNativeFoodWebhookIfScopedLab}=await import('../adapters/telegram-native-food-signed-inbox-lab.js');
   assert.throws(()=>createNativeFoodSignedInboxLab(config.integrationPool,{authenticated:true},secret),/INBOX_DISABLED/);
   const inbox=createNativeFoodSignedInboxLab(config.integrationPool,reconcileHost,secret);
   await assert.rejects(inbox.receive(thirdInput.intentEvent.raw,'invalid'));
   await assert.rejects(reconcileNativeFoodPickupPaidLab(config,thirdClient,reconcileHost,{...thirdInput,intentEvent:{...thirdInput.intentEvent,receivedAt:Date.now()}}),/RECEIPT_REQUIRED/);
-  const firstReceipt=await inbox.receive(thirdInput.intentEvent.raw,thirdInput.intentEvent.signature);
-  assert.equal(firstReceipt.intentId,thirdPending.intentId);assert.equal(firstReceipt.recorded,true);
+  const receive=(e:{raw:Buffer;signature:string})=>receiveNativeFoodWebhookIfScopedLab(config.integrationPool,reconcileHost,secret,e.raw,e.signature,inbox);
+  await assert.rejects(receive({...thirdInput.intentEvent,signature:'invalid'}));
+  await assert.rejects(receiveNativeFoodWebhookIfScopedLab(config.integrationPool,reconcileHost,secret,thirdInput.intentEvent.raw,thirdInput.intentEvent.signature),/INBOX_DISABLED/);
+  const unrelated=sign('payment_intent.succeeded',{id:thirdPi,object:'payment_intent',livemode:false,status:'succeeded',metadata:{order_id:id(),m8_payment_id:id()}});
+  assert.equal(await receive(unrelated),null);
+  const wrongOrder=sign('payment_intent.succeeded',{id:thirdPi,object:'payment_intent',livemode:false,status:'succeeded',metadata:{...thirdBase.metadata,order_id:id()}});
+  await assert.rejects(receive(wrongOrder),/INBOX_SCOPE/);
+  const firstReceipt=await receive(thirdInput.intentEvent);
+  assert.ok(firstReceipt);assert.equal(firstReceipt.intentId,thirdPending.intentId);assert.equal(firstReceipt.recorded,true);
   assert.equal(await inbox.read(thirdPending.intentId),null);
   assert.equal(await reconcileNativeFoodPickupInboxLab(config,thirdClient,reconcileHost,{intentId:thirdPending.intentId,secret}),null);
   const {tickNativeFoodHostedRecoveryLab}=await import('../adapters/hosted-recovery-worker-lab.js');
@@ -2937,10 +2944,10 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   assert.deepEqual(await tickNativeFoodHostedRecoveryLab(worker),{scanned:1,reconciled:0,waiting:1,failed:0,nextCursor:null});
   const aborted=new AbortController();aborted.abort();
   assert.deepEqual(await tickNativeFoodHostedRecoveryLab({...worker,signal:aborted.signal}),{scanned:0,reconciled:0,waiting:0,failed:0,nextCursor:null});
-  assert.equal((await inbox.receive(thirdInput.intentEvent.raw,thirdInput.intentEvent.signature)).recorded,false);
+  assert.equal((await receive(thirdInput.intentEvent))?.recorded,false);
   const conflict=sign('payment_intent.succeeded',{id:thirdPi,object:'payment_intent',livemode:false,status:'succeeded',currency:'mxn',amount:3745,amount_received:3745,metadata:thirdBase.metadata});
   await assert.rejects(inbox.receive(conflict.raw,conflict.signature),/INBOX_CONFLICT/);
-  assert.equal((await inbox.receive(thirdInput.sessionEvent.raw,thirdInput.sessionEvent.signature)).recorded,true);
+  assert.equal((await receive(thirdInput.sessionEvent))?.recorded,true);
   const read=await inbox.read(thirdPending.intentId);
   assert.ok(read?.kind==='paid');assert.deepEqual(read.intentEvent.raw,thirdInput.intentEvent.raw);
   const stored=(await config.integrationPool.query<{sealed:Buffer;received_at_ms:string;body_sha256:string}>('SELECT sealed,received_at_ms,body_sha256 FROM tala_integration_v2.table_signed_inbox WHERE intent_id=$1 AND kind=$2',[thirdPending.intentId,'payment_intent.succeeded'])).rows[0]!;
@@ -2958,6 +2965,7 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
    assert.deepEqual(await tickNativeFoodHostedRecoveryLab(worker),{scanned:0,reconciled:0,waiting:0,failed:0,nextCursor:null});
   }finally{clock.mock.restore();}
   assert.equal(await inbox.read(thirdPending.intentId),null);
+  assert.deepEqual(await receive(thirdInput.intentEvent),{intentId:thirdPending.intentId,recorded:false,terminal:true});
   assert.equal((await config.integrationPool.query<{session_id:string}>('SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[thirdPending.intentId])).rows[0]!.session_id,thirdSession);
   assert.equal((await reconcileNativeFoodPickupPaidLab(config,thirdClient,reconcileHost,thirdInput)).status,'received');
   assert.equal(thirdPosts,1);
