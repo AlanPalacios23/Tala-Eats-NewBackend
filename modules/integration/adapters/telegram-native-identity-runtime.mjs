@@ -61,14 +61,18 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
   const config={integrationPool:await connect(env.TELEGRAM_STATE_DB_URL,'tala_integration_v2_test'),usersPool:await connect(env.TELEGRAM_DEMO_USERS_DB_URL,'tala_users_v2_test'),ordersPool:await connect(env.TELEGRAM_ORDERS_QUOTE_DB_URL,'tala_core_v2_test'),botToken:token,allowed,phoneKey:Buffer.from(env.TELEGRAM_NATIVE_PHONE_KEY,'hex'),usersPasswordPepper:Buffer.from(env.TELEGRAM_NATIVE_M4_PEPPER,'hex')};
   const registration=createTelegramContactRegistrationLab(config);
   let customReview;
+  const durableCustom=Boolean(env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_EVIDENCE_APPROVAL);
+  if(durableCustom&&(env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_EVIDENCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_EVIDENCE_ONLY'||env.TALA_TELEGRAM_NATIVE_FOOD_REVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_FOOD_REVIEW_ONLY'||env.TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'))throw Error('TELEGRAM_NATIVE_CUSTOM_EVIDENCE_DISABLED');
   if(env.TALA_TELEGRAM_NATIVE_FOOD_REVIEW_APPROVAL||env.TELEGRAM_NATIVE_FOOD_REVIEW_KEY){
    if(env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY'||env.TALA_TELEGRAM_NATIVE_FOOD_REVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_FOOD_REVIEW_ONLY'||env.TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY'||env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_FOOD_REVIEW_KEY??''))throw Error('TELEGRAM_NATIVE_FOOD_REVIEW_DISABLED');
    const restaurantsPool=await connect(env.TELEGRAM_CATALOG_DB_URL,'tala_restaurants_v2_test');
    const {createTelegramCustomizedCheckoutLab}=await import('./telegram-customized-checkout-lab.ts');
    const {requireLabAccountRole}=await import('../../users/src/auth.ts');
-   const reviews=createTelegramCustomizedCheckoutLab({...config,restaurantsPool,reviewKey:Buffer.from(env.TELEGRAM_NATIVE_FOOD_REVIEW_KEY,'hex')});
+   const reviewConfig={...config,restaurantsPool,reviewKey:Buffer.from(env.TELEGRAM_NATIVE_FOOD_REVIEW_KEY,'hex')};
+   const reviews=createTelegramCustomizedCheckoutLab(reviewConfig);
+   const persist=durableCustom?(await import('./telegram-custom-checkout-evidence-lab.ts')).recordNativeFoodCustomReviewLab:null;
    const actor=async sessionToken=>(await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']})).userId;
-   customReview={preview:async(token,input)=>reviews.preview(await actor(token),input),confirm:async(token,input,review)=>reviews.confirm(await actor(token),input,review)};
+   customReview={preview:async(token,input)=>reviews.preview(await actor(token),input),confirm:async(token,input,review)=>persist?persist(reviewConfig,token,input,review):reviews.confirm(await actor(token),input,review)};
   }
   const {nativeFoodDistanceConfig}=await import('./telegram-native-food-distance-config.mjs');
   const deliveryTariff=nativeFoodDistanceConfig(env);
