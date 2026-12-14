@@ -59,7 +59,7 @@ export function createNativeFoodEntry({env,registration,allowed}){
         // Cart edits must check modifiers too; absent modifier contract is not permission.
         const guarded={read:ref=>port.read(ref),search:q=>port.search(q),modifierPreview:port.modifierPreview??{describe:async()=>{throw Error('TELEGRAM_FOOD_MODIFIER_VERIFICATION_REQUIRED');}},...(typeof port.preview==='function'?{preview:cart=>port.preview(cart)}:{})};
         const answer=await catalogCartReply(t==='mi carrito'?'carrito':raw,working,guarded)??await catalogReply(raw,working,{discover:()=>port.discover(),search:q=>port.search(q)});
-        if(answer)return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:answer.text+'\n\nPuedes elegir por número, pedir una cantidad o escribir «Mi carrito». No hay reserva ni pago.',reply_markup:keyboard}};
+        if(answer)return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:answer.text.replace(' Si estás de acuerdo, puedes decir «sí, confirmo».','')+'\n\nPuedes elegir por número, pedir una cantidad o escribir «Mi carrito». No hay reserva ni pago.',reply_markup:keyboard}};
        }
       }
       return {next:current,reply:{text:'Estás en Food. El pago y las entregas aún no están habilitados aquí. Puedes consultar restaurantes para recoger o volver al menú de mesa.',reply_markup:keyboard}};
