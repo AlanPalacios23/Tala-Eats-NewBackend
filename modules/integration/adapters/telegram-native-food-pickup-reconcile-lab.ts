@@ -39,9 +39,9 @@ async function requireNativePickup(c:StripeTestLabConfig,host:Host,intentId:stri
 }
 export async function reconcileNativeFoodPickupPaidLab(c:StripeTestLabConfig,client:Client,host:Host,input:PaidInput){
  await requireNativePickup(c,host,input.intentId);
- return reconcileHostedPaidLab(c,client,host,{...input,fulfillment:undefined});
+ return reconcileHostedPaidLab(c,client,host,{intentId:input.intentId,secret:input.secret,sessionEvent:input.sessionEvent,intentEvent:input.intentEvent});
 }
 export async function reconcileNativeFoodPickupExpiredLab(c:StripeTestLabConfig,client:Client,host:Host,input:ExpiredInput){
  await requireNativePickup(c,host,input.intentId);
- return reconcileHostedExpiredLab(c,client,host,{...input,fulfillment:undefined});
+ return reconcileHostedExpiredLab(c,client,host,{intentId:input.intentId,secret:input.secret,sessionEvent:input.sessionEvent});
 }
