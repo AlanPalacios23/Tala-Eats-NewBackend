@@ -2,6 +2,10 @@
  * Keep the existing M8 hosted-payment freeze until signed payment binding
  * and stock compensation are certified. Never interpret Session creation as payment. */
 import {createHash} from 'node:crypto';
+import {createCustomHostedSignedInboxLab} from './telegram-native-food-signed-inbox-lab.js';
+import {requireLabAccountRole} from '../../users/src/auth.js';
+import {resolveLinkedBuyer} from './catalog-checkout-lab.js';
+import type {Pool} from 'pg';
 import {createNativeFoodPickupPreparationLab} from './telegram-native-food-pickup-preparation-lab.js';
 import type {PoolClient} from 'pg';
 import {prepareOwnedCheckoutPlanLab,prepareRecoveredDineInPlanLab,type CheckoutPlanLabConfig} from './owned-checkout-plan-lab.js';
@@ -181,10 +185,74 @@ export async function issueNativeFoodPickupHostedLinkLab(c:CheckoutPlanLabConfig
   db.release(destroy);
  }
 }
-async function executeBoundHostedSession(db:PoolClient,client:Client,p:{orderId:string;paymentId:string},plan:Awaited<ReturnType<typeof prepareOwnedCheckoutPlanLab>>){
+type CustomLinkConfig=CheckoutPlanLabConfig&{financePool:Pool};
+type CustomLinkHost={authenticated?:boolean;canCreateHostedTest?:boolean;canReconcileHostedTest?:boolean};
+function customLinkGate(c:CustomLinkConfig,host:CustomLinkHost,secret:string){
+ assertHostedExecutor();
+ if(process.env.TALA_HOSTED_CUSTOM_LINK_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_LINK_ONLY'||process.env.TALA_HOSTED_CUSTOM_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RECOVERY_ONLY'||host?.authenticated!==true||host.canCreateHostedTest!==true||host.canReconcileHostedTest!==true||!c.financePool)throw Error('M11_CUSTOM_HOSTED_LINK_DISABLED');
+ createCustomHostedSignedInboxLab(c.integrationPool,host,secret);
+}
+/** Explicit owner-bound link. No order creation, review replay or deadline extension.
+ * The caller must operate inside verified native customer consent. */
+export async function issueCustomHostedPickupLinkLab(c:CustomLinkConfig,client:Client,host:CustomLinkHost,p:{sessionToken:string;orderId:string;webhookSecret:string}){
+ customLinkGate(c,host,p.webhookSecret);
+ const actor=await requireLabAccountRole(c.usersPool,{sessionToken:p.sessionToken,secret:c.usersPasswordPepper,allowedRoles:['customer']});
+ const target=(await c.financePool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+ if(target?.name!=='tala_finance_v2_test'||target.local!==true)throw Error('M11_CRECE_COUPON_FINANCE_DB_ONLY');
+ const db=await c.integrationPool.connect();let lock:string|undefined,buyerLocked=false,intentLocked=false,destroy=false,intentId:string|undefined;
+ try{
+  const buyer=await resolveLinkedBuyer(c,p.sessionToken,db);
+  const rows=(await db.query<{intent_id:string;m8_payment_id:string;idempotency_key:string}>(`SELECT i.intent_id,i.m8_payment_id,i.idempotency_key FROM tala_integration_v2.stripe_test_checkout_intents i
+   JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id AND w.payment_id=i.m8_payment_id
+   WHERE i.m1_order_id=$1 AND i.m1_buyer_id=$2 AND i.m4_customer_id=$3 AND i.state='payment_created'
+   AND i.idempotency_key ~ '^custom-review-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+   AND w.expires_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=i.intent_id) LIMIT 2`,[p.orderId,buyer,actor.userId])).rows;
+  if(rows.length!==1)throw Error('M11_CUSTOM_HOSTED_ORDER_UNAVAILABLE');
+  const row=rows[0]!;intentId=row.intent_id;lock=buyer+'|'+row.idempotency_key;
+  buyerLocked=(await db.query<{locked:boolean}>('SELECT pg_try_advisory_lock(hashtextextended($1,7651)) AS locked',[lock])).rows[0]?.locked===true;
+  if(!buyerLocked)throw Error('M13_HOSTED_BUSY');
+  intentLocked=(await db.query<{locked:boolean}>('SELECT pg_try_advisory_lock(hashtextextended($1,8531)) AS locked',[intentId])).rows[0]?.locked===true;
+  if(!intentLocked)throw Error('M13_HOSTED_BUSY');
+  const input={sessionToken:p.sessionToken,orderId:p.orderId,paymentId:row.m8_payment_id};
+  const plan=await prepareOwnedCheckoutPlanLab(c,input);
+  if(!plan.customPickup||plan.intentId!==intentId)throw Error('M11_CUSTOM_HOSTED_PLAN_MISMATCH');
+  const window=(await db.query<{request_hash:string;expires:number;session_id:string|null;claimed_at:number|null}>(`SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id,floor(extract(epoch from q.created_at))::int AS claimed_at
+   FROM tala_integration_v2.hosted_checkout_windows w LEFT JOIN tala_integration_v2.hosted_checkout_claims q USING(intent_id)
+   LEFT JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id) WHERE w.intent_id=$1 AND w.payment_id=$2`,[intentId,input.paymentId])).rows[0];
+  if(!window||window.expires<=Math.floor(Date.now()/1000))throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+  const body=new URLSearchParams(plan.request.body);body.set('expires_at',String(window.expires));
+  if(createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex')!==window.request_hash||window.expires+300!==Math.floor(Date.parse(plan.holdExpiresAt)/1000))throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  let sessionId=window.session_id;
+  customLinkGate(c,host,p.webhookSecret);
+  if(!sessionId){
+   if(window.expires-Math.floor(Date.now()/1000)<1800){
+    if(window.claimed_at===null)throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+    const recovered=await client.findClaimedOpenSession(plan.snapshot,window.expires,window.claimed_at);
+    await client.readOpenLink(recovered,plan.snapshot,window.expires);
+    await db.query('INSERT INTO tala_integration_v2.hosted_checkout_sessions(intent_id,session_id) VALUES($1,$2) ON CONFLICT(intent_id) DO NOTHING',[intentId,recovered]);
+    const saved=(await db.query<{session_id:string}>('SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[intentId])).rows[0];
+    if(saved?.session_id!==recovered)throw Error('M13_HOSTED_SESSION_CONFLICT');
+    sessionId=recovered;
+   }else{
+    const result=await executeBoundHostedSession(db,client,input,plan,true);
+    if(result.status!=='open')throw Error('M13_HOSTED_LINK_UNAVAILABLE');
+    sessionId=result.sessionId;
+   }
+  }
+  const link=await client.readOpenLink(sessionId,plan.snapshot,window.expires);
+  const last=await prepareOwnedCheckoutPlanLab(c,input);
+  if(!last.customPickup||last.intentId!==intentId||last.snapshot.totalMinor!==plan.snapshot.totalMinor||last.request.body!==plan.request.body)throw Error('M13_HOSTED_WINDOW_CONFLICT');
+  return {...link,orderId:p.orderId,totalMinor:plan.snapshot.totalMinor,commercialReady:false as const,providerSessionCreated:true as const};
+ }finally{
+  if(intentLocked)try{await db.query('SELECT pg_advisory_unlock(hashtextextended($1,8531))',[intentId]);}catch{destroy=true;}
+  if(buyerLocked)try{await db.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}
+  db.release(destroy);
+ }
+}
+async function executeBoundHostedSession(db:PoolClient,client:Client,p:{orderId:string;paymentId:string},plan:Awaited<ReturnType<typeof prepareOwnedCheckoutPlanLab>>,customAuthorized=false){
   // Until signed custom terminal handling is wired, the local reservation
   // must never turn into a provider claim through the legacy generic path.
-  if(plan.customPickup)throw Error('M11_CUSTOM_HOSTED_TERMINAL_NOT_CERTIFIED');
+  if(Boolean(plan.customPickup)!==customAuthorized)throw Error('M11_CUSTOM_HOSTED_TERMINAL_NOT_CERTIFIED');
   const row=(await db.query<{request_hash:string;expires:number;session_id:string|null}>(`SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id FROM tala_integration_v2.hosted_checkout_windows w LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=w.intent_id WHERE w.intent_id=$1 AND w.payment_id=$2`,[plan.intentId,p.paymentId])).rows[0];
   if(!row)throw Error('M13_HOSTED_WINDOW_REQUIRED');
   const body=new URLSearchParams(plan.request.body);body.set('expires_at',String(row.expires));
