@@ -342,17 +342,25 @@ export async function cancelUnissuedDineInLabOrder(pool:Pool,proof:{orderId:stri
  validUuid(proof.intentId);validUuid(proof.sessionId);
  return cancelUnpaidLabOrder(pool,{...proof,reference:proof.intentId,reason:'dine_in_unissued_unpaid'});
 }
-async function cancelUnpaidLabOrder(pool:Pool,proof:{orderId:string;paymentId:string;buyerId:string;totalMinor:string;reference:string;reason:'hosted_expired_unpaid'|'custom_unissued_unpaid'|'dine_in_unissued_unpaid';sessionId?:string;dineInSessionId?:string}){
+/** Trusted M11 only, after the native non-issuance decision and M8 cancellation. */
+export async function cancelUnissuedNativeFoodPickupLabOrder(pool:Pool,proof:{orderId:string;paymentId:string;buyerId:string;totalMinor:string;intentId:string}){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY')throw Error('NATIVE_FOOD_NONISSUANCE_DISABLED');
+ validUuid(proof.intentId);
+ return cancelUnpaidLabOrder(pool,{...proof,reference:proof.intentId,reason:'native_food_unissued_unpaid'});
+}
+async function cancelUnpaidLabOrder(pool:Pool,proof:{orderId:string;paymentId:string;buyerId:string;totalMinor:string;reference:string;reason:'hosted_expired_unpaid'|'custom_unissued_unpaid'|'dine_in_unissued_unpaid'|'native_food_unissued_unpaid';sessionId?:string;dineInSessionId?:string}){
  const orderId=validUuid(proof.orderId),paymentId=validUuid(proof.paymentId),buyerId=validUuid(proof.buyerId);
  if(!/^[1-9][0-9]{0,8}$/.test(proof.totalMinor))throw Error('M13_HOSTED_EXPIRY_INVALID');
  const hosted=proof.reason==='hosted_expired_unpaid',dineIn=proof.reason==='dine_in_unissued_unpaid'||(hosted&&proof.dineInSessionId!==undefined);
- const eventKey=createHash('sha256').update((hosted?'m11-hosted-expired|':dineIn?'m11-dine-in-unissued|':'m11-custom-unissued|')+orderId+'|'+paymentId).digest('hex');
+ const native=proof.reason==='native_food_unissued_unpaid';
+ const eventKey=createHash('sha256').update((hosted?'m11-hosted-expired|':dineIn?'m11-dine-in-unissued|':native?'m11-native-food-unissued|':'m11-custom-unissued|')+orderId+'|'+paymentId).digest('hex');
  const c=await pool.connect();
  try{
   await c.query('BEGIN');await c.query("SET LOCAL lock_timeout='3000ms'");await c.query("SET LOCAL statement_timeout='12000ms'");
   await gated(c);
   const row=(await c.query<{buyer_id:string;status:string;payment_status:string;payment_method:string;total_minor:string;fulfillment:string;version:string}>('SELECT buyer_id,status,payment_status,payment_method,total_minor::text,fulfillment,version::text FROM tala_core_v2.orders WHERE id=$1 FOR UPDATE',[orderId])).rows[0];
   if(!row||row.buyer_id!==buyerId||row.payment_method!=='stripe'||row.fulfillment!==(dineIn?'dine_in':'pickup')||row.total_minor!==proof.totalMinor)throw Error('M13_HOSTED_ORDER_INVALID');
+  if(native){const scoped=await c.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND idempotency_key ~ $2 AND inet_server_addr()=inet '127.0.0.1'",[orderId,'^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$']);if(scoped.rowCount!==1)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');}
   if(dineIn){const ctx=await c.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_session_id=$2 AND inet_server_addr()=inet '127.0.0.1'",[orderId,hosted?proof.dineInSessionId:proof.sessionId]);if(!ctx.rowCount)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');}
   const prior=(await c.query<{data:Record<string,unknown>}>('SELECT data FROM tala_core_v2.order_events WHERE order_id=$1 AND event_key=$2',[orderId,eventKey])).rows[0];
   if(prior){
