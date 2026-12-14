@@ -2428,6 +2428,41 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
    assert.deepEqual(await physical(config,row),{m6:2,m1:2});
    await assert.rejects(config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[firstHosted.intentId]),/NONISSUANCE_CONFLICT/);
    await assert.rejects(prepareOwnedCustomHostedPickupLab(hostedConfig,args2));
+   const {reconcileHostedPaidLab,reconcileHostedExpiredLab}=await import('../adapters/hosted-paid-reconcile-lab.js');
+   const {createHostedTestClient}=await import('../adapters/hosted-test-client-lab.js');
+   const terminalFlags={TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY'};
+   const savedFlags=Object.fromEntries(Object.keys(terminalFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,terminalFlags);
+   try{
+    const secret='whsec_'+randomBytes(24).toString('hex'),authority={authenticated:true,canReconcileHostedTest:true};
+    const sign=(type:string,obj:Record<string,unknown>)=>{
+     const raw=Buffer.from(JSON.stringify({id:'evt_'+randomBytes(12).toString('hex'),type,livemode:false,data:{object:obj}}));
+     const t=Math.floor(Date.now()/1000),signature='t='+t+',v1='+createHmac('sha256',secret).update(String(t)+'.').update(raw).digest('hex');
+     return {raw,signature};
+    };
+    for(const terminal of ['expired','paid'] as const){
+     const q=await createTelegramCustomizedCheckoutLab(config).preview(other.m4Id,input);
+     const evidence=await createTelegramCustomCheckoutEvidenceLab(config).record(other.m4Id,id(),input,q.review);
+     const pending=await prepareOwnedCustomHostedPickupLab(hostedConfig,{sessionToken:other.sessionToken,evidenceId:evidence.evidenceId});
+     const sessionId='cs_test_'+randomBytes(12).toString('hex'),pi='pi_'+randomBytes(12).toString('hex'),metadata={order_id:pending.orderId,m8_payment_id:pending.paymentId};
+     const remote={id:sessionId,object:'checkout.session',livemode:false,mode:'payment',currency:'mxn',client_reference_id:pending.orderId,metadata,amount_total:8560,expires_at:Math.floor(Date.parse(pending.checkoutExpiresAt)/1000),status:terminal==='paid'?'complete':'expired',payment_status:terminal==='paid'?'paid':'unpaid',payment_intent:terminal==='paid'?pi:null};
+     let mismatch=true;
+     const client=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{
+      assert.equal(options?.method,'GET');return Response.json(mismatch?{...remote,amount_total:8559}:remote);
+     }});
+     const common={intentId:pending.intentId,secret,customPickupRecovery:true as const,sessionEvent:sign(terminal==='paid'?'checkout.session.completed':'checkout.session.expired',remote)};
+     const settle=()=>terminal==='paid'?reconcileHostedPaidLab(hostedConfig,client,authority,{...common,intentEvent:piEvent}):reconcileHostedExpiredLab(hostedConfig,client,authority,common);
+     const piEvent=sign('payment_intent.succeeded',{id:pi,object:'payment_intent',livemode:false,status:'succeeded',currency:'mxn',amount:8560,amount_received:8560,metadata});
+     await assert.rejects(settle(),/SESSION_NOT_BOUND/);
+     await config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[pending.intentId]);
+     await assert.rejects(settle(),/RESPONSE_INVALID/);
+     assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[pending.intentId])).rowCount,0);
+     mismatch=false;
+     const done=await settle();assert.equal(done.status,terminal==='paid'?'received':'cancelled');
+     assert.equal((await settle()).status,done.status);
+     assert.deepEqual(await physical(config,row),terminal==='paid'?{m6:0,m1:0}:{m6:2,m1:2});
+    }
+   }finally{for(const [k,v] of Object.entries(savedFlags)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+
   }finally{for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
  }finally{await paymentsPool.end();await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
