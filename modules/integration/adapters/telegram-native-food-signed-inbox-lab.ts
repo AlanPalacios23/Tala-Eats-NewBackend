@@ -94,3 +94,35 @@ export function createNativeFoodSignedInboxLab(pool:Pool,host:Host,secret:string
   }
  };
 }
+
+/** Route a signed terminal event by durable order/payment ownership, not by
+ * browser paths or untrusted metadata alone. No second HTTP listener.
+ * Null means unrelated; known native events must never be acknowledged by
+ * the table handler when the native consumer is disabled or scope is invalid. */
+export async function receiveNativeFoodWebhookIfScopedLab(pool:Pool,host:Host,secret:string,raw:Buffer,signature:string,inbox?:ReturnType<typeof createNativeFoodSignedInboxLab>){
+ assertHostedExecutor();
+ if(host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('TELEGRAM_NATIVE_INBOX_DISABLED');
+ if(!Buffer.isBuffer(raw)||raw.length<2||raw.length>65536||typeof signature!=='string'||signature.length>4096)throw Error('TELEGRAM_NATIVE_INBOX_EVENT_INVALID');
+ await verifyM8TestSignature(secret,raw,signature);
+ const event=JSON.parse(raw.toString('utf8'));
+ if(!kinds.includes(event?.type))return null;
+ const obj=event?.data?.object;
+ const payment=obj?.metadata?.m8_payment_id,order=obj?.metadata?.order_id;
+ const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+ const paymentId=typeof payment==='string'&&uuid.test(payment)?payment:null;
+ const orderId=typeof order==='string'&&uuid.test(order)?order:null;
+ if(!paymentId&&!orderId)return null;
+ const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+ if(d?.db!=='tala_integration_v2_test'||d.local!==true)throw Error('TELEGRAM_NATIVE_INBOX_DB_ONLY');
+ const rows=(await pool.query<{intent_id:string}>(`
+  SELECT intent_id FROM tala_integration_v2.stripe_test_checkout_intents
+  WHERE idempotency_key ~ '^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+  AND (($1::uuid IS NOT NULL AND m8_payment_id=$1) OR ($2::uuid IS NOT NULL AND m1_order_id=$2))
+  LIMIT 2`,[paymentId,orderId])).rows;
+ if(!rows.length)return null;
+ if(rows.length!==1||!paymentId||!orderId)throw Error('TELEGRAM_NATIVE_INBOX_SCOPE');
+ if(!inbox)throw Error('TELEGRAM_NATIVE_INBOX_DISABLED');
+ const result=await inbox.receive(raw,signature);
+ if(result.intentId!==rows[0]!.intent_id)throw Error('TELEGRAM_NATIVE_INBOX_SCOPE');
+ return result;
+}
