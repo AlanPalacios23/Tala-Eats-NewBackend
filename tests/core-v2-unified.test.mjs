@@ -5,7 +5,7 @@ const manifest=JSON.parse(readFileSync(new URL('../release/core-v2-unified-integ
 const files=readdirSync(new URL('../modules/integration/migrations/',import.meta.url)).filter(x=>x.endsWith('.sql')).sort();
 test('unified LAB has one ordered migration series and preserves Telegram migrations',()=>{
  const ids=files.map(x=>Number(x.split('_')[0]));
- assert.deepEqual(ids,Array.from({length:52},(_,i)=>i+1));
+ assert.deepEqual(ids,Array.from({length:53},(_,i)=>i+1));
  assert.equal(files.filter(x=>x.includes('_telegram_')).length,10);
  assert.ok(files.includes('032_telegram_custom_checkout_reviews_lab.sql'));
  assert.ok(files.includes('033_crece_coupon_application_lab.sql'));
@@ -47,7 +47,8 @@ test('Kali deployment planner pins all ten TEST database migration groups withou
  assert.equal(plan.source,sha);assert.equal(plan.executed,false);assert.equal(plan.commercialReady,false);
  assert.equal(plan.databases.length,10);assert.equal(new Set(plan.databases.map(x=>x.db)).size,10);
  const group=db=>plan.databases.find(x=>x.db===db).files;
- assert.equal(group('tala_integration_v2_test').length,52);
+ assert.equal(group('tala_integration_v2_test').length,53);
+ assert.ok(group('tala_integration_v2_test').some(x=>x.path.endsWith('053_custom_hosted_nonissuance.sql')));
  assert.ok(group('tala_integration_v2_test').some(x=>x.path.endsWith('052_native_food_expired_without_window.sql')));
  assert.ok(group('tala_integration_v2_test').some(x=>x.path.endsWith('051_native_food_single_pending.sql')));
  assert.ok(group('tala_integration_v2_test').some(x=>x.path.endsWith('050_native_food_pickup_nonissuance.sql')));
