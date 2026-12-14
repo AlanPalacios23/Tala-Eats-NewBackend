@@ -87,6 +87,11 @@ async function main(){
      const mapped=nativeIdentity?.menu?nativeSelectionCallback(u,me.id,allowed):null;
      if(!mapped){offset=u.update_id+1;continue;}
      await api('answerCallbackQuery',{callback_query_id:mapped.callbackId}).catch(()=>{});
+     if(nativeIdentity?.foodEntry&&state.get(mapped.message.chat.id).nativeFoodMode){
+      offset=u.update_id+1;
+      await api('sendMessage',{chat_id:mapped.message.chat.id,text:'Este botón pertenece a una mesa. Vuelve al menú de mesa para utilizarlo.'}).catch(()=>{});
+      continue;
+     }
      u={update_id:mapped.update_id,message:mapped.message};
     }
     // Native contacts are handled before text parsing, never sent to Groq,
@@ -115,6 +120,8 @@ async function main(){
       if(session.onboarding?.role!=='customer'){
        reply=await respondToPilot('hola',session,{onboarding:{access,subject:id,chatVerified:true}});
        reply={...reply,text:reply.text+'\nDespués de registrarte, vuelve a escanear el QR de tu mesa.'};
+      }else if(nativeIdentity.foodEntry&&session.nativeFoodMode){
+       reply={text:'Estás en Food. Para ingresar a una mesa, elige volver al menú de mesa y escanea nuevamente el QR.',reply_markup:{keyboard:[[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}};
       }else{
        reply=await nativeIdentity.tableChat.handle(u);
        delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
@@ -129,12 +136,12 @@ async function main(){
     }
     // Explicit Food entry is disjoint from table intents. Reuse native identity,
     // keep the existing table/cart state untouched and never fall back to demo.
-    if(nativeIdentity?.foodEntry&&nativeIdentity.foodEntry.matches(u)&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&state.get(u.message.chat.id).onboarding?.role==='customer'){
+    if(nativeIdentity?.foodEntry&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&nativeIdentity.foodEntry.matches(u,state.get(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&state.get(u.message.chat.id).onboarding?.role==='customer'){
      const id=u.message.chat.id;
      if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
      const answer=await serialize(async()=>{
       const session=state.get(id);
-      const reply=await nativeIdentity.foodEntry.handle(u,catalog.port);
+      const reply=await nativeIdentity.foodEntry.handle(u,catalog.port,session);
       if(!reply)return null;
       try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
       return reply;
@@ -172,7 +179,9 @@ async function main(){
     const session=state.get(m.chatId);
     const beforeRole=session.onboarding?.role;
     let answer;
-    if(nativeIdentity?.menu&&session.onboarding?.role==='customer'&&!isWithdrawal(m.text)&&!/^onboard:/.test(m.text)&&!/^\/start(?: |$)/.test(m.text)&&!/^role:(?:merchant|driver)$/.test(m.text)){
+    if(nativeIdentity?.foodEntry&&session.nativeFoodMode&&m.callbackId&&!/^onboard:/.test(m.text)){
+     answer={text:'Este botón no pertenece al contexto actual de Food. Usa las opciones de Food o vuelve al menú de mesa.'};
+    }else if(nativeIdentity?.menu&&session.onboarding?.role==='customer'&&!isWithdrawal(m.text)&&!/^onboard:/.test(m.text)&&!/^\/start(?: |$)/.test(m.text)&&!/^role:(?:merchant|driver)$/.test(m.text)){
      answer={text:'Puedo mostrarte el menú de tu mesa. Dime qué se te antoja, tu presupuesto o cuántas personas son. Si ya elegiste un producto, usa la indicación de su ficha o consulta «Mi carrito».',reply_markup:{keyboard:[[{text:'Ver menú'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
     }else answer=await respondToPilot(m.text,session,{port:catalog?.port,assistant,mini,demoAccountEnabled:Boolean(demoAccount),demoPurchaseEnabled:Boolean(demoAccount?.port.purchaseEnabled),offlinePaymentEnabled:Boolean(demoAccount?.port.offlinePaymentEnabled),visualCatalogEnabled,onboarding:{access,subject:m.chatId,chatVerified:true}});
     if(nativeIdentity&&beforeRole!=='customer'&&session.onboarding?.role==='customer')answer={text:'¡Bienvenido! Para identificarte sin correo ni contraseña, registra tu cuenta de prueba. Solo admite contactos ficticios; no compartas datos reales.',reply_markup:{keyboard:[[{text:'Registrar mi cuenta'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
