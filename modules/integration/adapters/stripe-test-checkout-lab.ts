@@ -870,8 +870,15 @@ export async function cancelExpiredUnissuedDineInCheckoutLab(config:StripeTestLa
 /** Recover an already committed native pickup order when preparation was
  * interrupted before linking its local M8 payment or persisting the window.
  * Never create M1 orders, reserve stock, extend holds or call the provider. */
-export async function repairCommittedNativeFoodPickupLab(config:StripeTestLabConfig,input:{sessionToken:string;intentId:string}){
- if(!hostedWindowEnabled()||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||process.env.TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_COMMITTED_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_COMMITTED_RECOVERY_ONLY')throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_DISABLED');
+type CommittedInput={sessionToken:string;intentId:string};
+export async function repairCommittedNativeFoodPickupLab(config:StripeTestLabConfig,input:CommittedInput){
+ return repairCommittedPickup(config,input,false);
+}
+export async function repairCommittedCustomHostedPickupLab(config:StripeTestLabConfig,input:CommittedInput){
+ return repairCommittedPickup(config,input,true);
+}
+async function repairCommittedPickup(config:StripeTestLabConfig,input:CommittedInput,custom:boolean){
+ if(!hostedWindowEnabled()||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||(custom?(process.env.TALA_HOSTED_CUSTOM_COMMITTED_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_COMMITTED_RECOVERY_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'||process.env.TALA_HOSTED_CUSTOM_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY'):(process.env.TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_COMMITTED_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_COMMITTED_RECOVERY_ONLY')))throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_DISABLED');
  const id=validUuid(input.intentId);
  for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.usersPool,'tala_users_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.paymentsPool,'tala_payments_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']] as const){
   const d=(await pool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
@@ -879,7 +886,7 @@ export async function repairCommittedNativeFoodPickupLab(config:StripeTestLabCon
  }
  const actor=await requireLabAccountRole(config.usersPool,{sessionToken:input.sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
  const first=(await config.integrationPool.query<{idempotency_key:string}>('SELECT idempotency_key FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1 AND m4_customer_id=$2',[id,actor.userId])).rows[0];
- if(!first||!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(first.idempotency_key))throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
+ if(!first||!(custom?/^custom-review-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/:/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/).test(first.idempotency_key))throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
  return holdLock(config,input.sessionToken,first.idempotency_key,async(c,buyerId,m4Id)=>{
   const i=await byId(c,id);
   if(!i||i.m1_buyer_id!==buyerId||i.m4_customer_id!==m4Id||m4Id!==actor.userId||i.idempotency_key!==first.idempotency_key||!['started','reserved','order_created','payment_created'].includes(i.state))throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
@@ -888,18 +895,34 @@ export async function repairCommittedNativeFoodPickupLab(config:StripeTestLabCon
   if(!committed||(i.m1_order_id&&i.m1_order_id!==committed.id)||(i.m8_payment_id&&!i.m1_order_id))throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
   const o=(await config.ordersPool.query<{id:string;restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>}>("SELECT id,restaurant_id,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1 AND buyer_id=$2 AND idempotency_key=$3 AND fulfillment='pickup' AND payment_method='stripe' AND status='awaiting_payment' AND payment_status='pending'",[committed.id,buyerId,i.idempotency_key])).rows[0];
   if(!o||await hasStripeTestRefundFence(config.ordersPool,committed.id))throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
-  requireApprovedV4Snapshot(o.price_snapshot,'pickup',o.total_minor);
+  if(!custom)requireApprovedV4Snapshot(o.price_snapshot,'pickup',o.total_minor);
   await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
   const hold=await inspectM6StockHold(config.restaurantsPool,id);
   if(!hold||hold.state!=='reserved'||hold.orderId!==null||Date.parse(hold.expiresAt)<=Date.now())throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
   hostedExpiryFromHold(hold.expiresAt);
   if((await config.restaurantsPool.query("SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3",[id,i.store_id,i.branch_id])).rowCount!==1)throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
   const cart=normalizedCart({storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))});
-  if(cartDigest(cart,{fulfillment:'pickup'})!==i.request_hash)throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
+  let evidence:CustomOrderEvidence|undefined;
+  if(custom){
+   // Verify immutable saved review and M1/M6 evidence before repairing references.
+   const bound={...i,m1_order_id:o.id},order={...o,buyer_id:buyerId};
+   const verified=await verifyBoundCustomPickupLab(c,config.restaurantsPool,bound,order,hold);
+   type SavedLine={productId:string;variantId:string;baseUnitMinor:string;unitMinor:string;schemaDigest:string;selections:CustomOrderEvidence['lines'][number]['selections'];labels:CustomOrderEvidence['lines'][number]['labels']};
+   const saved=(await c.query<{snapshot:{lines:SavedLine[]}}>('SELECT snapshot FROM tala_integration_v2.telegram_custom_checkout_reviews WHERE id=$1 AND actor_id=$2',[verified.evidenceId,m4Id])).rows[0]?.snapshot;
+   if(!saved||!Array.isArray(saved.lines))throw Error('M11_CUSTOM_COMMITTED_EVIDENCE_REQUIRED');
+   let coupon:CouponApplication|undefined;
+   if(verified.coupon){
+    const q=await checkCouponApplicationLab(c,bound,order),a=q.application;
+    if((await c.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[a.holdId])).rowCount)throw Error('M11_CUSTOM_COMMITTED_EVIDENCE_REQUIRED');
+    coupon={holdId:a.holdId,ruleId:a.ruleId,revision:a.revision,code:a.code,percentBps:a.percentBps,discountMinor:a.discountMinor,originalTotalMinor:a.originalTotalMinor,customerTotalMinor:a.customerTotalMinor,platformNetMinor:a.platformNetMinor};
+   }
+   evidence={evidenceId:verified.evidenceId,storeId:i.store_id,branchId:i.branch_id,lines:saved.lines.map(l=>({productId:l.productId,variantId:l.variantId,baseUnitMinor:l.baseUnitMinor,unitMinor:l.unitMinor,schemaDigest:l.schemaDigest,selections:l.selections,labels:l.labels})),...(coupon?{coupon}:{})};
+  }
+  if(cartDigest(cart,{fulfillment:'pickup'},undefined,evidence,custom)!==i.request_hash)throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
   const mapped=await mapping(c,cart),frozen=o.price_snapshot.lines as FrozenOfferLine[];
   if(mapped.restaurantId!==o.restaurant_id||frozen.length!==hold.lines.length||mapped.links.some(link=>{
    const h=hold.lines.find(l=>l.variantId===link.variantId),line=frozen.find(l=>l.productId===link.productId);
-   return !h||!line||h.quantity!==line.quantity||h.priceMinor!==line.unitMinor||h.name!==line.name;
+   return !h||!line||h.quantity!==line.quantity||h.priceMinor!==(custom?evidence?.lines.find(x=>x.productId===link.productId)?.baseUnitMinor:line.unitMinor)||h.name!==line.name;
   }))throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
   // Same durable M8 operation ID as original preparation: recover a commit
   // that lost its pointer, or create only the missing local pending record.
