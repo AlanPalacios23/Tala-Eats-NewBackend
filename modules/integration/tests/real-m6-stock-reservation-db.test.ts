@@ -2771,3 +2771,37 @@ test('5I.2 synthetic sponsor approval is immutable, revocable, bounded and never
   await assert.rejects(f.config.integrationPool.query('UPDATE tala_integration_v2.crece_sponsored_directory_events SET approved=true WHERE operation_id=$1',[input.operationId]));
  }finally{await f.close();for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+test('Native Food pickup prepares one owned pending TEST order and durable window without a provider call',{skip:!enabled,timeout:120000},async()=>{
+ const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL??'',max:8});
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_PICKUP_PREPARATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_TELEGRAM_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_CHECKOUT_PLAN_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const {createNativeFoodPickupPreparationLab}=await import('../adapters/telegram-native-food-pickup-preparation-lab.js');
+  const s=await setup(f.config,4,'Tacos nativo DEMO '+id().slice(0,8)),buyer=await customer(f.config);
+  const config={...f.config,paymentsPool,returnOrigin:'https://example.test'};
+  const preparation=createNativeFoodPickupPreparationLab(config);
+  const review={id:id(),status:'confirmed' as const,expires:Date.now()+240000,totalMinor:'3745'};
+  const input={cart:s.cart,review,confirmed:true as const};
+  assert.throws(()=>createNativeFoodPickupPreparationLab({...config,returnOrigin:'http://example.test'}),/RETURN_ORIGIN_INVALID/);
+  delete process.env.TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL;
+  await assert.rejects(preparation.prepare(buyer.sessionToken,input),/PREPARATION_DISABLED/);
+  process.env.TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL=flags.TALA_TELEGRAM_NATIVE_FOOD_PICKUP_PREPARATION_APPROVAL;
+  await assert.rejects(preparation.prepare('not-a-session',input));
+  await assert.rejects(preparation.prepare(buyer.sessionToken,{...input,review:{...review,status:'reviewed'}}),/REVIEW_REQUIRED/);
+  await assert.rejects(preparation.prepare(buyer.sessionToken,{...input,review:{...review,expires:Date.now()-1}}),/REVIEW_REQUIRED/);
+  await assert.rejects(preparation.prepare(buyer.sessionToken,{...input,review:{...review,totalMinor:'1'}}),/REVIEW_TOTAL_CHANGED/);
+  assert.deepEqual(await physical(f.config,s),{m6:4,m1:4});
+  assert.equal((await config.ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE restaurant_id=$1',[s.restaurantId])).rows[0]!.n,0);
+  const pending=await preparation.prepare(buyer.sessionToken,input);
+  assert.equal(pending.totalMinor,'3745');assert.equal(pending.status,'awaiting_payment');assert.equal(pending.paymentConfirmed,false);assert.equal(pending.providerSessionCreated,false);assert.equal(pending.executable,false);
+  const replay=await preparation.prepare(buyer.sessionToken,input);
+  assert.deepEqual(replay,pending);
+  assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
+  const rows=await config.integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1 AND payment_id=$2',[pending.intentId,pending.paymentId]);
+  assert.equal(rows.rows[0]!.n,1);
+  assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[pending.intentId])).rowCount,0);
+  const order=(await config.ordersPool.query<{status:string;payment_status:string}>('SELECT status,payment_status FROM tala_core_v2.orders WHERE id=$1',[pending.orderId])).rows[0]!;
+  assert.equal(order.status,'awaiting_payment');assert.equal(order.payment_status,'pending');
+ }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([paymentsPool.end(),f.close()]);}
+});
