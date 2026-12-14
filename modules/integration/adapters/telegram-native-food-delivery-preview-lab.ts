@@ -47,7 +47,7 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    if(JSON.stringify(rechecked)!==JSON.stringify(mapped))throw Error('TELEGRAM_NATIVE_DELIVERY_CART_CHANGED');
    // Existing M1 fixed LAB tariff, not a commercial tariff or distance claim.
    const q=quoteWithDeliveryPricing(mapped.lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})),'delivery');
-   for(const [key,value] of Object.entries(q))if(mapped.quote[key as keyof typeof mapped.quote]!==String(value))throw Error('TELEGRAM_NATIVE_DELIVERY_QUOTE_DIVERGENCE');
+   for(const key of ['policyVersion','itemsMinor','serviceFeeMinor','deliveryFeeMinor','tipMinor','totalMinor'] as const)if(mapped.quote[key]!==String(q[key]))throw Error('TELEGRAM_NATIVE_DELIVERY_QUOTE_DIVERGENCE');
    return {placeId:place.id,placeVersion:place.version,storeId:cart.storeId,branchId:cart.branchId,lines:mapped.lines,quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),source:'native_fixed_lab_tariff',testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false};
   }
  };
