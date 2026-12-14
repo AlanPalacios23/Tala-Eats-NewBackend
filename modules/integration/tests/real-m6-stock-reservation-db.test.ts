@@ -3003,5 +3003,25 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   await cancelUnissuedNativeFoodPickupLab(config,cancelHost,winner.intentId,'cancel_before_issue');
   assert.deepEqual(await physical(f.config,concurrent),{m6:4,m1:4});
 
+  const {expireUncommittedNativeFoodPickupLab}=await import('../adapters/stripe-test-checkout-lab.js');
+  const partial=await setup(f.config,4,'Tacos intento interrumpido DEMO '+id().slice(0,8));
+  const partialId=id(),partialKey='native-food-pickup-'+id();
+  await config.integrationPool.query(`INSERT INTO tala_integration_v2.stripe_test_checkout_intents(intent_id,m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id,state)
+   VALUES($1,$2,$3,$4,$5,$6,$7,'reserved')`,[partialId,other.m4Id,other.buyerId,partialKey,'a'.repeat(64),partial.storeId,partial.branchId]);
+  await reserveM6BranchStock(config.restaurantsPool,{holdId:partialId,storeId:partial.storeId,branchId:partial.branchId,fulfillment:'pickup',lines:[{variantId:partial.variantId,quantity:1,expectedVersion:2,expectedPriceMinor:'3500',expectedName:(await config.ordersPool.query<{name:string}>('SELECT name FROM tala_core_v2.catalog_products WHERE id=$1',[partial.m1ProductId])).rows[0]!.name}]});
+  assert.deepEqual(await physical(f.config,partial),{m6:3,m1:4});
+  await assert.rejects(expireUncommittedNativeFoodPickupLab(config,cancelHost,partialId),/REVIEW_STILL_ACTIVE/);
+  await assert.rejects(restarted.recover(other.sessionToken),/RECONCILIATION_REQUIRED/);
+  await config.integrationPool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET created_at=clock_timestamp()-interval '6 minutes',updated_at=clock_timestamp()-interval '6 minutes' WHERE intent_id=$1",[partialId]);
+  const restored=await expireUncommittedNativeFoodPickupLab(config,cancelHost,partialId);
+  assert.equal(restored.reservationReleased,true);assert.equal(restored.replayed,false);
+  assert.equal((await expireUncommittedNativeFoodPickupLab(config,cancelHost,partialId)).replayed,true);
+  assert.deepEqual(await physical(f.config,partial),{m6:4,m1:4});
+  assert.equal(await restarted.recover(other.sessionToken),null);
+  const next=await preparation.prepare(other.sessionToken,{cart:partial.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true});
+  await assert.rejects(expireUncommittedNativeFoodPickupLab(config,cancelHost,next.intentId),/PARTIAL_RECONCILIATION_REQUIRED/);
+  await cancelUnissuedNativeFoodPickupLab(config,cancelHost,next.intentId,'cancel_before_issue');
+  assert.deepEqual(await physical(f.config,partial),{m6:4,m1:4});
+
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([paymentsPool.end(),f.close()]);}
 });
