@@ -27,7 +27,7 @@ import {registerCredentialedPendingUser,loginLabUser}
  from '../../users/src/auth.js';
 import {issueLabEmailChallenge,verifyLabEmailChallenge}
  from '../../users/src/store.js';
-import {createHmac} from 'node:crypto';
+import {createHmac,createHash} from 'node:crypto';
 import {advanceLabPickupMerchant,issueLabPickupPin,
  attestLabPickupBuyerCash,attestLabPickupMerchantCash,finishLabPickup,
  relayVerifiedM1PickupOutbox,verifiedM1PickupEvents}
