@@ -1338,6 +1338,15 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
   nativeMeters=3000;
   const nextTariff=createNativeFoodDeliveryPreviewLab({...nativeConfig,deliveryTariff:{...nativeConfig.deliveryTariff,tariff:{...nativeConfig.deliveryTariff.tariff,version:'distance-lab-native-v2'}}});
   await assert.rejects(nextTariff.confirm(buyer.sessionToken,nativeInput,nativeQuote.review),/REVIEW_CHANGED/);
+  // The actual Kali host runs tsx and loads the immutable M7 geodesic implementation.
+  const {nativeFoodDistanceConfig}=await import(new URL('../adapters/telegram-native-food-distance-config.mjs',import.meta.url).href);
+  const actualTariff=nativeFoodDistanceConfig({...process.env,TALA_TELEGRAM_NATIVE_FOOD_DISTANCE_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_DISTANCE_ONLY',TELEGRAM_NATIVE_FOOD_TARIFF_VERSION:'distance-lab-native-geodesic',TELEGRAM_NATIVE_FOOD_TARIFF_BASE_MINOR:'2000',TELEGRAM_NATIVE_FOOD_TARIFF_PER_KM_MINOR:'500',TELEGRAM_NATIVE_FOOD_TARIFF_MAX_METERS:'5000'});
+  const actual=createNativeFoodDeliveryPreviewLab({...nativeConfig,deliveryTariff:actualTariff});
+  const actualQuote=await actual.quote(buyer.sessionToken,nativeInput);
+  assert.equal(actualQuote.tariffVersion,'distance-lab-native-geodesic');
+  assert.ok(actualQuote.pricing&&actualQuote.pricing.distanceMeters>=1570&&actualQuote.pricing.distanceMeters<=1574);
+  assert.equal(actualQuote.quote.deliveryFeeMinor,String(2000+Math.ceil(actualQuote.pricing!.distanceMeters*500/1000)));
+  assert.equal((await actual.confirm(buyer.sessionToken,nativeInput,actualQuote.review)).estimateConfirmed,true);
   assert.deepEqual(await physical(f.config,s),{m6:5,m1:5});
   const canonical=await previewTelegramCanonicalDeliveryLab(config,input);
   assert.equal(canonical.totals.totalMinor,'7645');assert.equal(canonical.totals.tipMinor,'0');assert.equal(canonical.source,'canonical_fixed_lab_tariff');
