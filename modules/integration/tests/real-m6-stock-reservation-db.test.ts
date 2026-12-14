@@ -2339,12 +2339,12 @@ test('5I.2 combined customized pickup checkout review binds options, Crece coupo
 
 test('5I.2 persisted custom review creates one existing M1 pending pickup order with frozen modifiers and M6 hold, no provider call',{skip:!enabled||!(process.env.PAYMENTS_CI_URL??'').includes('/tala_payments_v2_test'),timeout:120000},async()=>{
  const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
- const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
+ const {createTelegramCustomCheckoutEvidenceLab,recordNativeFoodCustomReviewLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
  const {createTelegramModifierPreviewLab}=await import('../adapters/telegram-modifier-preview-lab.js');
  const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
  const {prepareCustomizedStripeTestLabPickup}=await import('../adapters/stripe-test-checkout-lab.js');
  const f=fixture(),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL!}),config={...f.config,paymentsPool,reviewKey:randomBytes(32)};
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY'};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_CUSTOM_CHECKOUT_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_CHECKOUT_REVIEW_ONLY',TALA_TELEGRAM_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_REVIEW_EVIDENCE_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL:'I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_EVIDENCE_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false'};
  const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  try{
   const row=await setup(config,4,'Taco orden personalizada '+id().slice(0,8)),buyer=await customer(config),other=await customer(config);
@@ -2353,7 +2353,17 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
   const m=await createTelegramModifierPreviewLab(config.ordersPool,createWhatsAppFoodCatalogLab(config.restaurantsPool)).describe(row);
   const input={cart:{...row.cart,lines:[{...row.cart.lines[0]!,quantity:2}]},choices:[{variantId:row.variantId,schemaDigest:m.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}]};
   const quote=await createTelegramCustomizedCheckoutLab(config).preview(buyer.m4Id,input);
-  const receipt=await createTelegramCustomCheckoutEvidenceLab(config).record(buyer.m4Id,id(),input,quote.review);
+  await assert.rejects(recordNativeFoodCustomReviewLab(config,other.sessionToken,input,quote.review),/CHECKOUT_REVIEW_CHANGED/);
+  await assert.rejects(recordNativeFoodCustomReviewLab(config,buyer.sessionToken,input,{...quote.review,expires:Date.now()-1}),/NATIVE|INPUT_INVALID/);
+  const receipt=await recordNativeFoodCustomReviewLab(config,buyer.sessionToken,input,quote.review);
+  assert.equal(receipt.reviewConfirmed,true);assert.equal(receipt.replayed,false);assert.equal(receipt.finalTotalMinor,'8560');
+  const duplicate=await recordNativeFoodCustomReviewLab(config,buyer.sessionToken,input,quote.review);
+  assert.equal(duplicate.evidenceId,receipt.evidenceId);assert.equal(duplicate.replayed,true);
+  await assert.rejects(recordNativeFoodCustomReviewLab(config,buyer.sessionToken,{...input,cart:row.cart},quote.review),/EVIDENCE_CONFLICT/);
+  assert.equal((await createTelegramCustomCheckoutEvidenceLab(config).read(buyer.m4Id,receipt.evidenceId))?.snapshot.finalTotalMinor,'8560');
+  assert.equal(await createTelegramCustomCheckoutEvidenceLab(config).read(other.m4Id,receipt.evidenceId),null);
+  assert.deepEqual(await physical(config,row),{m6:4,m1:4});
+  assert.equal((await config.ordersPool.query('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE buyer_id=$1',[buyer.buyerId])).rows[0]?.n,0);
   await assert.rejects(prepareCustomizedStripeTestLabPickup(config,{m4SessionToken:other.sessionToken,evidenceId:receipt.evidenceId}),/CUSTOM_ORDER_EVIDENCE_REQUIRED/);
   const args={m4SessionToken:buyer.sessionToken,evidenceId:receipt.evidenceId};
   const first=await prepareCustomizedStripeTestLabPickup(config,args),retry=await prepareCustomizedStripeTestLabPickup(config,args);
