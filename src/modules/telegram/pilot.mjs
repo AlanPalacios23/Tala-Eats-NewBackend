@@ -64,6 +64,13 @@ export function parseConfig(env){
  if(ids.length<1||ids.length>20||!ids.every(id=>/^[1-9]\d{0,15}$/.test(id)&&Number.isSafeInteger(Number(id))))throw Error('TELEGRAM_TESTERS_REQUIRED');
  return {token:env.TELEGRAM_BOT_TOKEN,allowed:new Set(ids)};
 }
+// Polling only: do not automatically retry ambiguous message sends.
+export function telegramPollBackoff(error,failures){
+ const fallback=Math.min(30000,1000*2**Math.min(failures,5));
+ const seconds=error?.retryAfterSeconds;
+ return error?.message==='TELEGRAM_HTTP_429'&&Number.isSafeInteger(seconds)&&seconds>=1&&seconds<=86400
+  ?Math.max(fallback,seconds*1000):fallback;
+}
 export function telegramApi(token,fetcher=fetch){
  const methods=new Set(['getMe','getWebhookInfo','getUpdates','sendMessage','answerCallbackQuery','sendChatAction']);
  return async(method,body={})=>{
@@ -74,7 +81,13 @@ export function telegramApi(token,fetcher=fetch){
    const safe=['ENOTFOUND','EAI_AGAIN','ETIMEDOUT','ECONNREFUSED','ECONNRESET','ENETUNREACH','EHOSTUNREACH','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_SOCKET'].includes(code)?code:e?.name==='TimeoutError'?'TIMEOUT':'UNKNOWN';
    const error=Error('TELEGRAM_NETWORK');error.networkCode=safe;throw error;
   }
-  if(!r.ok||d.ok!==true)throw Error('TELEGRAM_HTTP_'+r.status);
+  if(!r.ok||d?.ok!==true){
+   const error=Error('TELEGRAM_HTTP_'+r.status);
+   // Only a bounded, integer provider cooldown is retained; never log response content.
+   const seconds=d?.parameters?.retry_after;
+   if(r.status===429&&Number.isSafeInteger(seconds)&&seconds>=1&&seconds<=86400)error.retryAfterSeconds=seconds;
+   throw error;
+  }
   return d.result;
  };
 }

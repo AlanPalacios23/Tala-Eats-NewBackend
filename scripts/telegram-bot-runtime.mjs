@@ -1,5 +1,5 @@
 import {createDemoAccessRegistry,isWithdrawal} from '../src/modules/telegram/onboarding.mjs';
-import {parseConfig,parseUpdate,telegramApi} from '../src/modules/telegram/pilot.mjs';
+import {parseConfig,parseUpdate,telegramApi,telegramPollBackoff} from '../src/modules/telegram/pilot.mjs';
 import {createGroqAssistant,groqEnabled} from '../src/modules/telegram/conversational.mjs';
 import {respondToPilot} from '../src/modules/telegram/respond.mjs';
 import {sendNativeMenuReply,createNativeMenuPhotoSender} from '../src/modules/telegram/native-menu.mjs';
@@ -53,7 +53,8 @@ async function main(){
    .catch(()=>console.error('TELEGRAM_TABLE_NOTICE_RETRY')).finally(()=>{noticeRun=null;});
  },10000):null;
  const started=Math.floor(Date.now()/1000);
- const stop=()=>{running=false;server?.close();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
+ const shutdown=new AbortController();
+ const stop=()=>{running=false;shutdown.abort();server?.close();};process.once('SIGTERM',stop);process.once('SIGINT',stop);
  console.log('TELEGRAM_PRIVATE_PILOT=READY; COMMERCE=DISABLED');
  console.log('TELEGRAM_CHAT_FIRST=READY');
  if(typeof me.username==='string'&&/^[A-Za-z0-9_]{5,32}$/.test(me.username))console.log('TELEGRAM_BOT_URL=https://t.me/'+me.username);
@@ -170,7 +171,7 @@ async function main(){
    console.error('TELEGRAM_POLL_FAILED '+safeError(e));
    if(['TELEGRAM_STATE_COMMIT_FAILED','TELEGRAM_HTTP_409','TELEGRAM_HTTP_401'].includes(e.message))throw e;
     if(failures>=10)throw Error('TELEGRAM_POLL_STOPPED');
-   if(running)await sleep(Math.min(30000,1000*2**Math.min(failures,5)));
+   if(running)try{await sleep(telegramPollBackoff(e,failures),undefined,{signal:shutdown.signal});}catch(error){if(!shutdown.signal.aborted)throw error;}
   }
  }}finally{if(noticeTimer)clearInterval(noticeTimer);await noticeRun;server?.close();await demoAccount?.close();await nativeIdentity?.close();await catalog?.close();await state.close?.();}
 }
