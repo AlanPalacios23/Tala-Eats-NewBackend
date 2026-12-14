@@ -3,11 +3,14 @@ import {createHash} from 'node:crypto';
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {cleanCatalogCart,linkedPickupCart,validateMappedQuote} from './catalog-cart.mjs';
 import {quoteOrder} from '../orders/pricing.ts';
+import {deliveryFeeLab} from '../whatsapp/delivery-quote.ts';
 const say=text=>({text});
 const money=v=>{const n=BigInt(v);return '$'+n/100n+'.'+String(n%100n).padStart(2,'0');};
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const hex=/^[a-f0-9]{64}$/;
 const tariffVersion='fixed-lab-v1-3900-3200';
+const distanceVersion=v=>typeof v==='string'&&/^distance-lab-[a-zA-Z0-9_.-]{1,27}$/.test(v);
+const validVersion=v=>v===tariffVersion||distanceVersion(v);
 function cleanProof(p){
  if(!p||typeof p!=='object'||Object.keys(p).sort().join('|')!=='expires|fingerprint|signature'||typeof p.fingerprint!=='string'||!hex.test(p.fingerprint)||typeof p.signature!=='string'||!hex.test(p.signature)||!Number.isSafeInteger(p.expires))return null;
  return {fingerprint:p.fingerprint,expires:p.expires,signature:p.signature};
@@ -19,8 +22,8 @@ function cartDigest(basket){
 }
 export function cleanNativeDeliveryReview(basket,now=Date.now()){
  const r=basket?.deliveryReview,proof=cleanProof(r?.proof),digest=cartDigest(basket);
- if(!digest||!proof||proof.expires<=now||proof.expires>now+300000||r.digest!==digest||typeof r.placeId!=='string'||!uuid.test(r.placeId)||!Number.isSafeInteger(r.placeVersion)||r.placeVersion<1||r.tariffVersion!==tariffVersion||typeof r.totalMinor!=='string'||!/^[1-9][0-9]{0,11}$/.test(r.totalMinor)||!['reviewed','confirmed'].includes(r.status))return null;
- return {digest,placeId:r.placeId,placeVersion:r.placeVersion,tariffVersion,totalMinor:r.totalMinor,proof,status:r.status};
+ if(!digest||!proof||proof.expires<=now||proof.expires>now+300000||r.digest!==digest||typeof r.placeId!=='string'||!uuid.test(r.placeId)||!Number.isSafeInteger(r.placeVersion)||r.placeVersion<1||!validVersion(r.tariffVersion)||typeof r.totalMinor!=='string'||!/^[1-9][0-9]{0,11}$/.test(r.totalMinor)||!['reviewed','confirmed'].includes(r.status))return null;
+ return {digest,placeId:r.placeId,placeVersion:r.placeVersion,tariffVersion:r.tariffVersion,totalMinor:r.totalMinor,proof,status:r.status};
 }
 export async function nativeFoodDeliveryReply(raw,basket,delivery){
  const t=normalizeCustomerText(raw);
@@ -44,17 +47,27 @@ export async function nativeFoodDeliveryReply(raw,basket,delivery){
   if(!cart?.length)return say('Tu carrito está vacío. Agrega productos para recoger y luego vuelve a domicilio.');
   const input={placeId:p.id,placeVersion:p.version,cart:linkedPickupCart(cart)};
   const q=confirm?await delivery.confirm(input,prior.proof):await delivery.quote(input);
-  if(q?.source!=='native_fixed_lab_tariff'||q.testOnly!==true||q.commercialReady!==false||q.coverageChecked!==true||q.orderCreated!==false||q.stockReserved!==false||q.paymentAuthorized!==false||q.placeId!==p.id||q.placeVersion!==p.version)throw Error('QUOTE_INVALID');
-  const expected=quoteOrder({lines:cart.map(l=>({unitMinor:BigInt(l.priceMinor),quantity:l.quantity})),fulfillment:'delivery',deliveryFeeMinor:3900n,driverBaseMinor:3200n,tipMinor:0n});
+  if(!['native_fixed_lab_tariff','native_distance_lab_tariff'].includes(q?.source)||q.testOnly!==true||q.commercialReady!==false||q.coverageChecked!==true||q.orderCreated!==false||q.stockReserved!==false||q.paymentAuthorized!==false||q.placeId!==p.id||q.placeVersion!==p.version)throw Error('QUOTE_INVALID');
+  const dynamic=q.source==='native_distance_lab_tariff';
+  let deliveryFee=3900n,driverBase=3200n,tariffNote='Tarifa fija de laboratorio; no es una tarifa comercial.';
+  if(dynamic){
+   const p=q.pricing,tariff=q.tariff;
+   if(typeof delivery.confirm!=='function'||!p||!tariff||!distanceVersion(q.tariffVersion)||p.tariffVersion!==q.tariffVersion||tariff.version!==q.tariffVersion||p.source!=='synthetic_lab')throw Error('QUOTE_INVALID');
+   deliveryFee=deliveryFeeLab({distanceMeters:p.distanceMeters,source:p.source},tariff);
+   if(deliveryFee>100000n||p.deliveryFeeMinor!==String(deliveryFee)||p.driverBaseMinor!==String(deliveryFee))throw Error('QUOTE_INVALID');
+   driverBase=deliveryFee;
+   tariffNote='Distancia en línea recta de prueba: '+(p.distanceMeters/1000).toFixed(2)+' km. No es una ruta vial, ETA ni tarifa comercial.';
+  }else if(q.pricing!==undefined||q.tariff!==undefined||(q.tariffVersion!==undefined&&q.tariffVersion!==tariffVersion))throw Error('QUOTE_INVALID');
+  const expected=quoteOrder({lines:cart.map(l=>({unitMinor:BigInt(l.priceMinor),quantity:l.quantity})),fulfillment:'delivery',deliveryFeeMinor:deliveryFee,driverBaseMinor:driverBase,tipMinor:0n});
   // Reuse existing mapped quote validator; verify all remaining money fields too.
   validateMappedQuote({...q,source:'real_m6_and_m1_read_contracts',m6StockReserved:false,paymentConfirmed:false},cart,expected);
   for(const [k,v] of Object.entries(expected))if(q.quote[k]!==String(v))throw Error('QUOTE_INVALID');
   if(typeof delivery.confirm==='function'){
    const proof=cleanProof(q.review),now=Date.now();
-   if(!proof||proof.expires<=now||proof.expires>now+300000||q.tariffVersion!==tariffVersion)throw Error('REVIEW_INVALID');
-   if(confirm&&(q.estimateConfirmed!==true||JSON.stringify(proof)!==JSON.stringify(prior.proof)||prior.totalMinor!==String(expected.totalMinor)))throw Error('REVIEW_CHANGED');
-   basket.deliveryReview={digest:cartDigest(basket),placeId:p.id,placeVersion:p.version,tariffVersion,totalMinor:String(expected.totalMinor),proof,status:confirm?'confirmed':'reviewed'};
-   return say('Envío de prueba a '+p.label+' · Cobertura verificada\nProductos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nEnvío LAB: '+money(expected.deliveryFeeMinor)+'\nImporte de prueba: '+money(expected.totalMinor)+' MXN. '+(confirm?'Cotización firmada confirmada.':'Cotización firmada vigente durante cinco minutos. Escribe «confirmar envío» para aprobar solo el importe.')+' Tarifa fija de laboratorio; no es una tarifa comercial. No hay pedido, reserva ni pago.');
+   if(!proof||proof.expires<=now||proof.expires>now+300000||!validVersion(q.tariffVersion))throw Error('REVIEW_INVALID');
+   if(confirm&&(q.estimateConfirmed!==true||JSON.stringify(proof)!==JSON.stringify(prior.proof)||prior.totalMinor!==String(expected.totalMinor)||prior.tariffVersion!==q.tariffVersion))throw Error('REVIEW_CHANGED');
+   basket.deliveryReview={digest:cartDigest(basket),placeId:p.id,placeVersion:p.version,tariffVersion:q.tariffVersion,totalMinor:String(expected.totalMinor),proof,status:confirm?'confirmed':'reviewed'};
+   return say('Envío de prueba a '+p.label+' · Cobertura verificada\nProductos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nEnvío LAB: '+money(expected.deliveryFeeMinor)+'\nImporte de prueba: '+money(expected.totalMinor)+' MXN. '+(confirm?'Cotización firmada confirmada.':'Cotización firmada vigente durante cinco minutos. Escribe «confirmar envío» para aprobar solo el importe.')+' '+tariffNote+' No hay pedido, reserva ni pago.');
   }
   return say('Envío de prueba a '+p.label+' · Cobertura verificada\nProductos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nEnvío LAB: '+money(expected.deliveryFeeMinor)+'\nImporte de prueba: '+money(expected.totalMinor)+' MXN. Tarifa fija de laboratorio; no es una tarifa comercial ni una estimación de distancia. No hay pedido, reserva ni pago.');
  }catch(e){
