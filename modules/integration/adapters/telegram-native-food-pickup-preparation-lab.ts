@@ -1,6 +1,7 @@
 /** Native Food host boundary: plain pickup reservation and durable TEST checkout plan.
  * Caller must be inside registration.withCustomer and supply its own reviewed server cart.
  * No provider calls, no payment URL, no public HTTP or commerce. */
+import {createHash} from 'node:crypto';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {normalizedCart,resolveLinkedBuyer,previewLinkedM6M1Pickup,type LinkedPickupCart} from './catalog-checkout-lab.js';
 import {createWhatsAppFoodCatalogLab} from './whatsapp-food-catalog-lab.js';
@@ -22,7 +23,47 @@ function guard(c:CheckoutPlanLabConfig){
 export function createNativeFoodPickupPreparationLab(c:CheckoutPlanLabConfig){
  guard(c);
  const modifiers=createTelegramModifierPreviewLab(c.ordersPool,createWhatsAppFoodCatalogLab(c.restaurantsPool));
+ async function ownedBuyer(sessionToken:string){
+  guard(c);
+  for(const [pool,name] of [[c.usersPool,'tala_users_v2_test'],[c.ordersPool,'tala_core_v2_test'],[c.restaurantsPool,'tala_restaurants_v2_test'],[c.paymentsPool,'tala_payments_v2_test'],[c.integrationPool,'tala_integration_v2_test']] as const){
+   const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+   if(d?.db!==name||d.local!==true)throw Error('TELEGRAM_NATIVE_PICKUP_DB_ONLY');
+  }
+  const actor=await requireLabAccountRole(c.usersPool,{sessionToken,secret:c.usersPasswordPepper,allowedRoles:['customer']});
+  const db=await c.integrationPool.connect();
+  try{return {actorId:actor.userId,buyerId:await resolveLinkedBuyer(c,sessionToken,db)};}finally{db.release();}
+ }
  return {
+  // Read only. No session issuance, no reservation extension and no new order.
+  async recover(sessionToken:string,orderId?:string){
+   if(orderId!==undefined&&(typeof orderId!=='string'||!uuid.test(orderId)))throw Error('TELEGRAM_NATIVE_PICKUP_ORDER_INVALID');
+   const owner=await ownedBuyer(sessionToken);
+   const rows=(await c.integrationPool.query<{intent_id:string;m1_order_id:string|null;m8_payment_id:string|null;state:string;expires_at:Date|null}>(`
+    SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,i.state,w.expires_at
+    FROM tala_integration_v2.stripe_test_checkout_intents i
+    LEFT JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id AND w.payment_id=i.m8_payment_id
+    WHERE i.m4_customer_id=$1 AND i.m1_buyer_id=$2
+    AND i.idempotency_key LIKE 'native-food-pickup-%'
+    AND ($3::uuid IS NULL OR i.m1_order_id=$3::uuid)
+    AND i.state IN ('started','reserved','order_created','payment_created')
+    LIMIT 2`,[owner.actorId,owner.buyerId,orderId??null])).rows;
+   if(!rows.length)return null;
+   if(rows.length!==1)throw Error('TELEGRAM_NATIVE_PICKUP_MULTIPLE_PENDING');
+   const row=rows[0]!;
+   if(row.state!=='payment_created'||!row.m1_order_id||!row.m8_payment_id||!row.expires_at||row.expires_at.getTime()<=Date.now())throw Error('TELEGRAM_NATIVE_PICKUP_RECONCILIATION_REQUIRED');
+   const p={sessionToken,orderId:row.m1_order_id,paymentId:row.m8_payment_id};
+   const plan=await prepareOwnedCheckoutPlanLab(c,p);
+   if(plan.intentId!==row.intent_id)throw Error('TELEGRAM_NATIVE_PICKUP_PENDING_MISMATCH');
+   const window=(await c.integrationPool.query<{request_hash:string;expires_at:Date;provider_created:boolean}>(`
+    SELECT w.request_hash,w.expires_at,EXISTS(SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions s WHERE s.intent_id=w.intent_id) AS provider_created
+    FROM tala_integration_v2.hosted_checkout_windows w
+    JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=w.intent_id AND i.m8_payment_id=w.payment_id
+    WHERE i.intent_id=$1 AND i.state='payment_created' AND w.payment_id=$2 AND w.expires_at>clock_timestamp()`,[row.intent_id,p.paymentId])).rows[0];
+   if(!window||window.expires_at.getTime()!==row.expires_at.getTime()||Math.floor(Date.parse(plan.holdExpiresAt)/1000)-300!==Math.floor(window.expires_at.getTime()/1000))throw Error('TELEGRAM_NATIVE_PICKUP_WINDOW_CHANGED');
+   const body=new URLSearchParams(plan.request.body);body.set('expires_at',String(Math.floor(window.expires_at.getTime()/1000)));
+   if(createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex')!==window.request_hash)throw Error('TELEGRAM_NATIVE_PICKUP_WINDOW_CHANGED');
+   return {intentId:row.intent_id,orderId:p.orderId,paymentId:p.paymentId,totalMinor:plan.snapshot.totalMinor,currency:'MXN' as const,status:'awaiting_payment' as const,checkoutExpiresAt:window.expires_at.toISOString(),providerSessionCreated:window.provider_created,paymentConfirmed:false as const,executable:false as const,testOnly:true as const,commercialReady:false as const};
+  },
   async prepare(sessionToken:string,input:Input){
    guard(c);
    const r=input?.review;
