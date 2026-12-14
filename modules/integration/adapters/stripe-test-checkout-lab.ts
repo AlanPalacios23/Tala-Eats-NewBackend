@@ -124,12 +124,22 @@ async function ensure(c:PoolClient,cart:LinkedPickupCart,
  const cash=await c.query('SELECT 1 FROM tala_integration_v2.inventory_checkout_intents WHERE buyer_m1_id=$1 AND idempotency_key=$2',[buyerId,key]);
  if(cash.rowCount)throw new IntegrationError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT');
  const digest=cartDigest(cart,mode,pricing,custom);
- await c.query(
+ if(key.startsWith('native-food-pickup-')){
+  if(mode.fulfillment!=='pickup'||!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(key))throw new IntegrationError('NATIVE_FOOD_CHECKOUT_KEY_INVALID');
+  const active=await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key<>$2 AND idempotency_key LIKE 'native-food-pickup-%' AND state IN ('started','reserved','order_created','payment_created','review') LIMIT 1",[buyerId,key]);
+  if(active.rowCount)throw new IntegrationError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS');
+ }
+ try{await c.query(
   'INSERT INTO tala_integration_v2.stripe_test_checkout_intents '+
   '(m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id) '+
   'VALUES($1::uuid,$2::uuid,$3,$4,$5::uuid,$6::uuid) '+
   'ON CONFLICT(m1_buyer_id,idempotency_key) DO NOTHING',
   [m4Id,buyerId,key,digest,cart.storeId,cart.branchId]);
+ }catch(e){
+  const failure=e as {code?:string;constraint?:string};
+  if(failure?.code==='23505'&&failure.constraint==='ux_native_food_buyer_pending')throw new IntegrationError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS');
+  throw e;
+ }
  const found=await byKey(c,buyerId,key);
  if(!found||found.request_hash!==digest||
     found.m4_customer_id!==m4Id||
