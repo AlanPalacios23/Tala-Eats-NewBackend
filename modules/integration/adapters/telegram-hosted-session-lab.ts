@@ -182,6 +182,9 @@ export async function issueNativeFoodPickupHostedLinkLab(c:CheckoutPlanLabConfig
  }
 }
 async function executeBoundHostedSession(db:PoolClient,client:Client,p:{orderId:string;paymentId:string},plan:Awaited<ReturnType<typeof prepareOwnedCheckoutPlanLab>>){
+  // Until signed custom terminal handling is wired, the local reservation
+  // must never turn into a provider claim through the legacy generic path.
+  if(plan.customPickup)throw Error('M11_CUSTOM_HOSTED_TERMINAL_NOT_CERTIFIED');
   const row=(await db.query<{request_hash:string;expires:number;session_id:string|null}>(`SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id FROM tala_integration_v2.hosted_checkout_windows w LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=w.intent_id WHERE w.intent_id=$1 AND w.payment_id=$2`,[plan.intentId,p.paymentId])).rows[0];
   if(!row)throw Error('M13_HOSTED_WINDOW_REQUIRED');
   const body=new URLSearchParams(plan.request.body);body.set('expires_at',String(row.expires));
