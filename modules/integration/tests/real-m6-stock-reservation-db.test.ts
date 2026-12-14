@@ -2614,7 +2614,7 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
    assert.equal((await pool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[first.orderId])).rows[0]?.n,1);
    assert.equal((await inspectM6StockHold(config.restaurantsPool,first.intentId))?.state,'confirmed');
    assert.deepEqual(await physical(config,row),{m6:2,m1:2});
-   const hostedFlags={CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY',TALA_HOSTED_CUSTOM_PLAN_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY',TALA_HOSTED_COUPON_CONTRACT_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY',TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL:'I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY'};
+   const hostedFlags={CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY',TALA_HOSTED_CUSTOM_PLAN_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY',TALA_HOSTED_COUPON_CONTRACT_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY',TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL:'I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY',TALA_HOSTED_CUSTOM_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_DURABLE_INBOX_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_HOSTED_CUSTOM_RECOVERY_WORKER_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_RECOVERY_ONLY',TALA_HOSTED_CUSTOM_LINK_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_LINK_ONLY'};
    const beforeHosted=Object.fromEntries(Object.keys(hostedFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,hostedFlags);
    try{
     const draft2=id(),row2=await setup(config,2,'Taco cupón hosted '+id().slice(0,8));
@@ -2628,7 +2628,8 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
     const {prepareOwnedCustomHostedPickupLab}=await import('../adapters/owned-checkout-plan-lab.js');
     const {reconcileHostedPaidLab,reconcileHostedExpiredLab}=await import('../adapters/hosted-paid-reconcile-lab.js');
     const {createHostedTestClient}=await import('../adapters/hosted-test-client-lab.js');
-    const cfg={...config,financePool,returnOrigin:'https://checkout.example.test'},secret='whsec_'+randomBytes(24).toString('hex'),host={authenticated:true,canReconcileHostedTest:true};
+    const {issueCustomHostedPickupLinkLab}=await import('../adapters/telegram-hosted-session-lab.js');
+    const cfg={...config,financePool,returnOrigin:'https://checkout.example.test'},secret='whsec_'+randomBytes(24).toString('hex'),host={authenticated:true,canReconcileHostedTest:true,canCreateHostedTest:true};
     const sign=(type:string,obj:Record<string,unknown>)=>{
      const raw=Buffer.from(JSON.stringify({id:'evt_'+randomBytes(12).toString('hex'),type,livemode:false,data:{object:obj}}));
      const t=Math.floor(Date.now()/1000),signature='t='+t+',v1='+createHmac('sha256',secret).update(String(t)+'.').update(raw).digest('hex');
@@ -2641,10 +2642,32 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
      const pending=await prepareOwnedCustomHostedPickupLab(cfg,{sessionToken:other.sessionToken,evidenceId:evidence.evidenceId});
      assert.equal(pending.totalMinor,'7760');
      const a=(await pool.query<{hold_id:string}>('SELECT hold_id FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[pending.intentId])).rows[0]!;
-     await pool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[pending.intentId]);
      const pi='pi_'+randomBytes(12).toString('hex'),metadata={order_id:pending.orderId,m8_payment_id:pending.paymentId};
      const remote={id:'cs_test_'+randomBytes(12).toString('hex'),object:'checkout.session',livemode:false,mode:'payment',currency:'mxn',client_reference_id:pending.orderId,metadata,amount_total:7760,expires_at:Math.floor(Date.parse(pending.checkoutExpiresAt)/1000),status:terminal==='paid'?'complete':'expired',payment_status:terminal==='paid'?'paid':'unpaid',payment_intent:terminal==='paid'?pi:null};
-     const client=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{assert.equal(options?.method,'GET');return Response.json(remote);}});
+     const open={...remote,status:'open',payment_status:'unpaid',payment_intent:null,url:'https://checkout.stripe.com/c/pay/'+remote.id};
+     let posts=0,terminalReady=false,requestBody:string|undefined;
+     const client=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{
+      if(options?.method==='POST'){
+       posts++;const body=String(options.body),params=new URLSearchParams(body);
+       assert.equal(params.get('line_items[0][price_data][unit_amount]'),'7760');
+       assert.equal(params.get('expires_at'),String(remote.expires_at));
+       assert.equal(new Headers(options.headers).get('Idempotency-Key'),'te-checkout-'+pending.paymentId);
+       assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[pending.intentId])).rowCount,1);
+       if(requestBody===undefined){requestBody=body;throw Error('synthetic lost provider response');}
+       assert.equal(body,requestBody);return Response.json(open);
+      }
+      assert.equal(options?.method,'GET');return Response.json(terminalReady?remote:open);
+     }});
+     const issue={sessionToken:other.sessionToken,orderId:pending.orderId,webhookSecret:secret};
+     await assert.rejects(issueCustomHostedPickupLinkLab(cfg,client,host,{...issue,sessionToken:buyer.sessionToken}),/ORDER_UNAVAILABLE/);
+     await assert.rejects(issueCustomHostedPickupLinkLab(cfg,client,{authenticated:true},issue),/LINK_DISABLED/);
+     assert.equal(posts,0);
+     await assert.rejects(issueCustomHostedPickupLinkLab(cfg,client,host,issue),/NETWORK_UNCERTAIN/);
+     assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[pending.intentId])).rowCount,0);
+     const link=await issueCustomHostedPickupLinkLab(cfg,client,host,issue);
+     assert.equal(link.sessionId,remote.id);assert.equal(link.totalMinor,'7760');assert.equal(link.paymentConfirmed,false);
+     assert.equal((await issueCustomHostedPickupLinkLab(cfg,client,host,issue)).url,link.url);assert.equal(posts,2);
+     terminalReady=true;
      const common={intentId:pending.intentId,secret,customPickupRecovery:true as const,sessionEvent:sign(terminal==='paid'?'checkout.session.completed':'checkout.session.expired',remote)};
      const piEvent=sign('payment_intent.succeeded',{id:pi,object:'payment_intent',livemode:false,status:'succeeded',currency:'mxn',amount:7760,amount_received:7760,metadata});
      const settle=()=>terminal==='paid'?reconcileHostedPaidLab(cfg,client,host,{...common,intentEvent:piEvent}):reconcileHostedExpiredLab(cfg,client,host,common);
