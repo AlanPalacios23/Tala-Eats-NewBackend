@@ -8,6 +8,7 @@ import {createTelegramModifierPreviewLab} from './telegram-modifier-preview-lab.
 import {reserveHostedStripeTestLabPickup} from './stripe-test-checkout-lab.js';
 import {prepareOwnedCheckoutPlanLab,persistOwnedHostedWindowLab,type CheckoutPlanLabConfig} from './owned-checkout-plan-lab.js';
 import {assertTelegramPurchasePreflight} from './telegram-purchase-lab.js';
+import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {hostedWindowEnabled} from './hosted-window-lab.js';
 
 export const NATIVE_PICKUP_PREPARATION_APPROVAL='I_APPROVE_SYNTHETIC_NATIVE_PICKUP_PREPARATION_ONLY';
@@ -37,8 +38,9 @@ export function createNativeFoodPickupPreparationLab(c:CheckoutPlanLabConfig){
    let prior=false;
    try{
     const buyer=await resolveLinkedBuyer(c,sessionToken,db);
-    const existing=await db.query('SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND m4_customer_id=$2 AND idempotency_key=$3',[buyer,actor.userId,key]);
-    prior=existing.rowCount===1;
+    const existing=await db.query<{intent_id:string}>('SELECT intent_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND m4_customer_id=$2 AND idempotency_key=$3',[buyer,actor.userId,key]);
+    const intentId=existing.rows[0]?.intent_id;
+    prior=Boolean(intentId&&await inspectM6StockHold(c.restaurantsPool,intentId));
    }finally{db.release();}
    // First attempt must verify plain variants and exact total before writes.
    // Retries use the existing coordinator's immutable cart hash and held prices.
