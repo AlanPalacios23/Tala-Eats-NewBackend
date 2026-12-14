@@ -133,17 +133,17 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
           return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Cotización confirmada. Escribe «Pagar» para reservar tu pedido y abrir Stripe Checkout TEST. Aún no se creó ningún pedido ni se solicitó un pago.',reply_markup:keyboard}};
          }
          const text=answer.text.replace(' Si estás de acuerdo, puedes decir «sí, confirmo».','');
-         const guidance=reviewed?.status==='reviewed'&&reviewed.expires>Date.now()&&text.includes('Cotización M6/M1 conciliada')?'\nPuedes decir «sí, confirmo» para aprobar únicamente esta cotización. El pago aún no está habilitado.':'';
+         const guidance=reviewed?.status==='reviewed'&&reviewed.expires>Date.now()&&text.includes('Cotización M6/M1 conciliada')?(pickupCheckout?'\nPuedes decir «sí, confirmo» y después «Pagar» para abrir Checkout TEST.':'\nPuedes decir «sí, confirmo» para aprobar únicamente esta cotización. El pago aún no está habilitado.'):'';
          return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:text+guidance+'\n\nPuedes elegir por número, pedir una cantidad o escribir «Mi carrito». No hay reserva ni pago.',reply_markup:keyboard}};
         }
        }
       }
-      return {next:current,reply:{text:'Estás en Food. El pago y las entregas aún no están habilitados aquí. Puedes consultar restaurantes para recoger o volver al menú de mesa.',reply_markup:keyboard}};
+      return {next:current,reply:{text:pickupCheckout&&current==='pickup'?'Estás en Food. Busca un platillo, revisa tu carrito o escribe «Recuperar pago» si tienes un pedido pendiente.':'Estás en Food. El pago y las entregas aún no están habilitados aquí. Puedes consultar restaurantes para recoger o volver al menú de mesa.',reply_markup:keyboard}};
      }
      // Read-only directory contract; no callbacks or cart state.
      const reply=await catalogReply('ver restaurantes',{}, {discover:()=>port.discover()});
      const basket=cleanNativeFoodBasket(session.nativeFoodBasket,true);
-     return {next:'pickup',basket,reply:{text:reply?.text?'TALA EATS Food · Recogida de prueba\n'+reply.text+'\nLa compra todavía no está habilitada desde este acceso.':'El directorio de prueba no está disponible.',reply_markup:keyboard}};
+     return {next:'pickup',basket,reply:{text:reply?.text?'TALA EATS Food · Recogida de prueba\n'+reply.text+(pickupCheckout?'\nElige un platillo y revisa tu carrito para comprar en modo TEST.':'\nLa compra todavía no está habilitada desde este acceso.'):'El directorio de prueba no está disponible.',reply_markup:keyboard}};
     });
     // Apply the preference only after the native proof transaction succeeds.
     if(result.next){
@@ -154,7 +154,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
     return result.reply;
    }catch(e){
     if(['TELEGRAM_CURRENT_CONSENT_REQUIRED','TELEGRAM_NATIVE_CONTACT_REQUIRED','TELEGRAM_NATIVE_ACCOUNT_REQUIRED'].includes(e?.message))return {text:'Primero acepta las condiciones del piloto y vincula tu cuenta de prueba de Telegram.',reply_markup:{keyboard:[[{text:'Registrar mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
-    return {text:'No pude verificar tu acceso a Food. No se consultaron datos de una cuenta ajena ni se creó un pedido.'};
+    return {text:pickupCheckout?'No pude verificar tu acceso a Food. Si intentaste pagar, recupera el pedido pendiente antes de volver a intentarlo.':'No pude verificar tu acceso a Food. No se consultaron datos de una cuenta ajena ni se creó un pedido.'};
    }
   }
  };
