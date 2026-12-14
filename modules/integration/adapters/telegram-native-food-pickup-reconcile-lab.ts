@@ -10,8 +10,8 @@ import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 
 type Client=ReturnType<typeof createHostedTestClient>;
 type Host={authenticated?:boolean;canReconcileHostedTest?:boolean};
-type PaidInput=Omit<Parameters<typeof reconcileHostedPaidLab>[3],'fulfillment'>;
-type ExpiredInput=Omit<Parameters<typeof reconcileHostedExpiredLab>[3],'fulfillment'>;
+type PaidInput=Omit<Parameters<typeof reconcileHostedPaidLab>[3],'fulfillment'|'nativePickupRecovery'>;
+type ExpiredInput=Omit<Parameters<typeof reconcileHostedExpiredLab>[3],'fulfillment'|'nativePickupRecovery'>;
 async function requireNativePickup(c:StripeTestLabConfig,host:Host,intentId:string){
  assertHostedExecutor();
  if(process.env.TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY'||process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('TELEGRAM_NATIVE_PICKUP_RECONCILE_DISABLED');
@@ -25,8 +25,9 @@ async function requireNativePickup(c:StripeTestLabConfig,host:Host,intentId:stri
   FROM tala_integration_v2.stripe_test_checkout_intents i
   JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id AND w.payment_id=i.m8_payment_id
   JOIN tala_integration_v2.hosted_checkout_claims q ON q.intent_id=i.intent_id
-  JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=i.intent_id
+  LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=i.intent_id
   WHERE i.intent_id=$1 AND i.state IN ('payment_created','verified','expired')
+  AND (s.session_id IS NOT NULL OR i.state='payment_created')
   AND i.idempotency_key LIKE 'native-food-pickup-%'
   AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=i.intent_id)`,[id])).rows[0];
  if(!row||!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(row.idempotency_key))throw Error('TELEGRAM_NATIVE_PICKUP_TERMINAL_BINDING_REQUIRED');
@@ -39,9 +40,9 @@ async function requireNativePickup(c:StripeTestLabConfig,host:Host,intentId:stri
 }
 export async function reconcileNativeFoodPickupPaidLab(c:StripeTestLabConfig,client:Client,host:Host,input:PaidInput){
  await requireNativePickup(c,host,input.intentId);
- return reconcileHostedPaidLab(c,client,host,{intentId:input.intentId,secret:input.secret,sessionEvent:input.sessionEvent,intentEvent:input.intentEvent});
+ return reconcileHostedPaidLab(c,client,host,{intentId:input.intentId,secret:input.secret,sessionEvent:input.sessionEvent,intentEvent:input.intentEvent,nativePickupRecovery:true});
 }
 export async function reconcileNativeFoodPickupExpiredLab(c:StripeTestLabConfig,client:Client,host:Host,input:ExpiredInput){
  await requireNativePickup(c,host,input.intentId);
- return reconcileHostedExpiredLab(c,client,host,{intentId:input.intentId,secret:input.secret,sessionEvent:input.sessionEvent});
+ return reconcileHostedExpiredLab(c,client,host,{intentId:input.intentId,secret:input.secret,sessionEvent:input.sessionEvent,nativePickupRecovery:true});
 }
