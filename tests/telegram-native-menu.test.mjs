@@ -304,3 +304,21 @@ test('large mixed carts show final customization and no false confirmed total',a
  const sent=[];await sendNativeMenuReply({api:async(_method,body)=>sent.push(body),chatId:123,reply});
  assert.equal(sent.map(x=>x.text).join(''),reply.text);assert.ok(sent.slice(0,-1).every(x=>!x.reply_markup));
 });
+
+test('native menu answers contextual price questions without changing the draft',async()=>{
+ const session={};
+ let writes=0;
+ const p=port({cartPreview:async()=>({ownVersion:0}),cartReplace:async()=>{writes++;}});
+ await nativeMenuReply('Menú',session,p,null,now);
+ const original=JSON.stringify(session.nativeMenuSelection);
+ assert.deepEqual(nativeMenuIntent('¿Cuánto cuestan dos de la primera?'),{followup:'price',index:1,quantity:2});
+ const answer=await nativeMenuReply('¿Cuánto cuestan dos de la primera?',session,p,null,now+1);
+ assert.match(answer.text,/Tacos al pastor/);assert.match(answer.text,/\$74\.90/);assert.match(answer.text,/No agregué nada/);
+ assert.equal(JSON.stringify(session.nativeMenuSelection),original);
+ assert.equal(writes,0);
+ assert.match((await nativeMenuReply('¿Cuál es la más barata?',session,p,null,now+1)).text,/menor precio/);
+ assert.match((await nativeMenuReply('¿Cuánto cuesta la primera?',session,port({read:async()=>({...offer,version:2})}),null,now+1)).text,/cambió/);
+ assert.match((await nativeMenuReply('¿Cuánto cuesta la primera?',session,port({visit:{storeId,branchId,sessionId:variantId}}),null,now+1)).text,/no están vigentes/);
+ assert.match((await nativeMenuReply('¿Cuánto cuesta la primera?',session,p,null,now+300001)).text,/no están vigentes/);
+ assert.equal(nativeMenuIntent('Agrega dos de la primera'),null);
+});
