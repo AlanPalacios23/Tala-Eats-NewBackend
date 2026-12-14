@@ -2,6 +2,7 @@
  * from a browser. No card numbers, live keys, transfers or payment claims. */
 import {hostedCheckoutLabRequest,verifyCheckoutLabResponse,type CheckoutSnapshot} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
 import {hostedWindowEnabled} from './hosted-window-lab.js';
+import {hasHostedEvidenceConflict} from './hosted-evidence-conflict.js';
 const sessionPattern=/^cs_test_[A-Za-z0-9_]{8,256}$/;
 const piPattern=/^pi_[A-Za-z0-9]{4,128}$/;
 export function assertHostedExecutor(){
@@ -66,7 +67,7 @@ export function createHostedTestClient(options:{apiKey:string;transport?:typeof 
     if(hasMore&&(!next||next===after))throw Error('M13_HOSTED_RESPONSE_INVALID');
     after=next;
    }
-   if(sessionIds.size>1||paymentIntentIds.size>1||events.some(e=>e.type==='checkout.session.completed')&&events.some(e=>e.type==='checkout.session.expired'))throw Error('M13_HOSTED_EVENT_MISMATCH');
+   if(sessionIds.size>1||paymentIntentIds.size>1||hasHostedEvidenceConflict(events.map(e=>e.type)))throw Error('M13_HOSTED_EVENT_MISMATCH');
    return {events,scanComplete:!hasMore&&retainedFrom<=expected.created,requiresSignedRedelivery:true as const,paymentConfirmed:false as const,testOnly:true as const};
   },
   /** Recover a lost creation response via authenticated GET, never a fresh POST.
