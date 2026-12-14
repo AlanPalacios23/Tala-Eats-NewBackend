@@ -2872,14 +2872,20 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   assert.equal(await restarted.recover(buyer.sessionToken,pending.orderId),null);
   const expId='cs_test_Tala'+randomBytes(12).toString('hex'),expBase={...response,id:expId,client_reference_id:secondPending.orderId,metadata:{order_id:secondPending.orderId,m8_payment_id:secondPending.paymentId},expires_at:Math.floor(Date.parse(secondPending.checkoutExpiresAt)/1000),url:'https://checkout.stripe.com/c/pay/'+expId};
   let expired=false,ambiguous=false;
-  const expTransport:typeof fetch=async()=>Response.json({...expBase,status:expired?'expired':'open',payment_status:'unpaid',payment_intent:ambiguous?piId:null});
+  let expiryPosts=0;
+  const expTransport:typeof fetch=async(_url,options)=>{
+   if(options?.method==='POST'){expiryPosts++;throw Error('synthetic lost expiry session response');}
+   return Response.json({...expBase,status:expired?'expired':'open',payment_status:'unpaid',payment_intent:ambiguous?piId:null});
+  };
   const expClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:expTransport});
-  await issueNativeFoodPickupHostedLinkLab(config,expClient,host,{sessionToken:buyer.sessionToken,orderId:secondPending.orderId});
+  await assert.rejects(issueNativeFoodPickupHostedLinkLab(config,expClient,host,{sessionToken:buyer.sessionToken,orderId:secondPending.orderId}),/NETWORK_UNCERTAIN/);
+  assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[secondPending.intentId])).rowCount,0);
   const expiredInput={intentId:secondPending.intentId,secret,sessionEvent:sign('checkout.session.expired',{...expBase,status:'expired',payment_status:'unpaid',payment_intent:null})};
   await assert.rejects(reconcileNativeFoodPickupExpiredLab(config,expClient,reconcileHost,expiredInput),/EXPIRY_UNPROVEN/);
   expired=true;ambiguous=true;
   await assert.rejects(reconcileNativeFoodPickupExpiredLab(config,expClient,reconcileHost,expiredInput),/EXPIRY_UNPROVEN/);
   assert.deepEqual(await physical(f.config,second),{m6:3,m1:3});
+  assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[secondPending.intentId])).rowCount,0);
   ambiguous=false;
   const cancelled=await reconcileNativeFoodPickupExpiredLab(config,expClient,reconcileHost,expiredInput);
   assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.inventoryRestored,true);
@@ -2887,5 +2893,31 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   assert.deepEqual(await physical(f.config,second),{m6:4,m1:4});
   assert.equal((await inspectM6StockHold(config.restaurantsPool,secondPending.intentId))?.state,'released');
   assert.equal(await restarted.recover(buyer.sessionToken),null);
+  assert.equal(expiryPosts,1);
+  assert.equal((await config.integrationPool.query<{session_id:string}>('SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[secondPending.intentId])).rows[0]!.session_id,expId);
+  // A completed payment can likewise arrive before the remote session response is saved.
+  const third=await setup(f.config,4,'Tacos pago recuperado DEMO '+id().slice(0,8));
+  const thirdPending=await preparation.prepare(buyer.sessionToken,{cart:third.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true});
+  const thirdSession='cs_test_Tala'+randomBytes(12).toString('hex'),thirdPi='pi_Tala'+randomBytes(12).toString('hex');
+  const thirdBase={...response,id:thirdSession,client_reference_id:thirdPending.orderId,metadata:{order_id:thirdPending.orderId,m8_payment_id:thirdPending.paymentId},expires_at:Math.floor(Date.parse(thirdPending.checkoutExpiresAt)/1000),url:'https://checkout.stripe.com/c/pay/'+thirdSession};
+  let thirdPosts=0,thirdPaid=false;
+  const thirdTransport:typeof fetch=async(_url,options)=>{
+   if(options?.method==='POST'){thirdPosts++;throw Error('synthetic lost paid session response');}
+   return Response.json(thirdPaid?{...thirdBase,status:'complete',payment_status:'paid',payment_intent:thirdPi}:thirdBase);
+  };
+  const thirdClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:thirdTransport});
+  const thirdInput={intentId:thirdPending.intentId,secret,sessionEvent:sign('checkout.session.completed',{...thirdBase,status:'complete',payment_status:'paid',payment_intent:thirdPi}),intentEvent:sign('payment_intent.succeeded',{id:thirdPi,object:'payment_intent',livemode:false,status:'succeeded',currency:'mxn',amount:3745,amount_received:3745,metadata:thirdBase.metadata})};
+  // Signed events without a durable issuance claim must not attach a session.
+  await assert.rejects(reconcileNativeFoodPickupPaidLab(config,thirdClient,reconcileHost,thirdInput),/TERMINAL_BINDING_REQUIRED/);
+  await assert.rejects(issueNativeFoodPickupHostedLinkLab(config,thirdClient,host,{sessionToken:buyer.sessionToken,orderId:thirdPending.orderId}),/NETWORK_UNCERTAIN/);
+  await assert.rejects(reconcileNativeFoodPickupPaidLab(config,thirdClient,reconcileHost,thirdInput),/REMOTE_PROOF_REQUIRED/);
+  assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[thirdPending.intentId])).rowCount,0);
+  thirdPaid=true;
+  assert.equal((await reconcileNativeFoodPickupPaidLab(config,thirdClient,reconcileHost,thirdInput)).status,'received');
+  assert.equal((await config.integrationPool.query<{session_id:string}>('SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[thirdPending.intentId])).rows[0]!.session_id,thirdSession);
+  assert.equal((await reconcileNativeFoodPickupPaidLab(config,thirdClient,reconcileHost,thirdInput)).status,'received');
+  assert.equal(thirdPosts,1);
+  assert.deepEqual(await physical(f.config,third),{m6:3,m1:3});
+  assert.equal((await paymentsPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type='FundsConfirmed.v1'",[thirdPending.paymentId])).rows[0]!.n,1);
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([paymentsPool.end(),f.close()]);}
 });
