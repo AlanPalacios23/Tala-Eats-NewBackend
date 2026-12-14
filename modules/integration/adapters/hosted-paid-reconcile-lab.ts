@@ -10,9 +10,32 @@ import {requireApprovedDineInSnapshot} from '../src/policy-v3.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
 import {verifyM8TestSignature,ingestM8StripeTestWebhook,verifyReceivedM8TestSignature,ingestReceivedM8TestWebhook} from './m8-test-boundary.js';
-import {reconcileStripeTestLabPickup,reconcileStripeTestLabDineIn,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
+import {reconcileStripeTestLabPickup,reconcileStripeTestLabDineIn,reconcileCouponStripeTestLabPickup,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {cancelExpiredHostedLabOrder} from '../m1-extension/stripe-test-orders.js';
 import {inspectM6StockHold,releaseM6BranchStock} from '../m6-extension/reservations.js';
+import {verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
+import {checkCouponApplicationLab,couponSettlementGuard} from './crece-coupon-consumption-lab.js';
+type Config=StripeTestLabConfig&{financePool?:Pool};
+const customKey=/^custom-review-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+type CustomIntent={m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;idempotency_key:string;store_id:string;branch_id:string;expires:number};
+async function verifyCustomTerminal(c:Config,db:PoolClient,id:string,row:CustomIntent,order:{restaurant_id:string;buyer_id:string;total_minor:string;price_snapshot:Record<string,unknown>},hold:NonNullable<Awaited<ReturnType<typeof inspectM6StockHold>>>,terminal:'paid'|'expired'){
+ if(!customKey.test(row.idempotency_key)||Math.floor(Date.parse(hold.expiresAt)/1000)-300!==row.expires)throw Error('M11_CUSTOM_HOSTED_TERMINAL_MISMATCH');
+ const scoped=await c.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND buyer_id=$2 AND idempotency_key=$3',[row.m1_order_id,row.m1_buyer_id,row.idempotency_key]);
+ const conflicts=await db.query('SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings WHERE intent_id=$1',[id]);
+ if(scoped.rowCount!==1||conflicts.rowCount)throw Error('M11_CUSTOM_HOSTED_TERMINAL_MISMATCH');
+ const i={...row,intent_id:id},o={...order,id:row.m1_order_id};
+ const evidence=await verifyBoundCustomPickupLab(db,c.restaurantsPool,i,o,hold);
+ await assertStoredM1OrderLines(c.ordersPool,o.id,o.price_snapshot);
+ if(!evidence.coupon)return null;
+ couponSettlementGuard();
+ if(!c.financePool)throw Error('M11_CRECE_COUPON_FINANCE_DB_ONLY');
+ await local(c.financePool,'tala_finance_v2_test');
+ const q=await checkCouponApplicationLab(db,i,o);
+ const release=(await db.query<{operation_id:string}>('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[q.application.holdId])).rows[0];
+ const consumption=await db.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[q.application.holdId]);
+ if(terminal==='paid'&&release||terminal==='expired'&&(consumption.rowCount||release&&release.operation_id!==id))throw Error('M11_CUSTOM_HOSTED_COUPON_TERMINAL_CONFLICT');
+ return q.application;
+}
 const object=(v:unknown):Record<string,unknown>=>{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('M13_HOSTED_EVENT_INVALID');return v as Record<string,unknown>;};
 type Signed={raw:Buffer;signature:string;receivedAt?:number};
 async function signedEvent(secret:string,input:Signed,mode:'pickup'|'dine_in',nativePickup=false){
@@ -31,7 +54,7 @@ async function local(pool:Pool,name:string){
 /** Attach a lost provider response only after signed terminal evidence and an
  * independent provider read match the original durable claim. No POST or
  * new expiry is permitted. Caller must hold the buyer/key lock 7651. */
-async function bindRecoveredSession(db:PoolClient,id:string,sessionId:string,expected:{orderId:string;paymentId:string;expires:number},nativePickup=false){
+async function bindRecoveredSession(db:PoolClient,id:string,sessionId:string,expected:{orderId:string;paymentId:string;expires:number},nativePickup=false,customPickup=false){
  const result=await db.query(`INSERT INTO tala_integration_v2.hosted_checkout_sessions(intent_id,session_id)
  SELECT i.intent_id,$2 FROM tala_integration_v2.stripe_test_checkout_intents i
  JOIN tala_integration_v2.hosted_checkout_claims q ON q.intent_id=i.intent_id
@@ -39,25 +62,30 @@ async function bindRecoveredSession(db:PoolClient,id:string,sessionId:string,exp
  WHERE i.intent_id=$1 AND i.m1_order_id=$3 AND i.m8_payment_id=$4 AND w.payment_id=$4
  AND extract(epoch from w.expires_at)::int=$5 AND i.state='payment_created'
  AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_hosted_nonissuance n WHERE n.intent_id=i.intent_id)
- AND (($6::boolean AND i.idempotency_key LIKE 'native-food-pickup-%' AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=i.intent_id)) OR (NOT $6::boolean AND EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=i.intent_id)))
- ON CONFLICT(intent_id) DO NOTHING`,[id,sessionId,expected.orderId,expected.paymentId,expected.expires,nativePickup]);
+ AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=i.intent_id)
+ AND ((($6::boolean AND i.idempotency_key LIKE 'native-food-pickup-%') OR ($7::boolean AND i.idempotency_key LIKE 'custom-review-%')) AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=i.intent_id)
+ OR (NOT $6::boolean AND NOT $7::boolean AND EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=i.intent_id)))
+ ON CONFLICT(intent_id) DO NOTHING`,[id,sessionId,expected.orderId,expected.paymentId,expected.expires,nativePickup,customPickup]);
  if(result.rowCount!==1){
   const saved=(await db.query<{session_id:string}>('SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1',[id])).rows[0];
   if(saved?.session_id!==sessionId)throw Error('M13_HOSTED_SESSION_CONFLICT');
  }
 }
-export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:ReturnType<typeof createHostedTestClient>,host:{authenticated?:boolean;canReconcileHostedTest?:boolean},input:{intentId:string;secret:string;sessionEvent:Signed;intentEvent:Signed;fulfillment?:'dine_in';nativePickupRecovery?:true}){
+export async function reconcileHostedPaidLab(c:Config,client:ReturnType<typeof createHostedTestClient>,host:{authenticated?:boolean;canReconcileHostedTest?:boolean},input:{intentId:string;secret:string;sessionEvent:Signed;intentEvent:Signed;fulfillment?:'dine_in';nativePickupRecovery?:true;customPickupRecovery?:true}){
  assertHostedExecutor();
  if(process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('M13_HOSTED_RECONCILE_DISABLED');
  const mode=input.fulfillment??'pickup';
  const nativePickup=input.nativePickupRecovery===true;
+ const customPickup=input.customPickupRecovery===true;
+ if(customPickup&&(nativePickup||mode!=='pickup'||process.env.TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'))throw Error('M11_CUSTOM_HOSTED_TERMINAL_DISABLED');
  if(nativePickup&&(mode!=='pickup'||process.env.TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY'))throw Error('TELEGRAM_NATIVE_PICKUP_RECONCILE_DISABLED');
  if(mode==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY')throw Error('DINE_IN_HOSTED_RECONCILIATION_DISABLED');
  const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent,mode,nativePickup),pi=await signedEvent(input.secret,input.intentEvent,mode,nativePickup);
  if(e.type!=='checkout.session.completed'||e.o.object!=='checkout.session'||e.o.status!=='complete'||e.o.payment_status!=='paid'||pi.type!=='payment_intent.succeeded'||pi.o.object!=='payment_intent'||pi.o.status!=='succeeded')throw Error('M13_HOSTED_EVENT_INVALID');
  await Promise.all([local(c.integrationPool,'tala_integration_v2_test'),local(c.ordersPool,'tala_core_v2_test'),local(c.paymentsPool,'tala_payments_v2_test'),local(c.restaurantsPool,'tala_restaurants_v2_test')]);
- const row=(await c.integrationPool.query<{session_id:string;expires:number;m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;state:string;store_id:string;branch_id:string;idempotency_key:string;request_hash:string}>(`SELECT COALESCE(s.session_id,$2::text) AS session_id,extract(epoch from w.expires_at)::int AS expires,i.m1_order_id,i.m8_payment_id,i.m4_customer_id,i.m1_buyer_id,i.state,i.store_id,i.branch_id,i.idempotency_key,i.request_hash FROM tala_integration_v2.hosted_checkout_claims q JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=q.intent_id JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=q.intent_id LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=q.intent_id WHERE i.intent_id=$1 AND i.state IN ('payment_created','verified') AND (s.session_id IS NOT NULL OR ($2::text IS NOT NULL AND i.state='payment_created'))`,[id,(mode==='dine_in'||nativePickup)&&typeof e.o.id==='string'?e.o.id:null])).rows[0];
+ const row=(await c.integrationPool.query<{session_id:string;expires:number;m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;state:string;store_id:string;branch_id:string;idempotency_key:string;request_hash:string}>(`SELECT COALESCE(s.session_id,$2::text) AS session_id,extract(epoch from w.expires_at)::int AS expires,i.m1_order_id,i.m8_payment_id,i.m4_customer_id,i.m1_buyer_id,i.state,i.store_id,i.branch_id,i.idempotency_key,i.request_hash FROM tala_integration_v2.hosted_checkout_claims q JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=q.intent_id JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=q.intent_id LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=q.intent_id WHERE i.intent_id=$1 AND i.state IN ('payment_created','verified') AND (s.session_id IS NOT NULL OR ($2::text IS NOT NULL AND i.state='payment_created'))`,[id,(mode==='dine_in'||nativePickup||customPickup)&&typeof e.o.id==='string'?e.o.id:null])).rows[0];
  if(!row)throw Error('M13_HOSTED_SESSION_NOT_BOUND');
+ if(customPickup!==customKey.test(row.idempotency_key))throw Error('M11_CUSTOM_HOSTED_TERMINAL_BINDING_REQUIRED');
  if(nativePickup&&!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(row.idempotency_key))throw Error('TELEGRAM_NATIVE_PICKUP_TERMINAL_BINDING_REQUIRED');
  const order=(await c.ordersPool.query<{restaurant_id:string;total_minor:string;status:string;buyer_id:string;payment_method:string;fulfillment:string;price_snapshot:Record<string,unknown>}>("SELECT restaurant_id,total_minor::text,status,buyer_id,payment_method,fulfillment,price_snapshot FROM tala_core_v2.orders WHERE id=$1",[row.m1_order_id])).rows[0];
  const hold=await inspectM6StockHold(c.restaurantsPool,id);
@@ -75,17 +103,21 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
   }else requireApprovedDineInSnapshot(order.price_snapshot,order.total_minor);
   await assertStoredM1OrderLines(c.ordersPool,row.m1_order_id,order.price_snapshot);
  }
+ const customCoupon=customPickup?await (async()=>{
+  const db=await c.integrationPool.connect();
+  try{return await verifyCustomTerminal(c,db,id,row,order,hold,'paid');}finally{db.release();}
+ })():null;
  const expected={orderId:row.m1_order_id,paymentId:row.m8_payment_id,totalMinor:order.total_minor,expires:row.expires};
  const meta=object(e.o.metadata),pim=object(pi.o.metadata),intentId=pi.o.id;
  if(typeof intentId!=='string'||!/^pi_[A-Za-z0-9]{4,128}$/.test(intentId)||e.o.id!==row.session_id||e.o.client_reference_id!==expected.orderId||meta.order_id!==expected.orderId||meta.m8_payment_id!==expected.paymentId||e.o.mode!=='payment'||e.o.currency!=='mxn'||e.o.amount_total!==Number(expected.totalMinor)||e.o.expires_at!==expected.expires||e.o.payment_intent!==intentId||pi.o.currency!=='mxn'||pi.o.amount!==Number(expected.totalMinor)||pi.o.amount_received!==Number(expected.totalMinor)||pim.order_id!==expected.orderId||pim.m8_payment_id!==expected.paymentId)throw Error('M13_HOSTED_EVENT_MISMATCH');
  const remote=await client.retrieve(row.session_id,expected);
  if(remote.status!=='complete'||remote.paymentStatus!=='paid'||remote.intentId!==intentId)throw Error('M13_HOSTED_REMOTE_PROOF_REQUIRED');
- if(mode==='dine_in'||nativePickup){
+ if(mode==='dine_in'||nativePickup||customPickup){
   const bindingDb=await c.integrationPool.connect();let locked=false,destroy=false;
   const lock=row.m1_buyer_id+'|'+row.idempotency_key;
   try{
    await bindingDb.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);locked=true;
-   await bindRecoveredSession(bindingDb,id,row.session_id,expected,nativePickup);
+   await bindRecoveredSession(bindingDb,id,row.session_id,expected,nativePickup,customPickup);
   }finally{if(locked)try{await bindingDb.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}bindingDb.release(destroy);}
  }
  const db=await c.paymentsPool.connect();
@@ -93,7 +125,7 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
   await db.query('BEGIN');await db.query("SET LOCAL lock_timeout='3000ms'");await db.query("SET LOCAL statement_timeout='10000ms'");
   const payment=(await db.query<{provider:string;state:string;provider_ref:string|null;amount_cents:string;currency:string;order_ref:string;customer_ref:string}>(`SELECT provider,state,provider_ref,amount_cents::text,currency,order_ref,customer_ref FROM tala_payments_v2.payments WHERE id=$1 FOR UPDATE`,[expected.paymentId])).rows[0];
   if(!payment||payment.amount_cents!==expected.totalMinor||payment.order_ref!==expected.orderId||payment.customer_ref!==row.m4_customer_id||payment.currency!=='MXN')throw Error('M13_HOSTED_PAYMENT_MISMATCH');
-  if(mode==='dine_in'){
+  if(mode==='dine_in'||customPickup){
    const method=await db.query("SELECT 1 FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1 AND method='hosted_checkout'",[expected.paymentId]);
    const conflict=await db.query('SELECT 1 FROM tala_payments_v2.hosted_test_nonissuance WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.refunds WHERE payment_id=$1',[expected.paymentId]);
    if(method.rowCount!==1||conflict.rowCount)throw Error('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
@@ -114,16 +146,19 @@ export async function reconcileHostedPaidLab(c:StripeTestLabConfig,client:Return
  // handler owns the durable FundsConfirmed fact and M11 owns M1/M6 reconciliation.
  if(input.intentEvent.receivedAt!==undefined)await ingestReceivedM8TestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature,input.intentEvent.receivedAt);
  else await ingestM8StripeTestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature);
+ if(customCoupon)return reconcileCouponStripeTestLabPickup({...c,financePool:c.financePool!},{authenticated:true,canReconcileStripeTest:true},id);
  return mode==='dine_in'?reconcileStripeTestLabDineIn(c,{authenticated:true,canReconcileStripeTest:true},id):reconcileStripeTestLabPickup(c,{authenticated:true,canReconcileStripeTest:true},id);
 }
 
 /** Expired and independently verified unpaid with NO PI. Other outcomes
  * (including an expired Session carrying a PI) retain stock for review. */
-export async function reconcileHostedExpiredLab(c:StripeTestLabConfig,client:ReturnType<typeof createHostedTestClient>,host:{authenticated?:boolean;canReconcileHostedTest?:boolean},input:{intentId:string;secret:string;sessionEvent:Signed;fulfillment?:'dine_in';nativePickupRecovery?:true}){
+export async function reconcileHostedExpiredLab(c:Config,client:ReturnType<typeof createHostedTestClient>,host:{authenticated?:boolean;canReconcileHostedTest?:boolean},input:{intentId:string;secret:string;sessionEvent:Signed;fulfillment?:'dine_in';nativePickupRecovery?:true;customPickupRecovery?:true}){
  assertHostedExecutor();
  if(process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'||host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('M13_HOSTED_RECONCILE_DISABLED');
  const mode=input.fulfillment??'pickup';
  const nativePickup=input.nativePickupRecovery===true;
+ const customPickup=input.customPickupRecovery===true;
+ if(customPickup&&(nativePickup||mode!=='pickup'||process.env.TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'))throw Error('M11_CUSTOM_HOSTED_TERMINAL_DISABLED');
  if(nativePickup&&(mode!=='pickup'||process.env.TALA_TELEGRAM_NATIVE_FOOD_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_HOSTED_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY'))throw Error('TELEGRAM_NATIVE_PICKUP_RECONCILE_DISABLED');
  if(mode==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY')throw Error('DINE_IN_HOSTED_RECONCILIATION_DISABLED');
  const id=validUuid(input.intentId),e=await signedEvent(input.secret,input.sessionEvent,mode,nativePickup);
@@ -131,8 +166,9 @@ export async function reconcileHostedExpiredLab(c:StripeTestLabConfig,client:Ret
  await Promise.all([local(c.integrationPool,'tala_integration_v2_test'),local(c.ordersPool,'tala_core_v2_test'),local(c.paymentsPool,'tala_payments_v2_test'),local(c.restaurantsPool,'tala_restaurants_v2_test')]);
  const db=await c.integrationPool.connect();let lock:string|undefined,destroy=false;
  try{
-  const row=(await db.query<{session_id:string;expires:number;m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;idempotency_key:string;request_hash:string;state:string;store_id:string;branch_id:string}>(`SELECT COALESCE(s.session_id,$2::text) AS session_id,extract(epoch from w.expires_at)::int AS expires,i.m1_order_id,i.m8_payment_id,i.m4_customer_id,i.m1_buyer_id,i.idempotency_key,i.request_hash,i.state,i.store_id,i.branch_id FROM tala_integration_v2.hosted_checkout_claims q JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=q.intent_id JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=q.intent_id LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=q.intent_id WHERE i.intent_id=$1 AND i.state IN ('payment_created','expired') AND (s.session_id IS NOT NULL OR ($2::text IS NOT NULL AND i.state='payment_created'))`,[id,(mode==='dine_in'||nativePickup)&&typeof e.o.id==='string'?e.o.id:null])).rows[0];
+  const row=(await db.query<{session_id:string;expires:number;m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;idempotency_key:string;request_hash:string;state:string;store_id:string;branch_id:string}>(`SELECT COALESCE(s.session_id,$2::text) AS session_id,extract(epoch from w.expires_at)::int AS expires,i.m1_order_id,i.m8_payment_id,i.m4_customer_id,i.m1_buyer_id,i.idempotency_key,i.request_hash,i.state,i.store_id,i.branch_id FROM tala_integration_v2.hosted_checkout_claims q JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=q.intent_id JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=q.intent_id LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=q.intent_id WHERE i.intent_id=$1 AND i.state IN ('payment_created','expired') AND (s.session_id IS NOT NULL OR ($2::text IS NOT NULL AND i.state='payment_created'))`,[id,(mode==='dine_in'||nativePickup||customPickup)&&typeof e.o.id==='string'?e.o.id:null])).rows[0];
   if(!row)throw Error('M13_HOSTED_SESSION_NOT_BOUND');
+ if(customPickup!==customKey.test(row.idempotency_key))throw Error('M11_CUSTOM_HOSTED_TERMINAL_BINDING_REQUIRED');
  if(nativePickup&&!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(row.idempotency_key))throw Error('TELEGRAM_NATIVE_PICKUP_TERMINAL_BINDING_REQUIRED');
   lock=row.m1_buyer_id+'|'+row.idempotency_key;
   await db.query("SELECT pg_advisory_lock(hashtextextended($1,7651))",[lock]);
@@ -155,20 +191,21 @@ export async function reconcileHostedExpiredLab(c:StripeTestLabConfig,client:Ret
    await assertStoredM1OrderLines(c.ordersPool,row.m1_order_id,order.price_snapshot);
    dineInSessionId=b.session_id;
   }
+  const customCoupon=customPickup?await verifyCustomTerminal(c,db,id,row,order,hold,'expired'):null;
   const expected={orderId:row.m1_order_id,paymentId:row.m8_payment_id,totalMinor:order.total_minor,expires:row.expires};
   const meta=object(e.o.metadata);
   if(e.o.id!==row.session_id||e.o.client_reference_id!==expected.orderId||meta.order_id!==expected.orderId||meta.m8_payment_id!==expected.paymentId||e.o.mode!=='payment'||e.o.currency!=='mxn'||e.o.amount_total!==Number(expected.totalMinor)||e.o.expires_at!==expected.expires)throw Error('M13_HOSTED_EVENT_MISMATCH');
   const remote=await client.retrieve(row.session_id,expected);
   if(remote.status!=='expired'||remote.paymentStatus!=='unpaid'||remote.intentId!==null)throw Error('M13_HOSTED_EXPIRY_UNPROVEN');
-  if(mode==='dine_in'||nativePickup)await bindRecoveredSession(db,id,row.session_id,expected,nativePickup);
+  if(mode==='dine_in'||nativePickup||customPickup)await bindRecoveredSession(db,id,row.session_id,expected,nativePickup,customPickup);
   const paymentDb=await c.paymentsPool.connect();
   try{
    await paymentDb.query('BEGIN');await paymentDb.query("SET LOCAL lock_timeout='3000ms'");await paymentDb.query("SET LOCAL statement_timeout='10000ms'");
    const p=(await paymentDb.query<{provider:string;state:string;provider_ref:string|null;amount_cents:string;currency:string;order_ref:string;customer_ref:string}>("SELECT provider,state,provider_ref,amount_cents::text,currency,order_ref,customer_ref FROM tala_payments_v2.payments WHERE id=$1 FOR UPDATE",[expected.paymentId])).rows[0];
    if(!p||p.provider!=='simulated_lab'||p.provider_ref!==null||p.amount_cents!==expected.totalMinor||p.currency!=='MXN'||p.order_ref!==expected.orderId||p.customer_ref!==row.m4_customer_id)throw Error('M13_HOSTED_PAYMENT_MISMATCH');
-   if(mode==='dine_in'){
+   if(mode==='dine_in'||customPickup){
     const method=await paymentDb.query("SELECT 1 FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1 AND method='hosted_checkout'",[expected.paymentId]);
-    const conflicting=await paymentDb.query('SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.refunds WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.verified_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1',[expected.paymentId]);
+    const conflicting=await paymentDb.query('SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.refunds WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.verified_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.hosted_test_nonissuance WHERE payment_id=$1',[expected.paymentId]);
     if(method.rowCount!==1||conflicting.rowCount)throw Error('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    }
    const old=(await paymentDb.query<{event_id:string;event_hash:string;session_id:string;terminal_state:string}>("SELECT event_id,event_hash,session_id,terminal_state FROM tala_payments_v2.hosted_test_terminal_evidence WHERE payment_id=$1",[expected.paymentId])).rows[0];
@@ -184,6 +221,11 @@ export async function reconcileHostedExpiredLab(c:StripeTestLabConfig,client:Ret
   await releaseM6BranchStock(c.restaurantsPool,id);
   await db.query('BEGIN');
   try{
+   if(customCoupon){
+    await db.query('SELECT id FROM tala_integration_v2.crece_coupon_lab_rules WHERE id=$1 FOR UPDATE',[customCoupon.ruleId]);
+    await db.query('INSERT INTO tala_integration_v2.crece_coupon_lab_releases(hold_id,operation_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[customCoupon.holdId,id]);
+    if((await db.query<{operation_id:string}>('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[customCoupon.holdId])).rows[0]?.operation_id!==id)throw Error('M11_CUSTOM_HOSTED_COUPON_TERMINAL_CONFLICT');
+   }
    await db.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='expired',updated_at=clock_timestamp() WHERE intent_id=$1",[id]);
    await db.query("INSERT INTO tala_integration_v2.stripe_test_intent_events(intent_id,event_type) VALUES($1,'stripe.expired') ON CONFLICT DO NOTHING",[id]);
    await db.query('COMMIT');
