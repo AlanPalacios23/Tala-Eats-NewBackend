@@ -124,9 +124,9 @@ async function ensure(c:PoolClient,cart:LinkedPickupCart,
  const cash=await c.query('SELECT 1 FROM tala_integration_v2.inventory_checkout_intents WHERE buyer_m1_id=$1 AND idempotency_key=$2',[buyerId,key]);
  if(cash.rowCount)throw new IntegrationError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT');
  const digest=cartDigest(cart,mode,pricing,custom,customHosted);
- if(key.startsWith('native-food-pickup-')){
-  if(mode.fulfillment!=='pickup'||!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(key))throw new IntegrationError('NATIVE_FOOD_CHECKOUT_KEY_INVALID');
-  const active=await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key<>$2 AND idempotency_key LIKE 'native-food-pickup-%' AND state IN ('started','reserved','order_created','payment_created','review') LIMIT 1",[buyerId,key]);
+ if(key.startsWith('native-food-pickup-')||key.startsWith('custom-review-')){
+  if(mode.fulfillment!=='pickup'||!/^(?:native-food-pickup-|custom-review-)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(key)||key.startsWith('custom-review-')&&(!custom||key!=='custom-review-'+custom.evidenceId))throw new IntegrationError('NATIVE_FOOD_CHECKOUT_KEY_INVALID');
+  const active=await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key<>$2 AND (idempotency_key LIKE 'native-food-pickup-%' OR idempotency_key LIKE 'custom-review-%') AND state IN ('started','reserved','order_created','payment_created','review') LIMIT 1",[buyerId,key]);
   if(active.rowCount)throw new IntegrationError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS');
  }
  try{await c.query(
@@ -137,7 +137,7 @@ async function ensure(c:PoolClient,cart:LinkedPickupCart,
   [m4Id,buyerId,key,digest,cart.storeId,cart.branchId]);
  }catch(e){
   const failure=e as {code?:string;constraint?:string};
-  if(failure?.code==='23505'&&failure.constraint==='ux_native_food_buyer_pending')throw new IntegrationError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS');
+  if(failure?.code==='23505'&&['ux_native_food_buyer_pending','ux_food_pickup_buyer_pending'].includes(failure.constraint??''))throw new IntegrationError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS');
   throw e;
  }
  const found=await byKey(c,buyerId,key);
