@@ -102,7 +102,10 @@ async function main(){
      const answer=await serialize(async()=>{
       const reply=await nativeIdentity.handle(u);
       if(!reply)return null;
-      try{if(!await state.commit(id,u.update_id,state.get(id)))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
+      const session=state.get(id);
+      // A changed or revoked native binding must not inherit an earlier Food draft.
+      if(nativeIdentity.foodEntry&&(u.message.contact||/desvincular/i.test(u.message.text??''))){delete session.nativeFoodMode;delete session.nativeFoodBasket;}
+      try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
       return reply;
      });
      offset=u.update_id+1;
@@ -179,7 +182,9 @@ async function main(){
     const session=state.get(m.chatId);
     const beforeRole=session.onboarding?.role;
     let answer;
-    if(nativeIdentity?.foodEntry&&session.nativeFoodMode&&m.callbackId&&!/^onboard:/.test(m.text)){
+    if(nativeIdentity?.foodEntry&&session.nativeFoodMode&&!m.callbackId&&/^(?:términos y condiciones|terminos y condiciones|términos|terminos|aviso de privacidad|privacidad|acepto la demostración|acepto la demostracion)[?!. ]*$/i.test(m.text.trim())){
+     answer=await respondToPilot(m.text,session,{onboarding:{access,subject:m.chatId,chatVerified:true}});
+    }else if(nativeIdentity?.foodEntry&&session.nativeFoodMode&&m.callbackId&&!/^onboard:/.test(m.text)){
      answer={text:'Este botón no pertenece al contexto actual de Food. Usa las opciones de Food o vuelve al menú de mesa.'};
     }else if(nativeIdentity?.menu&&session.onboarding?.role==='customer'&&!isWithdrawal(m.text)&&!/^onboard:/.test(m.text)&&!/^\/start(?: |$)/.test(m.text)&&!/^role:(?:merchant|driver)$/.test(m.text)){
      answer={text:'Puedo mostrarte el menú de tu mesa. Dime qué se te antoja, tu presupuesto o cuántas personas son. Si ya elegiste un producto, usa la indicación de su ficha o consulta «Mi carrito».',reply_markup:{keyboard:[[{text:'Ver menú'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
