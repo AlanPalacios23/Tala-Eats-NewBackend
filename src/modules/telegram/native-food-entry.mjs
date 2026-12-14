@@ -54,7 +54,7 @@ export function createNativeFoodEntry({env,registration,allowed}){
       if(current==='pickup'&&typeof port.read==='function'&&typeof port.search==='function'){
        const raw=update.message.text,t=normalizeCustomerText(raw);
        // Never accept legacy callback payloads, payment commands or table actions here.
-       if(!/^(?:catalog:|native:|demo:|role:)/.test(t)&&!/^\/?start\b/.test(t)&&! /^(?:pagar|quiero pagar|finalizar pedido|confirmar pedido|confirmo|si,? confirmo)$/.test(t)){
+       if(!/^(?:catalog:|native:|demo:|role:)/.test(t)&&!/^\/?start\b/.test(t)&&!/^(?:pagar|quiero pagar|finalizar pedido|confirmar pedido|confirmo|si,? confirmo)$/.test(t)){
         const working={role:'customer',...cleanNativeFoodBasket(session.nativeFoodBasket)};
         // Cart edits must check modifiers too; absent modifier contract is not permission.
         const guarded={read:ref=>port.read(ref),search:q=>port.search(q),modifierPreview:port.modifierPreview??{describe:async()=>{throw Error('TELEGRAM_FOOD_MODIFIER_VERIFICATION_REQUIRED');}},...(typeof port.preview==='function'?{preview:cart=>port.preview(cart)}:{})};
@@ -66,7 +66,8 @@ export function createNativeFoodEntry({env,registration,allowed}){
      }
      // Read-only directory contract; no callbacks or cart state.
      const reply=await catalogReply('ver restaurantes',{}, {discover:()=>port.discover()});
-     return {next:'pickup',reply:{text:reply?.text?'TALA EATS Food · Recogida de prueba\n'+reply.text+'\nLa compra todavía no está habilitada desde este acceso.':'El directorio de prueba no está disponible.',reply_markup:keyboard}};
+     const basket=cleanNativeFoodBasket(session.nativeFoodBasket,true);
+     return {next:'pickup',basket,reply:{text:reply?.text?'TALA EATS Food · Recogida de prueba\n'+reply.text+'\nLa compra todavía no está habilitada desde este acceso.':'El directorio de prueba no está disponible.',reply_markup:keyboard}};
     });
     // Apply the preference only after the native proof transaction succeeds.
     if(result.next){
