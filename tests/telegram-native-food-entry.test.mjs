@@ -271,6 +271,30 @@ test('Food confirms only a signed current mixed pickup review via the native act
  await entry.handle(update('quitar personalización 1'),port,session);
  assert.equal(session.nativeFoodBasket.customReview,undefined);assert.equal(session.nativeFoodBasket.catalogCustomBasket,undefined);
  assert.ok(previews>=3);
+ const cfg={...env,TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_CHAT_CHECKOUT_ONLY',TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_ONLY',TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_EVIDENCE_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false'};
+ const evidenceId='55555555-5555-4555-8555-555555555555',orderId='66666666-6666-4666-8666-666666666666',sessionId='cs_test_custom12345',expiresAt=new Date(Date.now()+2000000).toISOString();
+ let pending=null,prepares=0,issues=0,fail=true;
+ const checkout={recover:async()=>pending,prepare:async()=>{throw Error('PLAIN_NOT_ALLOWED');},issue:async()=>{throw Error('PLAIN_NOT_ALLOWED');},prepareCustom:async(token,input)=>{
+  assert.equal(token,'native-token');assert.deepEqual(input,{evidenceId,totalMinor:'74500',confirmed:true});prepares++;
+  return pending={orderId,totalMinor:'74500',status:'awaiting_payment',checkoutExpiresAt:expiresAt,customPickup:true,testOnly:true,commercialReady:false,paymentConfirmed:false};
+ },issueCustom:async(token,id)=>{assert.equal(token,'native-token');assert.equal(id,orderId);issues++;if(fail)throw Error('lost response');return {orderId,totalMinor:'74500',sessionId,url:'https://checkout.stripe.com/c/pay/'+sessionId,expiresAt,testOnly:true,commercialReady:false,paymentConfirmed:false,providerSessionCreated:true};}};
+ const registration={withCustomer:async(u,work)=>work('native-token')};
+ const durable={...customReview,confirm:async(token,input,r)=>({...await customReview.confirm(token,input,r),evidenceId})};
+ assert.throws(()=>createNativeFoodEntry({env:{...cfg,TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_EVIDENCE_APPROVAL:undefined},allowed,registration,customReview:durable,pickupCheckout:checkout}),/CUSTOM_CHAT_CHECKOUT_DISABLED/);
+ const live=createNativeFoodEntry({env:cfg,allowed,registration,customReview:durable,pickupCheckout:checkout});
+ const next={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[{...pizza,quantity:1}],catalogCustomBasket:[{...taco,quantity:2,schemaDigest:digest,selections,labels}]}};
+ assert.match((await live.handle(update('Pagar'),port,next)).text,/Primero revisa/);
+ await live.handle(update('Mi carrito'),port,next);
+ assert.match((await live.handle(update('Pagar'),port,next)).text,/Primero revisa/);
+ assert.match((await live.handle(update('confirmo'),port,next)).text,/Pagar/);assert.equal(prepares,0);
+ assert.equal(next.nativeFoodBasket.customReview.evidenceId,evidenceId);
+ assert.equal(cleanSession(next,true).nativeFoodBasket.customReview,undefined);
+ assert.match((await live.handle(update('Pagar'),port,next)).text,/Puede existir/);assert.equal(prepares,1);
+ const restored=cleanSession(next,true);fail=false;
+ const reply=await live.handle(update('Recuperar pago'),port,restored);
+ assert.match(reply.text,/Recuperé tu pedido/);assert.match(reply.text,/745\.00/);
+ assert.equal(reply.reply_markup.inline_keyboard[0][0].url,'https://checkout.stripe.com/c/pay/'+sessionId);
+ assert.equal(prepares,1);assert.equal(issues,2);
 });
 
 test('Food delivery previews only owned versioned synthetic destinations and never authorizes payment',async()=>{
