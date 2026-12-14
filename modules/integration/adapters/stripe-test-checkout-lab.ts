@@ -9,7 +9,7 @@ import {quoteWithDeliveryPricing,resolveDistanceTariff,type DistanceTariffConfig
  */
 import {createHash} from 'node:crypto';
 import {quoteOrder} from '../../../src/modules/orders/pricing.js';
-import {createTelegramCustomCheckoutEvidenceLab} from './telegram-custom-checkout-evidence-lab.js';
+import {createTelegramCustomCheckoutEvidenceLab,verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
 import {reserveCustomizedCouponLab,bindCustomizedCouponApplicationLab} from './telegram-custom-coupon-reservation-lab.js';
 import {COUPON_ORDER_POLICY,type CouponApplication} from '../src/crece-coupon-order-policy.js';
 import {checkCouponApplicationLab,recordCouponConsumptionLab,couponSettlementGuard,checkCouponRefundLab,compensateCouponRefundLab} from './crece-coupon-consumption-lab.js';
@@ -592,6 +592,10 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
     throw new IntegrationError('M11_STRIPE_INTENT_CONFLICT');
    const hold=await inspectM6StockHold(config.restaurantsPool,id);
    if(!hold||hold.state==='released'||(hold.state==='confirmed'&&hold.orderId!==row.id))throw new IntegrationError('M11_STRIPE_HOLD_UNAVAILABLE');
+   if(i.idempotency_key.startsWith('custom-review-')||row.price_snapshot.customizationEvidenceId!==undefined){
+    if(fulfillment!=='pickup')throw new IntegrationError('M11_CUSTOM_EVIDENCE_BOUND_MISMATCH');
+    await verifyBoundCustomPickupLab(c,config.restaurantsPool,current,row,hold);
+   }
    let configuredReview:{reviewId:string;draftDigest:string;expectedTotalMinor:string}|undefined;
    let configuredTx=false;
    try{
