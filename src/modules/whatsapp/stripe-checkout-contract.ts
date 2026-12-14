@@ -4,14 +4,28 @@
 import {quoteOrder,type QuoteInput,PRICING_POLICY_VERSION,DINE_IN_PRICING_POLICY_VERSION} from '../orders/pricing.ts';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const account=/^acct_[A-Za-z0-9]{4,128}$/;
-export type CheckoutSnapshot={orderId:string,paymentId:string,quote:QuoteInput,policyVersion:string,totalMinor:string};
+// Keep coupon policy version aligned with the existing immutable M11 policy.
+export const COUPON_CHECKOUT_POLICY='pilot-2026-12-v4-crece-platform-coupon-lab';
+type CouponProof={percentBps:number;originalTotalMinor:string;discountMinor:string;platformNetMinor:string};
+export type CheckoutSnapshot={orderId:string,paymentId:string,quote:QuoteInput,policyVersion:string,totalMinor:string,coupon?:CouponProof};
 function gate(){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false')throw Error('M13_STRIPE_LAB_ONLY');
 }
 function checked(s:CheckoutSnapshot){
- if(!uuid.test(s.orderId)||!uuid.test(s.paymentId)||s.policyVersion!==(s.quote.fulfillment==='dine_in'?DINE_IN_PRICING_POLICY_VERSION:PRICING_POLICY_VERSION)||!/^[1-9][0-9]{0,8}$/.test(s.totalMinor))throw Error('M13_CHECKOUT_INVALID');
+ const discounted=s.policyVersion===COUPON_CHECKOUT_POLICY;
+ if(!uuid.test(s.orderId)||!uuid.test(s.paymentId)||(!discounted&&s.policyVersion!==(s.quote.fulfillment==='dine_in'?DINE_IN_PRICING_POLICY_VERSION:PRICING_POLICY_VERSION))||!/^[1-9][0-9]{0,8}$/.test(s.totalMinor)||(!discounted&&s.coupon!==undefined))throw Error('M13_CHECKOUT_INVALID');
  if(s.quote.fulfillment==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY')throw Error('DINE_IN_HOSTED_DISABLED');
- const q=quoteOrder(s.quote);if(q.totalMinor.toString()!==s.totalMinor||q.totalMinor>99999999n)throw Error('M13_CHECKOUT_TOTAL_MISMATCH');
+ const q=quoteOrder(s.quote);
+ if(discounted){
+  if(process.env.TALA_HOSTED_COUPON_CONTRACT_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||s.quote.fulfillment!=='pickup')throw Error('M13_HOSTED_COUPON_DISABLED');
+  const a=s.coupon;
+  if(!a||!Number.isSafeInteger(a.percentBps)||a.percentBps<100||a.percentBps>5000||a.originalTotalMinor!==String(q.totalMinor))throw Error('M13_HOSTED_COUPON_INVALID');
+  // Independent cents check: merchant allocation unchanged, no external subsidy.
+  const discount=(q.itemsMinor*BigInt(a.percentBps)+5000n)/10000n,total=q.totalMinor-discount,platform=q.platformGrossMinor-discount;
+  if(discount<=0n||total<=0n||total>99999999n||platform<0n||total!==q.merchantPayableMinor+platform||a.discountMinor!==String(discount)||a.platformNetMinor!==String(platform)||s.totalMinor!==String(total))throw Error('M13_CHECKOUT_TOTAL_MISMATCH');
+  return {...q,policyVersion:COUPON_CHECKOUT_POLICY,totalMinor:total,platformGrossMinor:platform};
+ }
+ if(q.totalMinor.toString()!==s.totalMinor||q.totalMinor>99999999n)throw Error('M13_CHECKOUT_TOTAL_MISMATCH');
  if(s.quote.fulfillment==='delivery'&&s.quote.deliveryFeeMinor!==s.quote.driverBaseMinor)throw Error('M13_DELIVERY_SPLIT_MISMATCH');
  return q;
 }
@@ -40,6 +54,7 @@ export function verifyCheckoutLabResponse(raw:unknown,s:CheckoutSnapshot){
 export type ConnectAccount={id:string,country:string,transfersActive:boolean,payoutsEnabled:boolean};
 export function connectAllocationLab(s:CheckoutSnapshot,merchant:ConnectAccount,driver?:ConnectAccount){
  gate();const q=checked(s);
+ if(s.policyVersion===COUPON_CHECKOUT_POLICY)throw Error('M13_HOSTED_COUPON_ALLOCATION_DISABLED');
  const eligible=(a:ConnectAccount)=>account.test(a.id)&&a.country==='MX'&&a.transfersActive===true&&a.payoutsEnabled===true;
  if(!eligible(merchant)||s.quote.fulfillment==='delivery'&&(!driver||!eligible(driver)||driver.id===merchant.id)||s.quote.fulfillment!=='delivery'&&driver)throw Error('M13_CONNECT_ACCOUNT_NOT_READY');
  const allocations=[{role:'merchant' as const,destination:merchant.id,amountMinor:q.merchantPayableMinor.toString()}];
