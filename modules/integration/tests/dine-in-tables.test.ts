@@ -81,6 +81,24 @@ test('dine-in permanent registry admits 20 concurrent guests, rejects excess and
   assert.equal(Object.hasOwn(staffPage.tables[0]!,'qrToken'),false);
   assert.equal(Object.hasOwn(staffPage.tables[0]!,'customerId'),false);
   await assert.rejects(restarted.listStaffTables(staff,other),/STAFF_FORBIDDEN/);
+  // Independent, legitimately authorized staff must not be able to use foreign
+  // table IDs or pagination cursors within their own valid branch.
+  const otherStaff=id();
+  const otherService=createDineInTableService({pool,qrKey:key,auth:{
+   ...auth,authorizeStaff:async(credential,scope)=>{
+    if(credential!==otherStaff||scope.storeId!==other.storeId||scope.branchId!==other.branchId)throw Error('STAFF_FORBIDDEN');
+    return {actorId:otherStaff};
+   }
+  }});
+  const foreign=await otherService.registerTable(otherStaff,{...other,operationId:id(),label:'Mesa otro comercio',capacity:6});
+  const foreignSession=await otherService.openSession(otherStaff,{...other,tableId:foreign.tableId,operationId:id()});
+  await assert.rejects(otherService.openSession(otherStaff,{...other,tableId:table.tableId,operationId:id()}),/TABLE_UNAVAILABLE/);
+  await assert.rejects(otherService.rotateQr(otherStaff,{...other,tableId:table.tableId,operationId:id(),expectedVersion:rotated.version}),/TABLE_UNAVAILABLE/);
+  await assert.rejects(otherService.listStaffTables(otherStaff,{...other,afterTableId:table.tableId}),/CURSOR_INVALID/);
+  assert.deepEqual((await otherService.listStaffTables(otherStaff,other)).tables.map(x=>x.tableId),[foreign.tableId]);
+  await assert.rejects(restarted.joinSession(winner.customerId,{qrToken:rotated.qrToken,confirmedSessionId:foreignSession.sessionId,operationId:id()}),/SESSION_CHANGED/);
+  await assert.rejects(restarted.readCustomerSession(winner.customerId,foreignSession.sessionId),/SESSION_UNAVAILABLE/);
+
   assert.equal((await restarted.joinSession(winner.customerId,{qrToken:rotated.qrToken,confirmedSessionId:session.sessionId,operationId:id()})).joined,true);
  }finally{await pool.end();}
 });
