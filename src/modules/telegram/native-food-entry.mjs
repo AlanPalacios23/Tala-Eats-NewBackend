@@ -3,6 +3,7 @@
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {catalogCartReply,cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview} from './catalog-cart.mjs';
+import {nativeFoodModifierReply} from './native-food-modifiers.mjs';
 import {isWithdrawal} from './onboarding.mjs';
 export const NATIVE_FOOD_APPROVAL='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY';
 export const cleanNativeFoodMode=v=>v==='pickup'||v==='delivery'?v:null;
@@ -65,7 +66,7 @@ export function createNativeFoodEntry({env,registration,allowed}){
          delete working.catalogReview;
          return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Primero revisa tu carrito con una cotización vigente validada por el backend. No se creó ningún pedido ni se solicitó un pago.',reply_markup:keyboard}};
         }
-        const answer=await catalogCartReply(t==='mi carrito'?'carrito':raw,working,guarded)??await catalogReply(raw,working,{discover:()=>port.discover(),search:q=>port.search(q)});
+        const answer=await nativeFoodModifierReply(raw,working,port)??await catalogCartReply(t==='mi carrito'?'carrito':raw,working,guarded)??await catalogReply(raw,working,{discover:()=>port.discover(),search:q=>port.search(q)});
         if(answer){
          const reviewed=cleanCheckoutReview(working.catalogReview,working.catalogCart);
          const text=answer.text.replace(' Si estás de acuerdo, puedes decir «sí, confirmo».','');

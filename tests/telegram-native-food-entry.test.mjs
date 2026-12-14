@@ -152,3 +152,35 @@ test('Food only confirms a current canonical pickup review and never initiates a
  await entry.handle(update('Mi carrito'),local,session);
  assert.equal(session.nativeFoodBasket.catalogReview,undefined);
 });
+
+test('native Food previews modifier choices using current M6 schema without changing basket or payment',async()=>{
+ const {schemaDigest}=await import('../src/modules/whatsapp/modifiers.ts');
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9};
+ let groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'verde',title:'Verde',extraMinor:'0'},{id:'especial',title:'Especial',extraMinor:'1000'}]},{id:'extras',title:'Extras',min:0,max:1,options:[{id:'queso',title:'Queso',extraMinor:'500'}]}];
+ const flags={previewOnly:true,cartChanged:false,stockReserved:false,paymentConfirmed:false,commercialReady:false};
+ let previews=0,mismatch=false;
+ const port={discover:async()=>[],search:async()=>[offer],read:async()=>offer,modifierPreview:{
+  describe:async()=>({...flags,version:1,baseUnitMinor:'10000',groups,schemaDigest:schemaDigest(groups)}),
+  preview:async input=>{previews++;assert.equal(input.quantity,2);assert.deepEqual(input.selections,[{groupId:'salsa',optionIds:['especial']},{groupId:'extras',optionIds:[]}]);return {...flags,schemaDigest:schemaDigest(groups),version:1,baseUnitMinor:'10000',extraUnitMinor:'1000',illustrativeUnitMinor:'11000',quantity:2,labels:['Salsa: Especial'],itemsMinor:'22000',serviceFeeMinor:'1540',illustrativeTotalMinor:mismatch?'23541':'23540',currency:'MXN'};}
+ }};
+ const entry=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>work('token')}});
+ const session={nativeFoodMode:'pickup',role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'}};
+ await entry.handle(update('busca tacos'),port,session);
+ const before=structuredClone(session.nativeFoodBasket);
+ const shown=await entry.handle(update('personalizar 1'),port,session);
+ assert.match(shown.text,/Salsa/);assert.match(shown.text,/Especial/);
+ const code=shown.text.match(/cotizar personalización 1 ([a-f0-9]{12}) cantidad/)[1];
+ const command='cotizar personalización 1 '+code+' cantidad 2 opciones 2;0';
+ const quote=await entry.handle(update(command),port,session);
+ assert.match(quote.text,/\$235\.40 MXN/);assert.match(quote.text,/no se agregó al carrito/);
+ assert.deepEqual(session.nativeFoodBasket,before);assert.equal(previews,1);
+ const bad=await entry.handle(update('cotizar personalización 1 '+code+' cantidad 2 opciones 0;0'),port,session);
+ assert.match(bad.text,/No pude validar/);assert.equal(previews,1);
+ mismatch=true;
+ const divergent=await entry.handle(update(command),port,session);
+ assert.match(divergent.text,/No pude validar/);assert.doesNotMatch(divergent.text,/Total de prueba/);
+ groups=[{...groups[0],options:[{...groups[0].options[0]}, {...groups[0].options[1],extraMinor:'1200'}]},groups[1]];
+ const stale=await entry.handle(update(command),port,session);
+ assert.match(stale.text,/No pude validar/);assert.equal(previews,2);
+ assert.deepEqual(session.nativeFoodBasket,before);
+});
