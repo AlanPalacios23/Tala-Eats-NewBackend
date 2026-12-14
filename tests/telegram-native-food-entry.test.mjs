@@ -67,3 +67,48 @@ test('Food mode is persisted only for consented customers and carries no authori
  onboardingReply('retirar aceptación',session,{access:createDemoAccessRegistry(),subject:17,chatVerified:true});
  assert.deepEqual(session,{});
 });
+
+test('authenticated Food search and basket reuse M6 without mixing table or legacy state',async()=>{
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'Restaurante DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9};
+ let current={...offer},checks=0;
+ const port={discover:async()=>[],search:async()=>[offer],read:async()=>current,modifierPreview:{describe:async()=>({previewOnly:true,version:current.version,baseUnitMinor:current.priceMinor,groups:[]})}};
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},catalogCart:[{...offer,quantity:7}]};
+ const entry=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>{checks++;return work('token');}}});
+ await entry.handle(update('food'),port,session);
+ const search=await entry.handle(update('busca tacos'),port,session);
+ assert.match(search.text,/Tacos al pastor/);assert.equal(search.reply_markup.inline_keyboard,undefined);
+ assert.equal(session.nativeFoodBasket.catalogChoices.offers.length,1);
+ const added=await entry.handle(update('agrega 2 opcion 1'),port,session);
+ assert.match(added.text,/Agregué 2/);
+ assert.equal(session.nativeFoodBasket.catalogCart[0].quantity,2);assert.equal(session.catalogCart[0].quantity,7);
+ const review=await entry.handle(update('Mi carrito'),port,session);
+ assert.match(review.text,/Total para recoger: \$214\.00 MXN/);assert.match(review.text,/Importe estimado/);
+ assert.equal(session.nativeFoodBasket.catalogReview,undefined);
+ current={...offer,priceMinor:'11000',version:2};
+ const changed=await entry.handle(update('Mi carrito'),port,session);
+ assert.match(changed.text,/cambió de precio/);assert.doesNotMatch(changed.text,/Total para recoger/);
+ const restored=cleanSession(session,true);
+ assert.equal(restored.nativeFoodBasket.catalogCart[0].quantity,2);
+ assert.equal(restored.nativeFoodBasket.catalogChoices,undefined);
+ assert.equal(cleanSession({...session,onboarding:undefined},true).nativeFoodBasket,undefined);
+ await entry.handle(update('pagar'),port,session);
+ assert.equal(session.nativeFoodBasket.catalogCart[0].quantity,2);
+ await entry.handle(update('pedir a domicilio'),port,session);
+ assert.equal(session.nativeFoodMode,'delivery');
+ await entry.handle(update('agrega 2 opcion 1'),port,session);
+ assert.equal(session.nativeFoodBasket.catalogCart[0].quantity,2);
+ assert.ok(checks>=8);
+});
+test('Food refuses unverified modifiers and does not persist staged cart on failed proof transaction',async()=>{
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9};
+ const port={discover:async()=>[],search:async()=>[offer],read:async()=>offer};
+ const session={role:'customer',nativeFoodMode:'pickup'};
+ const entry=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>work('token')}});
+ await entry.handle(update('dame dos tacos'),port,session);
+ assert.equal(session.nativeFoodBasket.catalogCart.length,0);
+ port.modifierPreview={describe:async()=>({previewOnly:true,version:1,baseUnitMinor:'10000',groups:[]})};
+ const deny=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>{await work('token');throw Error('TELEGRAM_NATIVE_ACCOUNT_DENIED');}}});
+ const before=structuredClone(session);
+ await deny.handle(update('dame dos tacos'),port,session);
+ assert.deepEqual(session,before);
+});
