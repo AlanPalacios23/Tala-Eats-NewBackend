@@ -2,6 +2,7 @@
  * no real contact collection authorized. Enable only for controlled fixtures.
  */
 import pg from 'pg';
+import {createNativeFoodEntry} from '../../../src/modules/telegram/native-food-entry.mjs';
 import {createTelegramContactRegistrationLab} from './telegram-contact-registration-lab.mjs';
 import {readAuthenticatedProfile} from '../../users/src/auth.ts';
 import {normalizeCustomerText,accountIntent} from '../../../src/modules/telegram/customer-intents.mjs';
@@ -59,6 +60,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
  try{
   const config={integrationPool:await connect(env.TELEGRAM_STATE_DB_URL,'tala_integration_v2_test'),usersPool:await connect(env.TELEGRAM_DEMO_USERS_DB_URL,'tala_users_v2_test'),ordersPool:await connect(env.TELEGRAM_ORDERS_QUOTE_DB_URL,'tala_core_v2_test'),botToken:token,allowed,phoneKey:Buffer.from(env.TELEGRAM_NATIVE_PHONE_KEY,'hex'),usersPasswordPepper:Buffer.from(env.TELEGRAM_NATIVE_M4_PEPPER,'hex')};
   const registration=createTelegramContactRegistrationLab(config);
+  const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed}):null;
   let menu=null,tableChat=null;
   if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL){
    if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY')throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
@@ -182,6 +184,6 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    }};
   }
   const notifyTableOrders=settlement?(await import('./dine-in-telegram-notices.mjs')).createDineInTelegramNotifier(config,registration,allowed):null;
-  return {notifyTableOrders,handle:createNativeIdentityChatHandler(config,registration),matches:update=>Boolean(update?.message?.contact||nativeIdentityAction(update?.message?.text)),menu,tableChat,close};
+  return {foodEntry,notifyTableOrders,handle:createNativeIdentityChatHandler(config,registration),matches:update=>Boolean(update?.message?.contact||nativeIdentityAction(update?.message?.text)),menu,tableChat,close};
  }catch(e){await close();throw e;}
 }
