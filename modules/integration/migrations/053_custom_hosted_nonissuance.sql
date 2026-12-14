@@ -22,16 +22,7 @@ BEGIN
 END $$;
 CREATE OR REPLACE FUNCTION tala_integration_v2.guard_native_food_pickup_claim() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- IF EXISTS(SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=NEW.intent_id AND idempotency_key ~ '^(native-food-pickup-|custom-review-)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}) THEN
-  PERFORM 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=NEW.intent_id FOR UPDATE;
-  IF EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=NEW.intent_id)
-   OR NOT EXISTS(SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=NEW.intent_id AND state='payment_created')
-   OR NOT EXISTS(SELECT 1 FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=NEW.intent_id AND expires_at>clock_timestamp())
-  THEN RAISE EXCEPTION 'NATIVE_FOOD_NONISSUANCE_CONFLICT' USING ERRCODE='23514'; END IF;
- END IF;
- RETURN NEW;
-END $$;
-) THEN
+ IF EXISTS(SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=NEW.intent_id AND idempotency_key ~ '^(native-food-pickup-|custom-review-)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$') THEN
   PERFORM 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=NEW.intent_id FOR UPDATE;
   IF EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=NEW.intent_id)
    OR NOT EXISTS(SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=NEW.intent_id AND state='payment_created')
