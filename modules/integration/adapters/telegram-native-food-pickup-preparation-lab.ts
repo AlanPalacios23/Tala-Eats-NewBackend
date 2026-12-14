@@ -46,7 +46,7 @@ export function createNativeFoodPickupPreparationLab(c:CheckoutPlanLabConfig){
     WHERE i.m4_customer_id=$1 AND i.m1_buyer_id=$2
     AND i.idempotency_key LIKE 'native-food-pickup-%'
     AND ($3::uuid IS NULL OR i.m1_order_id=$3::uuid)
-    AND i.state IN ('started','reserved','order_created','payment_created')
+    AND i.state IN ('started','reserved','order_created','payment_created','review')
     LIMIT 2`,[owner.actorId,owner.buyerId,orderId??null])).rows;
    if(!rows.length)return null;
    if(rows.length!==1)throw Error('TELEGRAM_NATIVE_PICKUP_MULTIPLE_PENDING');
