@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createNativeFoodEntry,nativeFoodEntryIntent,NATIVE_FOOD_APPROVAL} from '../src/modules/telegram/native-food-entry.mjs';
+import {cleanSession} from '../src/modules/telegram/pilot-state.mjs';
+import {POLICY_VERSION,onboardingReply,createDemoAccessRegistry} from '../src/modules/telegram/onboarding.mjs';
+const env={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:NATIVE_FOOD_APPROVAL};
+const allowed=new Set(['17']);
+const update=(text,overrides={})=>({update_id:1,message:{text,chat:{type:'private',id:17},from:{id:17,is_bot:false},...overrides}});
+test('Food entry accepts only explicit disjoint intents',()=>{
+ assert.equal(nativeFoodEntryIntent('¿Ver restaurantes para recoger?'),'pickup-discovery');
+ assert.equal(nativeFoodEntryIntent('Quiero pedir comida a domicilio'),'delivery-entry');
+ for(const raw of ['Ver menú','Mi carrito','Confirmar mesa abcdef12','quiero recoger mi pedido','pagar','no quiero pedir comida a domicilio','food\n','/start t1_x',null])assert.equal(nativeFoodEntryIntent(raw),null, String(raw));
+});
+test('Food entry requires exact private test approval and native proof before catalog lookup',async()=>{
+ let proof=0,reads=0;
+ const registration={withCustomer:async(u,work)=>{assert.equal(u.message.from.id,17);proof++;return work('internal-token-never-shared');}};
+ const port={discover:async()=>{reads++;return [{name:'Restaurante DEMO',branchName:'Centro'}];}};
+ for(const patch of [{NODE_ENV:'production'},{TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:''},{CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'true'},{CORE_V2_INTEGRATION_RUNTIME:'production'}])assert.throws(()=>createNativeFoodEntry({env:{...env,...patch},registration,allowed}),/TELEGRAM_NATIVE_FOOD_DISABLED/);
+ const food=createNativeFoodEntry({env,registration,allowed});
+ for(const u of [update('food',{chat:{type:'group',id:17}}),update('food',{from:{id:18,is_bot:false}}),update('food',{from:{id:17,is_bot:true}}),update('food',{contact:{}}),update('Ver menú')]){
+  assert.equal(food.matches(u),false);assert.equal(await food.handle(u,port),null);
+ }
+ assert.equal(proof,0);assert.equal(reads,0);
+ const reply=await food.handle(update('food'),port);
+ assert.equal(proof,1);assert.equal(reads,1);assert.match(reply.text,/Restaurante DEMO/);assert.match(reply.text,/no está habilitada/);assert.equal(reply.reply_markup.inline_keyboard,undefined);assert.ok(reply.reply_markup.keyboard);assert.doesNotMatch(reply.text,/internal-token/);
+ const delivery=await food.handle(update('pedir a domicilio'),port);
+ assert.match(delivery.text,/todavía no está habilitada/);assert.equal(reads,1);assert.equal(proof,2);
+});
+test('Food entry fails closed on missing account, denied identity or unavailable directory',async()=>{
+ let reads=0;const port={discover:async()=>{reads++;return [];}};
+ for(const code of ['TELEGRAM_CURRENT_CONSENT_REQUIRED','TELEGRAM_NATIVE_ACCOUNT_REQUIRED','TELEGRAM_NATIVE_ACCOUNT_DENIED']){
+  const food=createNativeFoodEntry({env,allowed,registration:{withCustomer:async()=>{throw Error(code);}}});
+  const reply=await food.handle(update('food'),port);assert.match(reply.text,/Primero acepta|No pude verificar/);
+ }
+ assert.equal(reads,0);
+ const food=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>work('token')}});
+ await assert.rejects(food.handle(update('food'),{}),/TELEGRAM_NATIVE_FOOD_CATALOG_REQUIRED/);
+ const reply=await food.handle(update('food'),{discover:async()=>{throw Error('private-secret');}});
+ assert.match(reply.text,/no está disponible/);assert.doesNotMatch(reply.text,/private-secret/);
+});
+
+test('Food mode is persisted only for consented customers and carries no authorization',async()=>{
+ const session={onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},role:'customer'};
+ const port={discover:async()=>[]};
+ const entry=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>work('token')}});
+ await entry.handle(update('food'),port,session);
+ assert.equal(session.nativeFoodMode,'pickup');
+ assert.equal(cleanSession(session,true).nativeFoodMode,'pickup');
+ assert.equal(cleanSession({...session,onboarding:undefined},true).nativeFoodMode,undefined);
+ assert.equal(cleanSession({...session,role:'merchant'},true).nativeFoodMode,undefined);
+ assert.equal(cleanSession({...session,nativeFoodMode:{token:'secret'}},true).nativeFoodMode,undefined);
+ await entry.handle(update('pedir a domicilio'),port,session);
+ assert.equal(session.nativeFoodMode,'delivery');
+ assert.equal(cleanSession(session,true).nativeFoodMode,'delivery');
+ for(const raw of ['Mi carrito','Confirmar mesa abcdef12','pagar','Ver menú']){
+  assert.equal(entry.matches(update(raw),session),true);
+  assert.match((await entry.handle(update(raw),port,session)).text,/Estás en Food/);
+ }
+ for(const raw of ['retirar aceptación','privacidad','onboard:decline:v2'])assert.equal(entry.matches(update(raw),session),false);
+ const deny=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>{await work('token');throw Error('TELEGRAM_NATIVE_ACCOUNT_DENIED');}}});
+ await deny.handle(update('volver al menú de mesa'),port,session);
+ assert.equal(session.nativeFoodMode,'delivery');
+ await entry.handle(update('volver al menú de mesa'),port,session);
+ assert.equal(session.nativeFoodMode,undefined);
+ assert.equal(entry.matches(update('Ver menú'),session),false);
+ await entry.handle(update('food'),port,session);
+ onboardingReply('retirar aceptación',session,{access:createDemoAccessRegistry(),subject:17,chatVerified:true});
+ assert.deepEqual(session,{});
+});
+
+test('authenticated Food search and basket reuse M6 without mixing table or legacy state',async()=>{
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'Restaurante DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9};
+ let current={...offer},checks=0;
+ const port={discover:async()=>[],search:async()=>[offer],read:async()=>current,modifierPreview:{describe:async()=>({previewOnly:true,version:current.version,baseUnitMinor:current.priceMinor,groups:[]})}};
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},catalogCart:[{...offer,quantity:7}]};
+ const entry=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>{checks++;return work('token');}}});
+ await entry.handle(update('food'),port,session);
+ const search=await entry.handle(update('busca tacos'),port,session);
+ assert.match(search.text,/Tacos al pastor/);assert.equal(search.reply_markup.inline_keyboard,undefined);
+ assert.equal(session.nativeFoodBasket.catalogChoices.offers.length,1);
+ const added=await entry.handle(update('agrega 2 opcion 1'),port,session);
+ assert.match(added.text,/Agregué 2/);
+ assert.equal(session.nativeFoodBasket.catalogCart[0].quantity,2);assert.equal(session.catalogCart[0].quantity,7);
+ const review=await entry.handle(update('Mi carrito'),port,session);
+ assert.match(review.text,/Total para recoger: \$214\.00 MXN/);assert.match(review.text,/Importe estimado/);
+ assert.equal(session.nativeFoodBasket.catalogReview,undefined);
+ current={...offer,priceMinor:'11000',version:2};
+ const changed=await entry.handle(update('Mi carrito'),port,session);
+ assert.match(changed.text,/cambió de precio/);assert.doesNotMatch(changed.text,/Total para recoger/);
+ const restored=cleanSession(session,true);
+ assert.equal(restored.nativeFoodBasket.catalogCart[0].quantity,2);
+ assert.equal(restored.nativeFoodBasket.catalogChoices,undefined);
+ assert.equal(cleanSession({...session,onboarding:undefined},true).nativeFoodBasket,undefined);
+ await entry.handle(update('pagar'),port,session);
+ assert.equal(session.nativeFoodBasket.catalogCart[0].quantity,2);
+ await entry.handle(update('pedir a domicilio'),port,session);
+ assert.equal(session.nativeFoodMode,'delivery');
+ await entry.handle(update('agrega 2 opcion 1'),port,session);
+ assert.equal(session.nativeFoodBasket.catalogCart[0].quantity,2);
+ assert.ok(checks>=8);
+});
+test('Food refuses unverified modifiers and does not persist staged cart on failed proof transaction',async()=>{
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9};
+ const port={discover:async()=>[],search:async()=>[offer],read:async()=>offer};
+ const session={role:'customer',nativeFoodMode:'pickup'};
+ const entry=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>work('token')}});
+ await entry.handle(update('dame dos tacos'),port,session);
+ assert.equal(session.nativeFoodBasket.catalogCart.length,0);
+ port.modifierPreview={describe:async()=>({previewOnly:true,version:1,baseUnitMinor:'10000',groups:[]})};
+ const deny=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>{await work('token');throw Error('TELEGRAM_NATIVE_ACCOUNT_DENIED');}}});
+ const before=structuredClone(session);
+ await deny.handle(update('dame dos tacos'),port,session);
+ assert.deepEqual(session,before);
+});
