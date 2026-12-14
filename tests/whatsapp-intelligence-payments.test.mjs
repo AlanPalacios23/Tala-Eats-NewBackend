@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,randomBytes,createHmac} from 'node:crypto';
 import {naturalFoodIntent,validateReadIntent,readIntentCommand,classifySyntheticLab} from '../src/modules/whatsapp/intelligence.ts';
-import {hostedCheckoutLabRequest,verifyCheckoutLabResponse,connectAllocationLab} from '../src/modules/whatsapp/stripe-checkout-contract.ts';
+import {hostedCheckoutLabRequest,verifyCheckoutLabResponse,connectAllocationLab,COUPON_CHECKOUT_POLICY} from '../src/modules/whatsapp/stripe-checkout-contract.ts';
 import {quoteOrder,PRICING_POLICY_VERSION} from '../src/modules/orders/pricing.ts';
 const keys=['NODE_ENV','CORE_V2_INTEGRATION_RUNTIME','CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED'];
 async function lab(fn){
@@ -47,6 +47,28 @@ test('M13 Stripe Checkout contract cards only, exact V4 cents and no live URL',(
  assert.throws(()=>verifyCheckoutLabResponse({...response,livemode:true},s));
  assert.throws(()=>verifyCheckoutLabResponse({...response,payment_status:'paid'},s));
  assert.throws(()=>verifyCheckoutLabResponse({...response,url:'https://evil.example/'+id},s));
+}));
+
+test('M13 discounted Checkout binds exact cents, preserves merchant allocation and forbids unsupported subsidies',()=>lab(async()=>{
+ const flags={TALA_HOSTED_COUPON_CONTRACT_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false'};
+ const before=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const origin='https://checkout.example.test',base=snap(),coupon={percentBps:1000,originalTotalMinor:'52500',discountMinor:'5000',platformNetMinor:'6000'};
+  const s={...base,policyVersion:COUPON_CHECKOUT_POLICY,totalMinor:'47500',coupon};
+  const request=hostedCheckoutLabRequest(s,origin),params=new URLSearchParams(request.body);
+  assert.equal(params.get('line_items[0][price_data][unit_amount]'),'47500');
+  assert.equal(params.get('payment_method_types[0]'),'card');
+  assert.equal(request.idempotencyKey,'te-checkout-'+s.paymentId);
+  const id='cs_test_coupon123456',response={object:'checkout.session',livemode:false,id,mode:'payment',currency:'mxn',amount_total:47500,client_reference_id:s.orderId,metadata:{order_id:s.orderId,m8_payment_id:s.paymentId},status:'open',payment_status:'unpaid',url:'https://checkout.stripe.com/c/pay/'+id};
+  assert.equal(verifyCheckoutLabResponse(response,s).paid,false);
+  assert.throws(()=>verifyCheckoutLabResponse({...response,amount_total:52500},s));
+  for(const changed of [{...s,totalMinor:'47501'},{...s,coupon:{...coupon,discountMinor:'4999'}},{...s,coupon:{...coupon,platformNetMinor:'5999'}},{...s,coupon:{...coupon,originalTotalMinor:'52501'}},{...s,coupon:{...coupon,percentBps:5000,discountMinor:'25000',platformNetMinor:'-14000'},totalMinor:'27500'},{...s,coupon:undefined},{...base,coupon},{...s,quote:snap(true).quote}]){
+   assert.throws(()=>hostedCheckoutLabRequest(changed,origin));
+  }
+  assert.throws(()=>connectAllocationLab(s,{id:'acct_merchant123',country:'MX',transfersActive:true,payoutsEnabled:true}),/COUPON_ALLOCATION_DISABLED/);
+  delete process.env.TALA_HOSTED_COUPON_CONTRACT_APPROVAL;
+  assert.throws(()=>hostedCheckoutLabRequest(s,origin),/COUPON_DISABLED/);
+ }finally{for(const [k,v] of Object.entries(before)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 }));
 test('M13 Connect allocations preserve 17%, capped 7%, full delivery and tip; never authorize a transfer',()=>lab(async()=>{
  const merchant={id:'acct_merchant123',country:'MX',transfersActive:true,payoutsEnabled:true},driver={...merchant,id:'acct_driver123'};
