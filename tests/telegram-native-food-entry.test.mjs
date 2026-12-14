@@ -226,3 +226,49 @@ test('Food saves and restores customized lines, totals a mixed basket once, and 
  await entry.handle(update('vaciar carrito'),port,session);
  assert.deepEqual(session.nativeFoodBasket.catalogCart,[]);assert.equal(session.nativeFoodBasket.catalogCustomBasket,undefined);
 });
+
+test('Food confirms only a signed current mixed pickup review via the native actor',async()=>{
+ const {schemaDigest}=await import('../src/modules/whatsapp/modifiers.ts');
+ const {quoteOrder}=await import('../src/modules/orders/pricing.ts');
+ const common={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',label:'Orden',storeName:'DEMO',branchName:'Centro',version:1,tracked:true,stock:9};
+ const taco={...common,variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',priceMinor:'10000'};
+ const pizza={...common,variantId:'44444444-4444-4444-8444-444444444444',name:'Pizza',priceMinor:'50000'};
+ const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'especial',title:'Especial',extraMinor:'1000'}]}];
+ const selections=[{groupId:'salsa',optionIds:['especial']}],labels=['Salsa: Especial'],digest=schemaDigest(groups);
+ const flags={previewOnly:true,cartChanged:false,stockReserved:false,paymentConfirmed:false,commercialReady:false};
+ const byId=id=>id===taco.variantId?taco:pizza;
+ const asStrings=q=>Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)]));
+ const pricing=lines=>quoteOrder({lines,fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+ const port={discover:async()=>[],search:async()=>[taco],read:async ref=>byId(ref.variantId),modifierPreview:{
+  describe:async ref=>{const o=byId(ref.variantId),g=o===taco?groups:[];return {...flags,version:1,baseUnitMinor:o.priceMinor,groups:g,schemaDigest:schemaDigest(g)};},
+  preview:async input=>({...flags,schemaDigest:digest,version:1,baseUnitMinor:'10000',extraUnitMinor:'1000',illustrativeUnitMinor:'11000',quantity:input.quantity,labels,itemsMinor:'22000',serviceFeeMinor:'1540',illustrativeTotalMinor:'23540',currency:'MXN'})
+ },preview:async cart=>{const lines=cart.lines.map(l=>{const o=byId(l.variantId);return {variantId:l.variantId,expectedVersion:1,unitMinor:o.priceMinor,quantity:l.quantity,name:o.name+' — '+o.label};});return {source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:cart.storeId,branchId:cart.branchId,lines,quote:asStrings(pricing(lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity}))))};}};
+ let previews=0,confirms=0,mismatch=false;
+ const proof={fingerprint:'a'.repeat(64),signature:'b'.repeat(64),expires:Date.now()+240000};
+ const response=(token,input)=>{
+  assert.equal(token,'native-token');assert.equal(input.cart.lines.length,2);
+  const lines=input.cart.lines.map(l=>{const o=byId(l.variantId),c=input.choices.find(x=>x.variantId===l.variantId),isCustom=o===taco;assert.deepEqual(c.selections,isCustom?selections:[]);return {variantId:o.variantId,name:o.name+' — '+o.label,version:1,quantity:l.quantity,baseUnitMinor:o.priceMinor,unitMinor:isCustom?'11000':'50000',schemaDigest:c.schemaDigest,selections:c.selections,labels:isCustom?labels:[]};});
+  const totals=asStrings(pricing(lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity}))));
+  return {testOnly:true,commercialReady:false,orderCreated:false,stockReserved:false,usageReserved:false,paymentAuthorized:false,paymentConfirmed:false,fulfillment:'pickup',coupon:null,storeId:common.storeId,branchId:common.branchId,lines,totals:{...totals,currency:'MXN',fulfillment:'pickup'},finalTotalMinor:mismatch?'74501':totals.totalMinor,review:proof};
+ };
+ const customReview={preview:async(token,input)=>{previews++;return response(token,input);},confirm:async(token,input,r)=>{confirms++;assert.deepEqual(r,proof);return {...response(token,input),reviewConfirmed:true};}};
+ const entry=createNativeFoodEntry({env,allowed,customReview,registration:{withCustomer:async(u,work)=>work('native-token')}});
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[{...pizza,quantity:1}],catalogCustomBasket:[{...taco,quantity:2,schemaDigest:digest,selections,labels}]}};
+ assert.match((await entry.handle(update('confirmo'),port,session)).text,/Primero revisa la cotización firmada/);assert.equal(confirms,0);
+ const shown=await entry.handle(update('Mi carrito'),port,session);
+ assert.match(shown.text,/Total validado: \$745\.00 MXN/);assert.doesNotMatch(shown.text,/native-token|b{64}/);
+ assert.equal(session.nativeFoodBasket.customReview.status,'reviewed');
+ assert.equal(cleanSession(session,true).nativeFoodBasket.customReview,undefined);
+ assert.match((await entry.handle(update('confirmo'),port,session)).text,/Cotización firmada confirmada/);assert.equal(confirms,1);
+ assert.equal(session.nativeFoodBasket.customReview.status,'confirmed');
+ mismatch=true;
+ assert.match((await entry.handle(update('Mi carrito'),port,session)).text,/No pude verificar el importe completo/);assert.equal(session.nativeFoodBasket.customReview,undefined);
+ mismatch=false;
+ await entry.handle(update('Mi carrito'),port,session);
+ session.nativeFoodBasket.customReview.proof.expires=Date.now()-1;
+ assert.match((await entry.handle(update('confirmo'),port,session)).text,/Primero revisa/);assert.equal(confirms,1);
+ await entry.handle(update('Mi carrito'),port,session);
+ await entry.handle(update('quitar personalización 1'),port,session);
+ assert.equal(session.nativeFoodBasket.customReview,undefined);assert.equal(session.nativeFoodBasket.catalogCustomBasket,undefined);
+ assert.ok(previews>=3);
+});
