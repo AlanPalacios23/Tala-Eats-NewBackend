@@ -360,24 +360,7 @@ async function cancelUnpaidLabOrder(pool:Pool,proof:{orderId:string;paymentId:st
   await gated(c);
   const row=(await c.query<{buyer_id:string;status:string;payment_status:string;payment_method:string;total_minor:string;fulfillment:string;version:string}>('SELECT buyer_id,status,payment_status,payment_method,total_minor::text,fulfillment,version::text FROM tala_core_v2.orders WHERE id=$1 FOR UPDATE',[orderId])).rows[0];
   if(!row||row.buyer_id!==buyerId||row.payment_method!=='stripe'||row.fulfillment!==(dineIn?'dine_in':'pickup')||row.total_minor!==proof.totalMinor)throw Error('M13_HOSTED_ORDER_INVALID');
-  if(native){const scoped=await c.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND idempotency_key ~ '^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}await c.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_session_id=$2 AND inet_server_addr()=inet '127.0.0.1'",[orderId,hosted?proof.dineInSessionId:proof.sessionId]);if(!ctx.rowCount)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');}
-  const prior=(await c.query<{data:Record<string,unknown>}>('SELECT data FROM tala_core_v2.order_events WHERE order_id=$1 AND event_key=$2',[orderId,eventKey])).rows[0];
-  if(prior){
-   if(row.status!=='cancelled'||row.payment_status!=='failed'||(hosted?prior.data.sessionId:prior.data.intentId)!==proof.reference||prior.data.reason!==proof.reason||prior.data.paymentId!==paymentId)throw Error('M13_HOSTED_EXPIRY_CONFLICT');
-   await c.query('COMMIT');return {replayed:true as const};
-  }
-  if(row.status!=='awaiting_payment'||row.payment_status!=='pending')throw Error('M13_HOSTED_EXPIRY_CONFLICT');
-  const lines=(await c.query<{product_id:string;quantity:number}>('SELECT product_id,quantity FROM tala_core_v2.order_lines WHERE order_id=$1 ORDER BY product_id',[orderId])).rows;
-  if(!lines.length)throw Error('M13_HOSTED_ORDER_INVALID');
-  for(const l of lines){const q=await c.query('UPDATE tala_core_v2.catalog_products SET stock=stock+$2,updated_at=now() WHERE id=$1',[l.product_id,l.quantity]);if(q.rowCount!==1)throw Error('M13_HOSTED_ORDER_INVALID');}
-  await c.query("UPDATE tala_core_v2.orders SET status='cancelled',payment_status='failed',version=version+1,updated_at=now() WHERE id=$1",[orderId]);
-  const data={paymentId,...(hosted?{sessionId:proof.reference,...(dineIn?{dineInSessionId:proof.dineInSessionId}:{})}:{intentId:proof.reference,...(dineIn?{sessionId:proof.sessionId}:{})}),provider:hosted?'stripe_test':'simulated_lab',reason:proof.reason,restocked:true,testOnly:true};
-  await c.query("INSERT INTO tala_core_v2.order_events(order_id,event_key,previous_status,new_status,actor_role,data) VALUES($1,$2,'awaiting_payment','cancelled','system',$3::jsonb)",[orderId,eventKey,JSON.stringify(data)]);
-  await c.query("INSERT INTO tala_core_v2.outbox(aggregate_id,event_key,event_type,payload) VALUES($1,$2,'order.cancelled',$3::jsonb)",[orderId,eventKey,JSON.stringify({orderId,to:'cancelled',...data})]);
-  await c.query('COMMIT');return {replayed:false as const};
- }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
-}
- AND inet_server_addr()=inet '127.0.0.1'",[orderId]);if(scoped.rowCount!==1)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');}
+  if(native){const scoped=await c.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND idempotency_key ~ $2 AND inet_server_addr()=inet '127.0.0.1'",[orderId,'^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$']);if(scoped.rowCount!==1)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');}
   if(dineIn){const ctx=await c.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_session_id=$2 AND inet_server_addr()=inet '127.0.0.1'",[orderId,hosted?proof.dineInSessionId:proof.sessionId]);if(!ctx.rowCount)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');}
   const prior=(await c.query<{data:Record<string,unknown>}>('SELECT data FROM tala_core_v2.order_events WHERE order_id=$1 AND event_key=$2',[orderId,eventKey])).rows[0];
   if(prior){
