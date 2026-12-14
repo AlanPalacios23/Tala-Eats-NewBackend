@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createNativeFoodEntry,nativeFoodEntryIntent,NATIVE_FOOD_APPROVAL} from '../src/modules/telegram/native-food-entry.mjs';
+import {cleanSession} from '../src/modules/telegram/pilot-state.mjs';
+import {POLICY_VERSION,onboardingReply,createDemoAccessRegistry} from '../src/modules/telegram/onboarding.mjs';
 const env={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:NATIVE_FOOD_APPROVAL};
 const allowed=new Set(['17']);
 const update=(text,overrides={})=>({update_id:1,message:{text,chat:{type:'private',id:17},from:{id:17,is_bot:false},...overrides}});
@@ -20,7 +22,7 @@ test('Food entry requires exact private test approval and native proof before ca
  }
  assert.equal(proof,0);assert.equal(reads,0);
  const reply=await food.handle(update('food'),port);
- assert.equal(proof,1);assert.equal(reads,1);assert.match(reply.text,/Restaurante DEMO/);assert.match(reply.text,/no está habilitada/);assert.equal(reply.reply_markup,undefined);assert.doesNotMatch(reply.text,/internal-token/);
+ assert.equal(proof,1);assert.equal(reads,1);assert.match(reply.text,/Restaurante DEMO/);assert.match(reply.text,/no está habilitada/);assert.equal(reply.reply_markup.inline_keyboard,undefined);assert.ok(reply.reply_markup.keyboard);assert.doesNotMatch(reply.text,/internal-token/);
  const delivery=await food.handle(update('pedir a domicilio'),port);
  assert.match(delivery.text,/todavía no está habilitada/);assert.equal(reads,1);assert.equal(proof,2);
 });
@@ -35,4 +37,33 @@ test('Food entry fails closed on missing account, denied identity or unavailable
  await assert.rejects(food.handle(update('food'),{}),/TELEGRAM_NATIVE_FOOD_CATALOG_REQUIRED/);
  const reply=await food.handle(update('food'),{discover:async()=>{throw Error('private-secret');}});
  assert.match(reply.text,/no está disponible/);assert.doesNotMatch(reply.text,/private-secret/);
+});
+
+test('Food mode is persisted only for consented customers and carries no authorization',async()=>{
+ const session={onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},role:'customer'};
+ const port={discover:async()=>[]};
+ const entry=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>work('token')}});
+ await entry.handle(update('food'),port,session);
+ assert.equal(session.nativeFoodMode,'pickup');
+ assert.equal(cleanSession(session,true).nativeFoodMode,'pickup');
+ assert.equal(cleanSession({...session,onboarding:undefined},true).nativeFoodMode,undefined);
+ assert.equal(cleanSession({...session,role:'merchant'},true).nativeFoodMode,undefined);
+ assert.equal(cleanSession({...session,nativeFoodMode:{token:'secret'}},true).nativeFoodMode,undefined);
+ await entry.handle(update('pedir a domicilio'),port,session);
+ assert.equal(session.nativeFoodMode,'delivery');
+ assert.equal(cleanSession(session,true).nativeFoodMode,'delivery');
+ for(const raw of ['Mi carrito','Confirmar mesa abcdef12','pagar','Ver menú']){
+  assert.equal(entry.matches(update(raw),session),true);
+  assert.match((await entry.handle(update(raw),port,session)).text,/Estás en Food/);
+ }
+ for(const raw of ['retirar aceptación','privacidad','onboard:decline:v2'])assert.equal(entry.matches(update(raw),session),false);
+ const deny=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>{await work('token');throw Error('TELEGRAM_NATIVE_ACCOUNT_DENIED');}}});
+ await deny.handle(update('volver al menú de mesa'),port,session);
+ assert.equal(session.nativeFoodMode,'delivery');
+ await entry.handle(update('volver al menú de mesa'),port,session);
+ assert.equal(session.nativeFoodMode,undefined);
+ assert.equal(entry.matches(update('Ver menú'),session),false);
+ await entry.handle(update('food'),port,session);
+ onboardingReply('retirar aceptación',session,{access:createDemoAccessRegistry(),subject:17,chatVerified:true});
+ assert.deepEqual(session,{});
 });
