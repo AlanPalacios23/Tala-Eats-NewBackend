@@ -832,6 +832,12 @@ export async function cancelUnissuedCustomCheckoutLab(config:StripeTestLabConfig
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL!=='I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY'||host?.authenticated!==true||host.canCancelUnissuedCustom!==true)throw Error('M11_CUSTOM_UNPAID_CANCEL_DISABLED');
  return cancelUnissuedCheckoutLab(config,intentId,'custom');
 }
+/** Explicit host-only cancellation of a fully linked custom hosted reservation.
+ * No Stripe claim or session is allowed; M11 fence precedes M8 cancellation. */
+export async function cancelUnissuedHostedCustomCheckoutLab(config:StripeTestLabConfig,host:{authenticated:boolean;canCancelUnissuedCustom:boolean},intentId:string,reason:'expired'|'cancel_before_issue'){
+ if(!hostedWindowEnabled()||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'||process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL!=='I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||host?.authenticated!==true||host.canCancelUnissuedCustom!==true||!['expired','cancel_before_issue'].includes(reason))throw Error('M11_CUSTOM_HOSTED_CANCEL_DISABLED');
+ return cancelUnissuedCheckoutLab(config,intentId,'custom',reason);
+}
 /** Expiry after local M1/M8 commit, ONLY when no provider operation was issued.
  * Reuses the custom unpaid cancellation saga; no remote expiry inference.
  */
@@ -933,6 +939,7 @@ export async function cancelUnissuedNativeFoodPickupLab(config:StripeTestLabConf
 }
 async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:string,mode:'custom'|'dine_in'|'native_pickup',nativeReason?:'expired'|'cancel_before_issue'){
  const native=mode==='native_pickup';
+ const hostedCustom=mode==='custom'&&nativeReason!==undefined,hostedPickup=native||hostedCustom;
  const id=validUuid(intentId);
  for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.paymentsPool,'tala_payments_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']] as const){
   const d=(await pool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
@@ -958,6 +965,14 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    const committed=await m1ByKey(config.ordersPool,i.m1_buyer_id,i.idempotency_key);
    if(!committed||(orderId&&committed.id!==orderId)||(!orderId&&paymentId)||(!paymentId&&['payment_created','expired'].includes(i.state)))throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    orderId=committed.id;
+  }
+  if(mode==='custom'){
+   if((await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings WHERE intent_id=$1',[id])).rowCount)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
+   if(hostedCustom){
+    const w=(await c.query<{expired:boolean;payment_id:string}>('SELECT expires_at<=clock_timestamp() AS expired,payment_id FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[id])).rows[0];
+    if(w&&(w.payment_id!==paymentId||nativeReason==='expired'&&!w.expired))throw Error('M11_CUSTOM_HOSTED_WINDOW_STILL_ACTIVE');
+    if(!w){if(nativeReason!=='expired')throw Error('M11_CUSTOM_HOSTED_WINDOW_STILL_ACTIVE');missingNativeWindow=true;}
+   }
   }
   let dineInSessionId:string|undefined;
   if(mode==='dine_in'){
@@ -987,6 +1002,10 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
   await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
   const hold=await inspectM6StockHold(config.restaurantsPool,id);
   if(!hold||hold.state==='confirmed'||(hold.state==='released'&&o.status!=='cancelled'))throw Error('M11_CUSTOM_UNPAID_HOLD_INVALID');
+  if(hostedCustom){
+   await verifyBoundCustomPickupLab(c,config.restaurantsPool,i,o,hold);
+   if(await hasStripeTestRefundFence(config.ordersPool,o.id))throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
+  }
   if(missingNativeWindow){
    const expires=Date.parse(hold.expiresAt);
    if(!Number.isFinite(expires)||expires>Date.now())throw Error('NATIVE_FOOD_HOLD_STILL_ACTIVE');
@@ -1018,7 +1037,7 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    }
   }
   if(!paymentId)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
-  if(missingNativeWindow){
+  if(missingNativeWindow&&native){
    // Reuse the original M8 operation and its local method reservation. A crash
    // before the method write must not strand stock. Never contact Stripe.
    const canonical=await createM8TestPayment(config.paymentsPool,{actorId:i.m4_customer_id,canCreatePayments:true},{operationId:id,orderRef:o.id,customerRef:i.m4_customer_id,amountCents:Number(o.total_minor),currency:'MXN'});
@@ -1042,25 +1061,25 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    // M8 freezes hosted-method reservations until durable terminal evidence.
    // Never bypass that trigger or fabricate an expired provider session.
    const method=(await m.query<{method:string}>('SELECT method FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1',[paymentId])).rows[0];
-   const localHosted=(mode==='dine_in'||native)&&method?.method==='hosted_checkout';
-   if(native&&!localHosted)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+   const localHosted=(mode==='dine_in'||hostedPickup)&&method?.method==='hosted_checkout';
+   if(hostedPickup&&!localHosted)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    if(method&&!localHosted)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
-   if(localHosted&&!native&&process.env.TALA_DINE_IN_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_NONISSUANCE_ONLY')throw new IntegrationError('DINE_IN_HOSTED_TERMINAL_EVIDENCE_REQUIRED');
+   if(localHosted&&!hostedPickup&&process.env.TALA_DINE_IN_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_NONISSUANCE_ONLY')throw new IntegrationError('DINE_IN_HOSTED_TERMINAL_EVIDENCE_REQUIRED');
    if((await m.query('SELECT 1 FROM tala_payments_v2.stripe_test_intents WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.refunds WHERE payment_id=$1',[paymentId])).rowCount)throw Error('M11_CUSTOM_UNPAID_PROVIDER_UNCERTAIN');
-   if((mode==='dine_in'||native)&&(await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[id])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
-   if((mode==='dine_in'||native)&&(await m.query('SELECT 1 FROM tala_payments_v2.verified_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.hosted_test_terminal_evidence WHERE payment_id=$1',[paymentId])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+   if((mode==='dine_in'||hostedPickup)&&(await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[id])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+   if((mode==='dine_in'||hostedPickup)&&(await m.query('SELECT 1 FROM tala_payments_v2.verified_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 UNION ALL SELECT 1 FROM tala_payments_v2.hosted_test_terminal_evidence WHERE payment_id=$1',[paymentId])).rowCount)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    if(localHosted){
     // M11 decision commits first. Its trigger excludes any provider claim.
     // A crash after this commit is safe: replay the same immutable decision.
-    const fenceTable=native?'tala_integration_v2.native_food_pickup_nonissuance':'tala_integration_v2.dine_in_hosted_nonissuance';
-    let fence=(await c.query<{order_id:string;payment_id:string;reason?:string;hold_expires_at?:Date|null}>(`SELECT order_id,payment_id${native?',reason,hold_expires_at':''} FROM ${fenceTable} WHERE intent_id=$1`,[id])).rows[0];
+    const fenceTable=hostedPickup?'tala_integration_v2.native_food_pickup_nonissuance':'tala_integration_v2.dine_in_hosted_nonissuance';
+    let fence=(await c.query<{order_id:string;payment_id:string;reason?:string;hold_expires_at?:Date|null}>(`SELECT order_id,payment_id${hostedPickup?',reason,hold_expires_at':''} FROM ${fenceTable} WHERE intent_id=$1`,[id])).rows[0];
     if(!fence){
      if(p.state!=='pending')throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
-     if(native)await c.query(`INSERT INTO ${fenceTable}(intent_id,order_id,payment_id,reason,hold_expires_at) VALUES($1,$2,$3,$4,$5)`,[id,o.id,paymentId,nativeReason,missingWindowExpiry]);
+     if(hostedPickup)await c.query(`INSERT INTO ${fenceTable}(intent_id,order_id,payment_id,reason,hold_expires_at) VALUES($1,$2,$3,$4,$5)`,[id,o.id,paymentId,nativeReason,missingWindowExpiry]);
      else await c.query(`INSERT INTO ${fenceTable}(intent_id,order_id,payment_id) VALUES($1,$2,$3)`,[id,o.id,paymentId]);
-     fence=(await c.query<{order_id:string;payment_id:string;reason?:string;hold_expires_at?:Date|null}>(`SELECT order_id,payment_id${native?',reason,hold_expires_at':''} FROM ${fenceTable} WHERE intent_id=$1`,[id])).rows[0];
+     fence=(await c.query<{order_id:string;payment_id:string;reason?:string;hold_expires_at?:Date|null}>(`SELECT order_id,payment_id${hostedPickup?',reason,hold_expires_at':''} FROM ${fenceTable} WHERE intent_id=$1`,[id])).rows[0];
     }
-    if(fence?.order_id!==o.id||fence.payment_id!==paymentId||(native&&(fence.reason!==nativeReason||(fence.hold_expires_at?.getTime()??null)!==(missingWindowExpiry===null?null:Date.parse(missingWindowExpiry)))))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
+    if(fence?.order_id!==o.id||fence.payment_id!==paymentId||(hostedPickup&&(fence.reason!==nativeReason||(fence.hold_expires_at?.getTime()??null)!==(missingWindowExpiry===null?null:Date.parse(missingWindowExpiry)))))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
     let evidence=(await m.query<{intent_id:string;order_id:string}>('SELECT intent_id,order_id FROM tala_payments_v2.hosted_test_nonissuance WHERE payment_id=$1',[paymentId])).rows[0];
     if(!evidence){
      if(p.state!=='pending')throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
