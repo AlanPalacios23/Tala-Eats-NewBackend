@@ -3049,5 +3049,24 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   assert.deepEqual(await physical(f.config,committedFixture),{m6:4,m1:4});
   await assert.rejects(restarted.repairCommitted(other.sessionToken,original.intentId),/COMMITTED_RECOVERY_REQUIRED/);
 
+  // Local M1/M8 pointers exist, but the crash prevented window persistence.
+  const noWindow=await setup(f.config,4,'Tacos sin ventana expirada DEMO '+id().slice(0,8));
+  const stranded=await reserveNative(config,{m4SessionToken:other.sessionToken,cart:noWindow.cart,idempotencyKey:'native-food-pickup-'+id(),expectedTotalMinor:'3745',reviewExpires:Date.now()+240000});
+  await assert.rejects(cancelUnissuedNativeFoodPickupLab(config,cancelHost,stranded.intentId,'expired'),/HOLD_STILL_ACTIVE/);
+  await assert.rejects(cancelUnissuedNativeFoodPickupLab(config,cancelHost,stranded.intentId,'cancel_before_issue'),/WINDOW_STILL_ACTIVE/);
+  assert.deepEqual(await physical(f.config,noWindow),{m6:3,m1:3});
+  const expiredHoldAt=Math.floor(Date.now()/1000)-60;
+  await config.restaurantsPool.query('UPDATE tala_restaurants_v2.order_stock_holds SET expires_at=to_timestamp($2) WHERE hold_id=$1',[stranded.intentId,expiredHoldAt]);
+  await assert.rejects(restarted.repairCommitted(other.sessionToken,stranded.intentId),/COMMITTED_RECOVERY_REQUIRED/);
+  assert.equal((await cancelUnissuedNativeFoodPickupLab(config,cancelHost,stranded.intentId,'expired')).inventoryRestored,true);
+  assert.equal((await cancelUnissuedNativeFoodPickupLab(config,cancelHost,stranded.intentId,'expired')).replayed,true);
+  assert.deepEqual(await physical(f.config,noWindow),{m6:4,m1:4});
+  assert.equal(await restarted.recover(other.sessionToken),null);
+  assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1 AND hold_expires_at=to_timestamp($2)',[stranded.intentId,expiredHoldAt])).rowCount,1);
+  assert.equal((await config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[stranded.intentId])).rowCount,0);
+  assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='canceled'",[stranded.paymentId])).rowCount,1);
+  await assert.rejects(config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_windows(intent_id,payment_id,request_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval \'35 minutes\')',[stranded.intentId,stranded.paymentId,'a'.repeat(64)]));
+  await assert.rejects(config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[stranded.intentId]),/NATIVE_FOOD_NONISSUANCE_CONFLICT/);
+
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([paymentsPool.end(),f.close()]);}
 });
