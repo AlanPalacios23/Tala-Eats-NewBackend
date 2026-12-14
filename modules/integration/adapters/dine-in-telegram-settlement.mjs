@@ -4,7 +4,8 @@ import {createServer} from 'node:http';
 import {classifyDineInPublicRoute,validDineInPorts} from './dine-in-http-boundary.mjs';
 import {verifyM8TestSignature,ingestM8StripeTestWebhook,createM8StripeTestClient} from './m8-test-boundary.ts';
 import {createCipheriv,createDecipheriv,createHash,randomBytes,hkdfSync} from 'node:crypto';
-import {runDineInHostedRecoveryWorkerLab} from './hosted-recovery-worker-lab.ts';
+import {runDineInHostedRecoveryWorkerLab,runNativeFoodHostedRecoveryWorkerLab} from './hosted-recovery-worker-lab.ts';
+import {createNativeFoodSignedInboxLab,receiveNativeFoodWebhookIfScopedLab} from './telegram-native-food-signed-inbox-lab.ts';
 import {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation} from './stripe-test-checkout-lab.ts';
 import {readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
 import {hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
@@ -46,6 +47,11 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
  // Legacy rows without an authenticated receipt time remain freshness-bound.
  const key=hkdfSync('sha256',secret,'tala-eats','dine-in-inbox-v1',32);
  const pool=c.integrationPool;
+ // Opt in explicitly; the same loopback listener and TEST signing secret
+ // serve both flows. Never start a second public process for native Food.
+ const nativeRequested=Boolean(process.env.TALA_TELEGRAM_NATIVE_FOOD_RECOVERY_WORKER_APPROVAL);
+ if(nativeRequested&&(process.env.TALA_TELEGRAM_NATIVE_FOOD_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECOVERY_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY'))throw Error('TELEGRAM_NATIVE_FOOD_RECOVERY_DISABLED');
+ const nativeInbox=nativeRequested?createNativeFoodSignedInboxLab(pool,host,secret):undefined;
  await pool.query('SELECT intent_id,received_at_ms,body_sha256 FROM tala_integration_v2.table_signed_inbox LIMIT 0');
  await pool.query('SELECT intent_id FROM tala_integration_v2.dine_in_telegram_notices LIMIT 0');
  async function readEvidence({intentId}){
@@ -77,6 +83,12 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
   if(event.livemode!==false||!obj||obj.livemode===true)throw Error('DINE_IN_EVENT_DENIED');
   const refund=['refund.created','refund.updated','refund.failed'].includes(event.type);
   if(!refund&&!['checkout.session.completed','checkout.session.expired','payment_intent.succeeded'].includes(event.type))return 204;
+  if(!refund){
+   // Native events are acknowledged only after the encrypted inbox has
+   // durably accepted them (or an existing terminal state is proven).
+   const native=await receiveNativeFoodWebhookIfScopedLab(pool,host,secret,raw,signature,nativeInbox);
+   if(native)return 204;
+  }
   const paymentId=refund?(await c.paymentsPool.query(
    'SELECT r.payment_id FROM tala_payments_v2.stripe_test_refunds s JOIN tala_payments_v2.refunds r ON r.id=s.refund_id WHERE s.stripe_refund_id=$1',[obj.id])).rows[0]?.payment_id:obj.metadata?.m8_payment_id;
   if(!paymentId)return refund&&obj.metadata?.m8_refund_id?503:204;
@@ -124,9 +136,9 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
   const reply=code=>{res.writeHead(code,{'Cache-Control':'no-store'});res.end();};
   const route=classifyDineInPublicRoute(req.method,req.url);
   if(route==='result'||route==='cancelled'){
-   const message=route==='cancelled'?'Saliste de Stripe. Consulta tu pedido de mesa en Telegram para conocer su estado.':'Stripe terminó la sesión. El estado aparecerá en Telegram después de verificar el pago.';
+   const message=route==='cancelled'?'Saliste de Stripe. Consulta tu pedido en Telegram para conocer su estado.':'Stripe terminó la sesión. El estado aparecerá en Telegram después de verificar el pago.';
    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"});
-   return res.end('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Pago de mesa</title><main><h1>Pago de mesa</h1><p>'+message+'</p></main></html>');
+   return res.end('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Pago de pedido</title><main><h1>Pago de pedido</h1><p>'+message+'</p></main></html>');
   }
   if(route!=='webhook')return reply(404);
   const signature=req.headers['stripe-signature'];
@@ -145,6 +157,8 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
  const failed=()=>console.error('DINE_IN_SETTLEMENT_RETRY');
  const worker=runDineInHostedRecoveryWorkerLab({config:c,client,host,webhookSecret:secret,readEvidence,
   intervalMs:5000,signal:controller.signal,maintenance:{financePool:c.financePool},onFailure:failed}).catch(failed);
+ const nativeWorker=nativeInbox?runNativeFoodHostedRecoveryWorkerLab({config:c,client,host,webhookSecret:secret,
+  intervalMs:5000,signal:controller.signal,onFailure:failed}).catch(failed):null;
  const timer=setInterval(()=>pool.query(`DELETE FROM tala_integration_v2.table_signed_inbox e
   WHERE (received_at_ms IS NULL AND expires_at<=clock_timestamp()) OR EXISTS (SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i
   WHERE i.intent_id=e.intent_id AND i.state IN ('verified','expired'))`).catch(failed),30000);
@@ -206,7 +220,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
    clearInterval(timer);
    controller.abort();
    await Promise.all([server,staffServer].filter(Boolean).map(s=>new Promise(resolve=>s.close(resolve))));
-   await worker;
+   await Promise.all([worker,nativeWorker]);
   }
  };
 }
