@@ -413,3 +413,44 @@ test('native delivery can search, add, edit and review directly without pickup a
  assert.match((await entry.handle(update('quita producto 1'),port,session)).text,/quité/);
  assert.deepEqual(session.nativeFoodBasket.catalogCart,[]);
 });
+
+test('native Food delivery stages M12 options and signs the complete customized shipment amount',async()=>{
+ const {schemaDigest}=await import('../src/modules/whatsapp/modifiers.ts');
+ const {quoteOrder}=await import('../src/modules/orders/pricing.ts');
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9};
+ const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'especial',title:'Especial',extraMinor:'1000'}]}],digest=schemaDigest(groups),selections=[{groupId:'salsa',optionIds:['especial']}],labels=['Salsa: Especial'];
+ const flags={previewOnly:true,cartChanged:false,stockReserved:false,paymentConfirmed:false,commercialReady:false};
+ const port={discover:async()=>[],search:async()=>[offer],read:async()=>offer,modifierPreview:{describe:async()=>({...flags,version:1,baseUnitMinor:'10000',groups,schemaDigest:digest}),preview:async()=>({...flags,schemaDigest:digest,version:1,baseUnitMinor:'10000',extraUnitMinor:'1000',illustrativeUnitMinor:'11000',quantity:2,labels,itemsMinor:'22000',serviceFeeMinor:'1540',illustrativeTotalMinor:'23540',currency:'MXN'})}};
+ const place={id:'44444444-4444-4444-8444-444444444444',version:1,label:'DEMO Centro'};
+ const proof={fingerprint:'a'.repeat(64),signature:'b'.repeat(64),expires:Date.now()+240000};
+ let wrong=false,confirms=0;
+ const pricing=unit=>Object.fromEntries(Object.entries(quoteOrder({lines:[{unitMinor:unit,quantity:2}],fulfillment:'delivery',deliveryFeeMinor:3900n,driverBaseMinor:3200n,tipMinor:0n})).map(([k,v])=>[k,String(v)]));
+ const response=(token,input)=>{
+  assert.equal(token,'native-token');assert.equal(input.placeId,place.id);
+  assert.deepEqual(input.choices,[{variantId:offer.variantId,schemaDigest:digest,selections}]);
+  return {source:'native_fixed_lab_tariff',tariffVersion:'fixed-lab-v1-3900-3200',testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false,placeId:place.id,placeVersion:1,storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,expectedVersion:1,unitMinor:'10000',quantity:2,name:offer.name+' — '+offer.label}],configured:[{variantId:offer.variantId,schemaDigest:digest,selections,labels,unitMinor:wrong?'11001':'11000'}],baseQuote:pricing(10000n),quote:pricing(11000n),review:proof};
+ };
+ const deliveryPreview={places:async()=>[place],quote:async(token,input)=>response(token,input),confirm:async(token,input,r)=>{confirms++;assert.deepEqual(r,proof);return {...response(token,input),estimateConfirmed:true};}};
+ const entry=createNativeFoodEntry({env,allowed,deliveryPreview,registration:{withCustomer:async(u,work)=>work('native-token')}});
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'delivery'};
+ await entry.handle(update('busca tacos'),port,session);
+ const shown=await entry.handle(update('personalizar 1'),port,session);
+ const code=shown.text.match(/cotizar personalización 1 ([a-f0-9]{12}) cantidad/)[1];
+ const preview=await entry.handle(update('cotizar personalización 1 '+code+' cantidad 2 opciones 1'),port,session);
+ assert.match(preview.text,/vista previa sin envío/);assert.doesNotMatch(preview.text,/Total de prueba|para recoger/);
+ assert.match((await entry.handle(update('guardar personalización 1 '+code+' cantidad 2 opciones 1'),port,session)).text,/Guardé 2/);
+ assert.equal(session.nativeFoodBasket.catalogCustomBasket[0].quantity,2);
+ const list=await entry.handle(update('Mis domicilios'),port,session);
+ const placeCode=list.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];
+ const cmd='cotizar domicilio 1 '+placeCode;
+ const reviewed=await entry.handle(update(cmd),port,session);
+ assert.match(reviewed.text,/\$274\.40 MXN/);assert.match(reviewed.text,/firmada vigente/);
+ assert.equal(session.nativeFoodBasket.deliveryReview.status,'reviewed');
+ assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/firmada confirmada/);assert.equal(confirms,1);
+ wrong=true;assert.match((await entry.handle(update(cmd),port,session)).text,/No pude verificar/);assert.equal(session.nativeFoodBasket.deliveryReview,undefined);
+ wrong=false;await entry.handle(update(cmd),port,session);
+ await entry.handle(update('quitar personalización 1'),port,session);
+ assert.equal(session.nativeFoodBasket.deliveryReview,undefined);
+ assert.equal(session.nativeFoodBasket.catalogCustomBasket,undefined);
+ assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/Primero cotiza/);assert.equal(confirms,1);
+});

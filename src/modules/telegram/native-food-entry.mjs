@@ -65,7 +65,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
        const raw=update.message.text,t=normalizeCustomerText(raw);
        const locationIntent=/^(?:mis domicilios|ver domicilios|elegir domicilio|cotizar envio|confirmar envio|confirmo|si,? confirmo|confirmar pedido)$/.test(t)||/^cotizar domicilio(?: |$)/.test(t);
        const edit=locationIntent?null:await nativeDeliveryCartReply(raw,basket,port);
-       const reply=edit??await nativeFoodDeliveryReply(raw,basket,{places:()=>deliveryPreview.places(token),quote:input=>deliveryPreview.quote(token,input),...(typeof deliveryPreview.confirm==='function'?{confirm:(input,review)=>deliveryPreview.confirm(token,input,review)}:{})});
+       const reply=edit??await nativeFoodDeliveryReply(raw,basket,{places:()=>deliveryPreview.places(token),quote:input=>deliveryPreview.quote(token,input),...(typeof deliveryPreview.confirm==='function'?{confirm:(input,review)=>deliveryPreview.confirm(token,input,review)}:{})},port);
        return {next:current,basket:cleanNativeFoodBasket(basket,false,true),reply:{...reply,reply_markup:{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}}};
       }
       if(current==='pickup'&&typeof port.read==='function'&&typeof port.search==='function'){
