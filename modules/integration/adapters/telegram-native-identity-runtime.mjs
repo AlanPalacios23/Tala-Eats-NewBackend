@@ -71,13 +71,13 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    customReview={preview:async(token,input)=>reviews.preview(await actor(token),input),confirm:async(token,input,review)=>reviews.confirm(await actor(token),input,review)};
   }
   let deliveryPreview;
-  if(env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL||env.TELEGRAM_NATIVE_FOOD_LOCATIONS_DB_URL||env.TELEGRAM_NATIVE_FOOD_LOCATION_KEY){
-   if(env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY'||env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_DELIVERY_PREVIEW_ONLY'||env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_FOOD_LOCATION_KEY??''))throw Error('TELEGRAM_NATIVE_DELIVERY_DISABLED');
+  if(env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL||env.TELEGRAM_NATIVE_FOOD_LOCATIONS_DB_URL||env.TELEGRAM_NATIVE_FOOD_LOCATION_KEY||env.TELEGRAM_NATIVE_FOOD_DELIVERY_REVIEW_KEY){
+   if(env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY'||env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_DELIVERY_PREVIEW_ONLY'||env.TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL!=='I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_FOOD_LOCATION_KEY??'')||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_FOOD_DELIVERY_REVIEW_KEY??''))throw Error('TELEGRAM_NATIVE_DELIVERY_DISABLED');
    const locationsPool=await connect(env.TELEGRAM_NATIVE_FOOD_LOCATIONS_DB_URL,'tala_locations_v2_test');
    const restaurantsPool=await connect(env.TELEGRAM_CATALOG_DB_URL,'tala_restaurants_v2_test');
    const {PrivateLocationCipher}=await import('../../locations/src/crypto.ts');
    const {createNativeFoodDeliveryPreviewLab}=await import('./telegram-native-food-delivery-preview-lab.ts');
-   deliveryPreview=createNativeFoodDeliveryPreviewLab({...config,locationsPool,restaurantsPool,locationCipher:new PrivateLocationCipher(Buffer.from(env.TELEGRAM_NATIVE_FOOD_LOCATION_KEY,'hex'))});
+   deliveryPreview=createNativeFoodDeliveryPreviewLab({...config,locationsPool,restaurantsPool,locationCipher:new PrivateLocationCipher(Buffer.from(env.TELEGRAM_NATIVE_FOOD_LOCATION_KEY,'hex')),reviewKey:Buffer.from(env.TELEGRAM_NATIVE_FOOD_DELIVERY_REVIEW_KEY,'hex')});
   }
   const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview}):null;
   let menu=null,tableChat=null;

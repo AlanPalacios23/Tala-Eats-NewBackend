@@ -4,7 +4,7 @@ import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {catalogCartReply,cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket} from './catalog-cart.mjs';
 import {nativeFoodModifierReply,nativeFoodCombinedCartReply,cleanFoodCombinedLines,cleanNativeFoodCustomReview} from './native-food-modifiers.mjs';
-import {nativeFoodDeliveryReply} from './native-food-delivery.mjs';
+import {nativeFoodDeliveryReply,cleanNativeDeliveryReview} from './native-food-delivery.mjs';
 import {isWithdrawal} from './onboarding.mjs';
 export const NATIVE_FOOD_APPROVAL='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY';
 export const cleanNativeFoodMode=v=>v==='pickup'||v==='delivery'?v:null;
@@ -17,12 +17,14 @@ export function nativeFoodEntryIntent(raw){
  return null;
 }
 // Only whitelisted catalog fields; never reuse legacy or table cart state.
-export function cleanNativeFoodBasket(value,restore=false){
+export function cleanNativeFoodBasket(value,restore=false,delivery=false){
  if(!value||typeof value!=='object'||Array.isArray(value))return null;
  const cart=cleanCatalogCart(value.catalogCart??[]);if(!cart)return null;
  const custom=cleanCustomBasket(value.catalogCustomBasket??[]);if(!custom||!cleanFoodCombinedLines(cart,custom))return null;
  const out={catalogCart:cart,...(custom.length?{catalogCustomBasket:custom}:{})};
- if(!restore){
+ if(!restore&&delivery){
+  const review=cleanNativeDeliveryReview({...out,deliveryReview:value.deliveryReview});if(review)out.deliveryReview=review;
+ }else if(!restore){
   const choices=cleanCatalogChoices(value.catalogChoices);if(choices)out.catalogChoices=choices;
   const review=cleanCheckoutReview(value.catalogReview,cart);if(review&&!custom.length)out.catalogReview=review;
   const signed=cleanNativeFoodCustomReview({...out,customReview:value.customReview});if(signed)out.customReview=signed;
@@ -57,8 +59,9 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
      if(mode==='food-context'){
       const current=cleanNativeFoodMode(session.nativeFoodMode);
       if(current==='delivery'&&deliveryPreview){
-       const reply=await nativeFoodDeliveryReply(update.message.text,cleanNativeFoodBasket(session.nativeFoodBasket,true),{places:()=>deliveryPreview.places(token),quote:input=>deliveryPreview.quote(token,input)});
-       return {next:current,reply:{...reply,reply_markup:{keyboard:[[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}}};
+       const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,true)??{catalogCart:[]};
+       const reply=await nativeFoodDeliveryReply(update.message.text,basket,{places:()=>deliveryPreview.places(token),quote:input=>deliveryPreview.quote(token,input),...(typeof deliveryPreview.confirm==='function'?{confirm:(input,review)=>deliveryPreview.confirm(token,input,review)}:{})});
+       return {next:current,basket:cleanNativeFoodBasket(basket,false,true),reply:{...reply,reply_markup:{keyboard:[[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}}};
       }
       if(current==='pickup'&&typeof port.read==='function'&&typeof port.search==='function'){
        const raw=update.message.text,t=normalizeCustomerText(raw);
@@ -108,7 +111,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
     });
     // Apply the preference only after the native proof transaction succeeds.
     if(result.next){
-     if(result.next!==session.nativeFoodMode){const saved=cleanNativeFoodBasket(session.nativeFoodBasket,true);if(saved)session.nativeFoodBasket=saved;}
+     if(result.next!==session.nativeFoodMode||mode==='delivery-entry'){const saved=cleanNativeFoodBasket(session.nativeFoodBasket,true);if(saved)session.nativeFoodBasket=saved;}
      session.nativeFoodMode=result.next;
     }else{delete session.nativeFoodMode;const saved=cleanNativeFoodBasket(session.nativeFoodBasket,true);if(saved)session.nativeFoodBasket=saved;}
     if(result.basket)session.nativeFoodBasket=result.basket;
