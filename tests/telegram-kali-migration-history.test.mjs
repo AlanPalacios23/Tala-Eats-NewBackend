@@ -10,7 +10,7 @@ function fixture(){
  return h;
 }
 test('migration evidence pins all candidate SQL with both hashes and does not authorize writes',()=>{
- assert.equal(manifest.databases.length,10);assert.equal(manifest.databases.reduce((n,g)=>n+g.files.length,0),121);
+ assert.equal(manifest.databases.length,10);assert.equal(manifest.databases.reduce((n,g)=>n+g.files.length,0),122);
  const unknown=reviewMigrationHistory(manifest,createHistoryTemplate(manifest));assert.equal(unknown.status,'BLOCKED');assert.ok(unknown.databases.every(x=>x.pending.length===0));
  const complete=reviewMigrationHistory(manifest,fixture());assert.equal(complete.status,'HISTORY_PLAN_REVIEWED');assert.ok(complete.databases.every(x=>x.pending.length===0));assert.equal(complete.executionAuthorized,false);assert.equal(complete.requiresVerifiedRestore,true);
 });

@@ -2813,10 +2813,12 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   const order=(await config.ordersPool.query<{status:string;payment_status:string}>('SELECT status,payment_status FROM tala_core_v2.orders WHERE id=$1',[pending.orderId])).rows[0]!;
   assert.equal(order.status,'awaiting_payment');assert.equal(order.payment_status,'pending');
   const second=await setup(f.config,4,'Tacos otro nativo DEMO '+id().slice(0,8));
-  const secondPending=await preparation.prepare(buyer.sessionToken,{cart:second.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true});
-  await assert.rejects(restarted.recover(buyer.sessionToken),/MULTIPLE_PENDING/);
-  assert.deepEqual(await restarted.recover(buyer.sessionToken,secondPending.orderId),secondPending);
-  assert.deepEqual(await restarted.recover(buyer.sessionToken,pending.orderId),pending);
+  const secondInput={cart:second.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true as const};
+  await assert.rejects(preparation.prepare(buyer.sessionToken,secondInput),/PENDING_CHECKOUT_EXISTS/);
+  await assert.rejects(config.integrationPool.query(`INSERT INTO tala_integration_v2.stripe_test_checkout_intents(m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id)
+   SELECT m4_customer_id,m1_buyer_id,$2,request_hash,store_id,branch_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1`,[pending.intentId,'native-food-pickup-'+id()]),/ux_native_food_buyer_pending/);
+  assert.deepEqual(await physical(f.config,second),{m6:4,m1:4});
+  assert.deepEqual(await restarted.recover(buyer.sessionToken),pending);
   const {issueNativeFoodPickupHostedLinkLab}=await import('../adapters/telegram-hosted-session-lab.js');
   const sessionId='cs_test_Tala'+randomBytes(12).toString('hex'),expires=Math.floor(Date.parse(pending.checkoutExpiresAt)/1000);
   const url='https://checkout.stripe.com/c/pay/'+sessionId;
@@ -2870,6 +2872,8 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
   assert.equal((await paymentsPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_payments_v2.stripe_test_facts WHERE payment_id=$1 AND fact_type='FundsConfirmed.v1'",[pending.paymentId])).rows[0]!.n,1);
   assert.equal(await restarted.recover(buyer.sessionToken,pending.orderId),null);
+  const secondPending=await preparation.prepare(buyer.sessionToken,{...secondInput,review:{...secondInput.review,expires:Date.now()+240000}});
+  assert.deepEqual(await restarted.recover(buyer.sessionToken),secondPending);
   const expId='cs_test_Tala'+randomBytes(12).toString('hex'),expBase={...response,id:expId,client_reference_id:secondPending.orderId,metadata:{order_id:secondPending.orderId,m8_payment_id:secondPending.paymentId},expires_at:Math.floor(Date.parse(secondPending.checkoutExpiresAt)/1000),url:'https://checkout.stripe.com/c/pay/'+expId};
   let expired=false,ambiguous=false;
   let expiryPosts=0;
@@ -2982,6 +2986,42 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   await config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[claimed.intentId]);
   await assert.rejects(cancelUnissuedNativeFoodPickupLab(config,cancelHost,claimed.intentId,'cancel_before_issue'),/NONISSUANCE_CONFLICT/);
   assert.deepEqual(await physical(f.config,sixth),{m6:3,m1:3});
+
+  // Concurrent different reviews, even from two adapter instances, must
+  // produce only one reservation and one pending order.
+  const concurrent=await setup(f.config,4,'Tacos compras simultáneas DEMO '+id().slice(0,8));
+  const attempts=[preparation,restarted].map(port=>port.prepare(other.sessionToken,{cart:concurrent.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true}));
+  const outcomes=await Promise.allSettled(attempts);
+  const winners=outcomes.filter(x=>x.status==='fulfilled');
+  const losers=outcomes.filter(x=>x.status==='rejected');
+  assert.equal(winners.length,1);assert.equal(losers.length,1);
+  assert.match(String(losers[0]!.reason),/PENDING_CHECKOUT_EXISTS/);
+  const winner=winners[0]!.value;
+  assert.deepEqual(await preparation.recover(other.sessionToken),winner);
+  assert.deepEqual(await physical(f.config,concurrent),{m6:3,m1:3});
+  assert.equal((await config.ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.orders WHERE restaurant_id=$1',[concurrent.restaurantId])).rows[0]!.n,1);
+  await cancelUnissuedNativeFoodPickupLab(config,cancelHost,winner.intentId,'cancel_before_issue');
+  assert.deepEqual(await physical(f.config,concurrent),{m6:4,m1:4});
+
+  const {expireUncommittedNativeFoodPickupLab}=await import('../adapters/stripe-test-checkout-lab.js');
+  const partial=await setup(f.config,4,'Tacos intento interrumpido DEMO '+id().slice(0,8));
+  const partialId=id(),partialKey='native-food-pickup-'+id();
+  await config.integrationPool.query(`INSERT INTO tala_integration_v2.stripe_test_checkout_intents(intent_id,m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id,state)
+   VALUES($1,$2,$3,$4,$5,$6,$7,'reserved')`,[partialId,other.m4Id,other.buyerId,partialKey,'a'.repeat(64),partial.storeId,partial.branchId]);
+  await reserveM6BranchStock(config.restaurantsPool,{holdId:partialId,storeId:partial.storeId,branchId:partial.branchId,fulfillment:'pickup',lines:[{variantId:partial.variantId,quantity:1,expectedVersion:2,expectedPriceMinor:'3500',expectedName:(await config.ordersPool.query<{name:string}>('SELECT name FROM tala_core_v2.catalog_products WHERE id=$1',[partial.m1ProductId])).rows[0]!.name}]});
+  assert.deepEqual(await physical(f.config,partial),{m6:3,m1:4});
+  await assert.rejects(expireUncommittedNativeFoodPickupLab(config,cancelHost,partialId),/REVIEW_STILL_ACTIVE/);
+  await assert.rejects(restarted.recover(other.sessionToken),/RECONCILIATION_REQUIRED/);
+  await config.integrationPool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET created_at=clock_timestamp()-interval '6 minutes',updated_at=clock_timestamp()-interval '6 minutes' WHERE intent_id=$1",[partialId]);
+  const restored=await expireUncommittedNativeFoodPickupLab(config,cancelHost,partialId);
+  assert.equal(restored.reservationReleased,true);assert.equal(restored.replayed,false);
+  assert.equal((await expireUncommittedNativeFoodPickupLab(config,cancelHost,partialId)).replayed,true);
+  assert.deepEqual(await physical(f.config,partial),{m6:4,m1:4});
+  assert.equal(await restarted.recover(other.sessionToken),null);
+  const next=await preparation.prepare(other.sessionToken,{cart:partial.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true});
+  await assert.rejects(expireUncommittedNativeFoodPickupLab(config,cancelHost,next.intentId),/PARTIAL_RECONCILIATION_REQUIRED/);
+  await cancelUnissuedNativeFoodPickupLab(config,cancelHost,next.intentId,'cancel_before_issue');
+  assert.deepEqual(await physical(f.config,partial),{m6:4,m1:4});
 
  }finally{for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await Promise.all([paymentsPool.end(),f.close()]);}
 });
