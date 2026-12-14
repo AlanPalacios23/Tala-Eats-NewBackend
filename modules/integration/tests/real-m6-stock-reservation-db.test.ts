@@ -2595,10 +2595,12 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
    const hostedFlags={CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY',TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY',TALA_HOSTED_CUSTOM_PLAN_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY',TALA_HOSTED_COUPON_CONTRACT_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY',TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL:'I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY'};
    const beforeHosted=Object.fromEntries(Object.keys(hostedFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,hostedFlags);
    try{
-    const draft2=id();
-    await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draft2,row.storeId,owner]);
+    const draft2=id(),row2=await setup(config,2,'Taco cupón hosted '+id().slice(0,8));
+    await config.ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[row2.storeId,row2.branchId,row2.variantId,JSON.stringify(groups)]);
+    const schema2=await createTelegramModifierPreviewLab(config.ordersPool,createWhatsAppFoodCatalogLab(config.restaurantsPool)).describe(row2);
+    await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draft2,row2.storeId,owner]);
     await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draft2,id(),owner,JSON.stringify({code:'LAB20',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'})]);
-    await crece.registerRule({storeId:row.storeId,draftId:draft2,revision:1});
+    await crece.registerRule({storeId:row2.storeId,draftId:draft2,revision:1});
     const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
     const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
     const {prepareOwnedCustomHostedPickupLab}=await import('../adapters/owned-checkout-plan-lab.js');
@@ -2611,7 +2613,7 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
      return {raw,signature};
     };
     for(const terminal of ['expired','paid'] as const){
-     const payload={...input,couponCode:'LAB20'};
+     const payload={cart:{...row2.cart,lines:[{...row2.cart.lines[0]!,quantity:2}]},choices:[{variantId:row2.variantId,schemaDigest:schema2.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB20'};
      const preview=await createTelegramCustomizedCheckoutLab(cfg).preview(other.m4Id,payload);
      const evidence=await createTelegramCustomCheckoutEvidenceLab(cfg).record(other.m4Id,id(),payload,preview.review);
      const pending=await prepareOwnedCustomHostedPickupLab(cfg,{sessionToken:other.sessionToken,evidenceId:evidence.evidenceId});
@@ -2628,7 +2630,7 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
      assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[a.hold_id])).rowCount,terminal==='expired'?1:0);
      assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[a.hold_id])).rowCount,terminal==='paid'?1:0);
      assert.equal((await financePool.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[pending.orderId])).rowCount,terminal==='paid'?1:0);
-     assert.deepEqual(await physical(config,row),terminal==='paid'?{m6:0,m1:0}:{m6:2,m1:2});
+     assert.deepEqual(await physical(config,row2),terminal==='paid'?{m6:0,m1:0}:{m6:2,m1:2});
     }
    }finally{for(const [k,v] of Object.entries(beforeHosted)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
   }finally{await financePool.end();if(previousOffline===undefined)delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;else process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL=previousOffline;if(previousSettlement===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL=previousSettlement;}
