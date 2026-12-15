@@ -1473,6 +1473,37 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
    const pickup=await setup(f.config,4,'Recogida bloqueada DEMO '+id().slice(0,8));
    await assert.rejects(reserveHostedStripeTestLabPickup(cfg,{m4SessionToken:buyer.sessionToken,cart:pickup.cart,idempotencyKey:'native-food-pickup-'+id(),expectedTotalMinor:'3745',reviewExpires:Date.now()+240000}),isError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS'));
    assert.deepEqual(await physical(f.config,pickup),{m6:4,m1:4});
+   const {cancelUnissuedNativeFoodDeliveryLab}=await import('../adapters/stripe-test-checkout-lab.js');
+   const cancelFlag=process.env.TALA_HOSTED_NATIVE_DELIVERY_NONISSUANCE_APPROVAL;
+   const cancelHost={authenticated:true,canCancelNativeDeliveryUnissued:true};
+   try{
+    delete process.env.TALA_HOSTED_NATIVE_DELIVERY_NONISSUANCE_APPROVAL;
+    await assert.rejects(cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,pending.intentId,'cancel_before_issue'),/NONISSUANCE_DISABLED/);
+    process.env.TALA_HOSTED_NATIVE_DELIVERY_NONISSUANCE_APPROVAL='I_APPROVE_ISOLATED_NATIVE_DELIVERY_NONISSUANCE_ONLY';
+    await assert.rejects(cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,pending.intentId,'expired'),/WINDOW_STILL_ACTIVE/);
+    assert.deepEqual(await physical(f.config,newOffer),{m6:3,m1:3});
+    const canceled=await cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,pending.intentId,'cancel_before_issue');
+    assert.equal(canceled.replayed,false);assert.equal(canceled.paymentConfirmed,false);
+    assert.equal((await cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,pending.intentId,'cancel_before_issue')).replayed,true);
+    assert.deepEqual(await physical(f.config,newOffer),{m6:4,m1:4});
+    assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='canceled'",[pending.paymentId])).rowCount,1);
+    assert.equal((await f.config.integrationPool.query("SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1 AND payment_id=$2 AND reason='cancel_before_issue'",[pending.intentId,pending.paymentId])).rowCount,1);
+    await assert.rejects(f.config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[pending.intentId]),/NONISSUANCE_CONFLICT/);
+    const secondInput={...nativeInput,cart:pickup.cart};
+    // Use a different delivery-enabled offer to exercise missing-window expiry.
+    const expiredOffer=await setup(f.config,3,'Entrega vencida DEMO '+id().slice(0,8),true);
+    const expiredInput={...secondInput,cart:expiredOffer.cart};
+    const expiredQuote=await native.quote(buyer.sessionToken,expiredInput);
+    const expired=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:expiredInput,review:expiredQuote.review,expectedTotalMinor:'7245',confirmed:true});
+    await f.config.integrationPool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='reserved',m1_order_id=NULL,m8_payment_id=NULL WHERE intent_id=$1",[expired.intentId]);
+    await assert.rejects(cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,expired.intentId,'expired'),/HOLD_STILL_ACTIVE/);
+    const expires=Math.floor(Date.now()/1000)-60;
+    await f.config.restaurantsPool.query('UPDATE tala_restaurants_v2.order_stock_holds SET expires_at=to_timestamp($2) WHERE hold_id=$1',[expired.intentId,expires]);
+    assert.equal((await cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,expired.intentId,'expired')).replayed,false);
+    assert.equal((await cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,expired.intentId,'expired')).replayed,true);
+    assert.deepEqual(await physical(f.config,expiredOffer),{m6:3,m1:3});
+    assert.equal((await f.config.integrationPool.query("SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1 AND order_id=$2 AND payment_id=$3 AND hold_expires_at=to_timestamp($4)",[expired.intentId,expired.orderId,expired.paymentId,expires])).rowCount,1);
+   }finally{if(cancelFlag===undefined)delete process.env.TALA_HOSTED_NATIVE_DELIVERY_NONISSUANCE_APPROVAL;else process.env.TALA_HOSTED_NATIVE_DELIVERY_NONISSUANCE_APPROVAL=cancelFlag;}
   }finally{for(const [k,v] of Object.entries(deliveryPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
   await deleteTelegramDeliveryPlaceLab(config,{...cp,placeId:place.id,expectedVersion:places[0]!.version});
   await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,review:q.review}),/PLACE_NOT_AVAILABLE/);
