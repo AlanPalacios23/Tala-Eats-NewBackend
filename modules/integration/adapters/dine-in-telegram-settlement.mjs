@@ -16,6 +16,7 @@ import {assertHostedExecutor} from './hosted-test-client-lab.ts';
 import {readScopedDineInOrder} from './dine-in-order-scope.mjs';
 import {hasHostedEvidenceConflict} from './hosted-evidence-conflict.ts';
 import {nativePickupHeldWorkerRequested,runNativePickupHeldWorkerLab} from './native-pickup-held-worker-lab.ts';
+import {nativeDeliveryHeldWorkerRequested,runNativeDeliveryHeldWorkerLab} from './native-delivery-held-worker-lab.ts';
 
 const host={authenticated:true,canReconcileHostedTest:true,canReconcileStripeTest:true,
  canRequestFullStripeTestCancellation:true};
@@ -45,6 +46,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
  const pickupHeld=nativePickupHeldWorkerRequested(process.env,true);
  const deliveryMaintenance=nativeDeliveryMaintenanceRequested(process.env,true);
  const deliveryRecovery=nativeDeliveryRecoveryRequested(process.env,true);
+ const deliveryHeld=nativeDeliveryHeldWorkerRequested(process.env,Boolean(deliveryRecovery&&c.deliveryConsumers));
  if(!/^whsec_[A-Za-z0-9_]{16,}$/.test(secret??'')||!validDineInPorts(port,staffPort,Number(process.env.TELEGRAM_MINIAPP_PORT)))
   throw Error('DINE_IN_WEBHOOK_CONFIG');
  const refunds=await createM8StripeTestClient({apiKey});
@@ -181,6 +183,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
  const deliveryWorker=deliveryMaintenance?runFoodDeliveryLocalMaintenanceLab({config:c,host,intervalMs:5000,signal:controller.signal,onFailure:failed}).catch(failed):null;
  const deliveryRecoveryWorker=deliveryInbox?runNativeDeliveryHostedRecoveryWorkerLab({config:c,client,host,webhookSecret:secret,intervalMs:5000,signal:controller.signal,onFailure:failed}).catch(failed):null;
  const pickupHeldWorker=pickupHeld?runNativePickupHeldWorkerLab(c,{intervalMs:5000,signal:controller.signal,onFailure:failed}).catch(failed):null;
+ const deliveryHeldWorker=deliveryHeld?runNativeDeliveryHeldWorkerLab(c.deliveryConsumers,{intervalMs:5000,signal:controller.signal,onFailure:failed}).catch(failed):null;
  const timer=setInterval(()=>pool.query(`DELETE FROM tala_integration_v2.table_signed_inbox e
   WHERE (received_at_ms IS NULL AND expires_at<=clock_timestamp()) OR EXISTS (SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i
   WHERE i.intent_id=e.intent_id AND i.state IN ('verified','expired'))`).catch(failed),30000);
@@ -242,7 +245,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
    clearInterval(timer);
    controller.abort();
    await Promise.all([server,staffServer].filter(Boolean).map(s=>new Promise(resolve=>s.close(resolve))));
-   await Promise.all([worker,nativeWorker,customWorker,deliveryWorker,deliveryRecoveryWorker,pickupHeldWorker]);
+   await Promise.all([worker,nativeWorker,customWorker,deliveryWorker,deliveryRecoveryWorker,pickupHeldWorker,deliveryHeldWorker]);
   }
  };
 }
