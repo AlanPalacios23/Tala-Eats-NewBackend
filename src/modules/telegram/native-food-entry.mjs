@@ -35,9 +35,10 @@ export function cleanNativeFoodBasket(value,restore=false,delivery=false){
  return out;
 }
 const keyboard={keyboard:[[{text:'Ver restaurantes para recoger'}],[{text:'Pedir a domicilio'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true};
-export function createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout}){
+export function createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout,orderRead}){
  if(env?.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!==NATIVE_FOOD_APPROVAL||typeof registration?.withCustomer!=='function'||!(allowed instanceof Set))throw Error('TELEGRAM_NATIVE_FOOD_DISABLED');
  if((pickupCheckout||env.TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL)&&(env.TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_CHAT_CHECKOUT_ONLY'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof pickupCheckout?.prepare!=='function'||typeof pickupCheckout?.recover!=='function'||typeof pickupCheckout?.issue!=='function'))throw Error('TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_DISABLED');
+ if((orderRead||env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL)&&(env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof orderRead!=='function'))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
  const deliveryEnabled=env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHAT_CHECKOUT_ONLY';
  if((deliveryCheckout||env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL)&&(!deliveryEnabled||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof deliveryPreview?.confirm!=='function'||typeof deliveryCheckout?.prepare!=='function'||typeof deliveryCheckout?.recover!=='function'||typeof deliveryCheckout?.issue!=='function'))throw Error('TELEGRAM_NATIVE_DELIVERY_CHAT_CHECKOUT_DISABLED');
  const customEnabled=env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_ONLY';
@@ -104,6 +105,29 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
    return {text:'No pude verificar el enlace de pago a domicilio de prueba. Puede existir un pedido pendiente. Escribe «Recuperar pago» antes de volver a intentar. No confirmamos ningún cobro.',reply_markup:keyboard};
   }
  }
+ async function orderReply(token,mode,match){
+  const safe=text=>({text,protect_content:true});
+  try{
+   const receipt=await orderRead(token,mode,match[2]);
+   if(!receipt)return safe('No encontré un pedido de Food con esa referencia en tu cuenta.');
+   const money=v=>{if(typeof v!=='string'||!/^[0-9]{1,12}$/.test(v))throw Error('FOOD_RECEIPT_INVALID');const n=BigInt(v);return '$'+n/100n+'.'+String(n%100n).padStart(2,'0');};
+   if(receipt.testOnly!==true||receipt.commercialReady!==false||receipt.fulfillment!==mode||receipt.paymentMethod!=='stripe'||receipt.currency!=='MXN'||typeof receipt.orderId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(receipt.orderId)||(match[2]&&!receipt.orderId.startsWith(match[2])))throw Error('FOOD_RECEIPT_INVALID');
+   const states={awaiting_payment:'Pendiente de pago',received:'Recibido',confirmed:'Confirmado',preparing:'En preparación',ready:'Listo',assigned:'Repartidor asignado',picked_up:'Recogido',on_the_way:'En camino',delivered:'Entregado',cancelled:'Cancelado'};
+   const state=states[receipt.status];if(!state)throw Error('FOOD_RECEIPT_INVALID');
+   const payment=receipt.paymentStatus==='paid'?'Pago de prueba verificado':receipt.paymentStatus==='refunded'?'Reembolso total de prueba confirmado':'Pago no confirmado';
+   const header='Pedido Food #'+receipt.orderId.slice(0,8).toUpperCase()+' · '+state;
+   if(!match[1].includes('comprobante'))return safe(header+'\n'+payment+'\nTotal: '+money(receipt.totalMinor)+' MXN. No es un cobro real.');
+   if(!((receipt.status==='delivered'&&receipt.paymentStatus==='paid')||(receipt.status==='cancelled'&&receipt.paymentStatus==='refunded')))return safe(header+'\n'+payment+'\nEl comprobante final estará disponible al cerrar el pedido.');
+   if(!Array.isArray(receipt.lines)||!receipt.lines.length||receipt.lines.length>80)throw Error('FOOD_RECEIPT_INVALID');
+   const lines=receipt.lines.map(l=>{
+    if(typeof l.name!=='string'||!Number.isSafeInteger(l.quantity)||l.quantity<1)throw Error('FOOD_RECEIPT_INVALID');
+    return l.quantity+' × '+l.name.replace(/[\r\n]/g,' ').slice(0,160)+(Array.isArray(l.modifierLabels)&&l.modifierLabels.length?' ('+l.modifierLabels.join(', ').replace(/[\r\n]/g,' ').slice(0,240)+')':'')+' · '+money(l.lineTotalMinor);
+   });
+   const details=lines.join('\n');
+   const totals=['Productos: '+money(receipt.itemsMinor),'Servicio: '+money(receipt.serviceFeeMinor),'Envío: '+money(receipt.deliveryFeeMinor),'Propina: '+money(receipt.tipMinor),...(receipt.discountMinor?['Descuento: −'+money(receipt.discountMinor)]:[]),'Total: '+money(receipt.totalMinor)+' MXN',payment];
+   return safe('Comprobante de prueba · '+header+'\n'+(details.length<=3000?details:'Detalle extenso: consulta el historial autorizado.')+'\n'+totals.join('\n'));
+  }catch{return safe('No pude verificar el estado o comprobante de este pedido de prueba. Intenta nuevamente; no confirmamos ningún cobro.');}
+ }
  function intent(update,session){
   const m=update?.message;
   if(!m||m.contact||m.chat?.type!=='private'||m.chat.id!==m.from?.id||m.from.is_bot!==false||!allowed.has(String(m.from.id))||typeof m.text!=='string'||m.text.length>500||/[\u0000-\u001f\u007f]/.test(m.text))return null;
@@ -128,6 +152,8 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
      if(mode==='delivery-entry')return {next:'delivery',reply:{text:'Estás en TALA EATS Food. La entrega a domicilio todavía no está habilitada en este piloto. Puedes consultar restaurantes para recoger; no se creó ningún pedido.',reply_markup:keyboard}};
      if(mode==='food-context'){
       const current=cleanNativeFoodMode(session.nativeFoodMode);
+      const orderIntent=normalizeCustomerText(update.message.text).match(/^(mi pedido|estado de mi pedido|donde esta mi pedido|ver comprobante|mi comprobante|comprobante)(?: #?([a-f0-9]{8}))?$/);
+      if(current&&orderRead&&orderIntent)return {next:current,reply:await orderReply(token,current,orderIntent)};
       if(current==='delivery'&&deliveryPreview){
        const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,true)??{catalogCart:[]};
        const raw=update.message.text,t=normalizeCustomerText(raw);

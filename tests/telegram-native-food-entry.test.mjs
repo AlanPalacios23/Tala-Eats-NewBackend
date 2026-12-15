@@ -595,3 +595,29 @@ test('native delivery chat requires confirmed distance quote and recovers one pe
  assert.match((await entry.handle(update('Pagar'),port,restored)).text,/Primero cotiza/);
  assert.equal(prepares,1);
 });
+
+
+test('native Food status and receipt are private, mode-scoped and do not mutate cart or claim pending payment',async()=>{
+ const config={...env,CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY'};
+ const registration={withCustomer:async(u,work)=>work('native-token')};
+ const port={discover:async()=>{throw Error('NO_CATALOG_ACCESS');}};
+ const orderId='55555555-5555-4555-8555-555555555555';
+ let status='awaiting_payment',paymentStatus='pending',foreign=false,reads=0;
+ const orderRead=async(token,mode,ref)=>{reads++;assert.equal(token,'native-token');assert.equal(mode,'delivery');if(ref&&ref!=='55555555')return null;return {orderId,status,paymentStatus,fulfillment:foreign?'dine_in':mode,paymentMethod:'stripe',currency:'MXN',itemsMinor:'3500',serviceFeeMinor:'245',deliveryFeeMinor:'3500',tipMinor:'0',totalMinor:'7245',lines:[{name:'Tacos',quantity:1,lineTotalMinor:'3500'}],testOnly:true,commercialReady:false};};
+ assert.throws(()=>createNativeFoodEntry({env,allowed,registration,orderRead}),/ORDER_READ_DISABLED/);
+ assert.throws(()=>createNativeFoodEntry({env:config,allowed,registration}),/ORDER_READ_DISABLED/);
+ const food=createNativeFoodEntry({env:config,allowed,registration,orderRead});
+ const session={role:'customer',nativeFoodMode:'delivery',nativeFoodBasket:{catalogCart:[]}};
+ const before=structuredClone(session);
+ assert.equal(await food.handle(update('Mi comprobante',{chat:{type:'group',id:17}}),port,session),null);
+ assert.equal(await food.handle(update('Mi comprobante'),port,{}),null);assert.equal(reads,0);
+ assert.match((await food.handle(update('Mi pedido'),port,session)).text,/Pago no confirmado/);
+ const pending=await food.handle(update('Mi comprobante'),port,session);
+ assert.match(pending.text,/disponible al cerrar/);assert.doesNotMatch(pending.text,/Pago de prueba verificado/);
+ status='delivered';paymentStatus='paid';
+ const final=await food.handle(update('Comprobante #55555555'),port,session);
+ assert.equal(final.protect_content,true);assert.match(final.text,/Entregado/);assert.match(final.text,/Envío: \$35\.00/);assert.match(final.text,/Total: \$72\.45 MXN/);
+ assert.match((await food.handle(update('Comprobante #aaaaaaaa'),port,session)).text,/No encontré/);
+ foreign=true;assert.match((await food.handle(update('Mi comprobante'),port,session)).text,/No pude verificar/);
+ assert.deepEqual(session,before);
+});

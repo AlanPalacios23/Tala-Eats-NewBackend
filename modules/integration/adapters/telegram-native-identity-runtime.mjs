@@ -100,7 +100,9 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_WINDOW_ONLY'||
    env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_WINDOW_RECOVERY_ONLY'||
    env.TALA_HOSTED_NATIVE_DELIVERY_COMMITTED_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COMMITTED_RECOVERY_ONLY'))throw Error('TELEGRAM_NATIVE_DELIVERY_CHAT_CHECKOUT_DISABLED');
-  let menu=null,tableChat=null,pickupCheckout,deliveryCheckout;
+  const orderReadRequested=Boolean(env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL);
+  if(orderReadRequested&&(env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY'||(!pickupRequested&&!deliveryRequested)||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
+  let menu=null,tableChat=null,pickupCheckout,deliveryCheckout,orderRead;
   if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL){
    if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY')throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
    const {createTelegramDineInMenuLab}=await import('./telegram-dine-in-menu-lab.ts');
@@ -124,6 +126,10 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
     const returnOrigin=new URL(env.TELEGRAM_CHECKOUT_RETURN_ORIGIN);
     if(returnOrigin.protocol!=='https:'||returnOrigin.username||returnOrigin.password||returnOrigin.pathname!=='/'||returnOrigin.search||returnOrigin.hash)throw Error('TELEGRAM_CHECKOUT_RETURN_ORIGIN_INVALID');
     const planConfig={...menuConfig,returnOrigin:returnOrigin.origin};
+    if(orderReadRequested){
+     const {readNativeFoodOrderLab}=await import('./telegram-native-food-order-read-lab.ts');
+     orderRead=(sessionToken,mode,reference)=>readNativeFoodOrderLab(planConfig,sessionToken,mode,reference);
+    }
     const financePool=await connect(env.TELEGRAM_DEMO_FINANCE_DB_URL,'tala_finance_v2_test');
     const {openTableSettlement}=await import('./dine-in-telegram-settlement.mjs');
     const qrKey=env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY'&&/^[a-f0-9]{64}$/.test(env.TELEGRAM_DINE_IN_QR_KEY??'')?Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex'):undefined;
@@ -274,7 +280,8 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
   if(pickupRequested&&(!pickupCheckout||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_DISABLED');
   if(customCheckoutRequested&&(!pickupCheckout?.prepareCustom||!pickupCheckout?.issueCustom))throw Error('TELEGRAM_NATIVE_CUSTOM_CHAT_CHECKOUT_DISABLED');
   if(deliveryRequested&&(!deliveryCheckout||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_DELIVERY_CHAT_CHECKOUT_DISABLED');
-  const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout}):null;
+  if(orderReadRequested&&(!orderRead||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
+  const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout,orderRead}):null;
   const notifyTableOrders=settlement?(await import('./dine-in-telegram-notices.mjs')).createDineInTelegramNotifier(config,registration,allowed):null;
   return {foodEntry,notifyTableOrders,handle:createNativeIdentityChatHandler(config,registration),matches:update=>Boolean(update?.message?.contact||nativeIdentityAction(update?.message?.text)),menu,tableChat,close};
  }catch(e){await close();throw e;}
