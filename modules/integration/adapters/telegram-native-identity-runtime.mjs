@@ -2,6 +2,7 @@
  * no real contact collection authorized. Enable only for controlled fixtures.
  */
 import pg from 'pg';
+import {nativeDeliveryMaintenanceRequested} from './dine-in-http-boundary.mjs';
 import {createNativeFoodEntry} from '../../../src/modules/telegram/native-food-entry.mjs';
 import {createTelegramContactRegistrationLab} from './telegram-contact-registration-lab.mjs';
 import {readAuthenticatedProfile} from '../../users/src/auth.ts';
@@ -46,6 +47,7 @@ export function createNativeIdentityChatHandler(config,port=createTelegramContac
 }
 export async function openTelegramNativeIdentityLab(env,{token,allowed,botUsername}){
  if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CHAT_ONLY'||env.TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CONTACT_REGISTRATION_ONLY'||env.TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_NATIVE_IDENTITY_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_PHONE_KEY??'')||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_M4_PEPPER??''))throw Error('TELEGRAM_NATIVE_CHAT_DISABLED');
+ nativeDeliveryMaintenanceRequested(env,env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY'&&env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_CONFIGURED_CHECKOUT_ONLY');
  const pools=[];
  let settlement=null;
  const close=async()=>{await settlement?.close();await Promise.allSettled(pools.map(p=>p.end()));};
