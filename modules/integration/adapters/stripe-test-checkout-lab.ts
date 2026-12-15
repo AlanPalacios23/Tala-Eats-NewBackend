@@ -1,3 +1,4 @@
+import {createNativeFoodDeliveryPreviewLab} from './telegram-native-food-delivery-preview-lab.js';
 import {hostedWindowEnabled,HOSTED_HOLD_SECONDS,hostedExpiryFromHold} from './hosted-window-lab.js';
 import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
 import {quoteWithDeliveryPricing,resolveDistanceTariff,type DistanceTariffConfig,type DeliveryPricingEvidence} from './delivery-tariff-lab.js';
@@ -99,7 +100,7 @@ async function withPickupAdmission<T>(config:StripeTestLabConfig,token:string,ke
   await dbClient(c,'tala_integration_v2_test');
   buyer=await resolveLinkedBuyer(config,token,c);
   await c.query('SELECT pg_advisory_lock(hashtextextended($1,965117))',[buyer]);locked=true;
-  const pending=await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key<>$2 AND (idempotency_key LIKE 'native-food-pickup-%' OR idempotency_key LIKE 'custom-review-%') AND state IN ('started','reserved','order_created','payment_created','review') LIMIT 1",[buyer,key]);
+  const pending=await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key<>$2 AND (idempotency_key LIKE 'native-food-pickup-%' OR idempotency_key LIKE 'custom-review-%' OR idempotency_key LIKE 'native-food-delivery-%') AND state IN ('started','reserved','order_created','payment_created','review') LIMIT 1",[buyer,key]);
   if(pending.rowCount)throw new IntegrationError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS');
   return await work();
  }finally{
@@ -142,9 +143,9 @@ async function ensure(c:PoolClient,cart:LinkedPickupCart,
  const cash=await c.query('SELECT 1 FROM tala_integration_v2.inventory_checkout_intents WHERE buyer_m1_id=$1 AND idempotency_key=$2',[buyerId,key]);
  if(cash.rowCount)throw new IntegrationError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT');
  const digest=cartDigest(cart,mode,pricing,custom,customHosted);
- if(key.startsWith('native-food-pickup-')||key.startsWith('custom-review-')){
-  if(mode.fulfillment!=='pickup'||!/^(?:native-food-pickup-|custom-review-)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(key)||key.startsWith('custom-review-')&&(!custom||key!=='custom-review-'+custom.evidenceId))throw new IntegrationError('NATIVE_FOOD_CHECKOUT_KEY_INVALID');
-  const active=await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key<>$2 AND (idempotency_key LIKE 'native-food-pickup-%' OR idempotency_key LIKE 'custom-review-%') AND state IN ('started','reserved','order_created','payment_created','review') LIMIT 1",[buyerId,key]);
+ if(key.startsWith('native-food-pickup-')||key.startsWith('custom-review-')||key.startsWith('native-food-delivery-')){
+  if(mode.fulfillment!==(key.startsWith('native-food-delivery-')?'delivery':'pickup')||!/^(?:native-food-pickup-|custom-review-|native-food-delivery-)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(key)||key.startsWith('custom-review-')&&(!custom||key!=='custom-review-'+custom.evidenceId))throw new IntegrationError('NATIVE_FOOD_CHECKOUT_KEY_INVALID');
+  const active=await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key<>$2 AND (idempotency_key LIKE 'native-food-pickup-%' OR idempotency_key LIKE 'custom-review-%' OR idempotency_key LIKE 'native-food-delivery-%') AND state IN ('started','reserved','order_created','payment_created','review') LIMIT 1",[buyerId,key]);
   if(active.rowCount)throw new IntegrationError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS');
  }
  try{await c.query(
@@ -235,6 +236,29 @@ export async function reserveHostedStripeTestLabPickup(config:StripeTestLabConfi
  const work=()=>prepareStripeTestCheckout(config,input,{fulfillment:'pickup'},(paymentId,m4Id,orderId,totalMinor)=>reserveHostedCheckoutMethodLab(config.paymentsPool,{paymentId,customerId:m4Id,orderId,totalMinor}),true);
  const result=input.idempotencyKey.startsWith('native-food-pickup-')?await withPickupAdmission(config,input.m4SessionToken,input.idempotencyKey,work):await work();
  return Object.freeze({...result.summary,method:result.providerResult.method,executable:false as const,methodReserved:true as const});
+}
+/** Native delivery reservation: require the original signed quote and an
+ * explicit host confirmation, never accept caller-supplied address or fees.
+ * Isolated TEST only; does not create a Stripe session or expose a payment link. */
+type NativeDeliveryConfig=StripeTestLabConfig&Parameters<typeof createNativeFoodDeliveryPreviewLab>[0];
+type NativeDeliveryPlanInput=Parameters<ReturnType<typeof createNativeFoodDeliveryPreviewLab>['prepareCheckout']>[1];
+type NativeDeliveryProof=Parameters<ReturnType<typeof createNativeFoodDeliveryPreviewLab>['prepareCheckout']>[2];
+export async function reserveHostedNativeFoodDeliveryLab(config:NativeDeliveryConfig,host:{authenticated?:boolean;canReserveNativeDelivery?:boolean},input:{sessionToken:string;delivery:NativeDeliveryPlanInput;review:NativeDeliveryProof;expectedTotalMinor:string;confirmed:true}){
+ if(!hostedWindowEnabled()||process.env.TALA_HOSTED_NATIVE_DELIVERY_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_RESERVATION_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||host?.authenticated!==true||host.canReserveNativeDelivery!==true||input.confirmed!==true)throw Error('NATIVE_FOOD_DELIVERY_RESERVATION_DISABLED');
+ const target=(await config.paymentsPool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+ if(target?.name!=='tala_payments_v2_test'||target.local!==true)throw Error('M11_LAB_ONLY');
+ const preview=createNativeFoodDeliveryPreviewLab(config);
+ const initial=await preview.prepareCheckout(input.sessionToken,input.delivery,input.review,input.expectedTotalMinor);
+ const key='native-food-delivery-'+initial.operationId;
+ return withPickupAdmission(config,input.sessionToken,key,async()=>{
+  const plan=await preview.prepareCheckout(input.sessionToken,input.delivery,input.review,input.expectedTotalMinor);
+  if(plan.operationId!==initial.operationId)throw Error('NATIVE_FOOD_DELIVERY_REVIEW_REQUIRED');
+  const place=await resolveCoveredDeliveryAddress(config,{sessionToken:input.sessionToken,cart:plan.cart,placeId:plan.placeId,expectedPlaceVersion:plan.placeVersion});
+  const pricing=await resolveDistanceTariff(config,{storeId:place.cart.storeId,branchId:place.cart.branchId,destination:place.destination});
+  if(!pricing||pricing.tariffVersion!==plan.expectedDistance.tariffVersion||pricing.distanceMeters!==plan.expectedDistance.distanceMeters)throw Error('NATIVE_FOOD_DELIVERY_REVIEW_REQUIRED');
+  const result=await prepareStripeTestCheckout(config,{m4SessionToken:input.sessionToken,cart:plan.cart,idempotencyKey:key,expectedTotalMinor:plan.expectedTotalMinor,reviewExpires:plan.reviewExpires},{fulfillment:'delivery',deliveryAddress:normalizeLinkedDeliveryAddress(place.deliveryAddress)},(paymentId,m4Id,orderId,totalMinor)=>reserveHostedCheckoutMethodLab(config.paymentsPool,{paymentId,customerId:m4Id,orderId,totalMinor}),true,pricing,{placeId:plan.placeId,version:plan.placeVersion},undefined,true);
+  return Object.freeze({...result.summary,totalMinor:plan.expectedTotalMinor,method:result.providerResult.method,methodReserved:true as const,providerSessionCreated:false as const,paymentConfirmed:false as const,executable:false as const});
+ });
 }
 /** Internal TEST pending order for a confirmed, persisted custom review.
  * Coupon-bearing reviews are denied until the settlement policy supports them.
@@ -456,7 +480,7 @@ export async function expireUncommittedDineInCheckoutLab(config:StripeTestLabCon
  }finally{if(lock)try{await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}c.release(destroy);}
 }
 async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:PickupInput,mode:IntentMode,
- finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false,pricing?:DeliveryPricingEvidence,placeRef?:{placeId:string;version:number},custom?:CustomOrderEvidence){
+ finish:(paymentId:string,m4Id:string,orderId:string,totalMinor:string)=>Promise<T>,hosted=false,pricing?:DeliveryPricingEvidence,placeRef?:{placeId:string;version:number},custom?:CustomOrderEvidence,authorizedDelivery=false){
  assertLab();
  if(typeof input.idempotencyKey==='string'&&input.idempotencyKey.startsWith('configured-review-'))throw new IntegrationError('DINE_IN_CUSTOM_DRAFT_NOT_EXECUTABLE');
  if(!validKey(input.idempotencyKey))
@@ -465,6 +489,7 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
  if(input.expectedTotalMinor!==undefined&&!/^[1-9]\d{0,8}$/.test(input.expectedTotalMinor))throw new IntegrationError('M11_STRIPE_REVIEW_INVALID');
  if(input.reviewExpires!==undefined&&(!Number.isSafeInteger(input.reviewExpires)||input.reviewExpires<=Date.now()))throw new IntegrationError('M11_STRIPE_REVIEW_EXPIRED');
  if(input.idempotencyKey.startsWith('native-food-pickup-')&&(!hosted||mode.fulfillment!=='pickup'||input.reviewExpires===undefined||input.reviewExpires>Date.now()+300000||input.expectedTotalMinor===undefined||custom||pricing||placeRef))throw new IntegrationError('NATIVE_FOOD_REVIEW_REQUIRED');
+ if(input.idempotencyKey.startsWith('native-food-delivery-')&&(!authorizedDelivery||!hosted||mode.fulfillment!=='delivery'||!pricing||!placeRef||custom||input.expectedTotalMinor===undefined||input.reviewExpires===undefined||input.reviewExpires>Date.now()+300000))throw new IntegrationError('NATIVE_FOOD_DELIVERY_REVIEW_REQUIRED');
  await Promise.all([
   db(config.paymentsPool,'tala_payments_v2_test'),
   db(config.restaurantsPool,'tala_restaurants_v2_test'),
