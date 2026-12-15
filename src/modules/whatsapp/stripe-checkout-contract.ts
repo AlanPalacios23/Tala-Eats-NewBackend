@@ -17,12 +17,13 @@ function checked(s:CheckoutSnapshot){
  if(s.quote.fulfillment==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY')throw Error('DINE_IN_HOSTED_DISABLED');
  const q=quoteOrder(s.quote);
  if(discounted){
-  if(process.env.TALA_HOSTED_COUPON_CONTRACT_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||s.quote.fulfillment!=='pickup')throw Error('M13_HOSTED_COUPON_DISABLED');
+  if(process.env.TALA_HOSTED_COUPON_CONTRACT_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||(s.quote.fulfillment!=='pickup'&&(s.quote.fulfillment!=='delivery'||process.env.TALA_HOSTED_NATIVE_DELIVERY_COUPON_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_PLAN_ONLY')))throw Error('M13_HOSTED_COUPON_DISABLED');
+  if(s.quote.fulfillment==='delivery'&&s.quote.deliveryFeeMinor!==s.quote.driverBaseMinor)throw Error('M13_DELIVERY_SPLIT_MISMATCH');
   const a=s.coupon;
   if(!a||!Number.isSafeInteger(a.percentBps)||a.percentBps<100||a.percentBps>5000||a.originalTotalMinor!==String(q.totalMinor))throw Error('M13_HOSTED_COUPON_INVALID');
   // Independent cents check: merchant allocation unchanged, no external subsidy.
   const discount=(q.itemsMinor*BigInt(a.percentBps)+5000n)/10000n,total=q.totalMinor-discount,platform=q.platformGrossMinor-discount;
-  if(discount<=0n||total<=0n||total>99999999n||platform<0n||total!==q.merchantPayableMinor+platform||a.discountMinor!==String(discount)||a.platformNetMinor!==String(platform)||s.totalMinor!==String(total))throw Error('M13_CHECKOUT_TOTAL_MISMATCH');
+  if(discount<=0n||total<=0n||total>99999999n||platform<0n||total!==q.merchantPayableMinor+q.driverPayableMinor+platform||a.discountMinor!==String(discount)||a.platformNetMinor!==String(platform)||s.totalMinor!==String(total))throw Error('M13_CHECKOUT_TOTAL_MISMATCH');
   return {...q,policyVersion:COUPON_CHECKOUT_POLICY,totalMinor:total,platformGrossMinor:platform};
  }
  if(q.totalMinor.toString()!==s.totalMinor||q.totalMinor>99999999n)throw Error('M13_CHECKOUT_TOTAL_MISMATCH');

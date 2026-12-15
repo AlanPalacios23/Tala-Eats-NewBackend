@@ -16,7 +16,7 @@ import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {verifyBoundNativeCustomDeliveryLab} from './native-custom-delivery-evidence-lab.js';
 import {verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
 import {checkCouponApplicationLab,couponSettlementGuard} from './crece-coupon-consumption-lab.js';
-import {COUPON_ORDER_POLICY} from '../src/crece-coupon-order-policy.js';
+import {COUPON_ORDER_POLICY,requireCouponOrderSnapshot} from '../src/crece-coupon-order-policy.js';
 import {reserveHostedCustomizedStripeTestLabPickup,repairCommittedCustomHostedPickupLab,repairCommittedNativeFoodDeliveryLab} from './stripe-test-checkout-lab.js';
 import {hostedCheckoutLabRequest,type CheckoutSnapshot} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
 export type CheckoutPlanLabConfig=CatalogLabConfig&{paymentsPool:Pool,returnOrigin:string};
@@ -33,7 +33,13 @@ export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,i
 export async function prepareRecoveredDineInPlanLab(config:CheckoutPlanLabConfig,input:OwnedInput&{fulfillment:'dine_in'}){
  return preparePlan(config,input,true);
 }
-async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recovering:boolean){
+/** Read-only host rehearsal for the discounted request. The normal window,
+ * claim, executor and recovery entrypoints do not use this opt-in. */
+export async function previewOwnedDeliveryCouponHostedPlanLab(config:CheckoutPlanLabConfig,input:OwnedInput&{fulfillment:'delivery'}){
+ if(process.env.TALA_HOSTED_NATIVE_DELIVERY_COUPON_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_PLAN_ONLY')throw Error('M13_NATIVE_DELIVERY_COUPON_PLAN_DISABLED');
+ return preparePlan(config,input,false,true);
+}
+async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recovering:boolean,couponPreviewOnly=false){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false')throw Error('M13_STRIPE_LAB_ONLY');
  const mode=input.fulfillment??'pickup';
  if(mode==='delivery'&&(!hostedWindowEnabled()||process.env.TALA_HOSTED_NATIVE_DELIVERY_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_RESERVATION_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'))throw Error('M13_NATIVE_DELIVERY_PLAN_DISABLED');
@@ -66,6 +72,9 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
   const match=await config.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_store_id=$2 AND dine_in_branch_id=$3 AND dine_in_table_id=$4 AND dine_in_session_id=$5',[row.id,intent.store_id,intent.branch_id,binding.table_id,binding.session_id]);
   if(match.rowCount!==1)throw Error('DINE_IN_INTENT_BINDING_REQUIRED');
  }
+ const deliveryCoupon=mode==='delivery'&&row.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
+ if(couponPreviewOnly!==deliveryCoupon)throw Error('M13_NATIVE_DELIVERY_COUPON_PLAN_DISABLED');
+ const deliveryCouponMoney=deliveryCoupon?requireCouponOrderSnapshot(row.price_snapshot,row.total_minor,'delivery'):null;
  const hold=await inspectM6StockHold(config.restaurantsPool,intent.intent_id);
  if(!hold||hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now())throw Error('M13_HOSTED_HOLD_EXPIRED_OR_INVALID');
  if(mode==='dine_in'&&!recovering)hostedExpiryFromHold(hold.expiresAt);
@@ -76,7 +85,8 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
   const binding=await config.integrationPool.query("SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs r WHERE r.intent_id=$1 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=r.intent_id)",[intent.intent_id]);
   if(binding.rowCount!==1||(await config.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[intent.intent_id,intent.store_id,intent.branch_id])).rowCount!==1)throw Error('M13_NATIVE_DELIVERY_BINDING_REQUIRED');
   if(row.price_snapshot.customizationEvidenceId!==undefined){
-   await verifyBoundNativeCustomDeliveryLab(config.integrationPool,config.restaurantsPool,intent,row,hold);
+   const evidence=await verifyBoundNativeCustomDeliveryLab(config.integrationPool,config.restaurantsPool,intent,row,hold,deliveryCoupon);
+   if(deliveryCoupon&&!evidence.custom.coupon)throw Error('M13_HOSTED_COUPON_INVALID');
   }else{
   const links=(await config.integrationPool.query<{m6_variant_id:string;m1_product_id:string;m1_restaurant_id:string}>('SELECT m6_variant_id,m1_product_id,m1_restaurant_id FROM tala_integration_v2.variant_catalog_links WHERE m6_store_id=$1 AND m6_branch_id=$2 AND m6_variant_id=ANY($3::uuid[])',[intent.store_id,intent.branch_id,hold.lines.map(l=>l.variantId)])).rows;
   const frozen=row.price_snapshot.lines as {productId:string;quantity:number;unitMinor:string;name?:string}[];
@@ -92,7 +102,8 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
  const configured=mode==='dine_in'&&intent.idempotency_key.startsWith('configured-review-');
  const custom=mode==='pickup'&&(intent.idempotency_key.startsWith('custom-review-')||row.price_snapshot.customizationEvidenceId!==undefined);
  const discount=row.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
- if(discount&&!custom)throw Error('M13_HOSTED_COUPON_INVALID');
+ if(discount&&!custom&&!deliveryCoupon)throw Error('M13_HOSTED_COUPON_INVALID');
+ if(deliveryCoupon&&row.price_snapshot.customizationEvidenceId===undefined)throw Error('M13_HOSTED_COUPON_INVALID');
  const customEvidence=custom?await (async()=>{
   if(process.env.TALA_HOSTED_CUSTOM_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('M13_HOSTED_CUSTOM_PLAN_DISABLED');
   const db=await config.integrationPool.connect();
@@ -109,14 +120,14 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
    return evidence;
   }finally{db.release();}
  })():null;
- const verified=customEvidence?.money??(configured?await (async()=>{
+ const verified=deliveryCouponMoney?.base??customEvidence?.money??(configured?await (async()=>{
   requireConfiguredHostedGate();
   const evidenceDb=await config.integrationPool.connect();
   try{return (await verifyBoundConfiguredOrderLab(evidenceDb,intent,row,hold)).money;}finally{evidenceDb.release();}
  })():mode==='dine_in'?requireApprovedDineInSnapshot(row.price_snapshot,row.total_minor):requireApprovedV4Snapshot(row.price_snapshot,mode,row.total_minor));
  await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
  const lines=(row.price_snapshot.lines as {unitMinor:string,quantity:number}[]).map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity}));
- const coupon=customEvidence?.coupon?.application;
+ const coupon=deliveryCouponMoney?.application??customEvidence?.coupon?.application;
  const snapshot:CheckoutSnapshot={orderId:row.id,paymentId:p.id,policyVersion:coupon?COUPON_ORDER_POLICY:verified.policyVersion,totalMinor:coupon?coupon.customerTotalMinor:verified.totalMinor,quote:{lines,fulfillment:mode,deliveryFeeMinor:BigInt(verified.deliveryFeeMinor),driverBaseMinor:BigInt(verified.driverPayableMinor)-BigInt(verified.tipMinor),tipMinor:BigInt(verified.tipMinor)},...(coupon?{coupon:{percentBps:coupon.percentBps,originalTotalMinor:coupon.originalTotalMinor,discountMinor:coupon.discountMinor,platformNetMinor:coupon.platformNetMinor}}:{})};
  const request=hostedCheckoutLabRequest(snapshot,config.returnOrigin);
  return {snapshot,request,holdExpiresAt:hold.expiresAt,intentId:intent.intent_id,...(custom?{customPickup:true as const}:{}),...(mode==='delivery'&&row.price_snapshot.customizationEvidenceId!==undefined?{customDelivery:true as const}:{}),executable:false as const,commercialReady:false as const};
