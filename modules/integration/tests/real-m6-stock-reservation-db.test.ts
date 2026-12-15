@@ -1737,6 +1737,47 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
     assert.equal((await cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,expired.intentId,'expired')).replayed,true);
     assert.deepEqual(await physical(f.config,expiredOffer),{m6:3,m1:3});
     assert.equal((await f.config.integrationPool.query("SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1 AND order_id=$2 AND payment_id=$3 AND hold_expires_at=to_timestamp($4)",[expired.intentId,expired.orderId,expired.paymentId,expires])).rowCount,1);
+    // Exercise the actual coordinator, all three domain databases and the
+    // existing expiry compensation; no Stripe session can be emitted yet.
+    const localCouponFlags={...planFlags,TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_EVIDENCE_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_RESERVATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_RESERVATION_ONLY',TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY',TALA_NATIVE_DELIVERY_COUPON_HOLD_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_HOLD_ONLY',TALA_NATIVE_DELIVERY_COUPON_BIND_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_BIND_ONLY',TALA_NATIVE_DELIVERY_COUPON_FROZEN_PROOF_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_FROZEN_PROOF_ONLY',TALA_NATIVE_DELIVERY_COUPON_NONISSUANCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_NONISSUANCE_ONLY',TALA_NATIVE_DELIVERY_COUPON_LOCAL_ORDER_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_LOCAL_ORDER_ONLY',TALA_HOSTED_NATIVE_DELIVERY_COMMITTED_RECOVERY_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COMMITTED_RECOVERY_ONLY'};
+    const localCouponPrior=Object.fromEntries(Object.keys(localCouponFlags).map(k=>[k,process.env[k]]));
+    try{
+     Object.assign(process.env,localCouponFlags);
+     const offer=await setup(f.config,3,'Entrega cupón local DEMO '+id().slice(0,8),true),pool=f.config.integrationPool,draftId=id(),owner=id();
+     const proposal={code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'};
+     await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,offer.storeId,owner]);
+     await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify(proposal)]);
+     const {createCreceCouponReservationLab}=await import('../adapters/crece-coupon-reservation-lab.js');
+     const rule=await createCreceCouponReservationLab(pool).registerRule({storeId:offer.storeId,draftId,revision:1});
+     const delivery={...nativeInput,cart:offer.cart,couponCode:'LAB10'},q=await native.quote(buyer.sessionToken,delivery);
+     const req={sessionToken:buyer.sessionToken,delivery,review:q.review,expectedTotalMinor:'6895',confirmed:true as const};
+     delete process.env.TALA_NATIVE_DELIVERY_COUPON_LOCAL_ORDER_APPROVAL;
+     await assert.rejects(reserveHostedNativeFoodDeliveryLab(cfg,host,req),/COUPON_LOCAL_ORDER_DISABLED/);
+     Object.assign(process.env,localCouponFlags);
+     const pending=await reserveHostedNativeFoodDeliveryLab(cfg,host,req);
+     assert.equal(pending.totalMinor,'6895');assert.equal(pending.paymentConfirmed,false);assert.equal(pending.providerSessionCreated,false);
+     assert.deepEqual(await physical(f.config,offer),{m6:2,m1:2});
+     await assert.rejects(native.quote(buyer.sessionToken,delivery),/COUPON/);
+     await assert.rejects(reserveHostedNativeFoodDeliveryLab(cfg,host,{...req,expectedTotalMinor:'6894'}),/REVIEW_CHANGED/);
+     await assert.rejects(reserveHostedNativeFoodDeliveryLab(cfg,host,{...req,delivery:{...delivery,tipMinor:'100'}}),/REVIEW_CHANGED/);
+     const repeat=await reserveHostedNativeFoodDeliveryLab(cfg,host,req);
+     assert.equal(repeat.orderId,pending.orderId);assert.equal(repeat.paymentId,pending.paymentId);
+     const app=(await pool.query('SELECT hold_id,discount_minor::text,customer_total_minor::text FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1 AND rule_id=$2',[pending.intentId,rule.ruleId])).rows[0];
+     assert.ok(app);assert.equal(app.discount_minor,'350');assert.equal(app.customer_total_minor,'6895');
+     const {repairCommittedNativeFoodDeliveryLab}=await import('../adapters/stripe-test-checkout-lab.js');
+     await pool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='reserved',m1_order_id=NULL,m8_payment_id=NULL WHERE intent_id=$1",[pending.intentId]);
+     const recovered=await repairCommittedNativeFoodDeliveryLab(cfg,{sessionToken:buyer.sessionToken,intentId:pending.intentId});
+     assert.equal(recovered.orderId,pending.orderId);assert.equal(recovered.paymentId,pending.paymentId);
+     await assert.rejects(prepareOwnedCheckoutPlanLab(planCfg,{sessionToken:buyer.sessionToken,orderId:pending.orderId,paymentId:pending.paymentId,fulfillment:'delivery'}));
+     assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[pending.intentId])).rowCount,0);
+     await f.config.restaurantsPool.query('UPDATE tala_restaurants_v2.order_stock_holds SET expires_at=to_timestamp($2) WHERE hold_id=$1',[pending.intentId,Math.floor(Date.now()/1000)-60]);
+     const canceled=await cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,pending.intentId,'expired');
+     assert.equal(canceled.couponCapacityRestored,true);
+     assert.equal((await cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,pending.intentId,'expired')).replayed,true);
+     assert.deepEqual(await physical(f.config,offer),{m6:3,m1:3});
+     assert.equal((await pool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[app.hold_id])).rows[0]?.operation_id,pending.intentId);
+     assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[app.hold_id])).rowCount,0);
+    }finally{for(const [k,v] of Object.entries(localCouponPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
     const inboxFlags={...planFlags,TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_EVIDENCE_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_RESERVATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_RESERVATION_ONLY',TALA_NATIVE_FOOD_DELIVERY_TIP_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_TIP_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_HOSTED_NATIVE_DELIVERY_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_DURABLE_INBOX_ONLY'};
     const beforeInbox=Object.fromEntries(Object.keys(inboxFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,inboxFlags);
     try{
