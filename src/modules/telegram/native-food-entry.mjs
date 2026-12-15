@@ -35,9 +35,11 @@ export function cleanNativeFoodBasket(value,restore=false,delivery=false){
  return out;
 }
 const keyboard={keyboard:[[{text:'Ver restaurantes para recoger'}],[{text:'Pedir a domicilio'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true};
-export function createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout}){
+export function createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout}){
  if(env?.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!==NATIVE_FOOD_APPROVAL||typeof registration?.withCustomer!=='function'||!(allowed instanceof Set))throw Error('TELEGRAM_NATIVE_FOOD_DISABLED');
  if((pickupCheckout||env.TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL)&&(env.TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_CHAT_CHECKOUT_ONLY'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof pickupCheckout?.prepare!=='function'||typeof pickupCheckout?.recover!=='function'||typeof pickupCheckout?.issue!=='function'))throw Error('TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_DISABLED');
+ const deliveryEnabled=env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHAT_CHECKOUT_ONLY';
+ if((deliveryCheckout||env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL)&&(!deliveryEnabled||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof deliveryPreview?.confirm!=='function'||typeof deliveryCheckout?.prepare!=='function'||typeof deliveryCheckout?.recover!=='function'||typeof deliveryCheckout?.issue!=='function'))throw Error('TELEGRAM_NATIVE_DELIVERY_CHAT_CHECKOUT_DISABLED');
  const customEnabled=env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_ONLY';
  if((env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_APPROVAL||pickupCheckout?.prepareCustom||pickupCheckout?.issueCustom)&&(!customEnabled||!pickupCheckout||typeof pickupCheckout.prepareCustom!=='function'||typeof pickupCheckout.issueCustom!=='function'||typeof customReview?.confirm!=='function'||env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_EVIDENCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_EVIDENCE_ONLY'))throw Error('TELEGRAM_NATIVE_CUSTOM_CHAT_CHECKOUT_DISABLED');
  const couponsEnabled=env.TALA_TELEGRAM_NATIVE_FOOD_COUPON_CHAT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_FOOD_COUPON_CHAT_ONLY';
@@ -77,6 +79,31 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
    return {text:'No pude verificar el enlace de pago de prueba. Puede existir un pedido pendiente. Escribe «Recuperar pago» antes de volver a intentar. No confirmamos ningún cobro.',reply_markup:keyboard};
   }
  }
+ async function deliveryPaymentReply(token,working,recoverOnly){
+  try{
+   // Recover before any reservation, including after process/session restart.
+   let pending=await deliveryCheckout.recover(token);
+   const recovered=Boolean(pending);
+   let expectedTotal;
+   if(!pending){
+    if(recoverOnly)return {text:'No encontré un pago a domicilio pendiente recuperable en tu cuenta de prueba. Revisa tu carrito.',reply_markup:keyboard};
+    const review=cleanNativeDeliveryReview(working);
+    if(!review||review.status!=='confirmed')return {text:'Primero cotiza un domicilio y confirma el envío vigente. Después escribe «Pagar».',reply_markup:keyboard};
+    if(working.catalogCustomBasket?.length||!review.tariffVersion.startsWith('distance-lab-'))return {text:'Esta compra de prueba requiere un carrito sin personalizaciones y una tarifa por distancia LAB. Conservé tu carrito.',reply_markup:keyboard};
+    expectedTotal=review.totalMinor;
+    pending=await deliveryCheckout.prepare(token,{delivery:{placeId:review.placeId,placeVersion:review.placeVersion,cart:linkedPickupCart(working.catalogCart)},review:review.proof,expectedTotalMinor:expectedTotal,confirmed:true});
+   }
+   if(!pending||pending.delivery!==true||pending.status!=='awaiting_payment'||pending.paymentConfirmed!==false||pending.testOnly!==true||pending.commercialReady!==false||typeof pending.orderId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(pending.orderId)||typeof pending.totalMinor!=='string'||!/^[1-9][0-9]{0,8}$/.test(pending.totalMinor)||(!recovered&&pending.totalMinor!==expectedTotal)||!Number.isFinite(Date.parse(pending.checkoutExpiresAt))||Date.parse(pending.checkoutExpiresAt)<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_PENDING_MISMATCH');
+   const link=await deliveryCheckout.issue(token,pending.orderId);
+   const url=new URL(link?.url);
+   if(url.origin!=='https://checkout.stripe.com'||url.username||url.password||link.orderId!==pending.orderId||link.totalMinor!==pending.totalMinor||link.paymentConfirmed!==false||link.testOnly!==true||link.commercialReady!==false||link.providerSessionCreated!==true||!/^cs_test_[A-Za-z0-9_]{8,256}$/.test(link.sessionId??'')||!url.pathname.split('/').includes(link.sessionId)||link.expiresAt!==pending.checkoutExpiresAt||Date.parse(link.expiresAt)<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_LINK_INVALID');
+   delete working.deliveryReview;
+   if(!recovered){working.catalogCart=[];delete working.catalogChoices;delete working.catalogCustomBasket;}
+   return {text:[recovered?'Recuperé tu pedido a domicilio pendiente de prueba.':'Tu pedido a domicilio de prueba está reservado.','Pedido #'+pending.orderId.slice(0,8).toUpperCase(),'Total: $'+(Number(pending.totalMinor)/100).toFixed(2)+' MXN','Pago pendiente de verificación. No se realizará un cobro real.'].join('\n'),reply_markup:{inline_keyboard:[[{text:'Abrir Stripe Checkout TEST',url:url.href}]]}};
+  }catch{
+   return {text:'No pude verificar el enlace de pago a domicilio de prueba. Puede existir un pedido pendiente. Escribe «Recuperar pago» antes de volver a intentar. No confirmamos ningún cobro.',reply_markup:keyboard};
+  }
+ }
  function intent(update,session){
   const m=update?.message;
   if(!m||m.contact||m.chat?.type!=='private'||m.chat.id!==m.from?.id||m.from.is_bot!==false||!allowed.has(String(m.from.id))||typeof m.text!=='string'||m.text.length>500||/[\u0000-\u001f\u007f]/.test(m.text))return null;
@@ -97,16 +124,22 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
    try{
     const result=await registration.withCustomer(update,async token=>{
      if(mode==='table-return')return {next:null,reply:{text:'Volviste al servicio en mesa. Escanea el QR de tu mesa si todavía no tienes una visita activa.',reply_markup:{keyboard:[[{text:'Ver menú'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}}};
-     if(mode==='delivery-entry'&&deliveryPreview)return {next:'delivery',reply:{text:'Estás en TALA EATS Food · Domicilio de prueba. Busca un platillo, agrega productos y consulta «Mis domicilios» para cotizar el carrito. No se habilita el pago.',reply_markup:{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}}};
+     if(mode==='delivery-entry'&&deliveryPreview)return {next:'delivery',reply:{text:'Estás en TALA EATS Food · Domicilio de prueba. Busca un platillo, agrega productos y consulta «Mis domicilios» para cotizar el carrito. '+(deliveryCheckout?'Después de confirmar el envío puedes abrir Stripe Checkout TEST.':'No se habilita el pago.'),reply_markup:{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}}};
      if(mode==='delivery-entry')return {next:'delivery',reply:{text:'Estás en TALA EATS Food. La entrega a domicilio todavía no está habilitada en este piloto. Puedes consultar restaurantes para recoger; no se creó ningún pedido.',reply_markup:keyboard}};
      if(mode==='food-context'){
       const current=cleanNativeFoodMode(session.nativeFoodMode);
       if(current==='delivery'&&deliveryPreview){
        const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,true)??{catalogCart:[]};
        const raw=update.message.text,t=normalizeCustomerText(raw);
+       if(deliveryCheckout&&/^(?:pagar|quiero pagar|finalizar pedido|recuperar pago|recuperar enlace de pago)$/.test(t)){
+        const reply=await deliveryPaymentReply(token,basket,t.startsWith('recuperar'));
+        return {next:current,basket:cleanNativeFoodBasket(basket,false,true),reply};
+       }
        const locationIntent=/^(?:mis domicilios|ver domicilios|elegir domicilio|cotizar envio|confirmar envio|confirmo|si,? confirmo|confirmar pedido)$/.test(t)||/^cotizar domicilio(?: |$)/.test(t);
        const edit=locationIntent?null:await nativeDeliveryCartReply(raw,basket,port);
        const reply=edit??await nativeFoodDeliveryReply(raw,basket,{places:()=>deliveryPreview.places(token),quote:input=>deliveryPreview.quote(token,input),...(typeof deliveryPreview.confirm==='function'?{confirm:(input,review)=>deliveryPreview.confirm(token,input,review)}:{})},port);
+       const confirmed=cleanNativeDeliveryReview(basket);
+       if(deliveryCheckout&&confirmed?.status==='confirmed'&&!basket.catalogCustomBasket?.length&&confirmed.tariffVersion.startsWith('distance-lab-')&&/^(?:confirmar envio|confirmo|si,? confirmo)$/.test(t))reply.text+=' Escribe «Pagar» para reservar y abrir Stripe Checkout TEST.';
        return {next:current,basket:cleanNativeFoodBasket(basket,false,true),reply:{...reply,reply_markup:{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}}};
       }
       if(current==='pickup'&&typeof port.read==='function'&&typeof port.search==='function'){
@@ -186,7 +219,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
     return result.reply;
    }catch(e){
     if(['TELEGRAM_CURRENT_CONSENT_REQUIRED','TELEGRAM_NATIVE_CONTACT_REQUIRED','TELEGRAM_NATIVE_ACCOUNT_REQUIRED'].includes(e?.message))return {text:'Primero acepta las condiciones del piloto y vincula tu cuenta de prueba de Telegram.',reply_markup:{keyboard:[[{text:'Registrar mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
-    return {text:pickupCheckout?'No pude verificar tu acceso a Food. Si intentaste pagar, recupera el pedido pendiente antes de volver a intentarlo.':'No pude verificar tu acceso a Food. No se consultaron datos de una cuenta ajena ni se creó un pedido.'};
+    return {text:(pickupCheckout||deliveryCheckout)?'No pude verificar tu acceso a Food. Si intentaste pagar, recupera el pedido pendiente antes de volver a intentarlo.':'No pude verificar tu acceso a Food. No se consultaron datos de una cuenta ajena ni se creó un pedido.'};
    }
   }
  };
