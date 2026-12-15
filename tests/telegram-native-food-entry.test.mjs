@@ -323,6 +323,17 @@ test('Food confirms only a signed current mixed pickup review via the native act
  await couponEntry.handle(update('confirmo'),port,couponSession);
  assert.match((await couponEntry.handle(update('Pagar'),port,couponSession)).text,/673\.00/);
  assert.equal(couponPrepares,1);assert.equal(couponSession.nativeFoodBasket.couponCode,undefined);
+ const plainCouponReview={preview:async(token,input)=>{
+  assert.equal(token,'native-token');assert.equal(input.couponCode,'LAB10');assert.equal(input.cart.lines.length,1);assert.deepEqual(input.choices[0].selections,[]);
+  const totals=asStrings(pricing([{unitMinor:50000n,quantity:1}]));
+  return {testOnly:true,commercialReady:false,orderCreated:false,stockReserved:false,usageReserved:false,paymentAuthorized:false,paymentConfirmed:false,fulfillment:'pickup',coupon:{ruleId:'77777777-7777-4777-8777-777777777777',revision:1,code:'LAB10',percentBps:1000,expiresOn:'2099-01-01',discountMinor:'5000'},storeId:common.storeId,branchId:common.branchId,lines:[{variantId:pizza.variantId,name:pizza.name+' — '+pizza.label,version:1,quantity:1,baseUnitMinor:pizza.priceMinor,unitMinor:pizza.priceMinor,schemaDigest:input.choices[0].schemaDigest,selections:[],labels:[]}],totals:{...totals,currency:'MXN',fulfillment:'pickup'},finalTotalMinor:String(BigInt(totals.totalMinor)-5000n),merchantPayableMinor:totals.merchantPayableMinor,platformNetMinor:String(BigInt(totals.platformGrossMinor)-5000n),additionalPlatformFundingMinor:'0',review:proof};
+ },confirm:async()=>{throw Error('NOT_CONFIRMED');}};
+ const plainCouponEntry=createNativeFoodEntry({env:couponCfg,allowed,registration,customReview:plainCouponReview,pickupCheckout:couponCheckout});
+ const plainCouponSession={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[{...pizza,quantity:1}]}};
+ await plainCouponEntry.handle(update('Aplicar cupón LAB10'),port,plainCouponSession);
+ assert.match((await plainCouponEntry.handle(update('Mi carrito'),port,plainCouponSession)).text,/Total validado: .475\.00/);
+ assert.equal(plainCouponSession.nativeFoodBasket.customReview.status,'reviewed');
+ assert.equal(plainCouponSession.nativeFoodBasket.catalogReview,undefined);
 });
 
 test('Food delivery previews only owned versioned synthetic destinations and never authorizes payment',async()=>{
