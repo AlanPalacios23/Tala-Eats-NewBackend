@@ -553,3 +553,45 @@ test('native Food chat checkout uses confirmed server cart and recovers pending 
  assert.match((await entry.handle(update('Pagar'),port,restored)).text,/Primero revisa/);
  assert.equal(prepares,1);
 });
+
+
+test('native delivery chat requires confirmed distance quote and recovers one pending TEST order',async()=>{
+ const {quoteOrder}=await import('../src/modules/orders/pricing.ts');
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9};
+ const place={id:'44444444-4444-4444-8444-444444444444',version:1,label:'DEMO Centro'};
+ const cart={storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,quantity:2,expectedVariantVersion:1}]};
+ const version='distance-lab-native-v1',proof={fingerprint:'a'.repeat(64),signature:'b'.repeat(64),expires:Date.now()+240000};
+ const q=quoteOrder({lines:[{unitMinor:10000n,quantity:2}],fulfillment:'delivery',deliveryFeeMinor:2625n,driverBaseMinor:2625n,tipMinor:0n});
+ const quote={source:'native_distance_lab_tariff',tariffVersion:version,tariff:{version,baseMinor:2000,perKmMinor:500,maxMeters:5000},pricing:{source:'synthetic_lab',tariffVersion:version,distanceMeters:1250,deliveryFeeMinor:'2625',driverBaseMinor:'2625'},testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false,placeId:place.id,placeVersion:1,storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,expectedVersion:1,unitMinor:offer.priceMinor,quantity:2,name:offer.name+' — '+offer.label}],quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),review:proof};
+ const deliveryPreview={places:async()=>[place],quote:async()=>quote,confirm:async(token,input,r)=>{assert.equal(token,'native-token');assert.deepEqual(input.cart,cart);assert.deepEqual(r,proof);return {...quote,estimateConfirmed:true};}};
+ const config={...env,CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHAT_CHECKOUT_ONLY'};
+ const registration={withCustomer:async(u,work)=>work('native-token')},port={discover:async()=>[]};
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'delivery',nativeFoodBasket:{catalogCart:[{...offer,quantity:2}]}};
+ const orderId='55555555-5555-4555-8555-555555555555',sessionId='cs_test_deliveryfixture123',expires=new Date(Date.now()+2000000).toISOString();
+ let pending=null,prepares=0,issues=0,fail=true,badUrl=false;
+ const deliveryCheckout={recover:async token=>{assert.equal(token,'native-token');return pending;},prepare:async(token,input)=>{assert.equal(token,'native-token');assert.deepEqual(input,{delivery:{placeId:place.id,placeVersion:1,cart},review:proof,expectedTotalMinor:String(q.totalMinor),confirmed:true});prepares++;return pending={orderId,totalMinor:String(q.totalMinor),status:'awaiting_payment',delivery:true,checkoutExpiresAt:expires,testOnly:true,commercialReady:false,paymentConfirmed:false};},issue:async(token,id)=>{assert.equal(token,'native-token');assert.equal(id,orderId);issues++;if(fail)throw Error('lost provider response');return {orderId,totalMinor:String(q.totalMinor),sessionId,url:(badUrl?'https://example.test/':'https://checkout.stripe.com/c/pay/')+sessionId,expiresAt:expires,paymentConfirmed:false,testOnly:true,commercialReady:false,providerSessionCreated:true};}};
+ for(const patch of [{TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL:undefined},{CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'true'},{CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'true'}])assert.throws(()=>createNativeFoodEntry({env:{...config,...patch},allowed,registration,deliveryPreview,deliveryCheckout}),/DELIVERY_CHAT_CHECKOUT_DISABLED/);
+ assert.throws(()=>createNativeFoodEntry({env:config,allowed,registration,deliveryPreview}),/DELIVERY_CHAT_CHECKOUT_DISABLED/);
+ const entry=createNativeFoodEntry({env:config,allowed,registration,deliveryPreview,deliveryCheckout});
+ assert.match((await entry.handle(update('Recuperar pago'),port,session)).text,/No encontré/);
+ assert.match((await entry.handle(update('Pagar'),port,session)).text,/Primero cotiza/);
+ const list=await entry.handle(update('Mis domicilios'),port,session),cmd='cotizar domicilio 1 '+list.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];
+ await entry.handle(update(cmd),port,session);
+ assert.match((await entry.handle(update('Pagar'),port,session)).text,/Primero cotiza/);
+ assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/Pagar/);
+ assert.equal(prepares,0);assert.equal(issues,0);
+ assert.match((await entry.handle(update('Pagar'),port,session)).text,/Puede existir/);
+ assert.equal(prepares,1);assert.equal(issues,1);assert.equal(session.nativeFoodBasket.catalogCart.length,1);
+ const restored=cleanSession(session,true);assert.equal(restored.nativeFoodBasket.deliveryReview,undefined);
+ fail=false;badUrl=true;
+ assert.match((await entry.handle(update('Recuperar pago'),port,restored)).text,/No pude verificar/);
+ badUrl=false;
+ const recovered=await entry.handle(update('Recuperar pago'),port,restored);
+ assert.match(recovered.text,/Recuperé tu pedido/);assert.match(recovered.text,/Pago pendiente/);assert.doesNotMatch(recovered.text,/native-token|b{64}/);
+ assert.equal(recovered.reply_markup.inline_keyboard[0][0].url,'https://checkout.stripe.com/c/pay/'+sessionId);
+ assert.equal(prepares,1);assert.equal(issues,3);
+ assert.equal(await entry.handle(update('Pagar',{chat:{type:'group',id:17}}),port,restored),null);
+ pending=null;
+ assert.match((await entry.handle(update('Pagar'),port,restored)).text,/Primero cotiza/);
+ assert.equal(prepares,1);
+});
