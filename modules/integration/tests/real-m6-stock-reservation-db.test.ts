@@ -1586,7 +1586,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='pending'",[purchase.paymentId])).rowCount,1);
       providerMismatch=false;
       await assert.rejects(reconcileHostedPaidLab(cfg,client,authority,{intentId:purchase.intentId,secret,fulfillment:'delivery',sessionEvent:{...recovered.sessionEvent,receivedAt:recovered.sessionEvent.receivedAt+1},intentEvent:recovered.intentEvent}),/RECEIPT_REQUIRED/);
-      const paid=await reconcileNativeDeliveryInboxLab(cfg,client,authority,{intentId:purchase.intentId,secret});assert.equal(paid?.paymentConfirmed,true);
+      const paid=await reconcileNativeDeliveryInboxLab(cfg,client,authority,{intentId:purchase.intentId,secret});assert.ok(paid&&'verified' in paid&&paid.verified===true);assert.equal(paid.status,'received');
       assert.equal(await reconcileNativeDeliveryInboxLab(cfg,client,authority,{intentId:purchase.intentId,secret}),null);
       assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='succeeded'",[purchase.paymentId])).rowCount,1);
       assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND payment_status='paid'",[purchase.orderId])).rowCount,1);
