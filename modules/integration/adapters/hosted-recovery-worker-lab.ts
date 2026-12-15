@@ -5,7 +5,7 @@
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
 import {listDineInHostedRecoveryLab,listNativeFoodHostedRecoveryLab,listCustomHostedRecoveryLab} from './hosted-recovery-queue-lab.js';
 import {reconcileHostedPaidLab,reconcileHostedExpiredLab,reconcileCustomHostedInboxLab} from './hosted-paid-reconcile-lab.js';
-import {expireUncommittedCustomHostedPickupLab,cancelUnissuedHostedCustomCheckoutLab,expireUncommittedNativeFoodPickupLab,cancelUnissuedNativeFoodPickupLab,expireUncommittedDineInCheckoutLab,cancelExpiredUnissuedDineInCheckoutLab,reconcileFullStripeTestCancellation,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
+import {expireUncommittedNativeFoodDeliveryLab,cancelUnissuedNativeFoodDeliveryLab,expireUncommittedCustomHostedPickupLab,cancelUnissuedHostedCustomCheckoutLab,expireUncommittedNativeFoodPickupLab,cancelUnissuedNativeFoodPickupLab,expireUncommittedDineInCheckoutLab,cancelExpiredUnissuedDineInCheckoutLab,reconcileFullStripeTestCancellation,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {recordCompletedDineInHeldLab} from './completed-digital-pickup-finance-lab.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 import type {Pool} from 'pg';
@@ -194,10 +194,13 @@ async function tickPickupRecovery(o:NativeOptions,afterIntentId:string|undefined
 /** Opt-in maintenance for local, unissued pickup attempts only.
  * Claim/session rows are never eligible. Existing compensation ports recheck
  * all durable evidence under their own locks; this scan is not authorization. */
-export async function tickFoodPickupLocalMaintenanceLab(o:{config:StripeTestLabConfig;host:Host;custom:boolean;limit?:number;signal?:AbortSignal;afterIntentId?:string}){
- const c=o.config,custom=o.custom;
- if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||process.env.TALA_FOOD_PICKUP_LOCAL_MAINTENANCE_APPROVAL!=='I_APPROVE_ISOLATED_FOOD_PICKUP_LOCAL_MAINTENANCE_ONLY'||o.host?.authenticated!==true||o.host.canReconcileHostedTest!==true)throw Error('FOOD_PICKUP_LOCAL_MAINTENANCE_DISABLED');
- if(custom?(process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PREORDER_EXPIRY_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'||process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL!=='I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY'):process.env.TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY')throw Error('FOOD_PICKUP_LOCAL_MAINTENANCE_DISABLED');
+type LocalMaintenanceOptions={config:StripeTestLabConfig;host:Host;limit?:number;signal?:AbortSignal;afterIntentId?:string};
+export async function tickFoodPickupLocalMaintenanceLab(o:LocalMaintenanceOptions&{custom:boolean}){return tickFoodLocalMaintenance(o,o.custom?'custom':'pickup');}
+export async function tickFoodDeliveryLocalMaintenanceLab(o:LocalMaintenanceOptions){return tickFoodLocalMaintenance(o,'delivery');}
+async function tickFoodLocalMaintenance(o:LocalMaintenanceOptions,mode:'custom'|'pickup'|'delivery'){
+ const c=o.config,custom=mode==='custom',delivery=mode==='delivery';
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||(delivery?process.env.TALA_FOOD_DELIVERY_LOCAL_MAINTENANCE_APPROVAL!=='I_APPROVE_ISOLATED_FOOD_DELIVERY_LOCAL_MAINTENANCE_ONLY':process.env.TALA_FOOD_PICKUP_LOCAL_MAINTENANCE_APPROVAL!=='I_APPROVE_ISOLATED_FOOD_PICKUP_LOCAL_MAINTENANCE_ONLY')||o.host?.authenticated!==true||o.host.canReconcileHostedTest!==true)throw Error('FOOD_PICKUP_LOCAL_MAINTENANCE_DISABLED');
+ if(delivery?(process.env.TALA_HOSTED_NATIVE_DELIVERY_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_NONISSUANCE_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_PREORDER_EXPIRY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_PREORDER_EXPIRY_ONLY'):custom?(process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PREORDER_EXPIRY_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'||process.env.TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL!=='I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY'):process.env.TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY')throw Error('FOOD_PICKUP_LOCAL_MAINTENANCE_DISABLED');
  const limit=o.limit??25,after=o.afterIntentId?validUuid(o.afterIntentId):null;
  if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('FOOD_PICKUP_LOCAL_MAINTENANCE_LIMIT');
  const result={scanned:0,expired:0,waiting:0,failed:0,nextCursor:after};
@@ -216,20 +219,20 @@ export async function tickFoodPickupLocalMaintenanceLab(o:{config:StripeTestLabC
  AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings q WHERE q.intent_id=i.intent_id)
  AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.table_signed_inbox q WHERE q.intent_id=i.intent_id)
  AND (w.intent_id IS NULL OR w.expires_at<=clock_timestamp())
- AND ($1::uuid IS NULL OR i.intent_id>$1::uuid) ORDER BY i.intent_id LIMIT $2`,[after,limit+1,'^'+(custom?'custom-review-':'native-food-pickup-')+'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'])).rows;
- const nativeHost={authenticated:true,canCancelNativeFoodUnissued:true},customHost={authenticated:true,canCancelUnissuedCustom:true};
+ AND ($1::uuid IS NULL OR i.intent_id>$1::uuid) ORDER BY i.intent_id LIMIT $2`,[after,limit+1,'^'+(delivery?'native-food-delivery-':custom?'custom-review-':'native-food-pickup-')+'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'])).rows;
+ const nativeHost={authenticated:true,canCancelNativeFoodUnissued:true},customHost={authenticated:true,canCancelUnissuedCustom:true},deliveryHost={authenticated:true,canCancelNativeDeliveryUnissued:true};
  for(const item of rows.slice(0,limit)){
   if(o.signal?.aborted)return result;
   result.scanned++;
   try{
    const committed=(await c.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE buyer_id=$1 AND idempotency_key=$2',[item.m1_buyer_id,item.idempotency_key])).rowCount;
    if(!committed&&item.window_expired===null){
-    await (custom?expireUncommittedCustomHostedPickupLab(c,customHost,item.intent_id):expireUncommittedNativeFoodPickupLab(c,nativeHost,item.intent_id));result.expired++;
+    await (delivery?expireUncommittedNativeFoodDeliveryLab(c,deliveryHost,item.intent_id):custom?expireUncommittedCustomHostedPickupLab(c,customHost,item.intent_id):expireUncommittedNativeFoodPickupLab(c,nativeHost,item.intent_id));result.expired++;
    }else{
     const hold=item.window_expired===null?await inspectM6StockHold(c.restaurantsPool,item.intent_id):null;
     if(item.window_expired===null&&(!hold||Date.parse(hold.expiresAt)>Date.now()))result.waiting++;
     else{
-     await (custom?cancelUnissuedHostedCustomCheckoutLab(c,customHost,item.intent_id,'expired'):cancelUnissuedNativeFoodPickupLab(c,nativeHost,item.intent_id,'expired'));result.expired++;
+     await (delivery?cancelUnissuedNativeFoodDeliveryLab(c,deliveryHost,item.intent_id,'expired'):custom?cancelUnissuedHostedCustomCheckoutLab(c,customHost,item.intent_id,'expired'):cancelUnissuedNativeFoodPickupLab(c,nativeHost,item.intent_id,'expired'));result.expired++;
     }
    }
   }catch{result.failed++;}
@@ -256,5 +259,15 @@ async function runPickupRecovery(o:PickupLoop,custom:boolean){
    localCursor=local.nextCursor??undefined;failures+=local.failed;
   }
   if(failures)try{o.onFailure?.();}catch{/* no private evidence in logs */}
+ }});
+}
+
+/** Host-only local delivery maintenance. This scheduler never calls Stripe. */
+export async function runFoodDeliveryLocalMaintenanceLab(o:LocalMaintenanceOptions&{intervalMs:number;signal:AbortSignal;onFailure?:()=>void}){
+ let cursor:string|undefined;
+ return runLabTickLoop({intervalMs:o.intervalMs,signal:o.signal,...(o.onFailure?{onFailure:o.onFailure}:{}),tick:async()=>{
+  const result=await tickFoodDeliveryLocalMaintenanceLab({config:o.config,host:o.host,signal:o.signal,...(o.limit?{limit:o.limit}:{}),...(cursor?{afterIntentId:cursor}:{})});
+  cursor=result.nextCursor??undefined;
+  if(result.failed)try{o.onFailure?.();}catch{/* no private evidence in logs */}
  }});
 }

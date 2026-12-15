@@ -987,8 +987,11 @@ export async function expireUncommittedNativeFoodPickupLab(config:StripeTestLabC
 export async function expireUncommittedCustomHostedPickupLab(config:StripeTestLabConfig,host:{authenticated?:boolean;canCancelUnissuedCustom?:boolean},intentId:string){
  return expireUncommittedPickup(config,{authenticated:host?.authenticated===true,canCancelNativeFoodUnissued:host?.canCancelUnissuedCustom===true},intentId,true);
 }
-async function expireUncommittedPickup(config:StripeTestLabConfig,host:{authenticated?:boolean;canCancelNativeFoodUnissued?:boolean},intentId:string,custom:boolean){
- if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||(custom?(process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PREORDER_EXPIRY_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'):(process.env.TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY'))||host?.authenticated!==true||host.canCancelNativeFoodUnissued!==true)throw Error('NATIVE_FOOD_NONISSUANCE_DISABLED');
+export async function expireUncommittedNativeFoodDeliveryLab(config:StripeTestLabConfig,host:{authenticated?:boolean;canCancelNativeDeliveryUnissued?:boolean},intentId:string){
+ return expireUncommittedPickup(config,{authenticated:host?.authenticated===true,canCancelNativeFoodUnissued:host?.canCancelNativeDeliveryUnissued===true},intentId,false,true);
+}
+async function expireUncommittedPickup(config:StripeTestLabConfig,host:{authenticated?:boolean;canCancelNativeFoodUnissued?:boolean},intentId:string,custom:boolean,delivery=false){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||(delivery?(process.env.TALA_HOSTED_NATIVE_DELIVERY_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_NONISSUANCE_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_PREORDER_EXPIRY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_PREORDER_EXPIRY_ONLY'):custom?(process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PREORDER_EXPIRY_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'):(process.env.TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY'))||host?.authenticated!==true||host.canCancelNativeFoodUnissued!==true)throw Error('NATIVE_FOOD_NONISSUANCE_DISABLED');
  const id=validUuid(intentId);
  for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.paymentsPool,'tala_payments_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']] as const){
   const d=(await pool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
@@ -997,13 +1000,13 @@ async function expireUncommittedPickup(config:StripeTestLabConfig,host:{authenti
  const c=await config.integrationPool.connect();let lock:string|undefined,admission:string|undefined,destroy=false;
  try{
   const first=await byId(c,id);if(!first)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
-  if(custom){
+  if(custom||delivery){
    await c.query('SELECT pg_advisory_lock(hashtextextended($1,965117))',[first.m1_buyer_id]);admission=first.m1_buyer_id;
   }
   lock=first.m1_buyer_id+'|'+first.idempotency_key;
   await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
   const i=await byId(c,id);
-  if(!i||!(custom?/^custom-review-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/:/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/).test(i.idempotency_key)||!['started','reserved','expired'].includes(i.state)||i.m1_order_id||i.m8_payment_id||await m1ByKey(config.ordersPool,i.m1_buyer_id,i.idempotency_key))throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
+  if(!i||!(delivery?/^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/:custom?/^custom-review-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/:/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/).test(i.idempotency_key)||!['started','reserved','expired'].includes(i.state)||i.m1_order_id||i.m8_payment_id||await m1ByKey(config.ordersPool,i.m1_buyer_id,i.idempotency_key))throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
   if((await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings WHERE intent_id=$1',[id])).rowCount)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
   const age=(await c.query<{expired:boolean}>("SELECT greatest(created_at,updated_at)<=clock_timestamp()-interval '5 minutes' AS expired FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1",[id])).rows[0];
   if(i.state!=='expired'&&!age?.expired)throw Error('NATIVE_FOOD_REVIEW_STILL_ACTIVE');
@@ -1012,6 +1015,14 @@ async function expireUncommittedPickup(config:StripeTestLabConfig,host:{authenti
   if(hold){
    const scoped=await config.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,i.store_id,i.branch_id]);
    if(scoped.rowCount!==1)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
+  }
+  if(delivery){
+   // The original coordinator cannot issue M8 before its M1 commit.
+   // Fail closed if an operation receipt, claim, signed evidence, or coupon
+   // application exists. Release only the local hold scoped above.
+   if((await config.paymentsPool.query('SELECT 1 FROM tala_payments_v2.idempotency_receipts WHERE actor_id=$1 AND operation_id=$2',[i.m4_customer_id,id])).rowCount||
+      (await c.query('SELECT 1 FROM tala_integration_v2.table_signed_inbox WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1',[id])).rowCount)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
+   if(hold&&(await c.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1',[id])).rowCount!==1)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
   }
   await c.query('BEGIN');
   try{
