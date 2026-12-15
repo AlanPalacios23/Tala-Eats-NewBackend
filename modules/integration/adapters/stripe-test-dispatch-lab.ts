@@ -7,6 +7,7 @@ import {issueVerifiedStripeTestHandoffPin,finishVerifiedStripeTestDelivery} from
 import {resolveLinkedBuyer} from './catalog-checkout-lab.js';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
+import {requireCommittedNativeCustomDeliveryLab} from './native-custom-delivery-evidence-lab.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {IntegrationError,validUuid} from '../src/events.js';
 import type {StripeTestLabConfig} from './stripe-test-checkout-lab.js';
@@ -42,6 +43,7 @@ export async function verifyStripeDelivery(config:Pick<StripeTestLabConfig,'orde
     !p.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.refundId===null&&x.amountCents===p.amountCents)||
     p.stripeTestFacts.some(x=>x.refundId!==null)||p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))
   throw new IntegrationError('M11_STRIPE_DISPATCH_NOT_VERIFIED');
+ await requireCommittedNativeCustomDeliveryLab(config,order,i.intent_id);
  return {intent:i,order:o};
 }
 /** Host-only interfaces. Roles and subject IDs are resolved from M4 sessions,
