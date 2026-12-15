@@ -7,6 +7,7 @@ import {createCipheriv,createDecipheriv,createHash,randomBytes,hkdfSync} from 'n
 import {runDineInHostedRecoveryWorkerLab,runNativeFoodHostedRecoveryWorkerLab,runCustomHostedRecoveryWorkerLab,runFoodDeliveryLocalMaintenanceLab,runNativeDeliveryHostedRecoveryWorkerLab} from './hosted-recovery-worker-lab.ts';
 import {createNativeFoodSignedInboxLab,receiveNativeFoodWebhookIfScopedLab,createCustomHostedSignedInboxLab,receiveCustomHostedWebhookIfScopedLab,receiveNativeDeliveryWebhookIfScopedLab,createNativeDeliverySignedInboxLab} from './telegram-native-food-signed-inbox-lab.ts';
 import {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation} from './stripe-test-checkout-lab.ts';
+import {receiveNativeFoodRefundIfScopedLab} from './telegram-native-food-refund-lab.ts';
 import {readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
 import {hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
 import {resolveLinkedBuyer} from './catalog-checkout-lab.ts';
@@ -98,6 +99,10 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
    if(custom)return 204;
    const delivery=await receiveNativeDeliveryWebhookIfScopedLab(pool,host,secret,raw,signature,deliveryInbox);
    if(delivery)return 204;
+  }
+  if(refund){
+   const nativeRefund=await receiveNativeFoodRefundIfScopedLab({...c,couponFinance:c.financePool},host,secret,raw,signature);
+   if(nativeRefund)return 204;
   }
   const paymentId=refund?(await c.paymentsPool.query(
    'SELECT r.payment_id FROM tala_payments_v2.stripe_test_refunds s JOIN tala_payments_v2.refunds r ON r.id=s.refund_id WHERE s.stripe_refund_id=$1',[obj.id])).rows[0]?.payment_id:obj.metadata?.m8_payment_id;
