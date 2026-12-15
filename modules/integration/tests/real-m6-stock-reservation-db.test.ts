@@ -1599,7 +1599,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
     assert.equal((await cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,expired.intentId,'expired')).replayed,true);
     assert.deepEqual(await physical(f.config,expiredOffer),{m6:3,m1:3});
     assert.equal((await f.config.integrationPool.query("SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1 AND order_id=$2 AND payment_id=$3 AND hold_expires_at=to_timestamp($4)",[expired.intentId,expired.orderId,expired.paymentId,expires])).rowCount,1);
-    const inboxFlags={...planFlags,TALA_NATIVE_FOOD_DELIVERY_TIP_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_TIP_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_HOSTED_NATIVE_DELIVERY_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_DURABLE_INBOX_ONLY'};
+    const inboxFlags={...planFlags,TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_EVIDENCE_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_RESERVATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_RESERVATION_ONLY',TALA_NATIVE_FOOD_DELIVERY_TIP_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_TIP_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_HOSTED_NATIVE_DELIVERY_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_DURABLE_INBOX_ONLY'};
     const beforeInbox=Object.fromEntries(Object.keys(inboxFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,inboxFlags);
     try{
      const {createNativeDeliverySignedInboxLab,receiveNativeDeliveryWebhookIfScopedLab}=await import('../adapters/telegram-native-food-signed-inbox-lab.js');
@@ -1933,14 +1933,24 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        }finally{await Promise.all([financePool.end(),notificationPool.end(),analyticsPool.end()]);}
       }finally{for(const [k,v] of Object.entries(operationalPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
       // Full refund before fulfillment on a separate native hosted purchase.
-      const refundItem=await setup(f.config,3,'Entrega reembolso DEMO '+id().slice(0,8),true),refundInput={...nativeInput,cart:refundItem.cart,tipMinor:'1000'};
+      const refundItem=await setup(f.config,3,'Entrega reembolso DEMO '+id().slice(0,8),true);
+      const customGroups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'especial',title:'Especial',extraMinor:'500'}]}];
+      const customize=async(row:typeof refundItem)=>{
+       await cfg.ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[row.storeId,row.branchId,row.variantId,JSON.stringify(customGroups)]);
+       return {...nativeInput,cart:row.cart,tipMinor:'1000',choices:[{variantId:row.variantId,schemaDigest:customSchemaDigest(customGroups),selections:[{groupId:'salsa',optionIds:['especial']}]}]};
+      };
+      const refundInput=await customize(refundItem);
       const refundQuote=await native.quote(buyer.sessionToken,refundInput);
-      const refundable=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:refundInput,review:refundQuote.review,expectedTotalMinor:'8245',confirmed:true});
+      const refundable=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:refundInput,review:refundQuote.review,expectedTotalMinor:'8780',confirmed:true});
+      assert.deepEqual(await physical(f.config,refundItem),{m6:2,m1:2});
+      const replay=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:refundInput,review:refundQuote.review,expectedTotalMinor:'8780',confirmed:true});
+      assert.equal(replay.orderId,refundable.orderId);assert.equal(replay.paymentId,refundable.paymentId);
       const refundWindow=await persistOwnedHostedWindowLab(planCfg,{sessionToken:buyer.sessionToken,orderId:refundable.orderId,paymentId:refundable.paymentId,fulfillment:'delivery'});
+      await cfg.ordersPool.query('UPDATE tala_whatsapp_v2.food_modifier_schemas SET groups=$4::jsonb WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[refundItem.storeId,refundItem.branchId,refundItem.variantId,JSON.stringify([{...customGroups[0],options:[{...customGroups[0]!.options[0],extraMinor:'900'}]}])]);
       await cfg.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[refundable.intentId]);
       const refundMeta={order_id:refundable.orderId,m8_payment_id:refundable.paymentId},refundPi='pi_'+randomBytes(12).toString('hex');
-      const refundRemote={...remote,id:'cs_test_'+randomBytes(12).toString('hex'),client_reference_id:refundable.orderId,metadata:refundMeta,payment_intent:refundPi,expires_at:Math.floor(Date.parse(refundWindow.expiresAt)/1000)};
-      const refundPaymentEvent=sign('payment_intent.succeeded',{...intent,id:refundPi,metadata:refundMeta});
+      const refundRemote={...remote,amount_total:8780,id:'cs_test_'+randomBytes(12).toString('hex'),client_reference_id:refundable.orderId,metadata:refundMeta,payment_intent:refundPi,expires_at:Math.floor(Date.parse(refundWindow.expiresAt)/1000)};
+      const refundPaymentEvent=sign('payment_intent.succeeded',{...intent,id:refundPi,metadata:refundMeta,amount:8780,amount_received:8780});
       const refundSessionEvent=sign('checkout.session.completed',refundRemote);
       await receive(refundPaymentEvent);await receive(refundSessionEvent);
       const refundHostedClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async()=>Response.json(refundRemote)});
@@ -1952,14 +1962,14 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       const refundClient=await createM8StripeTestClient({apiKey:'sk_test_TALA_OFFLINE_REFUND_ONLY',transport:async(url,opts)=>{
        assert.equal(String(url),'https://api.stripe.com/v1/refunds');assert.equal(opts?.method,'POST');refundPosts++;
        const params=new URLSearchParams(String(opts?.body)),refundId=params.get('metadata[m8_refund_id]')!;
-       assert.equal(params.get('payment_intent'),refundPi);assert.equal(params.get('amount'),'8245');
-       return Response.json({id:'re_TalaOffline'+refundId.replace(/-/g,''),object:'refund',livemode:false,amount:8245,currency:'mxn',status:'pending',payment_intent:refundPi,metadata:{m8_refund_id:refundId}});
+       assert.equal(params.get('payment_intent'),refundPi);assert.equal(params.get('amount'),'8780');
+       return Response.json({id:'re_TalaOffline'+refundId.replace(/-/g,''),object:'refund',livemode:false,amount:8780,currency:'mxn',status:'pending',payment_intent:refundPi,metadata:{m8_refund_id:refundId}});
       }});
       await assert.rejects(requestFullStripeTestCancellation(cfg,refundClient,refundHost,purchase.intentId),/CANCELLATION_NOT_ALLOWED/);
       assert.equal(refundPosts,0);
       const requested=await requestFullStripeTestCancellation(cfg,refundClient,refundHost,refundable.intentId);
       assert.equal(refundPosts,1);
-      const refundObj={id:requested.stripeRefundId,object:'refund',livemode:false,amount:8245,currency:'mxn',status:'succeeded',payment_intent:refundPi,metadata:{m8_refund_id:requested.refundId}};
+      const refundObj={id:requested.stripeRefundId,object:'refund',livemode:false,amount:8780,currency:'mxn',status:'succeeded',payment_intent:refundPi,metadata:{m8_refund_id:requested.refundId}};
       const refundEvent=sign('refund.updated',refundObj);
       const refundFlag=process.env.TALA_HOSTED_NATIVE_FOOD_REFUND_APPROVAL;
       try{
@@ -1969,7 +1979,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        await assert.rejects(receiveNativeFoodRefundIfScopedLab(cfg,refundHost,secret,refundEvent.raw,'invalid'));
        const wrong=sign('refund.updated',{...refundObj,metadata:{m8_refund_id:id()}});
        await assert.rejects(receiveNativeFoodRefundIfScopedLab(cfg,refundHost,secret,wrong.raw,wrong.signature),/REFUND_SCOPE/);
-       const wrongAmount=sign('refund.updated',{...refundObj,amount:8244});
+       const wrongAmount=sign('refund.updated',{...refundObj,amount:8779});
        await assert.rejects(receiveNativeFoodRefundIfScopedLab(cfg,refundHost,secret,wrongAmount.raw,wrongAmount.signature),/REFUND_SCOPE/);
        assert.deepEqual(await physical(f.config,refundItem),{m6:2,m1:2});
        assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND status='received' AND payment_status='paid'",[refundable.orderId])).rowCount,1);
@@ -1984,18 +1994,18 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL=NATIVE_FOOD_ORDER_READ_APPROVAL;
         const reference=refundable.orderId.slice(0,8);
         const receipt=await readNativeFoodOrderLab(planCfg,buyer.sessionToken,'delivery',reference);
-        assert.equal(receipt?.status,'cancelled');assert.equal(receipt?.paymentStatus,'refunded');assert.equal(receipt?.totalMinor,'8245');
+        assert.equal(receipt?.status,'cancelled');assert.equal(receipt?.paymentStatus,'refunded');assert.equal(receipt?.totalMinor,'8780');
         assert.equal(await readNativeFoodOrderLab(planCfg,other.sessionToken,'delivery',reference),null);
         assert.equal(await readNativeFoodOrderLab(planCfg,buyer.sessionToken,'pickup',reference),null);
        }finally{if(readFlag===undefined)delete process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL;else process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL=readFlag;}
        assert.equal(refundPosts,1);
       }finally{if(refundFlag===undefined)delete process.env.TALA_HOSTED_NATIVE_FOOD_REFUND_APPROVAL;else process.env.TALA_HOSTED_NATIVE_FOOD_REFUND_APPROVAL=refundFlag;}
-      const item2=await setup(f.config,3,'Entrega terminal vencida DEMO '+id().slice(0,8),true),input2={...nativeInput,cart:item2.cart,tipMinor:'1000'};
+      const item2=await setup(f.config,3,'Entrega terminal vencida DEMO '+id().slice(0,8),true),input2=await customize(item2);
       const q2=await native.quote(buyer.sessionToken,input2);
-      const p2=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:input2,review:q2.review,expectedTotalMinor:'8245',confirmed:true});
+      const p2=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:input2,review:q2.review,expectedTotalMinor:'8780',confirmed:true});
       const w2=await persistOwnedHostedWindowLab(planCfg,{sessionToken:buyer.sessionToken,orderId:p2.orderId,paymentId:p2.paymentId,fulfillment:'delivery'});
       await cfg.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[p2.intentId]);
-      const expiredRemote={...remote,id:'cs_test_'+randomBytes(12).toString('hex'),client_reference_id:p2.orderId,metadata:{order_id:p2.orderId,m8_payment_id:p2.paymentId},expires_at:Math.floor(Date.parse(w2.expiresAt)/1000),status:'expired',payment_status:'unpaid',payment_intent:null};
+      const expiredRemote={...remote,amount_total:8780,id:'cs_test_'+randomBytes(12).toString('hex'),client_reference_id:p2.orderId,metadata:{order_id:p2.orderId,m8_payment_id:p2.paymentId},expires_at:Math.floor(Date.parse(w2.expiresAt)/1000),status:'expired',payment_status:'unpaid',payment_intent:null};
       const expiry=sign('checkout.session.expired',expiredRemote);
       const expiredClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{assert.equal(options?.method,'GET');return Response.json(expiredRemote);}});
       assert.equal((await receive(expiry))?.recorded,true);
