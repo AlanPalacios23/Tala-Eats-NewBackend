@@ -15,11 +15,11 @@ import {requireConfiguredHostedGate,verifyBoundConfiguredOrderLab} from './confi
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {verifyBoundNativeCustomDeliveryLab} from './native-custom-delivery-evidence-lab.js';
 import {verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
-import {checkCouponApplicationLab,couponSettlementGuard} from './crece-coupon-consumption-lab.js';
+import {checkCouponApplicationLab,couponSettlementGuard,deliveryCouponSettlementGuard} from './crece-coupon-consumption-lab.js';
 import {COUPON_ORDER_POLICY,requireCouponOrderSnapshot} from '../src/crece-coupon-order-policy.js';
 import {reserveHostedCustomizedStripeTestLabPickup,repairCommittedCustomHostedPickupLab,repairCommittedNativeFoodDeliveryLab} from './stripe-test-checkout-lab.js';
 import {hostedCheckoutLabRequest,type CheckoutSnapshot} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
-export type CheckoutPlanLabConfig=CatalogLabConfig&{paymentsPool:Pool,returnOrigin:string};
+export type CheckoutPlanLabConfig=CatalogLabConfig&{paymentsPool:Pool,returnOrigin:string,financePool?:Pool};
 async function check(pool:Pool,name:string){
  const r=await pool.query<{name:string,local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local");
  if(r.rows[0]?.name!==name||r.rows[0]?.local!==true)throw Error('M13_LAB_DB_ONLY');
@@ -73,7 +73,12 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
   if(match.rowCount!==1)throw Error('DINE_IN_INTENT_BINDING_REQUIRED');
  }
  const deliveryCoupon=mode==='delivery'&&row.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
- if(couponPreviewOnly!==deliveryCoupon)throw Error('M13_NATIVE_DELIVERY_COUPON_PLAN_DISABLED');
+ if(couponPreviewOnly&&!deliveryCoupon)throw Error('M13_NATIVE_DELIVERY_COUPON_PLAN_DISABLED');
+ if(deliveryCoupon&&!couponPreviewOnly){
+  if(process.env.TALA_HOSTED_NATIVE_DELIVERY_COUPON_ISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_ISSUANCE_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_COUPON_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_PLAN_ONLY'||process.env.TALA_NATIVE_DELIVERY_COUPON_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_TERMINAL_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_TERMINAL_ONLY'||!config.financePool)throw Error('M13_NATIVE_DELIVERY_COUPON_PLAN_DISABLED');
+  deliveryCouponSettlementGuard();
+  await check(config.financePool,'tala_finance_v2_test');
+ }
  const deliveryCouponMoney=deliveryCoupon?requireCouponOrderSnapshot(row.price_snapshot,row.total_minor,'delivery'):null;
  const hold=await inspectM6StockHold(config.restaurantsPool,intent.intent_id);
  if(!hold||hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now())throw Error('M13_HOSTED_HOLD_EXPIRED_OR_INVALID');
