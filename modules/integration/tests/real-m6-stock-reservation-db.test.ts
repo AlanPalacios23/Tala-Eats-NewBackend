@@ -1392,7 +1392,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
   await f.config.ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[customized.storeId,customized.branchId,customized.variantId,JSON.stringify(groups)]);
   const {schemaDigest:customSchemaDigest}=await import('../../../src/modules/whatsapp/modifiers.ts');
   const customInput={...nativeInput,cart:customized.cart,tipMinor:'1000',choices:[{variantId:customized.variantId,schemaDigest:customSchemaDigest(groups),selections:[{groupId:'salsa',optionIds:['especial']}]}]};
-  const customPlanFlags={...checkoutPlanFlags,TALA_NATIVE_FOOD_DELIVERY_TIP_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_TIP_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY'};
+  const customPlanFlags={...checkoutPlanFlags,TALA_NATIVE_FOOD_DELIVERY_TIP_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_TIP_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_EVIDENCE_ONLY'};
   const customPrior=Object.fromEntries(Object.keys(customPlanFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,customPlanFlags);
   try{
    const reviewed=await native.quote(buyer.sessionToken,customInput);
@@ -1412,8 +1412,26 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
    await assert.rejects(native.prepareCustomizedCheckout(buyer.sessionToken,customInput,reviewed.review,'8779'),/REVIEW_CHANGED/);
    await assert.rejects(native.prepareCustomizedCheckout(buyer.sessionToken,{...customInput,tipMinor:'1001'},reviewed.review,'8780'),/REVIEW_CHANGED/);
    await assert.rejects(native.prepareCustomizedCheckout(buyer.sessionToken,{...customInput,choices:[{...customInput.choices[0]!,selections:[{groupId:'salsa',optionIds:['verde']}]}]},reviewed.review,'8780'),/REVIEW_CHANGED/);
+   const {createNativeCustomDeliveryEvidenceLab}=await import('../adapters/native-custom-delivery-evidence-lab.js');
+   const evidence=createNativeCustomDeliveryEvidenceLab(nativeConfig);
+   delete process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL;
+   await assert.rejects(evidence.record(buyer.sessionToken,customInput,reviewed.review,'8780'),/EVIDENCE_DISABLED/);
+   Object.assign(process.env,customPlanFlags);
+   const saved=await Promise.all([evidence.record(buyer.sessionToken,customInput,reviewed.review,'8780'),evidence.record(buyer.sessionToken,customInput,reviewed.review,'8780')]);
+   assert.equal(saved.filter(x=>!x.replayed).length,1);assert.equal(saved[0]!.operationId,prepared.operationId);
+   assert.deepEqual(saved[0]!.snapshot.customization,prepared.customization);
+   assert.equal(saved[0]!.snapshot.expectedTotalMinor,'8780');assert.equal(saved[0]!.executable,false);
+   const restarted=createNativeCustomDeliveryEvidenceLab(nativeConfig);
+   assert.deepEqual((await restarted.read(buyer.sessionToken,prepared.operationId))?.snapshot,saved[0]!.snapshot);
+   assert.equal(await restarted.read(other.sessionToken,prepared.operationId),null);
+   await assert.rejects(restarted.record(other.sessionToken,customInput,reviewed.review,'8780'),/PLACE_CHANGED/);
+   assert.equal((await restarted.record(buyer.sessionToken,customInput,fresh.review,'8780')).replayed,true);
+   await assert.rejects(f.config.integrationPool.query('UPDATE tala_integration_v2.native_food_custom_delivery_evidence SET snapshot=snapshot WHERE operation_id=$1',[prepared.operationId]),/EVIDENCE_IMMUTABLE/);
+   await assert.rejects(f.config.integrationPool.query('DELETE FROM tala_integration_v2.native_food_custom_delivery_evidence WHERE operation_id=$1',[prepared.operationId]),/EVIDENCE_IMMUTABLE/);
    await f.config.ordersPool.query('UPDATE tala_whatsapp_v2.food_modifier_schemas SET groups=$4::jsonb WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[customized.storeId,customized.branchId,customized.variantId,JSON.stringify([{...groups[0],options:[{id:'especial',title:'Especial',extraMinor:'1000'}]}])]);
    await assert.rejects(native.prepareCustomizedCheckout(buyer.sessionToken,customInput,reviewed.review,'8780'),/MODIFIERS_REQUIRED/);
+   assert.deepEqual((await restarted.read(buyer.sessionToken,prepared.operationId))?.snapshot,saved[0]!.snapshot);
+   await assert.rejects(restarted.record(buyer.sessionToken,customInput,reviewed.review,'8780'),/MODIFIERS_REQUIRED/);
    assert.deepEqual(await physical(f.config,customized),{m6:3,m1:3});
    assert.equal((await f.config.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE buyer_id=$1',[buyer.buyerId])).rowCount,0);
   }finally{for(const [k,v] of Object.entries(customPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
