@@ -1722,6 +1722,39 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         assert.equal(await readNativeFoodOrderLab(planCfg,other.sessionToken,'delivery',reference),null);
         assert.equal(await readNativeFoodOrderLab(planCfg,buyer.sessionToken,'pickup',reference),null);
         await assert.rejects(readNativeFoodOrderLab(planCfg,buyer.sessionToken,'delivery','bad'),/REFERENCE_INVALID/);
+        const {createNativeFoodTelegramNotifier,nativeFoodNoticesRequested}=await import(new URL('../adapters/native-food-telegram-notices.mjs',import.meta.url).href);
+        const noticeFlag=process.env.TALA_TELEGRAM_NATIVE_FOOD_NOTICES_APPROVAL;
+        try{
+         delete process.env.TALA_TELEGRAM_NATIVE_FOOD_NOTICES_APPROVAL;
+         assert.equal(nativeFoodNoticesRequested(process.env,true),false);
+         process.env.TALA_TELEGRAM_NATIVE_FOOD_NOTICES_APPROVAL='I_APPROVE_ISOLATED_NATIVE_FOOD_NOTICES_ONLY';
+         assert.throws(()=>nativeFoodNoticesRequested(process.env,false),/NOTICES_DISABLED/);
+         assert.throws(()=>nativeFoodNoticesRequested({...process.env,CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'true'},true),/NOTICES_DISABLED/);
+         let consent=false;
+         const registration={async withNoticeRecipient<T>(recipient:number,work:(db:import('pg').PoolClient,customerId:string,buyerId:string)=>Promise<T>){
+          if(!consent)throw Error('TELEGRAM_CURRENT_CONSENT_REQUIRED');
+          const identity=recipient===123456789?buyer:other;
+          const db=await cfg.integrationPool.connect();
+          try{await db.query('BEGIN');const result=await work(db,identity.m4Id,identity.buyerId);await db.query('COMMIT');return result;}
+          catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}
+         }};
+         const allowed=new Set(['123456789','987654321']);
+         const notifier=createNativeFoodTelegramNotifier(planCfg,registration,allowed);
+         let attempts=0,delivered=0;
+         const send=async(recipient:number,message:{text:string;protect_content:boolean})=>{
+          if(!message.text.includes(reference))return;
+          assert.equal(recipient,123456789);assert.equal(message.protect_content,true);assert.match(message.text,/entregado/);
+          attempts++;if(attempts===1)throw Error('CI_SEND_UNAVAILABLE');delivered++;
+         };
+         await notifier(send);assert.equal(attempts,0);
+         consent=true;await notifier(send);assert.equal(attempts,1);
+         assert.equal((await cfg.integrationPool.query("SELECT 1 FROM tala_integration_v2.native_food_telegram_notices WHERE intent_id=$1 AND status='delivered'",[purchase.intentId])).rowCount,0);
+         await createNativeFoodTelegramNotifier(planCfg,registration,allowed)(send);
+         assert.equal(attempts,2);assert.equal(delivered,1);
+         await createNativeFoodTelegramNotifier(planCfg,registration,allowed)(send);
+         assert.equal(attempts,2);
+         assert.equal((await cfg.integrationPool.query("SELECT 1 FROM tala_integration_v2.native_food_telegram_notices WHERE intent_id=$1 AND status='delivered'",[purchase.intentId])).rowCount,1);
+        }finally{if(noticeFlag===undefined)delete process.env.TALA_TELEGRAM_NATIVE_FOOD_NOTICES_APPROVAL;else process.env.TALA_TELEGRAM_NATIVE_FOOD_NOTICES_APPROVAL=noticeFlag;}
        }finally{if(readFlag===undefined)delete process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL;else process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL=readFlag;}
        const financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL,max:8}),notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL,max:8}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL,max:8});
        try{
