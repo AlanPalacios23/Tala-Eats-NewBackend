@@ -1849,6 +1849,27 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL='I_APPROVE_ISOLATED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_ONLY';
         await assert.rejects(recoverNativeHostedDeliveryAssignmentLab(cfg,{authenticated:true,canRecoverNativeDeliveryAssignment:true},{orderId:purchase.orderId,expectedVersion:transit.version,commandKey:id()}),isError('M11_STRIPE_DISPATCH_NOT_VERIFIED'));
        }finally{if(postPickupRecoveryFlag===undefined)delete process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL;else process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL=postPickupRecoveryFlag;}
+       // An incident is evidence for review, never a custody/payment transition.
+       const {reportTelegramDigitalDeliveryIncidentLab}=await import('../adapters/telegram-operator-lab.js');
+       const incidentFlag=process.env.TALA_NATIVE_DELIVERY_INCIDENT_APPROVAL;
+       const incident={...dp,orderId:purchase.orderId,expectedVersion:transit.version,commandKey:id(),reason:'customer_unreachable' as const};
+       try{
+        delete process.env.TALA_NATIVE_DELIVERY_INCIDENT_APPROVAL;
+        await assert.rejects(reportTelegramDigitalDeliveryIncidentLab(opConfig,incident),/INCIDENT_DISABLED/);
+        process.env.TALA_NATIVE_DELIVERY_INCIDENT_APPROVAL='I_APPROVE_ISOLATED_NATIVE_DELIVERY_INCIDENT_REPORT_ONLY';
+        await assert.rejects(reportTelegramDigitalDeliveryIncidentLab(opConfig,{...incident,...fp}));
+        await assert.rejects(reportTelegramDigitalDeliveryIncidentLab(opConfig,{...incident,expectedVersion:String(BigInt(transit.version)+1n)}),/ORDER_VERSION_CONFLICT/);
+        const reports=await Promise.all([reportTelegramDigitalDeliveryIncidentLab(opConfig,incident),reportTelegramDigitalDeliveryIncidentLab(opConfig,incident)]);
+        assert.equal(reports.filter(x=>!x.replayed).length,1);
+        assert.equal(reports[0]!.incidentId,reports[1]!.incidentId);
+        assert.equal(reports[0]!.reviewRequired,true);
+        await assert.rejects(reportTelegramDigitalDeliveryIncidentLab(opConfig,{...incident,reason:'vehicle_issue'}),/INCIDENT_IDEMPOTENCY_CONFLICT/);
+        assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.order_events WHERE order_id=$1 AND data->>'type'='native_delivery_incident_reported'",[purchase.orderId])).rowCount,1);
+        assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND status='on_the_way' AND payment_status='paid' AND version=$2",[purchase.orderId,transit.version])).rowCount,1);
+        assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.order_driver_assignments WHERE order_id=$1 AND driver_id=$2",[purchase.orderId,driver])).rowCount,1);
+        assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='succeeded'",[purchase.paymentId])).rowCount,1);
+        assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
+       }finally{if(incidentFlag===undefined)delete process.env.TALA_NATIVE_DELIVERY_INCIDENT_APPROVAL;else process.env.TALA_NATIVE_DELIVERY_INCIDENT_APPROVAL=incidentFlag;}
        // Tracking must use the same verified Hosted order and assigned driver.
        const trackBuyer=proofFor(123456787,buyer.sessionToken),trackOther=proofFor(123456786,other.sessionToken);
        await linkTelegramCustomerLab(opConfig,trackBuyer);await linkTelegramCustomerLab(opConfig,trackOther);
@@ -1898,6 +1919,10 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        await assert.rejects(finishTelegramDigitalDeliveryLab(opConfig,{...command,commandKey:id(),pin:pin.pin==='10000000'?'10000001':'10000000'}),(e:unknown)=>e instanceof OrderServiceError&&e.code==='PIN_INVALID');
        const delivered=await finishTelegramDigitalDeliveryLab(opConfig,command);
        assert.equal(delivered.status,'delivered');assert.equal(delivered.cashCollected,false);
+       try{
+        process.env.TALA_NATIVE_DELIVERY_INCIDENT_APPROVAL='I_APPROVE_ISOLATED_NATIVE_DELIVERY_INCIDENT_REPORT_ONLY';
+        await assert.rejects(reportTelegramDigitalDeliveryIncidentLab(opConfig,{...incident,commandKey:id(),expectedVersion:delivered.version}),/INCIDENT_STATE/);
+       }finally{if(incidentFlag===undefined)delete process.env.TALA_NATIVE_DELIVERY_INCIDENT_APPROVAL;else process.env.TALA_NATIVE_DELIVERY_INCIDENT_APPROVAL=incidentFlag;}
        const terminalTrackingFlag=process.env.TALA_TELEGRAM_TRACKING_APPROVAL;
        try{
         process.env.TALA_TELEGRAM_TRACKING_APPROVAL='I_APPROVE_PRIVATE_LAB_ORDER_LOCATION_SHARE_ONLY';

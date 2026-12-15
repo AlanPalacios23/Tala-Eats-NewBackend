@@ -247,6 +247,38 @@ export async function advanceTelegramDigitalDeliveryLab(c:MerchantConfig,p:Digit
  const cmd=await deliveryCommand(c,p),result=await advanceDelivery(c.ordersPool,cmd,p.target);
  return {...result,version:String(result.version),...driverFlags};
 }
+/** Report only: preserve custody, order state, payment and stock. The
+ * authenticated assigned driver can record a bounded reason for human review.
+ * No cancellation, refund, reassignment, notification or delivery is implied. */
+export async function reportTelegramDigitalDeliveryIncidentLab(c:MerchantConfig,p:DigitalCommand&{reason:'customer_unreachable'|'unsafe_destination'|'vehicle_issue'|'damaged_order'|'other'}){
+ if(process.env.TALA_NATIVE_DELIVERY_INCIDENT_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_INCIDENT_REPORT_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('TELEGRAM_DELIVERY_INCIDENT_DISABLED');
+ const reasons=['customer_unreachable','unsafe_destination','vehicle_issue','damaged_order','other'];
+ if(!reasons.includes(p.reason))throw Error('TELEGRAM_DELIVERY_INCIDENT_REASON_INVALID');
+ const cmd=await deliveryCommand(c,p),key=validUuid(p.commandKey);
+ const binding=await c.integrationPool.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id) JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id AND w.payment_id=i.m8_payment_id JOIN tala_integration_v2.hosted_checkout_claims q ON q.intent_id=i.intent_id WHERE i.m1_order_id=$1 AND i.state='verified' AND i.idempotency_key ~ '^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' ",[cmd.orderId]);
+ if(binding.rowCount!==1)throw Error('TELEGRAM_DELIVERY_INCIDENT_SCOPE');
+ const eventKey=createHmac('sha256','native-delivery-incident:v1').update(cmd.orderId+'|'+key).digest('hex');
+ const db=await c.ordersPool.connect();
+ try{
+  await db.query('BEGIN');
+  await db.query("SET LOCAL lock_timeout='3000ms'");
+  const order=(await db.query<{status:string;version:string;fulfillment:string;payment_method:string;payment_status:string}>("SELECT status,version::text,fulfillment,payment_method,payment_status FROM tala_core_v2.orders WHERE id=$1 FOR UPDATE",[cmd.orderId])).rows[0];
+  if(!order||order.fulfillment!=='delivery'||order.payment_method!=='stripe'||order.payment_status!=='paid'||!['picked_up','on_the_way'].includes(order.status))throw Error('TELEGRAM_DELIVERY_INCIDENT_STATE');
+  const assignment=await db.query("SELECT 1 FROM tala_core_v2.order_driver_assignments WHERE order_id=$1 AND driver_id=$2 FOR UPDATE",[cmd.orderId,cmd.actorId]);
+  if(assignment.rowCount!==1)throw Error('TELEGRAM_DELIVERY_INCIDENT_DRIVER_DENIED');
+  const previous=(await db.query<{actor_id:string;data:{reason:string;expectedVersion:string;status:string}}>("SELECT actor_id,data FROM tala_core_v2.order_events WHERE order_id=$1 AND event_key=$2",[cmd.orderId,eventKey])).rows[0];
+  if(previous){
+   if(previous.actor_id!==cmd.actorId||previous.data.reason!==p.reason||previous.data.expectedVersion!==String(cmd.expectedVersion))throw Error('TELEGRAM_DELIVERY_INCIDENT_IDEMPOTENCY_CONFLICT');
+   await db.query('COMMIT');
+   return {orderId:cmd.orderId,incidentId:key,status:previous.data.status,reviewRequired:true as const,replayed:true,...driverFlags};
+  }
+  if(order.version!==String(cmd.expectedVersion))throw Error('ORDER_VERSION_CONFLICT');
+  await db.query("INSERT INTO tala_core_v2.order_events(order_id,event_key,previous_status,new_status,actor_role,actor_id,data) VALUES($1,$2,$3,$3,'driver',$4,$5::jsonb)",[cmd.orderId,eventKey,order.status,cmd.actorId,JSON.stringify({type:'native_delivery_incident_reported',incidentId:key,reason:p.reason,expectedVersion:order.version,status:order.status,reviewRequired:true,testOnly:true})]);
+  await db.query('COMMIT');
+  return {orderId:cmd.orderId,incidentId:key,status:order.status,reviewRequired:true as const,replayed:false,...driverFlags};
+ }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
+}
+
 export async function finishTelegramDigitalDeliveryLab(c:MerchantConfig,p:DigitalCommand&{pin:string}){
  if(typeof p.pin!=='string'||!/^\d{8}$/.test(p.pin))throw Error('TELEGRAM_PIN_INVALID');
  const cmd=await deliveryCommand(c,p),result=await finishVerifiedStripeTestDelivery(c.ordersPool,cmd,p.pin);
