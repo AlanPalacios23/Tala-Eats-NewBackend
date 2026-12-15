@@ -26,7 +26,11 @@ export async function readNativeFoodOrderLab(c:CheckoutPlanLabConfig,sessionToke
   AND m1_order_id IS NOT NULL AND ($4::text IS NULL OR left(m1_order_id::text,8)=$4)
   ORDER BY created_at DESC,intent_id DESC LIMIT 2`,[actor.userId,buyer,pattern,reference??null])).rows;
  if(!rows.length||(reference&&rows.length!==1))return null;
- const row=rows[0]!;
+ return readBoundNativeFoodOrderLab(c,actor.userId,buyer,rows[0]!,mode);
+}
+/** Internal read port: caller must already have authenticated both owner
+ * bindings (native registration or the M4 session). No public entry. */
+export async function readBoundNativeFoodOrderLab(c:Pick<CheckoutPlanLabConfig,'ordersPool'|'restaurantsPool'|'paymentsPool'|'integrationPool'>,actorId:string,buyer:string,row:{intent_id:string;m1_order_id:string;m8_payment_id:string|null;state:string},mode:'pickup'|'delivery'){
  const receipt=await readBuyerReceipt(c.ordersPool,buyer,row.m1_order_id);
  if(receipt.fulfillment!==mode||receipt.paymentMethod!=='stripe'||receipt.currency!=='MXN')throw Error('TELEGRAM_NATIVE_FOOD_ORDER_SCOPE');
  // Never present a paid receipt based on the return URL or a pending intent.
@@ -37,10 +41,10 @@ export async function readNativeFoodOrderLab(c:CheckoutPlanLabConfig,sessionToke
   // A cancelled M1 row alone cannot prove a refund. Require the exact
   // M8 terminal fact, the original charge and completed M6 compensation.
   if(row.state!=='verified'||receipt.status!=='cancelled'||!row.m8_payment_id)throw Error('TELEGRAM_NATIVE_FOOD_ORDER_UNVERIFIED');
-  const payment=await readM8TestPayment(c.paymentsPool,{actorId:actor.userId,canReadPayments:true},row.m8_payment_id);
+  const payment=await readM8TestPayment(c.paymentsPool,{actorId,canReadPayments:true},row.m8_payment_id);
   const active=payment.refunds.filter(r=>r.state==='requested'||r.state==='succeeded'),refund=active[0];
   const hold=await inspectM6StockHold(c.restaurantsPool,row.intent_id);
-  if(payment.provider!=='stripe_test'||payment.state!=='succeeded'||payment.orderRef!==receipt.orderId||payment.customerRef!==actor.userId||payment.currency!=='MXN'||String(payment.amountCents)!==receipt.totalMinor||
+  if(payment.provider!=='stripe_test'||payment.state!=='succeeded'||payment.orderRef!==receipt.orderId||payment.customerRef!==actorId||payment.currency!=='MXN'||String(payment.amountCents)!==receipt.totalMinor||
     active.length!==1||!refund||refund.state!=='succeeded'||refund.amountCents!==payment.amountCents||
     payment.stripeTestFacts.filter(f=>f.type==='FundsConfirmed.v1'&&f.source==='stripe_test'&&f.currency==='MXN'&&f.refundId===null&&f.amountCents===payment.amountCents).length!==1||
     payment.stripeTestFacts.filter(f=>f.type==='ProviderRefundConfirmed.v1'&&f.source==='stripe_test'&&f.currency==='MXN'&&f.refundId===refund.id&&f.amountCents===payment.amountCents).length!==1||
