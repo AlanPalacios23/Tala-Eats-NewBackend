@@ -173,8 +173,8 @@ export async function releaseNativeDeliveryPreorderCouponLab(db:PoolClient,i:{in
  * This is read-only, including for expired reviews and released holds. */
 export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('pg').Pool,restaurantsPool:import('pg').Pool,
  i:{intent_id:string;idempotency_key:string;m4_customer_id:string;m1_buyer_id:string;store_id:string;branch_id:string;request_hash:string},
- o:{id:string;buyer_id:string;restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null},
- hold:NonNullable<Awaited<ReturnType<typeof import('../m6-extension/reservations.js').inspectM6StockHold>>>,couponProofOnly=false){
+ o:{id:string;buyer_id:string;restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null;status?:string},
+ hold:NonNullable<Awaited<ReturnType<typeof import('../m6-extension/reservations.js').inspectM6StockHold>>>,couponProofOnly:boolean|'nonissuance'=false){
  guard();
  const fail=()=>{throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');};
  const operationId=i.idempotency_key.slice('native-food-delivery-'.length);
@@ -191,8 +191,12 @@ export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('p
   const a=q.application;
   const bound=(await db.query<{hold_id:string;evidence_id:string;delivery_evidence_id:string;intent_id:string;rule_id:string;actor_id:string;original_total_minor:string;discount_minor:string;customer_total_minor:string;platform_net_minor:string}>('SELECT * FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[i.intent_id])).rows[0];
   if(!bound||bound.hold_id!==a.holdId||bound.evidence_id!==operationId||bound.delivery_evidence_id!==operationId||bound.intent_id!==i.intent_id||bound.actor_id!==i.m4_customer_id||bound.rule_id!==a.ruleId||bound.original_total_minor!==a.originalTotalMinor||bound.discount_minor!==a.discountMinor||bound.customer_total_minor!==a.customerTotalMinor||bound.platform_net_minor!==a.platformNetMinor||a.ruleId!==r.ruleId||a.revision!==r.revision||a.code!==r.code||a.percentBps!==r.percentBps||a.originalTotalMinor!==r.originalTotalMinor||a.discountMinor!==r.discountMinor||a.customerTotalMinor!==r.customerTotalMinor||a.platformNetMinor!==r.platformNetMinor)return fail();
-  const held=await db.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_holds h WHERE h.id=$1 AND h.rule_id=$2 AND h.checkout_ref=$3 AND h.operation_id=$3 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases x WHERE x.hold_id=h.id) AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions x WHERE x.hold_id=h.id)',[a.holdId,a.ruleId,operationId]);
-  if(held.rowCount!==1||hold.state!=='reserved'||hold.orderId!==null)return fail();
+  const held=await db.query<{release_operation:string|null}>('SELECT x.operation_id AS release_operation FROM tala_integration_v2.crece_coupon_lab_holds h LEFT JOIN tala_integration_v2.crece_coupon_lab_releases x ON x.hold_id=h.id WHERE h.id=$1 AND h.rule_id=$2 AND h.checkout_ref=$3 AND h.operation_id=$3 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions z WHERE z.hold_id=h.id)',[a.holdId,a.ruleId,operationId]);
+  const release=held.rows[0]?.release_operation;
+  if(held.rowCount!==1||hold.orderId!==null)return fail();
+  if(couponProofOnly==='nonissuance'){
+   if(process.env.TALA_NATIVE_DELIVERY_COUPON_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_NONISSUANCE_ONLY'||!['awaiting_payment','cancelled'].includes(o.status??'')||(hold.state!=='reserved'&&(hold.state!=='released'||o.status!=='cancelled'))||(release!==null&&(release!==i.intent_id||o.status!=='cancelled'||hold.state!=='released')))return fail();
+  }else if(hold.state!=='reserved'||release!==null)return fail();
   for(const key of ['itemsMinor','merchantCommissionMinor','merchantPayableMinor','serviceFeeMinor','deliveryFeeMinor','driverPayableMinor','tipMinor','totalMinor','platformGrossMinor'] as const)if(q.base[key]!==p.quote[key])return fail();
   coupon={holdId:a.holdId,ruleId:a.ruleId,revision:a.revision,code:a.code,percentBps:a.percentBps,discountMinor:a.discountMinor,originalTotalMinor:a.originalTotalMinor,customerTotalMinor:a.customerTotalMinor,platformNetMinor:a.platformNetMinor};
  }else if(o.price_snapshot.policyVersion===COUPON_ORDER_POLICY||o.price_snapshot.couponApplication!==undefined)return fail();
