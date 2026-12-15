@@ -1326,6 +1326,31 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
   assert.equal(nativeQuote.quote.totalMinor,'7245');
   assert.equal(nativeQuote.orderCreated,false);assert.equal(nativeQuote.paymentAuthorized,false);assert.equal(nativeQuote.stockReserved,false);
   assert.equal((await native.confirm(buyer.sessionToken,nativeInput,nativeQuote.review)).estimateConfirmed,true);
+  const checkoutPlanFlags={TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHECKOUT_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHECKOUT_PLAN_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false'};
+  const priorPlan=Object.fromEntries(Object.keys(checkoutPlanFlags).map(k=>[k,process.env[k]]));
+  try{
+   delete process.env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHECKOUT_PLAN_APPROVAL;
+   await assert.rejects(native.prepareCheckout(buyer.sessionToken,nativeInput,nativeQuote.review,'7245'),/CHECKOUT_PLAN_DISABLED/);
+   Object.assign(process.env,checkoutPlanFlags);
+   const plan=await native.prepareCheckout(buyer.sessionToken,nativeInput,nativeQuote.review,'7245');
+   assert.equal(plan.fulfillment,'delivery');assert.equal(plan.method,'hosted_checkout');
+   assert.deepEqual(plan.expectedDistance,{tariffVersion:'distance-lab-native-v1',distanceMeters:3000});
+   assert.equal(plan.expectedTotalMinor,'7245');assert.equal(plan.executable,false);assert.equal(plan.orderCreated,false);assert.equal(plan.stockReserved,false);assert.equal(plan.paymentConfirmed,false);
+   assert.deepEqual(await native.prepareCheckout(buyer.sessionToken,nativeInput,nativeQuote.review,'7245'),plan);
+   const fresh=await native.quote(buyer.sessionToken,nativeInput);
+   assert.equal((await native.prepareCheckout(buyer.sessionToken,nativeInput,fresh.review,'7245')).operationId,plan.operationId);
+   await assert.rejects(native.prepareCheckout(other.sessionToken,nativeInput,nativeQuote.review,'7245'),/PLACE_CHANGED/);
+   await assert.rejects(native.prepareCheckout(buyer.sessionToken,nativeInput,nativeQuote.review,'7244'),/REVIEW_CHANGED/);
+   await assert.rejects(native.prepareCheckout(buyer.sessionToken,nativeInput,{...nativeQuote.review,signature:'0'.repeat(64)},'7245'),/REVIEW_INVALID/);
+   nativeMeters=4000;
+   await assert.rejects(native.prepareCheckout(buyer.sessionToken,nativeInput,nativeQuote.review,'7245'),/REVIEW_CHANGED/);
+   nativeMeters=3000;
+   const fixed=createNativeFoodDeliveryPreviewLab({...nativeConfig,deliveryTariff:undefined} as unknown as Parameters<typeof createNativeFoodDeliveryPreviewLab>[0]);
+   const fixedQuote=await fixed.quote(buyer.sessionToken,nativeInput);
+   await assert.rejects(fixed.prepareCheckout(buyer.sessionToken,nativeInput,fixedQuote.review,fixedQuote.quote.totalMinor!),/CHECKOUT_SCOPE/);
+   assert.deepEqual(await physical(f.config,s),{m6:5,m1:5});
+   assert.equal((await f.config.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE buyer_id=$1',[buyer.buyerId])).rowCount,0);
+  }finally{nativeMeters=3000;for(const [k,v] of Object.entries(priorPlan)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
   await assert.rejects(native.confirm(other.sessionToken,nativeInput,nativeQuote.review),/PLACE_CHANGED/);
   await assert.rejects(native.confirm(buyer.sessionToken,nativeInput,{...nativeQuote.review,signature:'0'.repeat(64)}),/REVIEW_INVALID/);
   const outside=owned.find(x=>x.id===remote.id)!;
