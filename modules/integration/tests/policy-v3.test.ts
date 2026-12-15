@@ -138,3 +138,24 @@ test('historical v3 remains verifiable but cannot authorize v4 money operations'
  const forged={...historical,policyVersion:APPROVED_POLICY_V4};
  deny(forged,'pickup','53500');
 });
+
+test('explicit delivery coupon proof preserves merchant, courier, tip and exact balance',async()=>{
+ const {buildCouponOrderSnapshot,requireCouponOrderSnapshot}=await import('../src/crece-coupon-order-policy.js');
+ const {q,source}=priced(8000n,'delivery',1000n);
+ const base={...source,fulfillment:'delivery',currency:'MXN'};
+ const discount=800n;
+ const application={holdId:'129a9ba5-5dda-4bdb-82d8-19bac483e7e1',ruleId:'219a9ba5-5dda-4bdb-82d8-19bac483e7e1',revision:1,code:'TEST10',percentBps:1000,discountMinor:String(discount),originalTotalMinor:String(q.totalMinor),customerTotalMinor:String(q.totalMinor-discount),platformNetMinor:String(q.platformGrossMinor-discount)};
+ // Pickup consumers must continue rejecting delivery snapshots by default.
+ assert.throws(()=>buildCouponOrderSnapshot(base,application));
+ const frozen=buildCouponOrderSnapshot(base,application,'delivery');
+ assert.throws(()=>requireCouponOrderSnapshot(frozen,application.customerTotalMinor));
+ const verified=requireCouponOrderSnapshot(frozen,application.customerTotalMinor,'delivery');
+ assert.equal(verified.base.merchantPayableMinor,String(q.merchantPayableMinor));
+ assert.equal(verified.base.driverPayableMinor,String(q.driverPayableMinor));
+ assert.equal(verified.base.tipMinor,'1000');
+ assert.equal(BigInt(verified.customerTotalMinor),BigInt(verified.base.merchantPayableMinor)+BigInt(verified.base.driverPayableMinor)+BigInt(verified.platformNetMinor));
+ assert.throws(()=>requireCouponOrderSnapshot({...frozen,driverPayableMinor:String(q.driverPayableMinor-1n)},application.customerTotalMinor,'delivery'));
+ assert.throws(()=>buildCouponOrderSnapshot(base,{...application,platformNetMinor:'0'},'delivery'));
+ assert.throws(()=>buildCouponOrderSnapshot(base,{...application,percentBps:5000,discountMinor:'4000',customerTotalMinor:String(q.totalMinor-4000n),platformNetMinor:String(q.platformGrossMinor-4000n)},'delivery'));
+ assert.throws(()=>buildCouponOrderSnapshot({...base,fulfillment:undefined},application,'delivery'));
+});
