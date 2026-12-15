@@ -194,7 +194,7 @@ export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('p
   const held=await db.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_holds h WHERE h.id=$1 AND h.rule_id=$2 AND h.checkout_ref=$3 AND h.operation_id=$3 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases x WHERE x.hold_id=h.id) AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions x WHERE x.hold_id=h.id)',[a.holdId,a.ruleId,operationId]);
   if(held.rowCount!==1||hold.state!=='reserved'||hold.orderId!==null)return fail();
   for(const key of ['itemsMinor','merchantCommissionMinor','merchantPayableMinor','serviceFeeMinor','deliveryFeeMinor','driverPayableMinor','tipMinor','totalMinor','platformGrossMinor'] as const)if(q.base[key]!==p.quote[key])return fail();
-  coupon=a;
+  coupon={holdId:a.holdId,ruleId:a.ruleId,revision:a.revision,code:a.code,percentBps:a.percentBps,discountMinor:a.discountMinor,originalTotalMinor:a.originalTotalMinor,customerTotalMinor:a.customerTotalMinor,platformNetMinor:a.platformNetMinor};
  }else if(o.price_snapshot.policyVersion===COUPON_ORDER_POLICY||o.price_snapshot.couponApplication!==undefined)return fail();
  if(p.cart.storeId!==i.store_id||p.cart.branchId!==i.branch_id||p.customization.storeId!==i.store_id||p.customization.branchId!==i.branch_id||p.customization.coupon!==undefined||p.expectedTotalMinor!==o.total_minor||digest(p.pricing)!==digest(o.price_snapshot.deliveryPricing)||p.cart.lines.length!==hold.lines.length||p.customization.lines.length!==hold.lines.length)return fail();
  const binding=await db.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1 AND place_id=$2 AND place_version=$3',[i.intent_id,p.placeId,p.placeVersion]);
