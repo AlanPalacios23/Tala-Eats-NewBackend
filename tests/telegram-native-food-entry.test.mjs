@@ -421,6 +421,23 @@ test('native Food distance configuration is opt-in, bounded, synthetic and never
  const invalid=nativeFoodDistanceConfig(e,async()=>NaN);
  await assert.rejects(invalid.syntheticRoute({origin,destination:origin}),/DISTANCE_INVALID/);
 });
+test('native road tariff requires explicit local route and rejects fallback or commercial flags',async()=>{
+ const {nativeFoodDistanceConfig}=await import('../modules/integration/adapters/telegram-native-food-distance-config.mjs');
+ const e={...env,CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_DELIVERY_PREVIEW_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DISTANCE_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_DISTANCE_ONLY',TALA_DISTANCE_TARIFF_APPROVAL:'I_APPROVE_SYNTHETIC_DISTANCE_TARIFF_ONLY',TELEGRAM_NATIVE_FOOD_TARIFF_VERSION:'distance-lab-road-v1',TELEGRAM_NATIVE_FOOD_TARIFF_BASE_MINOR:'2000',TELEGRAM_NATIVE_FOOD_TARIFF_PER_KM_MINOR:'500',TELEGRAM_NATIVE_FOOD_TARIFF_MAX_METERS:'5000',TALA_NATIVE_FOOD_ROAD_TARIFF_APPROVAL:'I_APPROVE_ISOLATED_LOCAL_ROAD_TARIFF_ONLY',TALA_OSRM_ROUTE_APPROVAL:'I_APPROVE_LOCAL_LAB_ROUTE_PREVIEW_ONLY',TELEGRAM_NATIVE_FOOD_ROAD_OSRM_PORT:'15555'};
+ for(const patch of [{TALA_NATIVE_FOOD_ROAD_TARIFF_APPROVAL:undefined},{TALA_OSRM_ROUTE_APPROVAL:undefined},{CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'true'},{CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'true'},{TELEGRAM_NATIVE_FOOD_TARIFF_VERSION:'distance-lab-test1'}])assert.throws(()=>nativeFoodDistanceConfig({...e,...patch}),/ROAD_TARIFF_DISABLED/);
+ assert.throws(()=>nativeFoodDistanceConfig({...e,TELEGRAM_NATIVE_FOOD_ROAD_OSRM_PORT:'80'}),/CONFIG/);
+ let calls=0,mode='ok';
+ const origin={latitude:20.65,longitude:-103.7},destination={latitude:20.66,longitude:-103.7};
+ const c=nativeFoodDistanceConfig(e,async()=>{throw Error('FORBIDDEN_GEODESIC_FALLBACK');},async port=>{
+  assert.equal(port,15555);
+  return async input=>{calls++;assert.deepEqual(input,{origin,destination});if(mode==='outage')throw Error('ROUTE_UNAVAILABLE');return {source:mode==='invalid'?'external':'osrm_local_lab',distanceMeters:mode==='too-far'?5001:1800,commercialReady:false,trafficVerified:false};};
+ });
+ assert.deepEqual(await c.syntheticRoute({origin,destination}),{source:'synthetic_lab',distanceMeters:1800});
+ mode='too-far';assert.equal(await c.syntheticRoute({origin,destination}),null);
+ mode='invalid';await assert.rejects(c.syntheticRoute({origin,destination}),/ROAD_TARIFF_UNAVAILABLE/);
+ mode='outage';await assert.rejects(c.syntheticRoute({origin,destination}),/ROUTE_UNAVAILABLE/);
+ assert.equal(calls,4);
+});
 test('Food distance quote checks tariff arithmetic and version before signing confirmation',async()=>{
  const {nativeFoodDeliveryReply}=await import('../src/modules/telegram/native-food-delivery.mjs');
  const {quoteOrder}=await import('../src/modules/orders/pricing.ts');
