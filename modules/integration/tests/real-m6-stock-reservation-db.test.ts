@@ -2703,6 +2703,32 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
      const t=Math.floor(Date.now()/1000),signature='t='+t+',v1='+createHmac('sha256',secret).update(String(t)+'.').update(raw).digest('hex');
      return {raw,signature};
     };
+    // A coupon bound before the M1 commit must not retain capacity forever.
+    const {expireUncommittedCustomHostedPickupLab}=await import('../adapters/stripe-test-checkout-lab.js');
+    const abandonedInput={cart:{...row2.cart,lines:[{...row2.cart.lines[0]!,quantity:2}]},choices:[{variantId:row2.variantId,schemaDigest:schema2.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB20'};
+    const abandonedPreview=await createTelegramCustomizedCheckoutLab(cfg).preview(other.m4Id,abandonedInput);
+    const confirmed=await createTelegramCustomizedCheckoutLab(cfg).confirm(other.m4Id,abandonedInput,abandonedPreview.review);
+    const {review:discardReview,...snapshot}=confirmed;
+    assert.ok(snapshot.coupon);
+    const evidenceId=id(),intentId=id(),holdId=id(),rule=snapshot.coupon;
+    await pool.query(`INSERT INTO tala_integration_v2.telegram_custom_checkout_reviews(id,actor_id,operation_id,fingerprint,signature_digest,input_digest,recorded_at,expires_at,snapshot)
+      VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()-interval '7 minutes',clock_timestamp()-interval '3 minutes',$7::jsonb)`,[evidenceId,other.m4Id,id(),randomBytes(32).toString('hex'),randomBytes(32).toString('hex'),randomBytes(32).toString('hex'),JSON.stringify(snapshot)]);
+    await pool.query("INSERT INTO tala_integration_v2.crece_coupon_lab_holds(id,rule_id,checkout_ref,operation_id,created_at,expires_at) VALUES($1,$2,$3,$3,clock_timestamp()-interval '6 minutes',clock_timestamp()+interval '8 minutes')",[holdId,rule.ruleId,evidenceId]);
+    const coupon={holdId,ruleId:rule.ruleId,revision:rule.revision,code:rule.code,percentBps:rule.percentBps,discountMinor:rule.discountMinor,originalTotalMinor:snapshot.totals.totalMinor,customerTotalMinor:snapshot.finalTotalMinor,platformNetMinor:snapshot.platformNetMinor};
+    const customization={evidenceId,storeId:row2.storeId,branchId:row2.branchId,lines:snapshot.lines.map(l=>({productId:l.productId,variantId:l.variantId,baseUnitMinor:l.baseUnitMinor,unitMinor:l.unitMinor,schemaDigest:l.schemaDigest,selections:l.selections,labels:l.labels})),coupon};
+    const frozenCart={storeId:row2.storeId,branchId:row2.branchId,lines:snapshot.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.version})).sort((a,b)=>a.variantId.localeCompare(b.variantId))};
+    const digest=createHash('sha256').update(JSON.stringify({...frozenCart,paymentMethod:'stripe_test',fulfillment:'pickup',customization,customHosted:true})).digest('hex');
+    await pool.query("INSERT INTO tala_integration_v2.stripe_test_checkout_intents(intent_id,m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id,state,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,'started',clock_timestamp()-interval '6 minutes',clock_timestamp()-interval '6 minutes')",[intentId,other.m4Id,other.buyerId,'custom-review-'+evidenceId,digest,row2.storeId,row2.branchId]);
+    await pool.query('INSERT INTO tala_integration_v2.crece_coupon_lab_applications(hold_id,evidence_id,intent_id,rule_id,actor_id,original_total_minor,discount_minor,customer_total_minor,platform_net_minor) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[holdId,evidenceId,intentId,rule.ruleId,other.m4Id,coupon.originalTotalMinor,coupon.discountMinor,coupon.customerTotalMinor,coupon.platformNetMinor]);
+    const expiryFlag=process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL;
+    process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PREORDER_EXPIRY_ONLY';
+    try{
+     const expiryHost={authenticated:true,canCancelUnissuedCustom:true};
+     assert.equal((await expireUncommittedCustomHostedPickupLab(cfg,expiryHost,intentId)).state,'expired');
+     assert.equal((await expireUncommittedCustomHostedPickupLab(cfg,expiryHost,intentId)).replayed,true);
+     assert.equal((await pool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[holdId])).rows[0]?.operation_id,intentId);
+     assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[holdId])).rowCount,0);
+    }finally{if(expiryFlag===undefined)delete process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL;else process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL=expiryFlag;}
     for(const terminal of ['expired','paid'] as const){
      const payload={cart:{...row2.cart,lines:[{...row2.cart.lines[0]!,quantity:2}]},choices:[{variantId:row2.variantId,schemaDigest:schema2.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB20'};
      const preview=await createTelegramCustomizedCheckoutLab(cfg).preview(other.m4Id,payload);
