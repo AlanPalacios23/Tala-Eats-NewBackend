@@ -9,7 +9,7 @@ import type {Pool} from 'pg';
 export const NATIVE_FOOD_REFUND_APPROVAL='I_APPROVE_ISOLATED_NATIVE_FOOD_FULL_REFUND_ONLY';
 const nativePattern='^(native-food-pickup-|native-food-delivery-|custom-review-)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$';
 export async function receiveNativeFoodRefundIfScopedLab(c:StripeTestLabConfig&{couponFinance?:Pool},host:{authenticated?:boolean;canReconcileStripeTest?:boolean},secret:string,raw:Buffer,signature:string){
- if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||host?.authenticated!==true||host.canReconcileStripeTest!==true)throw Error('NATIVE_FOOD_REFUND_DISABLED');
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||host?.authenticated!==true||host.canReconcileStripeTest!==true)throw Error('NATIVE_FOOD_REFUND_DISABLED');
  await verifyM8TestSignature(secret,raw,signature);
  const event=JSON.parse(raw.toString('utf8')),obj=event.data?.object;
  if(!['refund.created','refund.updated','refund.failed'].includes(event.type))return null;
@@ -27,7 +27,7 @@ export async function receiveNativeFoodRefundIfScopedLab(c:StripeTestLabConfig&{
   SELECT i.intent_id,i.m1_order_id,i.state,EXISTS(SELECT 1 FROM tala_integration_v2.hosted_checkout_claims q WHERE q.intent_id=i.intent_id) AS claimed
   FROM tala_integration_v2.stripe_test_checkout_intents i WHERE i.m8_payment_id=$1 AND i.idempotency_key ~ $2 LIMIT 2`,[m.payment_id,nativePattern])).rows;
  if(!rows.length)return null;
- if(process.env.TALA_HOSTED_NATIVE_FOOD_REFUND_APPROVAL!==NATIVE_FOOD_REFUND_APPROVAL)throw Error('NATIVE_FOOD_REFUND_DISABLED');
+ if(process.env.TALA_HOSTED_NATIVE_FOOD_REFUND_APPROVAL!==NATIVE_FOOD_REFUND_APPROVAL||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('NATIVE_FOOD_REFUND_DISABLED');
  const row=rows[0]!;
  if(rows.length!==1||!row.claimed||row.state!=='verified'||!row.m1_order_id||obj.metadata?.m8_refund_id!==m.refund_id||!await hasStripeTestRefundFence(c.ordersPool,row.m1_order_id))throw Error('NATIVE_FOOD_REFUND_SCOPE');
  // Acknowledge only after M8 durably ingests the signed event. A retry after
