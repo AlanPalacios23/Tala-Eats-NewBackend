@@ -1823,6 +1823,51 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      assert.deepEqual(await physical(f.config,offer),{m6:3,m1:3});
      assert.equal((await pool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[app.hold_id])).rows[0]?.operation_id,pending.intentId);
      assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[app.hold_id])).rowCount,0);
+     // Seed only the issuance records a future certified executor would create.
+     // Transport is synthetic; reconciliation and all domain DB writes are real LAB.
+     const terminalFlags={...accountingFlags,...previewFlags,TALA_NATIVE_DELIVERY_COUPON_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_TERMINAL_ONLY',TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_TERMINAL_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'};
+     const priorTerminal=Object.fromEntries(Object.keys(terminalFlags).map(k=>[k,process.env[k]]));
+     const terminalFinance=new pg.Pool({connectionString:process.env.FINANCE_CI_URL,max:4});
+     try{
+      Object.assign(process.env,terminalFlags);
+      const nextDelivery={...delivery,cart:{...offer.cart,lines:offer.cart.lines.map(l=>({...l,quantity:2}))}};
+      const nextQuote=await native.quote(buyer.sessionToken,nextDelivery);
+      const next=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:nextDelivery,review:nextQuote.review,expectedTotalMinor:'10290',confirmed:true});
+      const preview=await previewOwnedDeliveryCouponHostedPlanLab(planCfg,{sessionToken:buyer.sessionToken,orderId:next.orderId,paymentId:next.paymentId,fulfillment:'delivery'});
+      const expiry=Math.floor(Date.parse(preview.holdExpiresAt)/1000)-300;
+      const params=new URLSearchParams(preview.request.body);params.set('expires_at',String(expiry));
+      const fingerprint=createHash('sha256').update(JSON.stringify([preview.request.idempotencyKey,params.toString()])).digest('hex');
+      await pool.query('INSERT INTO tala_integration_v2.hosted_checkout_windows(intent_id,payment_id,request_hash,expires_at) VALUES($1,$2,$3,to_timestamp($4))',[next.intentId,next.paymentId,fingerprint,expiry]);
+      await pool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[next.intentId]);
+      const secret='whsec_'+randomBytes(24).toString('hex'),metadata={order_id:next.orderId,m8_payment_id:next.paymentId};
+      const pi='pi_'+randomBytes(12).toString('hex'),cs='cs_test_'+randomBytes(12).toString('hex');
+      const sign=(type:string,obj:Record<string,unknown>)=>{const raw=Buffer.from(JSON.stringify({id:'evt_'+randomBytes(12).toString('hex'),type,livemode:false,data:{object:obj}}));const stamp=Math.floor(Date.now()/1000);return {raw,signature:'t='+stamp+',v1='+createHmac('sha256',secret).update(String(stamp)+'.').update(raw).digest('hex')};};
+      const remote={id:cs,object:'checkout.session',livemode:false,mode:'payment',client_reference_id:next.orderId,status:'complete',payment_status:'paid',payment_intent:pi,currency:'mxn',amount_total:10290,expires_at:expiry,metadata};
+      const intentEvent=sign('payment_intent.succeeded',{id:pi,object:'payment_intent',livemode:false,status:'succeeded',currency:'mxn',amount:10290,amount_received:10290,metadata});
+      const sessionEvent=sign('checkout.session.completed',remote);
+      const {createHostedTestClient}=await import('../adapters/hosted-test-client-lab.js');
+      const {reconcileHostedPaidLab}=await import('../adapters/hosted-paid-reconcile-lab.js');
+      let mismatch=true,gets=0;
+      const client=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{assert.equal(options?.method,'GET');gets++;return Response.json(mismatch?{...remote,amount_total:10289}:remote);}});
+      const authority={authenticated:true,canReconcileHostedTest:true},request={intentId:next.intentId,secret,sessionEvent,intentEvent,fulfillment:'delivery' as const};
+      const terminalCfg={...cfg,financePool:terminalFinance};
+      delete process.env.TALA_NATIVE_DELIVERY_COUPON_TERMINAL_APPROVAL;
+      await assert.rejects(reconcileHostedPaidLab(terminalCfg,client,authority,request),/COUPON_TERMINAL_DISABLED/);
+      assert.equal(gets,0);
+      Object.assign(process.env,terminalFlags);
+      await assert.rejects(reconcileHostedPaidLab(terminalCfg,client,authority,request));
+      assert.equal((await terminalFinance.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[next.orderId])).rowCount,0);
+      mismatch=false;
+      const paid=await reconcileHostedPaidLab(terminalCfg,client,authority,request);
+      assert.equal(paid.status,'received');
+      const replay=await reconcileHostedPaidLab(terminalCfg,client,authority,request);
+      assert.equal(replay.status,'received');
+      const rows=(await terminalFinance.query('SELECT snapshot FROM tala_finance_v2.journals WHERE order_id=$1',[next.orderId])).rows;
+      assert.equal(rows.length,1);assert.equal(rows[0].snapshot.totalMinor,'10290');assert.equal(rows[0].snapshot.driverPayableMinor,'3500');assert.equal(rows[0].snapshot.merchantPayableMinor,'5810');assert.equal(rows[0].snapshot.platformGrossMinor,'980');
+      assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1 AND payment_id=$2',[next.orderId,next.paymentId])).rowCount,1);
+      assert.deepEqual(await physical(f.config,offer),{m6:1,m1:1});
+     }finally{await terminalFinance.end();for(const [k,v] of Object.entries(priorTerminal)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+
     }finally{for(const [k,v] of Object.entries(localCouponPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
     const inboxFlags={...planFlags,TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_EVIDENCE_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_RESERVATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_RESERVATION_ONLY',TALA_NATIVE_FOOD_DELIVERY_TIP_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_TIP_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_HOSTED_NATIVE_DELIVERY_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_DURABLE_INBOX_ONLY'};
     const beforeInbox=Object.fromEntries(Object.keys(inboxFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,inboxFlags);

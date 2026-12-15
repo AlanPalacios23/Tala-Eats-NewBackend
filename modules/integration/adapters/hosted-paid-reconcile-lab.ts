@@ -12,13 +12,14 @@ import {requireApprovedV4Snapshot,requireApprovedDineInSnapshot} from '../src/po
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
 import {verifyM8TestSignature,ingestM8StripeTestWebhook,verifyReceivedM8TestSignature,ingestReceivedM8TestWebhook} from './m8-test-boundary.js';
-import {reconcileStripeTestLabPickup,reconcileStripeTestLabDelivery,reconcileStripeTestLabDineIn,reconcileCouponStripeTestLabPickup,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
+import {reconcileStripeTestLabPickup,reconcileStripeTestLabDelivery,reconcileStripeTestLabDineIn,reconcileCouponStripeTestLabPickup,reconcileCouponStripeTestLabDelivery,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {cancelExpiredHostedLabOrder} from '../m1-extension/stripe-test-orders.js';
 import {inspectM6StockHold,releaseM6BranchStock} from '../m6-extension/reservations.js';
 import {verifyBoundNativeCustomDeliveryLab} from './native-custom-delivery-evidence-lab.js';
 import {verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
-import {checkCouponApplicationLab,couponSettlementGuard} from './crece-coupon-consumption-lab.js';
+import {checkCouponApplicationLab,couponSettlementGuard,deliveryCouponSettlementGuard} from './crece-coupon-consumption-lab.js';
 import {createCustomHostedSignedInboxLab,createNativeDeliverySignedInboxLab} from './telegram-native-food-signed-inbox-lab.js';
+import {COUPON_ORDER_POLICY,requireCouponOrderSnapshot} from '../src/crece-coupon-order-policy.js';
 type Config=StripeTestLabConfig&{financePool?:Pool};
 const customKey=/^custom-review-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 type CustomIntent={m1_order_id:string;m8_payment_id:string;m4_customer_id:string;m1_buyer_id:string;idempotency_key:string;store_id:string;branch_id:string;expires:number};
@@ -41,23 +42,33 @@ async function verifyCustomTerminal(c:Config,db:PoolClient,id:string,row:CustomI
  return q.application;
 }
 const deliveryKey=/^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-async function verifyDeliveryTerminal(c:Config,db:Pool|PoolClient,id:string,row:CustomIntent&{request_hash:string},order:{restaurant_id:string;buyer_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null},hold:NonNullable<Awaited<ReturnType<typeof inspectM6StockHold>>>){
+async function verifyDeliveryTerminal(c:Config,db:Pool|PoolClient,id:string,row:CustomIntent&{request_hash:string},order:{restaurant_id:string;buyer_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null;status:string},hold:NonNullable<Awaited<ReturnType<typeof inspectM6StockHold>>>,terminal:'paid'|'expired'){
  if(!deliveryKey.test(row.idempotency_key)||Math.floor(Date.parse(hold.expiresAt)/1000)-300!==row.expires||(hold.state==='confirmed'?hold.orderId!==row.m1_order_id:hold.orderId!==null)||typeof order.delivery_address!=='string'||!order.delivery_address.startsWith('Destino ficticio ')||await hasStripeTestRefundFence(c.ordersPool,row.m1_order_id))throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
  const pricing=normalizeDeliveryPricing(order.price_snapshot.deliveryPricing as DeliveryPricingEvidence|undefined,'delivery');
  if(!pricing||order.price_snapshot.tipMinor!==(pricing.tipMinor??'0'))throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
- requireApprovedV4Snapshot(order.price_snapshot,'delivery',order.total_minor);
+ const coupon=order.price_snapshot.policyVersion===COUPON_ORDER_POLICY?requireCouponOrderSnapshot(order.price_snapshot,order.total_minor,'delivery'):null;
+ if(coupon){
+  deliveryCouponSettlementGuard();
+  if(process.env.TALA_NATIVE_DELIVERY_COUPON_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_TERMINAL_ONLY'||!c.financePool||order.price_snapshot.customizationEvidenceId===undefined)throw Error('M13_NATIVE_DELIVERY_COUPON_TERMINAL_DISABLED');
+  await local(c.financePool,'tala_finance_v2_test');
+ }else requireApprovedV4Snapshot(order.price_snapshot,'delivery',order.total_minor);
  await assertStoredM1OrderLines(c.ordersPool,row.m1_order_id,order.price_snapshot);
  const scoped=await c.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND buyer_id=$2 AND idempotency_key=$3',[row.m1_order_id,row.m1_buyer_id,row.idempotency_key]);
  const binding=await db.query("SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs r WHERE r.intent_id=$1 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=r.intent_id) AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=r.intent_id)",[id]);
  const stock=await c.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,row.store_id,row.branch_id]);
  if(scoped.rowCount!==1||binding.rowCount!==1||stock.rowCount!==1)throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
- if(order.price_snapshot.customizationEvidenceId!==undefined){await verifyBoundNativeCustomDeliveryLab(db,c.restaurantsPool,{...row,intent_id:id},{...order,id:row.m1_order_id},hold);return;}
+ if(order.price_snapshot.customizationEvidenceId!==undefined){
+  const evidence=await verifyBoundNativeCustomDeliveryLab(db,c.restaurantsPool,{...row,intent_id:id},{...order,id:row.m1_order_id},hold,coupon?terminal:false);
+  if(coupon&&!evidence.custom.coupon)throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
+  return coupon?.application??null;
+ }
  const links=(await db.query<{m6_variant_id:string;m1_product_id:string;m1_restaurant_id:string}>('SELECT m6_variant_id,m1_product_id,m1_restaurant_id FROM tala_integration_v2.variant_catalog_links WHERE m6_store_id=$1 AND m6_branch_id=$2 AND m6_variant_id=ANY($3::uuid[])',[row.store_id,row.branch_id,hold.lines.map(l=>l.variantId)])).rows;
  const frozen=order.price_snapshot.lines as {productId:string;quantity:number;unitMinor:string;name?:string}[];
  if(!Array.isArray(frozen)||frozen.length!==hold.lines.length||links.length!==hold.lines.length||links.some(l=>{const h=hold.lines.find(x=>x.variantId===l.m6_variant_id),f=frozen.find(x=>x.productId===l.m1_product_id);return l.m1_restaurant_id!==order.restaurant_id||!h||!f||h.quantity!==f.quantity||h.priceMinor!==f.unitMinor||h.name!==f.name;}))throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
  const lines=hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion})).sort((a,b)=>a.variantId.localeCompare(b.variantId));
  const hash=createHash('sha256').update(JSON.stringify({storeId:row.store_id,branchId:row.branch_id,lines,paymentMethod:'stripe_test',fulfillment:'delivery',deliveryAddress:order.delivery_address,deliveryPricing:pricing})).digest('hex');
  if(hash!==row.request_hash)throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
+ return null;
 }
 const object=(v:unknown):Record<string,unknown>=>{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('M13_HOSTED_EVENT_INVALID');return v as Record<string,unknown>;};
 type Signed={raw:Buffer;signature:string;receivedAt?:number};
@@ -139,7 +150,7 @@ export async function reconcileHostedPaidLab(c:Config,client:ReturnType<typeof c
   }else requireApprovedDineInSnapshot(order.price_snapshot,order.total_minor);
   await assertStoredM1OrderLines(c.ordersPool,row.m1_order_id,order.price_snapshot);
  }
- if(delivery)await verifyDeliveryTerminal(c,c.integrationPool,id,row,order,hold);
+ const deliveryCoupon=delivery?await verifyDeliveryTerminal(c,c.integrationPool,id,row,order,hold,'paid'):null;
  const customCoupon=customPickup?await (async()=>{
   const db=await c.integrationPool.connect();
   try{return await verifyCustomTerminal(c,db,id,row,order,hold,'paid');}finally{db.release();}
@@ -183,6 +194,7 @@ export async function reconcileHostedPaidLab(c:Config,client:ReturnType<typeof c
  // handler owns the durable FundsConfirmed fact and M11 owns M1/M6 reconciliation.
  if(input.intentEvent.receivedAt!==undefined)await ingestReceivedM8TestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature,input.intentEvent.receivedAt);
  else await ingestM8StripeTestWebhook(c.paymentsPool,input.secret,input.intentEvent.raw,input.intentEvent.signature);
+ if(deliveryCoupon)return reconcileCouponStripeTestLabDelivery({...c,financePool:c.financePool!},{authenticated:true,canReconcileStripeTest:true},id);
  if(customCoupon)return reconcileCouponStripeTestLabPickup({...c,financePool:c.financePool!},{authenticated:true,canReconcileStripeTest:true},id);
  return delivery?reconcileStripeTestLabDelivery(c,{authenticated:true,canReconcileStripeTest:true},id):mode==='dine_in'?reconcileStripeTestLabDineIn(c,{authenticated:true,canReconcileStripeTest:true},id):reconcileStripeTestLabPickup(c,{authenticated:true,canReconcileStripeTest:true},id);
 }
@@ -240,8 +252,8 @@ export async function reconcileHostedExpiredLab(c:Config,client:ReturnType<typeo
    await assertStoredM1OrderLines(c.ordersPool,row.m1_order_id,order.price_snapshot);
    dineInSessionId=b.session_id;
   }
-  if(delivery)await verifyDeliveryTerminal(c,db,id,row,order,hold);
-  const customCoupon=customPickup?await verifyCustomTerminal(c,db,id,row,order,hold,'expired'):null;
+  const deliveryCoupon=delivery?await verifyDeliveryTerminal(c,db,id,row,order,hold,'expired'):null;
+  const customCoupon=customPickup?await verifyCustomTerminal(c,db,id,row,order,hold,'expired'):deliveryCoupon;
   const expected={orderId:row.m1_order_id,paymentId:row.m8_payment_id,totalMinor:order.total_minor,expires:row.expires};
   const meta=object(e.o.metadata);
   if(e.o.id!==row.session_id||e.o.client_reference_id!==expected.orderId||meta.order_id!==expected.orderId||meta.m8_payment_id!==expected.paymentId||e.o.mode!=='payment'||e.o.currency!=='mxn'||e.o.amount_total!==Number(expected.totalMinor)||e.o.expires_at!==expected.expires)throw Error('M13_HOSTED_EVENT_MISMATCH');
