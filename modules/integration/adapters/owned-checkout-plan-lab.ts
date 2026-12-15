@@ -142,9 +142,10 @@ export async function prepareOwnedCustomHostedPickupLab(config:CheckoutPlanLabCo
  return {...pending,totalMinor:plan.snapshot.totalMinor,checkoutExpiresAt:window.expiresAt,executable:false as const,paymentConfirmed:false as const,commercialReady:false as const};
 }
 
+type CustomPending={intentId:string;orderId:string;paymentId:string;totalMinor:string;checkoutExpiresAt:string;status:'awaiting_payment';customPickup:true;testOnly:true;commercialReady:false;paymentConfirmed:false};
 /** Recover only a buyer's existing local custom reservation. No write,
  * new deadline or inference that missing provider evidence means unpaid. */
-export async function recoverOwnedCustomHostedPickupLab(config:CheckoutPlanLabConfig,sessionToken:string){
+export async function recoverOwnedCustomHostedPickupLab(config:CheckoutPlanLabConfig,sessionToken:string,repairMissingWindow=false):Promise<CustomPending|null>{
  if(!hostedWindowEnabled()||process.env.TALA_HOSTED_CUSTOM_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('M11_CUSTOM_HOSTED_PLAN_DISABLED');
  await Promise.all([check(config.usersPool,'tala_users_v2_test'),check(config.integrationPool,'tala_integration_v2_test')]);
  const actor=await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
@@ -159,9 +160,35 @@ export async function recoverOwnedCustomHostedPickupLab(config:CheckoutPlanLabCo
  if(!rows.length)return null;
  if(rows.length!==1)throw Error('M11_CUSTOM_HOSTED_MULTIPLE_PENDING');
  const r=rows[0]!;
- if(r.nonissuance||r.state!=='payment_created'||!r.m1_order_id||!r.m8_payment_id||!r.expires_at||!r.request_hash||r.expires_at.getTime()<=Date.now())throw Error('M11_CUSTOM_HOSTED_RECONCILIATION_REQUIRED');
+ if(r.nonissuance||r.state!=='payment_created'||!r.m1_order_id||!r.m8_payment_id)throw Error('M11_CUSTOM_HOSTED_RECONCILIATION_REQUIRED');
+ if(!r.expires_at&&!r.request_hash&&repairMissingWindow){
+  if(process.env.TALA_HOSTED_CUSTOM_WINDOW_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_WINDOW_RECOVERY_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY')throw Error('M11_CUSTOM_HOSTED_WINDOW_RECOVERY_DISABLED');
+  await repairOwnedCustomHostedWindow(config,{sessionToken,orderId:r.m1_order_id,paymentId:r.m8_payment_id},r.intent_id);
+  return recoverOwnedCustomHostedPickupLab(config,sessionToken);
+ }
+ if(!r.expires_at||!r.request_hash||r.expires_at.getTime()<=Date.now())throw Error('M11_CUSTOM_HOSTED_RECONCILIATION_REQUIRED');
  const plan=await prepareOwnedCheckoutPlanLab(config,{sessionToken,orderId:r.m1_order_id,paymentId:r.m8_payment_id});
  const expires=Math.floor(r.expires_at.getTime()/1000),body=new URLSearchParams(plan.request.body);body.set('expires_at',String(expires));
  if(!plan.customPickup||plan.intentId!==r.intent_id||expires+300!==Math.floor(Date.parse(plan.holdExpiresAt)/1000)||createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex')!==r.request_hash)throw Error('M11_CUSTOM_HOSTED_PLAN_MISMATCH');
  return {intentId:r.intent_id,orderId:r.m1_order_id,paymentId:r.m8_payment_id,totalMinor:plan.snapshot.totalMinor,checkoutExpiresAt:r.expires_at.toISOString(),status:'awaiting_payment' as const,customPickup:true as const,testOnly:true as const,commercialReady:false as const,paymentConfirmed:false as const};
+}
+
+/** A committed M1/M8 purchase with an active original M6 hold may have lost
+ * only the window write. Reconstruct it under the existing buyer/key lock.
+ * Never recreate a hold, payment, order, claim or provider session. */
+async function repairOwnedCustomHostedWindow(config:CheckoutPlanLabConfig,input:OwnedInput,intentId:string){
+ const initial=await prepareOwnedCheckoutPlanLab(config,input);
+ if(!initial.customPickup||initial.intentId!==intentId)throw Error('M11_CUSTOM_HOSTED_PLAN_MISMATCH');
+ const db=await config.integrationPool.connect();let lock:string|undefined,locked=false,destroy=false;
+ try{
+  const row=(await db.query<{m1_buyer_id:string;idempotency_key:string}>('SELECT m1_buyer_id,idempotency_key FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[intentId])).rows[0];
+  if(!row)throw Error('M11_CUSTOM_HOSTED_RECONCILIATION_REQUIRED');
+  lock=row.m1_buyer_id+'|'+row.idempotency_key;
+  await db.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);locked=true;
+  const plan=await prepareOwnedCheckoutPlanLab(config,input);
+  if(!plan.customPickup||plan.intentId!==intentId||plan.holdExpiresAt!==initial.holdExpiresAt||plan.request.body!==initial.request.body)throw Error('M11_CUSTOM_HOSTED_PLAN_MISMATCH');
+  const conflicts=await db.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1',[intentId]);
+  if(conflicts.rowCount)throw Error('M11_CUSTOM_HOSTED_RECONCILIATION_REQUIRED');
+  return await persistWindow(db,input,plan);
+ }finally{if(locked)try{await db.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}db.release(destroy);}
 }

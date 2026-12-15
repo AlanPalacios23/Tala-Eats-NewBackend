@@ -134,7 +134,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
       const evidence=createTelegramCustomCheckoutEvidenceLab(customConfig);
       const host={authenticated:true,canCreateHostedTest:true,canReconcileHostedTest:true};
       pickupCheckout.recover=async token=>{
-       const plain=await pickup.recover(token),custom=await recoverOwnedCustomHostedPickupLab(customConfig,token);
+       const plain=await pickup.recover(token),custom=await recoverOwnedCustomHostedPickupLab(customConfig,token,env.TALA_HOSTED_CUSTOM_WINDOW_RECOVERY_APPROVAL==='I_APPROVE_ISOLATED_HOSTED_CUSTOM_WINDOW_RECOVERY_ONLY');
        if(plain&&custom)throw Error('TELEGRAM_NATIVE_PICKUP_MULTIPLE_PENDING');
        return custom??plain;
       };
