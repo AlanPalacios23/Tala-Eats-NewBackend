@@ -1372,6 +1372,18 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
   assert.ok(actualQuote.pricing&&actualQuote.pricing.distanceMeters>=1570&&actualQuote.pricing.distanceMeters<=1574);
   assert.equal(actualQuote.quote.deliveryFeeMinor,String(2000+Math.ceil(actualQuote.pricing!.distanceMeters*500/1000)));
   assert.equal((await actual.confirm(buyer.sessionToken,nativeInput,actualQuote.review)).estimateConfirmed,true);
+  // Reuse the private route adapter contract with a deterministic LAB route.
+  const roadEnv={...process.env,TALA_TELEGRAM_NATIVE_FOOD_DISTANCE_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_DISTANCE_ONLY',TELEGRAM_NATIVE_FOOD_TARIFF_VERSION:'distance-lab-road-v1',TELEGRAM_NATIVE_FOOD_TARIFF_BASE_MINOR:'2000',TELEGRAM_NATIVE_FOOD_TARIFF_PER_KM_MINOR:'500',TELEGRAM_NATIVE_FOOD_TARIFF_MAX_METERS:'5000',TALA_NATIVE_FOOD_ROAD_TARIFF_APPROVAL:'I_APPROVE_ISOLATED_LOCAL_ROAD_TARIFF_ONLY',TALA_OSRM_ROUTE_APPROVAL:'I_APPROVE_LOCAL_LAB_ROUTE_PREVIEW_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TELEGRAM_NATIVE_FOOD_ROAD_OSRM_PORT:'15555'};
+  let roadMeters=3200,roadDown=false;
+  const roadConfig=nativeFoodDistanceConfig(roadEnv,async()=>{throw Error('FORBIDDEN_FALLBACK');},async()=>async()=>{if(roadDown)throw Error('ROAD_UNAVAILABLE');return {source:'osrm_local_lab',distanceMeters:roadMeters,commercialReady:false,trafficVerified:false};});
+  const roadPreview=createNativeFoodDeliveryPreviewLab({...nativeConfig,deliveryTariff:roadConfig});
+  const roadQuote=await roadPreview.quote(buyer.sessionToken,nativeInput);
+  assert.equal(roadQuote.tariffVersion,'distance-lab-road-v1');assert.equal(roadQuote.pricing?.distanceMeters,3200);assert.equal(roadQuote.quote.deliveryFeeMinor,'3600');assert.equal(roadQuote.quote.totalMinor,'7345');
+  assert.equal((await roadPreview.confirm(buyer.sessionToken,nativeInput,roadQuote.review)).estimateConfirmed,true);
+  roadMeters=3300;
+  await assert.rejects(roadPreview.confirm(buyer.sessionToken,nativeInput,roadQuote.review),/REVIEW_CHANGED/);
+  roadDown=true;await assert.rejects(roadPreview.quote(buyer.sessionToken,nativeInput),/ROAD_UNAVAILABLE/);
+  assert.deepEqual(await physical(f.config,s),{m6:5,m1:5});
   assert.deepEqual(await physical(f.config,s),{m6:5,m1:5});
   const canonical=await previewTelegramCanonicalDeliveryLab(config,input);
   assert.equal(canonical.totals.totalMinor,'7645');assert.equal(canonical.totals.tipMinor,'0');assert.equal(canonical.source,'canonical_fixed_lab_tariff');
