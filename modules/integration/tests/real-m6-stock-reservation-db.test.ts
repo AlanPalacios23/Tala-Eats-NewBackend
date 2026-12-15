@@ -1441,6 +1441,27 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
     delete process.env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_APPROVAL;
     await assert.rejects(persistOwnedHostedWindowLab(planCfg,planInput),/WINDOW_DISABLED/);
     process.env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_APPROVAL=planFlags.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_APPROVAL;
+    const {recoverOwnedNativeDeliveryLab}=await import('../adapters/owned-checkout-plan-lab.js');
+    const {repairCommittedNativeFoodDeliveryLab}=await import('../adapters/stripe-test-checkout-lab.js');
+    assert.equal(await recoverOwnedNativeDeliveryLab(planCfg,other.sessionToken),null);
+    await assert.rejects(recoverOwnedNativeDeliveryLab(planCfg,buyer.sessionToken),/RECONCILIATION_REQUIRED/);
+    const recoveryFlags={TALA_HOSTED_NATIVE_DELIVERY_COMMITTED_RECOVERY_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COMMITTED_RECOVERY_ONLY',TALA_HOSTED_NATIVE_DELIVERY_WINDOW_RECOVERY_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_WINDOW_RECOVERY_ONLY'};
+    const priorRecovery=Object.fromEntries(Object.keys(recoveryFlags).map(k=>[k,process.env[k]]));
+    try{
+     await f.config.integrationPool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='reserved',m1_order_id=NULL,m8_payment_id=NULL WHERE intent_id=$1",[pending.intentId]);
+     delete process.env.TALA_HOSTED_NATIVE_DELIVERY_COMMITTED_RECOVERY_APPROVAL;
+     delete process.env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_RECOVERY_APPROVAL;
+     await assert.rejects(recoverOwnedNativeDeliveryLab(planCfg,buyer.sessionToken,true),/RECONCILIATION_REQUIRED/);
+     Object.assign(process.env,recoveryFlags);
+     await assert.rejects(repairCommittedNativeFoodDeliveryLab(planCfg,{sessionToken:other.sessionToken,intentId:pending.intentId}),/RECOVERY_REQUIRED/);
+     const recovered=await recoverOwnedNativeDeliveryLab(planCfg,buyer.sessionToken,true);
+     assert.ok(recovered);assert.equal(recovered.orderId,pending.orderId);assert.equal(recovered.paymentId,pending.paymentId);assert.equal(recovered.totalMinor,'7245');assert.equal(recovered.paymentConfirmed,false);
+     assert.deepEqual(await recoverOwnedNativeDeliveryLab(planCfg,buyer.sessionToken),recovered);
+     assert.equal(Math.floor(Date.parse(recovered.checkoutExpiresAt)/1000),Math.floor(Date.parse(plan.holdExpiresAt)/1000)-300);
+     assert.deepEqual(await physical(f.config,newOffer),{m6:3,m1:3});
+     assert.equal((await paymentsPool.query('SELECT 1 FROM tala_payments_v2.payments WHERE id=$1',[pending.paymentId])).rowCount,1);
+     await assert.rejects(repairCommittedNativeFoodDeliveryLab(planCfg,{sessionToken:buyer.sessionToken,intentId:pending.intentId}),/RECOVERY_REQUIRED/);
+    }finally{for(const [k,v] of Object.entries(priorRecovery)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
     const window=await persistOwnedHostedWindowLab(planCfg,planInput);
     assert.equal(window.providerSessionCreated,false);assert.equal(window.executable,false);
     assert.deepEqual(await persistOwnedHostedWindowLab(planCfg,planInput),window);
