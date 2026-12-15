@@ -6,6 +6,7 @@ import {resolveLinkedBuyer} from './catalog-checkout-lab.js';
 import {readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
 import {requireVerifiedOrder} from './telegram-operator-lab.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
+import {requireCommittedNativeCustomDeliveryLab} from './native-custom-delivery-evidence-lab.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import type {CheckoutPlanLabConfig} from './owned-checkout-plan-lab.js';
 export const NATIVE_FOOD_ORDER_READ_APPROVAL='I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY';
@@ -49,6 +50,7 @@ export async function readBoundNativeFoodOrderLab(c:Pick<CheckoutPlanLabConfig,'
     payment.stripeTestFacts.filter(f=>f.type==='FundsConfirmed.v1'&&f.source==='stripe_test'&&f.currency==='MXN'&&f.refundId===null&&f.amountCents===payment.amountCents).length!==1||
     payment.stripeTestFacts.filter(f=>f.type==='ProviderRefundConfirmed.v1'&&f.source==='stripe_test'&&f.currency==='MXN'&&f.refundId===refund.id&&f.amountCents===payment.amountCents).length!==1||
     hold?.state!=='released')throw Error('TELEGRAM_NATIVE_FOOD_ORDER_UNVERIFIED');
+  if(mode==='delivery')await requireCommittedNativeCustomDeliveryLab(c,receipt.orderId,row.intent_id);
  }
  return {...receipt,testOnly:true as const,commercialReady:false as const};
 }
