@@ -13,7 +13,7 @@ import {createHash} from 'node:crypto';
 import {quoteOrder} from '../../../src/modules/orders/pricing.js';
 import {createTelegramCustomCheckoutEvidenceLab,verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
 import {reserveCustomizedCouponLab,bindCustomizedCouponApplicationLab} from './telegram-custom-coupon-reservation-lab.js';
-import {COUPON_ORDER_POLICY,type CouponApplication} from '../src/crece-coupon-order-policy.js';
+import {COUPON_ORDER_POLICY,requireCouponOrderSnapshot,type CouponApplication} from '../src/crece-coupon-order-policy.js';
 import {checkCouponApplicationLab,recordCouponConsumptionLab,couponSettlementGuard,checkCouponRefundLab,compensateCouponRefundLab} from './crece-coupon-consumption-lab.js';
 import type {CustomOrderEvidence} from '../m1-extension/stripe-test-orders.js';
 import type {Pool,PoolClient} from 'pg';
@@ -1162,11 +1162,12 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
   }
   const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null}>('SELECT id,restaurant_id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot,delivery_address FROM tala_core_v2.orders WHERE id=$1',[orderId])).rows[0];
   if(!o||o.buyer_id!==i.m1_buyer_id||o.payment_method!=='stripe'||o.fulfillment!==(mode==='dine_in'?'dine_in':delivery?'delivery':'pickup')||(mode==='custom'&&o.price_snapshot.customizationEvidenceId!==i.idempotency_key.slice('custom-review-'.length))||!((o.status==='awaiting_payment'&&o.payment_status==='pending')||(o.status==='cancelled'&&o.payment_status==='failed')))throw Error('M11_CUSTOM_UNPAID_ORDER_INVALID');
-  const coupon=mode==='custom'&&o.price_snapshot.policyVersion===COUPON_ORDER_POLICY?await checkCouponApplicationLab(c,{...i,m1_order_id:o.id},o):null;
+  const deliveryCoupon=delivery&&o.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
+  const coupon=mode==='custom'&&o.price_snapshot.policyVersion===COUPON_ORDER_POLICY?await checkCouponApplicationLab(c,{...i,m1_order_id:o.id},o):deliveryCoupon?requireCouponOrderSnapshot(o.price_snapshot,o.total_minor,'delivery'):null;
   const configured=mode==='dine_in'&&i.idempotency_key.startsWith('configured-review-');
   if(configured&&process.env.TALA_DINE_IN_CONFIGURED_CANCEL_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_CANCEL_ONLY')throw new IntegrationError('DINE_IN_CONFIGURED_CANCEL_DISABLED');
   if(mode==='dine_in'&&!configured)requireApprovedDineInSnapshot(o.price_snapshot,o.total_minor);
-  else if(native||(mode==='custom'&&!coupon))requireApprovedV4Snapshot(o.price_snapshot,delivery?'delivery':'pickup',o.total_minor);
+  else if(!coupon&&(native||mode==='custom'))requireApprovedV4Snapshot(o.price_snapshot,delivery?'delivery':'pickup',o.total_minor);
   else if(coupon&&(await c.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[coupon.application.holdId])).rowCount)throw Error('M11_CUSTOM_UNPAID_ALREADY_CONSUMED');
   await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
   const hold=await inspectM6StockHold(config.restaurantsPool,id);
@@ -1186,7 +1187,8 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    if(scoped.rowCount!==1||hold.orderId!==null)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    const mapped=await mapping(c,{storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))});
    const configuredEvidence=configured?await verifyBoundConfiguredOrderLab(c,i,o,hold):null;
-   const deliveryEvidence=delivery&&o.price_snapshot.customizationEvidenceId!==undefined?await verifyBoundNativeCustomDeliveryLab(c,config.restaurantsPool,i,o,hold):null;
+   const deliveryEvidence=delivery&&o.price_snapshot.customizationEvidenceId!==undefined?await verifyBoundNativeCustomDeliveryLab(c,config.restaurantsPool,i,o,hold,deliveryCoupon?'nonissuance':false):null;
+   if(deliveryCoupon&&!deliveryEvidence?.custom.coupon)throw Error('NATIVE_DELIVERY_COUPON_NONISSUANCE_CONFLICT');
    const frozen=configuredEvidence?.plan.baseLines??deliveryEvidence?.baseLines??o.price_snapshot.lines as FrozenOfferLine[];
    if(mapped.restaurantId!==o.restaurant_id||frozen.length!==hold.lines.length||mapped.links.some(link=>{
     const h=hold.lines.find(l=>l.variantId===link.variantId),f=frozen.find(l=>l.productId===link.productId);
