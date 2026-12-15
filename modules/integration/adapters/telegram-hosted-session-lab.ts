@@ -270,29 +270,7 @@ export async function issueNativeDeliveryHostedLinkLab(c:CheckoutPlanLabConfig,c
  try{
   const intent=(await db.query<{m1_buyer_id:string;idempotency_key:string}>(`SELECT m1_buyer_id,idempotency_key FROM tala_integration_v2.stripe_test_checkout_intents
    WHERE intent_id=$1 AND m1_order_id=$2 AND m8_payment_id=$3 AND state='payment_created'
-   AND idempotency_key ~ '^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}db:PoolClient,client:Client,p:{orderId:string;paymentId:string},plan:Awaited<ReturnType<typeof prepareOwnedCheckoutPlanLab>>,customAuthorized=false,deliveryAuthorized=false){
-  if((plan.snapshot.quote.fulfillment==='delivery')!==deliveryAuthorized)throw Error('M13_NATIVE_DELIVERY_LINK_DISABLED');
-  // Until signed custom terminal handling is wired, the local reservation
-  // must never turn into a provider claim through the legacy generic path.
-  if(Boolean(plan.customPickup)!==customAuthorized)throw Error('M11_CUSTOM_HOSTED_TERMINAL_NOT_CERTIFIED');
-  const row=(await db.query<{request_hash:string;expires:number;session_id:string|null}>(`SELECT w.request_hash,extract(epoch from w.expires_at)::int AS expires,s.session_id FROM tala_integration_v2.hosted_checkout_windows w LEFT JOIN tala_integration_v2.hosted_checkout_sessions s ON s.intent_id=w.intent_id WHERE w.intent_id=$1 AND w.payment_id=$2`,[plan.intentId,p.paymentId])).rows[0];
-  if(!row)throw Error('M13_HOSTED_WINDOW_REQUIRED');
-  const body=new URLSearchParams(plan.request.body);body.set('expires_at',String(row.expires));
-  const fingerprint=createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex');
-  if(fingerprint!==row.request_hash||row.expires+300!==Math.floor(Date.parse(plan.holdExpiresAt)/1000))throw Error('M13_HOSTED_WINDOW_CONFLICT');
-  if(row.session_id){
-   const status=await client.retrieve(row.session_id,{orderId:p.orderId,paymentId:p.paymentId,totalMinor:plan.snapshot.totalMinor,expires:row.expires});
-   return {sessionId:status.sessionId,status:status.status,paymentConfirmed:false as const,providerSessionCreated:true as const,replayed:true as const,commercialReady:false as const,testOnly:true as const};
-  }
-  // Claim persists even if the remote response is lost. A retry must use
-  // the original digest and Stripe key, never a new session or expiry.
-  await db.query("INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1) ON CONFLICT DO NOTHING",[plan.intentId]);
-  const result=await client.create(plan.snapshot,body.toString(),row.expires);
-  await db.query("INSERT INTO tala_integration_v2.hosted_checkout_sessions(intent_id,session_id) VALUES($1,$2) ON CONFLICT(intent_id) DO NOTHING",[plan.intentId,result.sessionId]);
-  const saved=(await db.query<{session_id:string}>("SELECT session_id FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1",[plan.intentId])).rows[0];
-  if(saved?.session_id!==result.sessionId)throw Error('M13_HOSTED_SESSION_CONFLICT');
-  return {sessionId:result.sessionId,status:'open',paymentConfirmed:false as const,providerSessionCreated:true as const,replayed:false as const,commercialReady:false as const,testOnly:true as const};
-}
+   AND idempotency_key ~ '^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
 `,[initial.intentId,initial.orderId,initial.paymentId])).rows[0];
   if(!intent)throw Error('M13_NATIVE_DELIVERY_ORDER_UNAVAILABLE');
   lock=intent.m1_buyer_id+'|'+intent.idempotency_key;
@@ -342,7 +320,8 @@ export async function issueNativeDeliveryHostedLinkLab(c:CheckoutPlanLabConfig,c
   db.release(destroy);
  }
 }
-async function executeBoundHostedSession(db:PoolClient,client:Client,p:{orderId:string;paymentId:string},plan:Awaited<ReturnType<typeof prepareOwnedCheckoutPlanLab>>,customAuthorized=false){
+async function executeBoundHostedSession(db:PoolClient,client:Client,p:{orderId:string;paymentId:string},plan:Awaited<ReturnType<typeof prepareOwnedCheckoutPlanLab>>,customAuthorized=false,deliveryAuthorized=false){
+  if((plan.snapshot.quote.fulfillment==='delivery')!==deliveryAuthorized)throw Error('M13_NATIVE_DELIVERY_LINK_DISABLED');
   // Until signed custom terminal handling is wired, the local reservation
   // must never turn into a provider claim through the legacy generic path.
   if(Boolean(plan.customPickup)!==customAuthorized)throw Error('M11_CUSTOM_HOSTED_TERMINAL_NOT_CERTIFIED');
