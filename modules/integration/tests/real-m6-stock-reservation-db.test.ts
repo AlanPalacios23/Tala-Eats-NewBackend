@@ -2490,8 +2490,21 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
    try{
     await assert.rejects(expireUncommittedCustomHostedPickupLab(config,host,partialId),/REVIEW_STILL_ACTIVE/);
     await config.integrationPool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET created_at=clock_timestamp()-interval '6 minutes',updated_at=clock_timestamp()-interval '6 minutes' WHERE intent_id=$1",[partialId]);
-    const compensated=await expireUncommittedCustomHostedPickupLab(config,host,partialId);
-    assert.equal(compensated.state,'expired');assert.equal(compensated.replayed,false);
+    const {tickFoodPickupLocalMaintenanceLab}=await import('../adapters/hosted-recovery-worker-lab.js');
+    const maintenanceFlag=process.env.TALA_FOOD_PICKUP_LOCAL_MAINTENANCE_APPROVAL;
+    const maintenanceHost={authenticated:true,canReconcileHostedTest:true};
+    const predecessor=(BigInt('0x'+partialId.replaceAll('-',''))-1n).toString(16).padStart(32,'0');
+    const cursor=[predecessor.slice(0,8),predecessor.slice(8,12),predecessor.slice(12,16),predecessor.slice(16,20),predecessor.slice(20)].join('-');
+    const options={config,host:maintenanceHost,custom:true,limit:1,afterIntentId:cursor};
+    await assert.rejects(tickFoodPickupLocalMaintenanceLab(options),/MAINTENANCE_DISABLED/);
+    process.env.TALA_FOOD_PICKUP_LOCAL_MAINTENANCE_APPROVAL='I_APPROVE_ISOLATED_FOOD_PICKUP_LOCAL_MAINTENANCE_ONLY';
+    try{
+     const stopped=new AbortController();stopped.abort();
+     assert.equal((await tickFoodPickupLocalMaintenanceLab({...options,signal:stopped.signal})).scanned,0);
+     const tick=await tickFoodPickupLocalMaintenanceLab(options);
+     assert.equal(tick.scanned,1);assert.equal(tick.expired,1);assert.equal(tick.failed,0);
+     assert.equal((await config.integrationPool.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1 AND state='expired'",[partialId])).rowCount,1);
+    }finally{if(maintenanceFlag===undefined)delete process.env.TALA_FOOD_PICKUP_LOCAL_MAINTENANCE_APPROVAL;else process.env.TALA_FOOD_PICKUP_LOCAL_MAINTENANCE_APPROVAL=maintenanceFlag;}
     assert.equal((await expireUncommittedCustomHostedPickupLab(config,host,partialId)).replayed,true);
     assert.deepEqual(await physical(config,row),{m6:2,m1:2});
     assert.equal((await config.integrationPool.query("SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1",[partialId])).rowCount,0);
@@ -2504,8 +2517,21 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
    await assert.rejects(cancelUnissuedHostedCustomCheckoutLab(config,host,stranded.intentId,'expired'),/HOLD_STILL_ACTIVE/);
    assert.deepEqual(await physical(config,row),{m6:0,m1:0});
    const expiredAt=Math.floor(Date.now()/1000)-60;
-   await config.restaurantsPool.query('UPDATE tala_restaurants_v2.order_stock_holds SET expires_at=to_timestamp($2) WHERE hold_id=$1',[stranded.intentId,expiredAt]);
-   assert.equal((await cancelUnissuedHostedCustomCheckoutLab(config,host,stranded.intentId,'expired')).replayed,false);
+   const {tickFoodPickupLocalMaintenanceLab}=await import('../adapters/hosted-recovery-worker-lab.js');
+   const flagsMaintenance={TALA_FOOD_PICKUP_LOCAL_MAINTENANCE_APPROVAL:'I_APPROVE_ISOLATED_FOOD_PICKUP_LOCAL_MAINTENANCE_ONLY',TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_PREORDER_EXPIRY_ONLY'};
+   const priorMaintenance=Object.fromEntries(Object.keys(flagsMaintenance).map(k=>[k,process.env[k]]));Object.assign(process.env,flagsMaintenance);
+   try{
+    await config.integrationPool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET created_at=clock_timestamp()-interval '6 minutes',updated_at=clock_timestamp()-interval '6 minutes' WHERE intent_id=$1",[stranded.intentId]);
+    const predecessor=(BigInt('0x'+stranded.intentId.replaceAll('-',''))-1n).toString(16).padStart(32,'0');
+    const cursor=[predecessor.slice(0,8),predecessor.slice(8,12),predecessor.slice(12,16),predecessor.slice(16,20),predecessor.slice(20)].join('-');
+    const options={config,host:{authenticated:true,canReconcileHostedTest:true},custom:true,limit:1,afterIntentId:cursor};
+    const waiting=await tickFoodPickupLocalMaintenanceLab(options);
+    assert.equal(waiting.scanned,1);assert.equal(waiting.waiting,1);assert.equal(waiting.expired,0);assert.equal(waiting.failed,0);
+    assert.deepEqual(await physical(config,row),{m6:0,m1:0});
+    await config.restaurantsPool.query('UPDATE tala_restaurants_v2.order_stock_holds SET expires_at=to_timestamp($2) WHERE hold_id=$1',[stranded.intentId,expiredAt]);
+    const recovered=await tickFoodPickupLocalMaintenanceLab(options);
+    assert.equal(recovered.scanned,1);assert.equal(recovered.expired,1);assert.equal(recovered.failed,0);
+   }finally{for(const [k,v] of Object.entries(priorMaintenance)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
    assert.equal((await cancelUnissuedHostedCustomCheckoutLab(config,host,stranded.intentId,'expired')).replayed,true);
    assert.deepEqual(await physical(config,row),{m6:2,m1:2});
    assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='canceled'",[stranded.paymentId])).rowCount,1);
