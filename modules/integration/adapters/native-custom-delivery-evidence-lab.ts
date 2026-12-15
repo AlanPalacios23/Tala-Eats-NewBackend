@@ -7,10 +7,13 @@ import {requireLabAccountRole} from '../../users/src/auth.js';
 import {resolveLinkedBuyer} from './catalog-checkout-lab.js';
 import {createNativeFoodDeliveryPreviewLab} from './telegram-native-food-delivery-preview-lab.js';
 import {validUuid} from '../src/events.js';
+import {createCreceCouponReservationLab} from './crece-coupon-reservation-lab.js';
+import {previewCreceCoupon} from '../src/crece-coupon-preview.js';
 type Config=Parameters<typeof createNativeFoodDeliveryPreviewLab>[0];
 type Prepare=ReturnType<typeof createNativeFoodDeliveryPreviewLab>['prepareCustomizedCheckout'];
 type Plan=Awaited<ReturnType<Prepare>>;
-type Snapshot=Omit<Plan,'reviewExpires'>;
+type CouponPlan=Awaited<ReturnType<ReturnType<typeof createNativeFoodDeliveryPreviewLab>['prepareCouponCheckout']>>;
+type Snapshot=Omit<Plan,'reviewExpires'>|Omit<CouponPlan,'reviewExpires'>;
 type Row={operation_id:string;m4_customer_id:string;m1_buyer_id:string;fingerprint:string;snapshot_digest:string;snapshot:Snapshot;reviewed_until:Date;recorded_at:Date};
 function stable(v:unknown):unknown{
  if(Array.isArray(v))return v.map(stable);
@@ -48,7 +51,7 @@ export function createNativeCustomDeliveryEvidenceLab(c:Config){
  async record(sessionToken:string,input:Parameters<Prepare>[1],review:Parameters<Prepare>[2],expectedTotalMinor:string){
   guard();
   // No integration connection held while preview independently reads M1/M6/M7.
-  const plan=await preview.prepareCustomizedCheckout(sessionToken,input,review,expectedTotalMinor);
+  const plan=input.couponCode===undefined?await preview.prepareCustomizedCheckout(sessionToken,input,review,expectedTotalMinor):await preview.prepareCouponCheckout(sessionToken,input,review,expectedTotalMinor);
   const {reviewExpires,...snapshot}=plan;
   const hash=digest(snapshot);
   return tx(c,async db=>{
@@ -61,6 +64,27 @@ export function createNativeCustomDeliveryEvidenceLab(c:Config){
    if(!row||reviewExpires<=Date.now()||row.fingerprint!==review.fingerprint||row.snapshot_digest!==hash)throw Error('NATIVE_CUSTOM_DELIVERY_EVIDENCE_CONFLICT');
    return receipt(row,true);
   });
+ },
+ /** Capacity only, from immutable owned evidence. Same operation key on retry.
+  * Unbound holds expire under the existing Crece policy. No stock or money. */
+ async reserveCoupon(sessionToken:string,operationId:string){
+  guard();validUuid(operationId);
+  if(process.env.TALA_NATIVE_DELIVERY_COUPON_HOLD_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_HOLD_ONLY'||process.env.TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REVIEW_ONLY')throw Error('NATIVE_DELIVERY_COUPON_HOLD_DISABLED');
+  const saved=await tx(c,async db=>{
+   const {actor,buyer}=await owner(c,db,sessionToken);
+   const row=(await db.query<Row>(select+'WHERE operation_id=$1 AND m4_customer_id=$2 AND m1_buyer_id=$3',[operationId,actor,buyer])).rows[0];
+   if(!row)throw Error('NATIVE_DELIVERY_COUPON_EVIDENCE_REQUIRED');
+   return receipt(row,true);
+  });
+  const p=saved.snapshot;
+  if(!('coupon' in p)||!p.coupon||Date.parse(saved.firstReviewedUntil)<=Date.now())throw Error('NATIVE_DELIVERY_COUPON_EVIDENCE_REQUIRED');
+  const r=p.coupon;
+  const lines=p.customization.lines.map(l=>({productId:l.productId,unitMinor:l.unitMinor,quantity:p.cart.lines.find(x=>x.variantId===l.variantId)?.quantity}));
+  const q=previewCreceCoupon({proposal:{code:r.code,percentBps:r.percentBps,maxUses:1,expiresOn:r.expiresOn},orderSnapshot:{...p.quote,fulfillment:'delivery',currency:'MXN',lines},orderTotal:r.originalTotalMinor,fulfillment:'delivery',businessDate:r.expiresOn,usedCount:0});
+  if(q.discountMinor!==r.discountMinor||q.illustrativeTotalMinor!==p.expectedTotalMinor||q.illustrativeTotalMinor!==r.customerTotalMinor||q.illustrativePlatformNetMinor!==r.platformNetMinor||q.additionalPlatformFundingMinor!=='0')throw Error('NATIVE_DELIVERY_COUPON_ALLOCATION_CHANGED');
+  const hold=await createCreceCouponReservationLab(c.integrationPool).reserve({storeId:p.cart.storeId,ruleId:r.ruleId,checkoutRef:operationId,operationId,expectedRule:{revision:r.revision,code:r.code,percentBps:r.percentBps,expiresOn:r.expiresOn,reviewExpires:Date.parse(saved.firstReviewedUntil)}});
+  if(hold.status!=='held')throw Error('NATIVE_DELIVERY_COUPON_HOLD_UNAVAILABLE');
+  return {...hold,operationId,discountMinor:r.discountMinor,reviewedTotalMinor:r.customerTotalMinor,usageReserved:true as const,orderCreated:false as const,stockReserved:false as const,paymentConfirmed:false as const,testOnly:true as const};
  },
  async read(sessionToken:string,operationId:string){
   guard();validUuid(operationId);
@@ -88,6 +112,7 @@ export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('p
  const row=(await db.query<Row>(select+'WHERE operation_id=$1 AND m4_customer_id=$2 AND m1_buyer_id=$3',[operationId,i.m4_customer_id,i.m1_buyer_id])).rows[0];
  if(!row)return fail();
  const p=receipt(row,true).snapshot;
+ if('coupon' in p)return fail(); // no discounted order is executable until bound terminal support exists
  if(p.cart.storeId!==i.store_id||p.cart.branchId!==i.branch_id||p.customization.storeId!==i.store_id||p.customization.branchId!==i.branch_id||p.customization.coupon!==undefined||p.expectedTotalMinor!==o.total_minor||digest(p.pricing)!==digest(o.price_snapshot.deliveryPricing)||p.cart.lines.length!==hold.lines.length||p.customization.lines.length!==hold.lines.length)return fail();
  const binding=await db.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1 AND place_id=$2 AND place_version=$3',[i.intent_id,p.placeId,p.placeVersion]);
  const scoped=await restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[i.intent_id,i.store_id,i.branch_id]);
