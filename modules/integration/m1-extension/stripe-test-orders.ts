@@ -322,9 +322,10 @@ export async function commitVerifiedLabStripePayment(pool:Pool,proof:{
  * M11 must first persist terminal M8 proof and own the checkout saga lock.
  * Never invoked by a client. Both stock restoration and event are atomic.
  */
-export async function cancelExpiredHostedLabOrder(pool:Pool,proof:{orderId:string;paymentId:string;buyerId:string;totalMinor:string;sessionId:string;dineInSessionId?:string}){
+export async function cancelExpiredHostedLabOrder(pool:Pool,proof:{orderId:string;paymentId:string;buyerId:string;totalMinor:string;sessionId:string;dineInSessionId?:string;nativeDelivery?:true}){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY')throw Error('M13_HOSTED_RECONCILE_DISABLED');
  if(!/^cs_test_[A-Za-z0-9_]{8,256}$/.test(proof.sessionId)||!/^[1-9]\d{0,8}$/.test(proof.totalMinor))throw Error('M13_HOSTED_EXPIRY_INVALID');
+ if(proof.nativeDelivery&&(proof.dineInSessionId!==undefined||process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_TERMINAL_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'))throw Error('M13_NATIVE_DELIVERY_TERMINAL_DISABLED');
  if(proof.dineInSessionId!==undefined){
   if(process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY')throw new IntegrationError('DINE_IN_HOSTED_RECONCILIATION_DISABLED');
   validUuid(proof.dineInSessionId);
@@ -365,7 +366,7 @@ async function cancelUnpaidLabOrder(pool:Pool,proof:{orderId:string;paymentId:st
   await gated(c);
   const row=(await c.query<{buyer_id:string;status:string;payment_status:string;payment_method:string;total_minor:string;fulfillment:string;version:string}>('SELECT buyer_id,status,payment_status,payment_method,total_minor::text,fulfillment,version::text FROM tala_core_v2.orders WHERE id=$1 FOR UPDATE',[orderId])).rows[0];
   if(!row||row.buyer_id!==buyerId||row.payment_method!=='stripe'||row.fulfillment!==(dineIn?'dine_in':proof.nativeDelivery?'delivery':'pickup')||row.total_minor!==proof.totalMinor)throw Error('M13_HOSTED_ORDER_INVALID');
-  if(native){const scoped=await c.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND idempotency_key ~ $2 AND inet_server_addr()=inet '127.0.0.1'",[orderId,'^native-food-'+(proof.nativeDelivery?'delivery':'pickup')+'-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$']);if(scoped.rowCount!==1)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');}
+  if(native||proof.nativeDelivery){const scoped=await c.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND idempotency_key ~ $2 AND inet_server_addr()=inet '127.0.0.1'",[orderId,'^native-food-'+(proof.nativeDelivery?'delivery':'pickup')+'-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$']);if(scoped.rowCount!==1)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');}
   if(dineIn){const ctx=await c.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND dine_in_session_id=$2 AND inet_server_addr()=inet '127.0.0.1'",[orderId,hosted?proof.dineInSessionId:proof.sessionId]);if(!ctx.rowCount)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');}
   const prior=(await c.query<{data:Record<string,unknown>}>('SELECT data FROM tala_core_v2.order_events WHERE order_id=$1 AND event_key=$2',[orderId,eventKey])).rows[0];
   if(prior){
