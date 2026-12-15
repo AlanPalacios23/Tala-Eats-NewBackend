@@ -175,7 +175,7 @@ export async function releaseNativeDeliveryPreorderCouponLab(db:PoolClient,i:{in
 export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('pg').Pool,restaurantsPool:import('pg').Pool,
  i:{intent_id:string;idempotency_key:string;m4_customer_id:string;m1_buyer_id:string;store_id:string;branch_id:string;request_hash:string;m8_payment_id?:string|null},
  o:{id:string;buyer_id:string;restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null;status?:string},
- hold:NonNullable<Awaited<ReturnType<typeof import('../m6-extension/reservations.js').inspectM6StockHold>>>,couponProofOnly:boolean|'nonissuance'|'paid'=false){
+ hold:NonNullable<Awaited<ReturnType<typeof import('../m6-extension/reservations.js').inspectM6StockHold>>>,couponProofOnly:boolean|'nonissuance'|'paid'|'expired'=false){
  guard();
  const fail=()=>{throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');};
  const operationId=i.idempotency_key.slice('native-food-delivery-'.length);
@@ -199,8 +199,8 @@ export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('p
   if(couponProofOnly==='paid'){
    if(process.env.TALA_NATIVE_DELIVERY_COUPON_SETTLEMENT_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_SETTLEMENT_ONLY'||!i.m8_payment_id||release!==null||!['reserved','confirmed'].includes(hold.state)||(hold.state==='confirmed'?hold.orderId!==o.id:hold.orderId!==null)||(consumed.consumed_order!==null&&(consumed.consumed_order!==o.id||consumed.consumed_payment!==i.m8_payment_id)))return fail();
   }else if(hold.orderId!==null||consumed.consumed_order!==null)return fail();
-  if(couponProofOnly==='nonissuance'){
-   if(process.env.TALA_NATIVE_DELIVERY_COUPON_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_NONISSUANCE_ONLY'||!['awaiting_payment','cancelled'].includes(o.status??'')||(hold.state!=='reserved'&&(hold.state!=='released'||o.status!=='cancelled'))||(release!==null&&(release!==i.intent_id||o.status!=='cancelled'||hold.state!=='released')))return fail();
+  if(couponProofOnly==='nonissuance'||couponProofOnly==='expired'){
+   if((couponProofOnly==='nonissuance'?process.env.TALA_NATIVE_DELIVERY_COUPON_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_NONISSUANCE_ONLY':process.env.TALA_NATIVE_DELIVERY_COUPON_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_TERMINAL_ONLY')||!['awaiting_payment','cancelled'].includes(o.status??'')||(hold.state!=='reserved'&&(hold.state!=='released'||o.status!=='cancelled'))||(release!==null&&(release!==i.intent_id||o.status!=='cancelled'||hold.state!=='released')))return fail();
   }else if(couponProofOnly!=='paid'&&(hold.state!=='reserved'||release!==null))return fail();
   for(const key of ['itemsMinor','merchantCommissionMinor','merchantPayableMinor','serviceFeeMinor','deliveryFeeMinor','driverPayableMinor','tipMinor','totalMinor','platformGrossMinor'] as const)if(q.base[key]!==p.quote[key])return fail();
   coupon={holdId:a.holdId,ruleId:a.ruleId,revision:a.revision,code:a.code,percentBps:a.percentBps,discountMinor:a.discountMinor,originalTotalMinor:a.originalTotalMinor,customerTotalMinor:a.customerTotalMinor,platformNetMinor:a.platformNetMinor};
