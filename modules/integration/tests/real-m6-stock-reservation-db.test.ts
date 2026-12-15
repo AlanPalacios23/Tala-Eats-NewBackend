@@ -1366,6 +1366,26 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
     assert.equal(hold.reviewedTotalMinor,'6895');assert.equal(hold.paymentConfirmed,false);
     assert.equal((await f.config.integrationPool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_holds WHERE rule_id=$1',[rule.ruleId])).rowCount,1);
     assert.equal((await f.config.integrationPool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_applications WHERE hold_id=$1',[hold.holdId])).rowCount,0);
+    // The shared ledger must accept delivery evidence with a real FK and
+    // keep rejecting nonexistent pickup evidence. Roll back this schema-only
+    // fixture; no executable checkout or persistent application is created.
+    const schemaDb=await f.config.integrationPool.connect();
+    try{
+     await schemaDb.query('BEGIN');
+     const intentId=id();
+     await schemaDb.query("INSERT INTO tala_integration_v2.stripe_test_checkout_intents(intent_id,m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id,state) VALUES($1,$2,$3,$4,$5,$6,$7,'started')",[intentId,buyer.m4Id,buyer.buyerId,'native-food-delivery-'+saved.operationId,'0'.repeat(64),s.storeId,s.branchId]);
+     const values=[hold.holdId,saved.operationId,intentId,rule.ruleId,buyer.m4Id,'7245','350','6895','490'];
+     const insert='INSERT INTO tala_integration_v2.crece_coupon_lab_applications(hold_id,evidence_id,intent_id,rule_id,actor_id,original_total_minor,discount_minor,customer_total_minor,platform_net_minor';
+     await schemaDb.query('SAVEPOINT missing_pickup');
+     await assert.rejects(schemaDb.query(insert+') VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',values),(e:unknown)=>(e as {code?:string}).code==='23503');
+     await schemaDb.query('ROLLBACK TO SAVEPOINT missing_pickup');
+     await schemaDb.query('SAVEPOINT mismatched_delivery');
+     await assert.rejects(schemaDb.query(insert+',delivery_evidence_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[...values,id()]),(e:unknown)=>['23503','23514'].includes((e as {code:string}).code));
+     await schemaDb.query('ROLLBACK TO SAVEPOINT mismatched_delivery');
+     await schemaDb.query(insert+',delivery_evidence_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$2)',values);
+     const linked=(await schemaDb.query('SELECT evidence_id,pickup_evidence_id,delivery_evidence_id FROM tala_integration_v2.crece_coupon_lab_applications WHERE hold_id=$1',[hold.holdId])).rows[0];
+     assert.deepEqual(linked,{evidence_id:saved.operationId,pickup_evidence_id:null,delivery_evidence_id:saved.operationId});
+    }finally{await schemaDb.query('ROLLBACK').catch(()=>{});schemaDb.release();}
     await createCreceCouponReservationLab(f.config.integrationPool).release({storeId:s.storeId,ruleId:rule.ruleId,holdId:hold.holdId,operationId:id()});
     await assert.rejects(evidence.reserveCoupon(buyer.sessionToken,saved.operationId),/COUPON_HOLD_UNAVAILABLE/);
     await f.config.integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,2,$4)',[draftId,id(),owner,JSON.stringify({...proposal,percentBps:2000})]);
