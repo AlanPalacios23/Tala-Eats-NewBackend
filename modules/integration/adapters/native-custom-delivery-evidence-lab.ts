@@ -72,3 +72,41 @@ export function createNativeCustomDeliveryEvidenceLab(c:Config){
  }
  };
 }
+
+/** Independently check a frozen M1 order and M6 hold against the durable
+ * approved plan. No current-menu read: committed prices survive menu edits.
+ * This is read-only, including for expired reviews and released holds. */
+export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('pg').Pool,restaurantsPool:import('pg').Pool,
+ i:{intent_id:string;idempotency_key:string;m4_customer_id:string;m1_buyer_id:string;store_id:string;branch_id:string;request_hash:string},
+ o:{id:string;buyer_id:string;restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null},
+ hold:NonNullable<Awaited<ReturnType<typeof import('../m6-extension/reservations.js').inspectM6StockHold>>>){
+ guard();
+ const fail=()=>{throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');};
+ const operationId=i.idempotency_key.slice('native-food-delivery-'.length);
+ if(i.idempotency_key!=='native-food-delivery-'+operationId||!i.idempotency_key.startsWith('native-food-delivery-')||o.price_snapshot.customizationEvidenceId!==operationId||o.buyer_id!==i.m1_buyer_id||hold.holdId!==i.intent_id||(hold.orderId!==null&&hold.orderId!==o.id)||typeof o.delivery_address!=='string'||!o.delivery_address.startsWith('Destino ficticio '))return fail();
+ validUuid(operationId);
+ const row=(await db.query<Row>(select+'WHERE operation_id=$1 AND m4_customer_id=$2 AND m1_buyer_id=$3',[operationId,i.m4_customer_id,i.m1_buyer_id])).rows[0];
+ if(!row)return fail();
+ const p=receipt(row,true).snapshot;
+ if(p.cart.storeId!==i.store_id||p.cart.branchId!==i.branch_id||p.customization.storeId!==i.store_id||p.customization.branchId!==i.branch_id||p.customization.coupon!==undefined||p.expectedTotalMinor!==o.total_minor||digest(p.pricing)!==digest(o.price_snapshot.deliveryPricing)||p.cart.lines.length!==hold.lines.length||p.customization.lines.length!==hold.lines.length)return fail();
+ const binding=await db.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1 AND place_id=$2 AND place_version=$3',[i.intent_id,p.placeId,p.placeVersion]);
+ const scoped=await restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[i.intent_id,i.store_id,i.branch_id]);
+ if(binding.rowCount!==1||scoped.rowCount!==1)return fail();
+ const mapped=(await db.query<{m6_variant_id:string;m1_product_id:string;m1_restaurant_id:string}>('SELECT m6_variant_id,m1_product_id,m1_restaurant_id FROM tala_integration_v2.variant_catalog_links WHERE m6_store_id=$1 AND m6_branch_id=$2 AND m6_variant_id=ANY($3::uuid[])',[i.store_id,i.branch_id,hold.lines.map(l=>l.variantId)])).rows;
+ const frozen=o.price_snapshot.lines;
+ if(!Array.isArray(frozen)||frozen.length!==hold.lines.length||mapped.length!==hold.lines.length)return fail();
+ const lines=p.customization.lines.map(x=>({productId:x.productId,variantId:x.variantId,baseUnitMinor:x.baseUnitMinor,unitMinor:x.unitMinor,schemaDigest:x.schemaDigest,selections:x.selections.map(s=>({groupId:s.groupId,optionIds:[...s.optionIds]})),labels:[...x.labels]}));
+ const custom={evidenceId:operationId,storeId:i.store_id,branchId:i.branch_id,lines};
+ for(const l of lines){
+  const h=hold.lines.find(x=>x.variantId===l.variantId),cart=p.cart.lines.find(x=>x.variantId===l.variantId),link=mapped.find(x=>x.m6_variant_id===l.variantId),f=frozen.filter(x=>x?.productId===l.productId);
+  if(!h||!cart||!link||link.m1_product_id!==l.productId||link.m1_restaurant_id!==o.restaurant_id||cart.quantity!==h.quantity||cart.expectedVariantVersion!==h.variantVersion||h.priceMinor!==l.baseUnitMinor||f.length!==1)return fail();
+  const expected={productId:l.productId,name:h.name,quantity:h.quantity,unitMinor:l.unitMinor,baseUnitMinor:l.baseUnitMinor,extraUnitMinor:String(BigInt(l.unitMinor)-BigInt(l.baseUnitMinor)),modifierSchemaDigest:l.schemaDigest,modifierSelections:l.selections,modifierLabels:l.labels};
+  if(digest(expected)!==digest(f[0]))return fail();
+ }
+ const pricing={source:p.pricing.source,tariffVersion:p.pricing.tariffVersion,distanceMeters:p.pricing.distanceMeters,deliveryFeeMinor:p.pricing.deliveryFeeMinor,driverBaseMinor:p.pricing.driverBaseMinor,...(p.pricing.tipMinor?{tipMinor:p.pricing.tipMinor}:{})};
+ const cartLines=hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion})).sort((a,b)=>a.variantId.localeCompare(b.variantId));
+ const hash=createHash('sha256').update(JSON.stringify({storeId:i.store_id,branchId:i.branch_id,lines:cartLines,paymentMethod:'stripe_test',fulfillment:'delivery',deliveryAddress:o.delivery_address,deliveryPricing:pricing,customization:custom,customHosted:true})).digest('hex');
+ if(hash!==i.request_hash)return fail();
+ const baseLines=lines.map(l=>{const h=hold.lines.find(x=>x.variantId===l.variantId)!;return {productId:l.productId,name:h.name,quantity:h.quantity,unitMinor:h.priceMinor};});
+ return {custom,baseLines,pricing};
+}
