@@ -4,7 +4,7 @@ import {validUuid,IntegrationError} from '../src/events.js';
 import {runLabTickLoop} from '../src/lab-tick-loop.js';
 import {digitalPickupHeldEnabled,recordCompletedDigitalPickupHeldLab} from './completed-digital-pickup-finance-lab.js';
 type Config=Parameters<typeof recordCompletedDigitalPickupHeldLab>[0];
-const prefix='^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$';
+const prefix='^(native-food-pickup-|custom-review-)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$';
 const authority={authenticated:true,canRecordHeldFinance:true};
 export function nativePickupHeldWorkerRequested(env:NodeJS.ProcessEnv,settlementAvailable:boolean){
  if(!env.TALA_HOSTED_NATIVE_PICKUP_HELD_WORKER_APPROVAL)return false;
@@ -34,8 +34,9 @@ export async function tickNativePickupHeldWorkerLab(c:Config,after:string|null=n
  JOIN tala_integration_v2.hosted_checkout_claims q ON q.intent_id=i.intent_id
  WHERE i.state='verified' AND i.m1_order_id IS NOT NULL AND i.idempotency_key ~ $1
  AND ($2::uuid IS NULL OR i.intent_id>$2::uuid)
+ AND (i.idempotency_key LIKE 'native-food-pickup-%' OR ($3::boolean AND i.idempotency_key LIKE 'custom-review-%' AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_applications a WHERE a.intent_id=i.intent_id)))
  AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=i.intent_id)
- ORDER BY i.intent_id LIMIT 10`,[prefix,after]);
+ ORDER BY i.intent_id LIMIT 10`,[prefix,after,process.env.TALA_HOSTED_CUSTOM_PICKUP_HELD_APPROVAL==='I_APPROVE_ISOLATED_CUSTOM_PICKUP_HELD_ONLY']);
  let posted=0,present=0,waiting=0,retry=0;
  for(const row of page.rows){
   try{
