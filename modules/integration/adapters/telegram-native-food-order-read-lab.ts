@@ -1,0 +1,36 @@
+/** Native Food read-only status and receipt. No table orders, no provider writes.
+ * Caller enters through native registration.withCustomer; resolve M4 and M1
+ * again here, using only persisted checkout bindings. */
+import {requireLabAccountRole} from '../../users/src/auth.js';
+import {resolveLinkedBuyer} from './catalog-checkout-lab.js';
+import {readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
+import {requireVerifiedOrder} from './telegram-operator-lab.js';
+import type {CheckoutPlanLabConfig} from './owned-checkout-plan-lab.js';
+export const NATIVE_FOOD_ORDER_READ_APPROVAL='I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY';
+export async function readNativeFoodOrderLab(c:CheckoutPlanLabConfig,sessionToken:string,mode:'pickup'|'delivery',reference?:string){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL!==NATIVE_FOOD_ORDER_READ_APPROVAL)throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
+ if(!['pickup','delivery'].includes(mode)||(reference!==undefined&&(typeof reference!=='string'||!/^[a-f0-9]{8}$/.test(reference))))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_REFERENCE_INVALID');
+ for(const [pool,name] of [[c.usersPool,'tala_users_v2_test'],[c.integrationPool,'tala_integration_v2_test'],[c.ordersPool,'tala_core_v2_test'],[c.paymentsPool,'tala_payments_v2_test'],[c.restaurantsPool,'tala_restaurants_v2_test']] as const){
+  const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(d?.db!==name||d.local!==true)throw Error('TELEGRAM_NATIVE_FOOD_ORDER_DB_ONLY');
+ }
+ const actor=await requireLabAccountRole(c.usersPool,{sessionToken,secret:c.usersPasswordPepper,allowedRoles:['customer']});
+ const db=await c.integrationPool.connect();let buyer:string;
+ try{buyer=await resolveLinkedBuyer(c,sessionToken,db);}finally{db.release();}
+ const pattern=(mode==='delivery'?'^native-food-delivery-':'^(native-food-pickup-|custom-review-)')+'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$';
+ const rows=(await c.integrationPool.query<{m1_order_id:string;state:string}>(`
+  SELECT m1_order_id,state FROM tala_integration_v2.stripe_test_checkout_intents
+  WHERE m4_customer_id=$1 AND m1_buyer_id=$2 AND idempotency_key ~ $3
+  AND m1_order_id IS NOT NULL AND ($4::text IS NULL OR left(m1_order_id::text,8)=$4)
+  ORDER BY created_at DESC,intent_id DESC LIMIT 2`,[actor.userId,buyer,pattern,reference??null])).rows;
+ if(!rows.length||(reference&&rows.length!==1))return null;
+ const row=rows[0]!;
+ const receipt=await readBuyerReceipt(c.ordersPool,buyer,row.m1_order_id);
+ if(receipt.fulfillment!==mode||receipt.paymentMethod!=='stripe'||receipt.currency!=='MXN')throw Error('TELEGRAM_NATIVE_FOOD_ORDER_SCOPE');
+ // Never present a paid receipt based on the return URL or a pending intent.
+ if(receipt.paymentStatus==='paid'){
+  if(row.state!=='verified')throw Error('TELEGRAM_NATIVE_FOOD_ORDER_UNVERIFIED');
+  await requireVerifiedOrder(c,receipt.orderId);
+ }else if(receipt.paymentStatus==='refunded'&&(row.state!=='verified'||receipt.status!=='cancelled'))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_UNVERIFIED');
+ return {...receipt,testOnly:true as const,commercialReady:false as const};
+}
