@@ -1603,19 +1603,22 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
     const beforeInbox=Object.fromEntries(Object.keys(inboxFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,inboxFlags);
     try{
      const {createNativeDeliverySignedInboxLab,receiveNativeDeliveryWebhookIfScopedLab}=await import('../adapters/telegram-native-food-signed-inbox-lab.js');
-     const item=await setup(f.config,3,'Entrega inbox DEMO '+id().slice(0,8),true),deliveryInput={...nativeInput,cart:item.cart,tipMinor:'1000'};
+     const item=await setup(f.config,3,'Entrega personalizada inbox DEMO '+id().slice(0,8),true);
+     const closureGroups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'especial',title:'Especial',extraMinor:'500'}]}];
+     await cfg.ordersPool.query('INSERT INTO tala_whatsapp_v2.food_modifier_schemas(store_id,branch_id,variant_id,groups) VALUES($1,$2,$3,$4::jsonb)',[item.storeId,item.branchId,item.variantId,JSON.stringify(closureGroups)]);
+     const deliveryInput={...nativeInput,cart:item.cart,tipMinor:'1000',choices:[{variantId:item.variantId,schemaDigest:customSchemaDigest(closureGroups),selections:[{groupId:'salsa',optionIds:['especial']}]}]};
      const review=await native.quote(buyer.sessionToken,deliveryInput);
-     assert.equal(review.quote.tipMinor,'1000');assert.equal(review.quote.driverPayableMinor,'4500');assert.equal(review.quote.platformGrossMinor,'840');
+     assert.equal(review.quote.tipMinor,'1000');assert.equal(review.quote.driverPayableMinor,'4500');assert.equal(review.quote.platformGrossMinor,'960');
      await assert.rejects(native.confirm(buyer.sessionToken,{...deliveryInput,tipMinor:'1001'},review.review),/REVIEW_CHANGED/);
      await assert.rejects(native.quote(buyer.sessionToken,{...deliveryInput,tipMinor:'50001'}),/TIP_INVALID/);
-     const purchase=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:deliveryInput,review:review.review,expectedTotalMinor:'8245',confirmed:true});
+     const purchase=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:deliveryInput,review:review.review,expectedTotalMinor:'8780',confirmed:true});
      const window=await persistOwnedHostedWindowLab(planCfg,{sessionToken:buyer.sessionToken,orderId:purchase.orderId,paymentId:purchase.paymentId,fulfillment:'delivery'});
      const secret='whsec_'+randomBytes(24).toString('hex'),authority={authenticated:true,canReconcileHostedTest:true};
      const sign=(type:string,obj:Record<string,unknown>)=>{const raw=Buffer.from(JSON.stringify({id:'evt_'+randomBytes(12).toString('hex'),type,livemode:false,data:{object:obj}}));const stamp=Math.floor(Date.now()/1000);return {raw,signature:'t='+stamp+',v1='+createHmac('sha256',secret).update(String(stamp)+'.').update(raw).digest('hex')};};
      const metadata={order_id:purchase.orderId,m8_payment_id:purchase.paymentId},pi='pi_'+randomBytes(12).toString('hex');
-     const intent={id:pi,object:'payment_intent',livemode:false,status:'succeeded',currency:'mxn',amount:8245,amount_received:8245,metadata};
+     const intent={id:pi,object:'payment_intent',livemode:false,status:'succeeded',currency:'mxn',amount:8780,amount_received:8780,metadata};
      const event=sign('payment_intent.succeeded',intent);
-     const remote={id:'cs_test_'+randomBytes(12).toString('hex'),object:'checkout.session',livemode:false,mode:'payment',client_reference_id:purchase.orderId,status:'complete',payment_status:'paid',payment_intent:pi,currency:'mxn',amount_total:8245,expires_at:Math.floor(Date.parse(window.expiresAt)/1000),metadata};
+     const remote={id:'cs_test_'+randomBytes(12).toString('hex'),object:'checkout.session',livemode:false,mode:'payment',client_reference_id:purchase.orderId,status:'complete',payment_status:'paid',payment_intent:pi,currency:'mxn',amount_total:8780,expires_at:Math.floor(Date.parse(window.expiresAt)/1000),metadata};
      const session=sign('checkout.session.completed',remote);
      assert.throws(()=>createNativeDeliverySignedInboxLab(cfg.integrationPool,{authenticated:true},secret),/INBOX_DISABLED/);
      const inbox=createNativeDeliverySignedInboxLab(cfg.integrationPool,authority,secret);
@@ -1634,7 +1637,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        posts++;
        assert.equal((options.headers as Record<string,string>)['Idempotency-Key'],'te-checkout-'+purchase.paymentId);
        const body=new URLSearchParams(String(options.body));
-       assert.equal(body.get('line_items[0][price_data][unit_amount]'),'8245');
+       assert.equal(body.get('line_items[0][price_data][unit_amount]'),'8780');
        assert.equal(body.get('expires_at'),String(remote.expires_at));
        assert.equal((await cfg.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[purchase.intentId])).rowCount,1);
        if(posts===1)throw Error('lost response');
@@ -1654,7 +1657,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       assert.equal((await cfg.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[purchase.intentId])).rowCount,1);
       await assert.rejects(cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,purchase.intentId,'cancel_before_issue'),/NONISSUANCE_CONFLICT/);
       const issued=await issueNativeDeliveryHostedLinkLab(planCfg,linkClient,issueHost,issue);
-      assert.equal(issued.sessionId,remote.id);assert.equal(issued.url,open.url);assert.equal(issued.totalMinor,'8245');assert.equal(issued.paymentConfirmed,false);assert.equal(issued.commercialReady,false);
+      assert.equal(issued.sessionId,remote.id);assert.equal(issued.url,open.url);assert.equal(issued.totalMinor,'8780');assert.equal(issued.paymentConfirmed,false);assert.equal(issued.commercialReady,false);
       assert.equal((await issueNativeDeliveryHostedLinkLab(planCfg,linkClient,issueHost,issue)).url,issued.url);
       assert.equal(posts,2);assert.equal(reads,2);
       assert.equal((await cfg.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 AND session_id=$2',[purchase.intentId,remote.id])).rowCount,1);
@@ -1680,7 +1683,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      const {createHostedTestClient}=await import('../adapters/hosted-test-client-lab.js');
      let providerMismatch=true,gets=0;
      const client=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{
-      assert.equal(options?.method,'GET');gets++;return Response.json(providerMismatch?{...remote,amount_total:8244}:remote);
+      assert.equal(options?.method,'GET');gets++;return Response.json(providerMismatch?{...remote,amount_total:8779}:remote);
      }});
      const terminalFlag=process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL;
      try{
@@ -1736,9 +1739,16 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        };
        const mp=proofFor(123456789,merchant.sessionToken),dp=proofFor(987654321,await issueSession(cfg.ordersPool,driver)),fp=proofFor(123456788,foreignMerchant.sessionToken);
        await linkTelegramOperatorLab(opConfig,mp);await linkTelegramOperatorLab(opConfig,dp);await linkTelegramOperatorLab(opConfig,fp);
+       await cfg.ordersPool.query('UPDATE tala_whatsapp_v2.food_modifier_schemas SET groups=$4::jsonb WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[item.storeId,item.branchId,item.variantId,JSON.stringify([{...closureGroups[0],options:[{...closureGroups[0]!.options[0],extraMinor:'900'}]}])]);
        await requireVerifiedOrder(cfg,purchase.orderId);
+       const evidenceGate=process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL;
+       try{
+        delete process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL;
+        await assert.rejects(requireVerifiedOrder(cfg,purchase.orderId),/EVIDENCE_DISABLED/);
+       }finally{if(evidenceGate===undefined)delete process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL;else process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL=evidenceGate;}
        const before=await listTelegramOperatorOrdersLab(opConfig,mp,{details:true});
        assert.ok(before.orders.some(o=>o.orderId===purchase.orderId));
+       assert.match(JSON.stringify(before),/Salsa: Especial/);
        assert.ok(!(await listTelegramOperatorOrdersLab(opConfig,fp)).orders.some(o=>o.orderId===purchase.orderId));
        const row=(await cfg.ordersPool.query<{version:string}>('SELECT version::text FROM tala_core_v2.orders WHERE id=$1',[purchase.orderId])).rows[0]!;
        let version=row.version;
@@ -1840,7 +1850,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        // fixture or a second purchase. Do not post a simulated bank payout.
        const receipt=await readTelegramBuyerReceiptLab(config,{...cp,orderId:purchase.orderId});
        assert.equal(receipt.status,'delivered');assert.equal(receipt.paymentStatus,'paid');
-       assert.equal(receipt.tipMinor,'1000');assert.equal(receipt.itemsMinor,'3500');assert.equal(receipt.serviceFeeMinor,'245');assert.equal(receipt.totalMinor,'8245');
+       assert.equal(receipt.tipMinor,'1000');assert.equal(receipt.itemsMinor,'4000');assert.equal(receipt.serviceFeeMinor,'280');assert.deepEqual(receipt.lines[0]?.modifierLabels,['Salsa: Especial']);assert.equal(receipt.totalMinor,'8780');
        await assert.rejects(readTelegramBuyerReceiptLab(config,{...op,orderId:purchase.orderId}));
        const {readNativeFoodOrderLab,NATIVE_FOOD_ORDER_READ_APPROVAL}=await import('../adapters/telegram-native-food-order-read-lab.js');
        const readFlag=process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL;
@@ -1850,7 +1860,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL=NATIVE_FOOD_ORDER_READ_APPROVAL;
         const reference=purchase.orderId.slice(0,8);
         const nativeReceipt=await readNativeFoodOrderLab(planCfg,buyer.sessionToken,'delivery',reference);
-        assert.equal(nativeReceipt?.orderId,purchase.orderId);assert.equal(nativeReceipt?.status,'delivered');assert.equal(nativeReceipt?.totalMinor,'8245');assert.equal(nativeReceipt?.paymentStatus,'paid');
+        assert.equal(nativeReceipt?.orderId,purchase.orderId);assert.equal(nativeReceipt?.status,'delivered');assert.equal(nativeReceipt?.totalMinor,'8780');assert.equal(nativeReceipt?.paymentStatus,'paid');assert.deepEqual(nativeReceipt?.lines[0]?.modifierLabels,['Salsa: Especial']);
         assert.equal(await readNativeFoodOrderLab(planCfg,other.sessionToken,'delivery',reference),null);
         assert.equal(await readNativeFoodOrderLab(planCfg,buyer.sessionToken,'pickup',reference),null);
         await assert.rejects(readNativeFoodOrderLab(planCfg,buyer.sessionToken,'delivery','bad'),/REFERENCE_INVALID/);
@@ -1916,7 +1926,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         }finally{for(const [k,v] of Object.entries(heldPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
         const posted=await connectCompletedStripeTestDelivery(downstream,authority,purchase.orderId);
         assert.equal(posted.paymentMethod,'stripe');assert.equal(posted.journalReplayed,true);assert.equal(posted.driverClaimReplayed,true);
-        assert.equal(posted.merchantPendingMinor,'2905');assert.equal(posted.driverPendingMinor,'4500');
+        assert.equal(posted.merchantPendingMinor,'3320');assert.equal(posted.driverPendingMinor,'4500');
         assert.equal(posted.withdrawable,false);assert.equal(posted.externalTransfersEnabled,false);
         const replay=await connectCompletedStripeTestDelivery(downstream,authority,purchase.orderId);
         assert.equal(replay.journalId,posted.journalId);assert.equal(replay.driverClaimId,posted.driverClaimId);assert.equal(replay.duplicateEvent,true);assert.equal(replay.journalReplayed,true);assert.equal(replay.driverClaimReplayed,true);
@@ -1925,8 +1935,8 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         const deliveredConsumers=await cfg.integrationPool.query<{consumer:string;state:string}>("SELECT consumer,state FROM tala_integration_v2.deliveries WHERE event_id=$1 AND consumer IN ('analytics','notifications') ORDER BY consumer",[posted.eventId]);
         assert.deepEqual(deliveredConsumers.rows,[{consumer:'analytics',state:'delivered'},{consumer:'notifications',state:'delivered'}]);
         const audit=await auditCompletedDeliveryFinance(downstream,auditHost,[purchase.orderId]);
-        assert.equal(audit.matched,1);assert.equal(audit.needsReview,0);assert.equal(audit.stripeTestBankUnsettledMinor,'8245');assert.equal(audit.cashCustodyUnsettledMinor,'0');
-        assert.equal(audit.merchantHeldMinor,'2905');assert.equal(audit.driverHeldMinor,'4500');assert.equal(audit.platformHeldMinor,'840');
+        assert.equal(audit.matched,1);assert.equal(audit.needsReview,0);assert.equal(audit.stripeTestBankUnsettledMinor,'8780');assert.equal(audit.cashCustodyUnsettledMinor,'0');
+        assert.equal(audit.merchantHeldMinor,'3320');assert.equal(audit.driverHeldMinor,'4500');assert.equal(audit.platformHeldMinor,'960');
         assert.equal(audit.availableMinor,'0');assert.equal(audit.withdrawalsAuthorized,false);
         assert.equal(audit.entries[0]?.stripeChargeState,'unposted');
         assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
