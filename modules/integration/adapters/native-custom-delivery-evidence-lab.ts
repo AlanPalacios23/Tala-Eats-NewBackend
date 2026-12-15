@@ -140,6 +140,33 @@ export async function bindNativeDeliveryCouponInTransactionLab(db:PoolClient,inp
  return {application,custom,replayed:false as const};
 }
 
+/** Called only inside the existing abandoned-checkout transaction, after
+ * buyer/intent locks and proof of no committed M1/M8/provider operation.
+ * Bound capacity cannot be released by the ordinary coupon release port. */
+export async function releaseNativeDeliveryPreorderCouponLab(db:PoolClient,i:{intent_id:string;idempotency_key:string;m4_customer_id:string;m1_buyer_id:string;store_id:string;branch_id:string;state:string},hold:Awaited<ReturnType<typeof import('../m6-extension/reservations.js').inspectM6StockHold>>){
+ guard();
+ if(process.env.TALA_NATIVE_DELIVERY_COUPON_PREORDER_EXPIRY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_PREORDER_EXPIRY_ONLY')throw Error('NATIVE_DELIVERY_COUPON_EXPIRY_DISABLED');
+ const id=validUuid(i.intent_id),op=validUuid(i.idempotency_key.slice('native-food-delivery-'.length));
+ const fail=():never=>{throw Error('NATIVE_DELIVERY_COUPON_EXPIRY_CONFLICT');};
+ if(i.idempotency_key!=='native-food-delivery-'+op||!['started','reserved','expired'].includes(i.state))return fail();
+ const row=(await db.query<Row&{expired:boolean}>(select.replace('SELECT *','SELECT *,reviewed_until<=clock_timestamp() AS expired')+'WHERE operation_id=$1 AND m4_customer_id=$2 AND m1_buyer_id=$3',[op,i.m4_customer_id,i.m1_buyer_id])).rows[0];
+ if(!row||!row.expired)return fail();
+ const p=receipt(row,true).snapshot;
+ if(!('coupon' in p)||!p.coupon||p.cart.storeId!==i.store_id||p.cart.branchId!==i.branch_id)return fail();
+ const r=p.coupon;
+ const rule=await db.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_rules WHERE id=$1 AND store_id=$2 AND revision=$3 AND code=$4 AND percent_bps=$5 AND expires_on=$6 FOR UPDATE',[r.ruleId,i.store_id,r.revision,r.code,r.percentBps,r.expiresOn]);
+ if(rule.rowCount!==1)return fail();
+ const a=(await db.query<{hold_id:string;evidence_id:string;delivery_evidence_id:string;actor_id:string;rule_id:string;original_total_minor:string;discount_minor:string;customer_total_minor:string;platform_net_minor:string}>('SELECT * FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[id])).rows[0];
+ if(!a||a.evidence_id!==op||a.delivery_evidence_id!==op||a.actor_id!==i.m4_customer_id||a.rule_id!==r.ruleId||a.original_total_minor!==r.originalTotalMinor||a.discount_minor!==r.discountMinor||a.customer_total_minor!==r.customerTotalMinor||a.platform_net_minor!==r.platformNetMinor||p.expectedTotalMinor!==r.customerTotalMinor)return fail();
+ const scoped=await db.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_holds h JOIN tala_integration_v2.covered_delivery_place_refs x ON x.intent_id=$5 WHERE h.id=$1 AND h.rule_id=$2 AND h.checkout_ref=$3 AND h.operation_id=$3 AND x.place_id=$4 AND x.place_version=$6',[a.hold_id,r.ruleId,op,p.placeId,id,p.placeVersion]);
+ if(scoped.rowCount!==1||(await db.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[a.hold_id])).rowCount)return fail();
+ const lines=p.customization.lines.map(l=>({productId:l.productId,unitMinor:l.unitMinor,quantity:p.cart.lines.find(x=>x.variantId===l.variantId)?.quantity}));
+ requireCouponAllocation({...p.quote,fulfillment:'delivery',currency:'MXN',lines},{holdId:a.hold_id,ruleId:r.ruleId,revision:r.revision,code:r.code,percentBps:r.percentBps,discountMinor:r.discountMinor,originalTotalMinor:r.originalTotalMinor,customerTotalMinor:r.customerTotalMinor,platformNetMinor:r.platformNetMinor},'delivery');
+ if(hold&&(hold.holdId!==id||hold.orderId!==null||!['reserved','released'].includes(hold.state)||hold.lines.length!==p.cart.lines.length||p.cart.lines.some(l=>!hold.lines.some(h=>h.variantId===l.variantId&&h.quantity===l.quantity&&h.variantVersion===l.expectedVariantVersion&&h.priceMinor===p.customization.lines.find(x=>x.variantId===l.variantId)?.baseUnitMinor))))return fail();
+ await db.query('INSERT INTO tala_integration_v2.crece_coupon_lab_releases(hold_id,operation_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[a.hold_id,id]);
+ if((await db.query<{operation_id:string}>('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[a.hold_id])).rows[0]?.operation_id!==id)return fail();
+}
+
 /** Independently check a frozen M1 order and M6 hold against the durable
  * approved plan. No current-menu read: committed prices survive menu edits.
  * This is read-only, including for expired reviews and released holds. */
