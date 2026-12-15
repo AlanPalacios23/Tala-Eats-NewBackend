@@ -1,0 +1,49 @@
+# TALA EATS Food V1.0 — Tablero maestro y evidencia GO
+Corte: 14 diciembre 2026, 21:39–21:42 CST (15 diciembre UTC). Estado: **NO-GO comercial**. Candidato acumulativo de laboratorio; PR apilados en borrador, no fusionados. Este documento distingue código, pruebas CI, certificación integral y despliegue. No sustituye el manifiesto de migraciones ni autoriza operación.
+
+## Alcance y arquitectura
+Telegram chat-first, roles cliente/restaurante/repartidor, Mini Apps auxiliares; reutilizar Node.js, PostgreSQL, Redis, PM2/Kali. No N8N, aplicaciones nuevas, efectivo, LIVE ni payouts. Stripe Checkout/Connect, tarjeta únicamente. Política V4: comisión restaurante 17%, cliente 7% con tope 2500 centavos MXN, propina sin comisión. Tarifa de distancia LAB asignada al conductor; falta validar tarifa comercial, ruta vial y ETA. Los cupones LAB se financian con margen de plataforma sin alterar importe del restaurante. El candidato Menú Inteligente es independiente; no confundir sus pruebas con Food.
+
+## Evidencia CI reciente
+Cada PASS significa cuatro workflows satisfactorios para el SHA indicado: pedidos, Telegram, preproducción (NO-GO por diseño), integración M11 de diez módulos. No implica Stripe remoto certificado.
+| PR | Función | SHA | Estado al corte |
+|---|---|---|---|
+| 70 | Un pendiente por comprador (pickup) | 9919bae | 4/4 PASS histórico |
+| 71 | Recuperación de ventana custom | 4407c2d | 4/4 PASS histórico |
+| 72 | Recuperación M1/M8 custom | 5af3861 | 4/4 PASS histórico |
+| 73 | Expiración pre-M1 custom | 3f1c0ed | 4/4 PASS histórico |
+| 74 | Compensación custom con referencias perdidas | 2abec33 | 4/4 PASS histórico |
+| 75 | Mantenimiento pickup básico/custom | 7ce54cc | 4/4 PASS histórico |
+| 76 | Cupón en Telegram | 5861f4f | 4/4 PASS histórico |
+| 77 | Plan firmado delivery | 7b2bb74 | 4/4 PASS histórico |
+| 78 | Reserva delivery M1/M6/M8 | 4ee60fa | 4/4 PASS histórico |
+| 79 | Ventana de Checkout delivery | 83f40c3 | 4/4 PASS histórico |
+| 80 | Recuperación delivery | 4e443f6 | 4/4 PASS histórico |
+| [81](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/81) | Compensación delivery no emitido | a717f90 | 4/4 PASS verificado; M11 [49455027294](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49455027294) |
+| [82](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/82) | Mantenimiento local delivery | 52088d7 | 3/4 PASS; M11 [49455356466](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49455356466) en curso |
+| [83](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/83) | Runtime mantenimiento delivery | e93df1e | 3/4 PASS; M11 [49456257915](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49456257915) en curso |
+| Candidato siguiente | Inbox firmado delivery, rechazo de ACK sin consumidor | 6292cb7 | Implementado; CI pendiente |
+
+Conteo histórico del tablero al PR83: 44/46 incrementos (95.65%), no avance comercial. Con nuevo incremento: 44/47, pendiente de verificar últimos CI. Los PR previos 38–69 se contabilizan según tablero histórico, no se reconsultaron individualmente en este corte. 127 migraciones previstas, incluida M11 056; aplicar únicamente manifiesto revisado sobre DB TEST y respaldo verificado.
+
+## Inventario de componentes y recorridos
+| Componente | Evidencia/archivo | Estado y límite |
+|---|---|---|
+| Identidad y consentimiento | telegram-native-identity-runtime.mjs, telegram-contact-registration-lab.mjs, telegram-pg-state.mjs | LAB privado; tester y roles autenticados, sin alta comercial |
+| Catálogo y carrito | src/modules/telegram/native-food-entry.mjs, native-food-modifiers.mjs; catalog-checkout-lab.ts | Búsqueda y carrito, revisión, variantes, personalizaciones pickup y cupones; falta aceptación comercial |
+| Precio/distancia | src/modules/orders/pricing.ts; delivery-tariff-lab.ts, telegram-native-food-delivery-preview-lab.ts | V4, cobertura/propiedad M7, firma y revalidación; destino ficticio, geodésica no ruta vial; checkout delivery básico sin propina/cupón/personalizaciones |
+| Reserva durable | stripe-test-checkout-lab.ts, m1-extension/stripe-test-orders.ts, m6-extension/reservations.ts, m8-extension/hosted-method-lab.ts | M1 pendiente, M6 hold, M8 método; sin sesión remota |
+| Ventana | owned-checkout-plan-lab.ts, hosted-window-lab.ts | Inmutable, hold 2400s y margen 300s, hash y vencimiento, recuperación canónica |
+| Recogida | telegram-native-food-pickup-preparation-lab.ts, telegram-hosted-session-lab.ts, hosted-paid-reconcile-lab.ts, telegram-native-food-signed-inbox-lab.ts | Preparación, enlace TEST por host, recuperación, evidencia firmada y reconciliación en LAB, cupones; falta recorrido integrado remoto y operativo |
+| Compensación | stripe-test-checkout-lab.ts, hosted-recovery-worker-lab.ts, migrations/050–056 | M11/M8 fence, cancelación M1, M6 restock, replay; PR82/83 pendiente CI |
+| Inbox delivery | telegram-native-food-signed-inbox-lab.ts | Dominio HKDF/AAD independiente, firma, claim, hash y replay; NO aplica pagos ni habilita receptor hasta reconciliador |
+| Restaurante | adapters de lifecycle y Telegram; pruebas existentes M1/M11 | Funciones LAB previas; certificar rol y comanda, confirmar, preparar, listo, entregar |
+| Repartidor | M2 dispatch, presencia, M7 ubicación, entrega PIN | Funciones LAB previas; certificar oferta, aceptación exclusiva, GPS/privacidad, PIN y excepciones |
+| Finanzas/posventa | M3, M8, finance, M5/M10 outbox, completed-digital-pickup-finance-lab.ts | Contabilidad LAB y asignación held; certificar delivery/recogida, reembolso, comprobante, conciliación y liquidación TEST; payouts deshabilitados |
+| Infraestructura | deploy/kali-telegram-bot.sh, docs/KALI-TELEGRAM-UNIFIED-DEPLOYMENT-READINESS.md | Backup/restore de laboratorio previo; no desplegar candidato sin aprobación y verificación |
+
+## Prioridades GO
+P0.1 correcciones históricas PASS. P0.2 recuperación/compensación pickup PASS LAB. P0.3 recogida: certificar recorrido completo. P0.4 domicilio: terminar CI 82/83, inbox, enlace con claim durable, conciliación de éxito/expirado, worker de recuperación y conexión al chat; no emitir enlace antes de tener consumidor seguro. P0.5 restaurante: identidad y operación pagada. P0.6 repartidor: asignación, entrega/PIN, recuperación. P0.7 finanzas/posventa: balance, comprobante, reembolsos e idempotencia. P0.8 Stripe TEST remoto y tarifas de producción aprobadas. P0.9 auditoría final, migraciones, rollback y despliegue autorizado.
+ 
+## Gate de cierre
+Exigir CI del SHA candidato, PG16/18, pruebas de aislamiento por comprador/roles, duplicados y fallos entre commits, pago tardío o incierto nunca cancelado por ausencia de respuesta, verificación remota Stripe TEST independiente, inventario y contabilidad exactamente una vez; recorrido Telegram de inicio a fin (recogida y domicilio), evidencias con fecha/entorno/orden anonimizada, no secretos. No aprobar GO mientras haya cualquiera de los recorridos pendientes. No merge, despliegue, LIVE, transferencias ni payouts por esta documentación.
