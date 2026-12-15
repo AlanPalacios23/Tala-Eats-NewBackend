@@ -20,7 +20,7 @@ import {readAuthenticatedProfile,requireLabAccountRole} from '../../users/src/au
 import {requestM8TestRefund,sendM8TestRefund,createM8TestPayment,readM8TestPayment,issueM8TestIntent,
  type M8TestClient} from './m8-test-boundary.js';
 import {createLabM1StripeAwaitingPayment,
- commitVerifiedLabStripePayment,cancelUnissuedCustomLabOrder,cancelUnissuedDineInLabOrder,cancelUnissuedNativeFoodPickupLabOrder,type FrozenOfferLine}
+ commitVerifiedLabStripePayment,cancelUnissuedCustomLabOrder,cancelUnissuedDineInLabOrder,cancelUnissuedNativeFoodPickupLabOrder,cancelUnissuedNativeFoodDeliveryLabOrder,type FrozenOfferLine}
  from '../m1-extension/stripe-test-orders.js';
 import {m1OutboxEventUuid} from './pickup-lifecycle-lab.js';
 import {cancelFullyRefundedStripeTestOrder,reserveStripeTestRefundFence,hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
@@ -1056,8 +1056,12 @@ export async function cancelUnissuedNativeFoodPickupLab(config:StripeTestLabConf
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||process.env.TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY'||host?.authenticated!==true||host.canCancelNativeFoodUnissued!==true||!['expired','cancel_before_issue'].includes(reason))throw Error('NATIVE_FOOD_NONISSUANCE_DISABLED');
  return cancelUnissuedCheckoutLab(config,intentId,'native_pickup',reason);
 }
-async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:string,mode:'custom'|'dine_in'|'native_pickup',nativeReason?:'expired'|'cancel_before_issue'){
- const native=mode==='native_pickup';
+export async function cancelUnissuedNativeFoodDeliveryLab(config:StripeTestLabConfig,host:{authenticated?:boolean;canCancelNativeDeliveryUnissued?:boolean},intentId:string,reason:'expired'|'cancel_before_issue'){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||process.env.TALA_HOSTED_NATIVE_DELIVERY_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_NONISSUANCE_ONLY'||host?.authenticated!==true||host.canCancelNativeDeliveryUnissued!==true||!['expired','cancel_before_issue'].includes(reason))throw Error('NATIVE_FOOD_NONISSUANCE_DISABLED');
+ return cancelUnissuedCheckoutLab(config,intentId,'native_delivery',reason);
+}
+async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:string,mode:'custom'|'dine_in'|'native_pickup'|'native_delivery',nativeReason?:'expired'|'cancel_before_issue'){
+ const delivery=mode==='native_delivery',native=mode==='native_pickup'||delivery;
  const hostedCustom=mode==='custom'&&nativeReason!==undefined,hostedPickup=native||hostedCustom;
  const id=validUuid(intentId);
  for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.paymentsPool,'tala_payments_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']] as const){
@@ -1073,7 +1077,7 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
   let orderId=i.m1_order_id,paymentId=i.m8_payment_id;
   let missingNativeWindow=false,missingWindowExpiry:string|null=null;
   if(native){
-   if(!nativeReason||!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(i.idempotency_key) )throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+   if(!nativeReason||!(delivery?/^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/:/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/).test(i.idempotency_key) )throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    const w=(await c.query<{expired:boolean;payment_id:string}>('SELECT expires_at<=clock_timestamp() AS expired,payment_id FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[id])).rows[0];
    if(w&&(!['payment_created','expired'].includes(i.state)||!orderId||!paymentId||w.payment_id!==paymentId))throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    if(!w){
@@ -1081,6 +1085,7 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
     missingNativeWindow=true;
    }else if(nativeReason==='expired'&&!w.expired)throw Error('NATIVE_FOOD_WINDOW_STILL_ACTIVE');
    if((await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings WHERE intent_id=$1',[id])).rowCount)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+   if(delivery&&(await c.query('SELECT 1 FROM tala_integration_v2.table_signed_inbox WHERE intent_id=$1',[id])).rowCount)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    const committed=await m1ByKey(config.ordersPool,i.m1_buyer_id,i.idempotency_key);
    if(!committed||(orderId&&committed.id!==orderId)||(!orderId&&paymentId)||(!paymentId&&['payment_created','expired'].includes(i.state)))throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    orderId=committed.id;
@@ -1114,13 +1119,13 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    if(context.rowCount!==1)throw new IntegrationError('DINE_IN_INTENT_BINDING_REQUIRED');
    dineInSessionId=b.session_id;
   }
-  const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:string;total_minor:string;price_snapshot:Record<string,unknown>}>('SELECT id,restaurant_id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[orderId])).rows[0];
-  if(!o||o.buyer_id!==i.m1_buyer_id||o.payment_method!=='stripe'||o.fulfillment!==(mode==='dine_in'?'dine_in':'pickup')||(mode==='custom'&&o.price_snapshot.customizationEvidenceId!==i.idempotency_key.slice('custom-review-'.length))||!((o.status==='awaiting_payment'&&o.payment_status==='pending')||(o.status==='cancelled'&&o.payment_status==='failed')))throw Error('M11_CUSTOM_UNPAID_ORDER_INVALID');
+  const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null}>('SELECT id,restaurant_id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot,delivery_address FROM tala_core_v2.orders WHERE id=$1',[orderId])).rows[0];
+  if(!o||o.buyer_id!==i.m1_buyer_id||o.payment_method!=='stripe'||o.fulfillment!==(mode==='dine_in'?'dine_in':delivery?'delivery':'pickup')||(mode==='custom'&&o.price_snapshot.customizationEvidenceId!==i.idempotency_key.slice('custom-review-'.length))||!((o.status==='awaiting_payment'&&o.payment_status==='pending')||(o.status==='cancelled'&&o.payment_status==='failed')))throw Error('M11_CUSTOM_UNPAID_ORDER_INVALID');
   const coupon=mode==='custom'&&o.price_snapshot.policyVersion===COUPON_ORDER_POLICY?await checkCouponApplicationLab(c,{...i,m1_order_id:o.id},o):null;
   const configured=mode==='dine_in'&&i.idempotency_key.startsWith('configured-review-');
   if(configured&&process.env.TALA_DINE_IN_CONFIGURED_CANCEL_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_CANCEL_ONLY')throw new IntegrationError('DINE_IN_CONFIGURED_CANCEL_DISABLED');
   if(mode==='dine_in'&&!configured)requireApprovedDineInSnapshot(o.price_snapshot,o.total_minor);
-  else if(native||(mode==='custom'&&!coupon))requireApprovedV4Snapshot(o.price_snapshot,'pickup',o.total_minor);
+  else if(native||(mode==='custom'&&!coupon))requireApprovedV4Snapshot(o.price_snapshot,delivery?'delivery':'pickup',o.total_minor);
   else if(coupon&&(await c.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[coupon.application.holdId])).rowCount)throw Error('M11_CUSTOM_UNPAID_ALREADY_CONSUMED');
   await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
   const hold=await inspectM6StockHold(config.restaurantsPool,id);
@@ -1146,7 +1151,11 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
     return !h||!f||h.quantity!==f.quantity||h.priceMinor!==f.unitMinor||h.name!==f.name||Boolean(configuredEvidence&&!configuredEvidence.plan.variantRefs.some(r=>r.variantId===link.variantId&&r.productId===link.productId));
    }))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    if(await hasStripeTestRefundFence(config.ordersPool,o.id))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
-   if(missingNativeWindow&&cartDigest(normalizedCart({storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))}),{fulfillment:'pickup'})!==i.request_hash)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+   if(delivery){
+    const pricing=normalizeDeliveryPricing(o.price_snapshot.deliveryPricing as DeliveryPricingEvidence|undefined,'delivery');
+    if(!pricing||typeof o.delivery_address!=='string'||!o.delivery_address.startsWith('Destino ficticio ')||o.price_snapshot.tipMinor!=='0'||o.price_snapshot.customizationEvidenceId!==undefined||(await c.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1',[id])).rowCount!==1||cartDigest(normalizedCart({storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))}),{fulfillment:'delivery',deliveryAddress:o.delivery_address},pricing)!==i.request_hash)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+   }
+   if(!delivery&&missingNativeWindow&&cartDigest(normalizedCart({storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))}),{fulfillment:'pickup'})!==i.request_hash)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    // Repair missing references only after verifying the frozen order, hold,
    // identity and amount. Use the same M8 creation key as checkout so a
    // committed-but-unlinked local payment is returned, not duplicated.
@@ -1227,7 +1236,7 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    await m.query('COMMIT');
   }catch(e){await m.query('ROLLBACK').catch(()=>{});throw e;}finally{m.release();}
   const proof={orderId:o.id,paymentId,buyerId:i.m1_buyer_id,totalMinor:o.total_minor,intentId:id};
-  const result=mode==='dine_in'?await cancelUnissuedDineInLabOrder(config.ordersPool,{...proof,sessionId:dineInSessionId!}):native?await cancelUnissuedNativeFoodPickupLabOrder(config.ordersPool,proof):await cancelUnissuedCustomLabOrder(config.ordersPool,proof);
+  const result=mode==='dine_in'?await cancelUnissuedDineInLabOrder(config.ordersPool,{...proof,sessionId:dineInSessionId!}):delivery?await cancelUnissuedNativeFoodDeliveryLabOrder(config.ordersPool,proof):native?await cancelUnissuedNativeFoodPickupLabOrder(config.ordersPool,proof):await cancelUnissuedCustomLabOrder(config.ordersPool,proof);
   await releaseM6BranchStock(config.restaurantsPool,id);
   await c.query('BEGIN');
   try{
