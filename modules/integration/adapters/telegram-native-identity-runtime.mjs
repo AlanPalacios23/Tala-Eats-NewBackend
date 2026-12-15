@@ -100,6 +100,8 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_WINDOW_ONLY'||
    env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_WINDOW_RECOVERY_ONLY'||
    env.TALA_HOSTED_NATIVE_DELIVERY_COMMITTED_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COMMITTED_RECOVERY_ONLY'))throw Error('TELEGRAM_NATIVE_DELIVERY_CHAT_CHECKOUT_DISABLED');
+  const dispatchRequested=Boolean(env.TALA_HOSTED_NATIVE_DELIVERY_DISPATCH_APPROVAL);
+  if(dispatchRequested){const {nativeDispatchCohort}=await import('./native-delivery-dispatch-worker-lab.ts');nativeDispatchCohort(env,deliveryRequested&&deliveryRecoveryEnabled);}
   const deliveryHeldRequested=Boolean(env.TALA_HOSTED_NATIVE_DELIVERY_HELD_WORKER_APPROVAL);
   if(deliveryHeldRequested){
    const {nativeDeliveryHeldWorkerRequested}=await import('./native-delivery-held-worker-lab.ts');
@@ -308,6 +310,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
   }
   if(customCheckoutRequested&&(!pickupCheckout?.prepareCustom||!pickupCheckout?.issueCustom))throw Error('TELEGRAM_NATIVE_CUSTOM_CHAT_CHECKOUT_DISABLED');
   if(deliveryRequested&&(!deliveryCheckout||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_DELIVERY_CHAT_CHECKOUT_DISABLED');
+  if(dispatchRequested&&(!settlement||!deliveryCheckout))throw Error('M11_NATIVE_DISPATCH_DISABLED');
   if(deliveryHeldRequested&&(!settlement||!deliveryCheckout))throw Error('M11_NATIVE_DELIVERY_HELD_WORKER_DISABLED');
   if(orderReadRequested&&(!orderRead||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
   const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout,orderRead}):null;
