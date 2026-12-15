@@ -39,10 +39,11 @@ const minor=value=>{
 /** M3 validates a versioned financial snapshot; it does NOT choose prices. */
 export function validateFinancialSnapshot(input){
   if(input?.policyVersion===COUPON_POLICY){
-    if(Object.keys(input).sort().join('|')!==COUPON_KEYS.join('|')||input.fulfillment!=='pickup')throw new FinanceError('FINANCE_COUPON_SNAPSHOT_INVALID');
+    if(Object.keys(input).sort().join('|')!==COUPON_KEYS.join('|')||!['pickup','delivery'].includes(input.fulfillment))throw new FinanceError('FINANCE_COUPON_SNAPSHOT_INVALID');
     const {originalTotalMinor,discountMinor,couponPercentBps,...net}=input;
     const original=minor(originalTotalMinor),discount=minor(discountMinor),bps=minor(couponPercentBps),items=minor(net.itemsMinor),total=minor(net.totalMinor),platform=minor(net.platformGrossMinor);
     if(bps<100n||bps>5000n||discount<=0n||discount!==(items*bps+5000n)/10000n||original!==total+discount||minor(net.merchantCommissionMinor)!==(items*1700n+5000n)/10000n||minor(net.serviceFeeMinor)!==((items*700n+5000n)/10000n>2500n?2500n:(items*700n+5000n)/10000n))throw new FinanceError('FINANCE_COUPON_SNAPSHOT_INVALID');
+    if(input.fulfillment==='delivery'&&minor(net.driverPayableMinor)!==minor(net.deliveryFeeMinor)+minor(net.tipMinor))throw new FinanceError('FINANCE_COUPON_SNAPSHOT_INVALID');
     const base=validateFinancialSnapshot({...net,policyVersion:'pilot-2026-12-v4-17pct-7pct-cap2500',totalMinor:String(original),platformGrossMinor:String(platform+discount)});
     return Object.freeze({...base,policyVersion:COUPON_POLICY,totalMinor:String(total),platformGrossMinor:String(platform),originalTotalMinor:String(original),discountMinor:String(discount),couponPercentBps:String(bps)});
   }

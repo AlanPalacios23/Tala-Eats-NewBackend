@@ -163,3 +163,15 @@ test('native table service held allocation preserves exact capped policy without
  reject(()=>proposal({snapshot:{...table,policyVersion:'other'}}),'FINANCE_DINE_IN_INVALID');
  reject(()=>proposal({snapshot:{...table,fulfillment:'pickup'}}),'FINANCE_DINE_IN_INVALID');
 });
+
+test('delivery coupon preserves complete courier fare and tip in held journal and reversal',()=>{
+ const snapshot={currency:'MXN',fulfillment:'delivery',policyVersion:'pilot-2026-12-v4-crece-platform-coupon-lab',itemsMinor:'3500',merchantCommissionMinor:'595',merchantPayableMinor:'2905',serviceFeeMinor:'245',deliveryFeeMinor:'3500',driverPayableMinor:'4000',tipMinor:'500',totalMinor:'7395',platformGrossMinor:'490',originalTotalMinor:'7745',discountMinor:'350',couponPercentBps:'1000'};
+ const j=proposal({snapshot});
+ assert.deepEqual(j.lines.map(l=>l.amountMinor),['7395','2905','4000','490']);
+ assert.equal(j.snapshotHash,financeSnapshotHash(orderId,restaurantId,snapshot));
+ assert.throws(()=>validateFinancialSnapshot({...snapshot,driverPayableMinor:'3999',platformGrossMinor:'491'}));
+ assert.throws(()=>validateFinancialSnapshot({...snapshot,discountMinor:'351',totalMinor:'7394',platformGrossMinor:'489'}));
+ assert.throws(()=>validateFinancialSnapshot({...snapshot,fulfillment:'dine_in'}));
+ const reversal=proposeFullHeldReversal({originalJournalId:'33333333-3333-4333-8333-333333333333',orderId,restaurantId,snapshot,snapshotHash:j.snapshotHash,originalLines:j.lines,commandKey:'coupon-delivery-reversal-001'});
+ assert.deepEqual(reversal.lines.map(l=>l.side),['credit','debit','debit','debit']);
+});
