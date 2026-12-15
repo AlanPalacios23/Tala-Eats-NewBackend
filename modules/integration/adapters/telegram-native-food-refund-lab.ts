@@ -18,9 +18,9 @@ export async function receiveNativeFoodRefundIfScopedLab(c:StripeTestLabConfig&{
   const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
   if(d?.db!==name||d.local!==true)throw Error('NATIVE_FOOD_REFUND_DB_ONLY');
  }
- const mapped=(await c.paymentsPool.query<{payment_id:string;refund_id:string}>(`
-  SELECT r.payment_id,r.id AS refund_id FROM tala_payments_v2.stripe_test_refunds s
-  JOIN tala_payments_v2.refunds r ON r.id=s.refund_id WHERE s.stripe_refund_id=$1`,[obj.id])).rows;
+ const mapped=(await c.paymentsPool.query<{payment_id:string;refund_id:string;refund_amount:string;payment_amount:string;currency:string;provider:string}>(`
+  SELECT r.payment_id,r.id AS refund_id,r.amount_cents::text AS refund_amount,p.amount_cents::text AS payment_amount,p.currency,p.provider FROM tala_payments_v2.stripe_test_refunds s
+  JOIN tala_payments_v2.refunds r ON r.id=s.refund_id JOIN tala_payments_v2.payments p ON p.id=r.payment_id WHERE s.stripe_refund_id=$1`,[obj.id])).rows;
  if(mapped.length!==1)return null;
  const m=mapped[0]!;
  const rows=(await c.integrationPool.query<{intent_id:string;m1_order_id:string;state:string;claimed:boolean}>(`
@@ -29,7 +29,7 @@ export async function receiveNativeFoodRefundIfScopedLab(c:StripeTestLabConfig&{
  if(!rows.length)return null;
  if(process.env.TALA_HOSTED_NATIVE_FOOD_REFUND_APPROVAL!==NATIVE_FOOD_REFUND_APPROVAL||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('NATIVE_FOOD_REFUND_DISABLED');
  const row=rows[0]!;
- if(rows.length!==1||!row.claimed||row.state!=='verified'||!row.m1_order_id||obj.metadata?.m8_refund_id!==m.refund_id||!await hasStripeTestRefundFence(c.ordersPool,row.m1_order_id))throw Error('NATIVE_FOOD_REFUND_SCOPE');
+ if(rows.length!==1||!row.claimed||row.state!=='verified'||!row.m1_order_id||obj.metadata?.m8_refund_id!==m.refund_id||m.provider!=='stripe_test'||m.currency!=='MXN'||m.refund_amount!==m.payment_amount||!Number.isSafeInteger(obj.amount)||String(obj.amount)!==m.refund_amount||obj.currency!=='mxn'||!await hasStripeTestRefundFence(c.ordersPool,row.m1_order_id))throw Error('NATIVE_FOOD_REFUND_SCOPE');
  // Acknowledge only after M8 durably ingests the signed event. A retry after
  // M8 commit replays reconciliation rather than sending another refund.
  await ingestM8StripeTestWebhook(c.paymentsPool,secret,raw,signature);
