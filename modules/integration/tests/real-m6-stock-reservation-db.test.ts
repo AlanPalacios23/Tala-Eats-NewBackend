@@ -1731,10 +1731,13 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         const stopped=await readTelegramSharedDeliveryTrackingLab(revokedDuringRoute,trackingProof);
         assert.equal(stopped.location,null);assert.equal(stopped.etaMinutes,null);
         assert.equal((await readTelegramSharedDeliveryTrackingLab(opConfig,trackingProof)).location,null);
+        // Keep the real M2 two-second minimum between new GPS samples.
+        await new Promise(resolve=>setTimeout(resolve,2100));
         const refreshed={...gps,sequence:'2',observedAt:new Date().toISOString()};
         assert.equal((await shareTelegramDeliveryLocationLab(opConfig,{...refreshed,consent:true})).shared,true);
         await cfg.integrationPool.query("UPDATE tala_integration_v2.telegram_order_location_shares SET expires_at=clock_timestamp()-interval '1 second' WHERE order_id=$1",[purchase.orderId]);
         assert.equal((await readTelegramSharedDeliveryTrackingLab(opConfig,trackingProof)).location,null);
+        await new Promise(resolve=>setTimeout(resolve,2100));
         assert.equal((await shareTelegramDeliveryLocationLab(opConfig,{...gps,sequence:'3',observedAt:new Date().toISOString(),consent:true})).shared,true);
        }finally{for(const [k,v] of Object.entries(trackingPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
        await assert.rejects(issueLinkedStripeTestDeliveryPin(cfg,{sessionToken:other.sessionToken,orderId:purchase.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
