@@ -12,10 +12,12 @@ export function cleanFoodCombinedLines(plain,custom){
  return a&&b?cleanCatalogCart([...a,...b]):null;
 }
 // A transient review is bound to the exact normalized basket; never kept after restore.
+export function cleanNativeFoodCoupon(v){return typeof v==='string'&&/^[A-Z0-9_-]{4,16}$/.test(v)?v:null;}
 function customBasketDigest(basket){
  const plain=cleanCatalogCart(basket.catalogCart??[]),custom=cleanCustomBasket(basket.catalogCustomBasket??[]);
- if(!plain||!custom?.length||!cleanFoodCombinedLines(plain,custom))return null;
- return createHash('sha256').update(JSON.stringify([plain,custom])).digest('hex');
+ const coupon=cleanNativeFoodCoupon(basket.couponCode);
+ if(!plain||!custom||(!custom.length&&!coupon)||!cleanFoodCombinedLines(plain,custom)?.length)return null;
+ return createHash('sha256').update(JSON.stringify(coupon?[plain,custom,coupon]:[plain,custom])).digest('hex');
 }
 function cleanSignedReview(r){
  if(!r||typeof r!=='object'||Object.keys(r).sort().join('|')!=='expires|fingerprint|signature'||!/^[a-f0-9]{64}$/.test(r.fingerprint??'')||!/^[a-f0-9]{64}$/.test(r.signature??'')||!Number.isSafeInteger(r.expires))return null;
@@ -30,8 +32,14 @@ export function cleanNativeFoodCustomReview(basket){
 }
 function validateSignedQuote(q,input,details,expected,now){
  const proof=cleanSignedReview(q?.review);
- if(!proof||proof.expires<=now||proof.expires>now+300000||q.testOnly!==true||q.commercialReady!==false||q.orderCreated!==false||q.stockReserved!==false||q.usageReserved!==false||q.paymentAuthorized!==false||q.paymentConfirmed!==false||q.fulfillment!=='pickup'||q.coupon!==null||q.storeId!==input.cart.storeId||q.branchId!==input.cart.branchId||q.finalTotalMinor!==String(expected.totalMinor)||q.totals?.currency!=='MXN'||q.totals.fulfillment!=='pickup'||!Array.isArray(q.lines)||q.lines.length!==details.length)throw Error('SIGNED_REVIEW_MISMATCH');
+ if(!proof||proof.expires<=now||proof.expires>now+300000||q.testOnly!==true||q.commercialReady!==false||q.orderCreated!==false||q.stockReserved!==false||q.usageReserved!==false||q.paymentAuthorized!==false||q.paymentConfirmed!==false||q.fulfillment!=='pickup'||q.storeId!==input.cart.storeId||q.branchId!==input.cart.branchId||q.totals?.currency!=='MXN'||q.totals.fulfillment!=='pickup'||!Array.isArray(q.lines)||q.lines.length!==details.length)throw Error('SIGNED_REVIEW_MISMATCH');
  for(const [key,value] of Object.entries(expected))if(q.totals[key]!==String(value))throw Error('SIGNED_REVIEW_MISMATCH');
+ if(input.couponCode){
+  const c=q.coupon;
+  if(!c||c.code!==input.couponCode||!Number.isSafeInteger(c.percentBps)||c.percentBps<100||c.percentBps>5000||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(c.ruleId??'')||!Number.isSafeInteger(c.revision)||c.revision<1||!/^20\d{2}-\d{2}-\d{2}$/.test(c.expiresOn??''))throw Error('SIGNED_COUPON_MISMATCH');
+  const discount=(expected.itemsMinor*BigInt(c.percentBps)+5000n)/10000n,net=expected.platformGrossMinor-discount;
+  if(discount<=0n||net<0n||c.discountMinor!==String(discount)||q.finalTotalMinor!==String(expected.totalMinor-discount)||q.merchantPayableMinor!==String(expected.merchantPayableMinor)||q.platformNetMinor!==String(net)||q.additionalPlatformFundingMinor!=='0')throw Error('SIGNED_COUPON_MISMATCH');
+ }else if(q.coupon!==null||q.finalTotalMinor!==String(expected.totalMinor))throw Error('SIGNED_REVIEW_MISMATCH');
  for(const d of details){
   const matches=q.lines.filter(l=>l.variantId===d.variantId),l=matches[0];
   if(matches.length!==1||l.name!==d.name||l.version!==d.version||l.quantity!==d.quantity||l.baseUnitMinor!==d.baseUnitMinor||l.unitMinor!==d.unitMinor||l.schemaDigest!==d.schemaDigest||JSON.stringify(l.selections)!==JSON.stringify(d.selections)||JSON.stringify(l.labels)!==JSON.stringify(d.labels))throw Error('SIGNED_REVIEW_MISMATCH');
@@ -93,10 +101,10 @@ export async function nativeFoodModifierReply(raw,basket,port,now=Date.now(),del
 
 /** Read-only aggregate preview. Never promote a customized estimate to checkout evidence. */
 export async function nativeFoodCombinedCartReply(raw,basket,port,signed){
- const t=normalizeCustomerText(raw),custom=cleanCustomBasket(basket.catalogCustomBasket??[]);
- if(!custom?.length)return null;
+ const t=normalizeCustomerText(raw),custom=cleanCustomBasket(basket.catalogCustomBasket??[]),coupon=cleanNativeFoodCoupon(basket.couponCode);
+ if(!custom||(!custom.length&&!coupon))return null;
  if(/^(?:vaciar (?:mi |el )?carrito|quita todo)$/.test(t)){
-  basket.catalogCart=[];basket.catalogCustomBasket=[];delete basket.catalogChoices;delete basket.catalogReview;delete basket.customReview;
+  basket.catalogCart=[];basket.catalogCustomBasket=[];delete basket.catalogChoices;delete basket.catalogReview;delete basket.customReview;delete basket.couponCode;
   return say('Vacié tu carrito de Food de prueba.');
  }
  if(!/^(?:mi carrito|carrito|ver (?:mi |el )?carrito|cuanto llevo|cuanto es|cuanto seria|cuanto sale|cual es el total|revisar (?:mi |el )?carrito|revisar pedido|confirmar pedido|confirmo|si,? confirmo)$/.test(t))return null;
@@ -129,14 +137,14 @@ export async function nativeFoodCombinedCartReply(raw,basket,port,signed){
   validateMappedQuote(await port.preview(linkedPickupCart(all)),all,base);
   const q=quoteOrder({lines:priced,fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
   if(signed){
-   const input={cart:linkedPickupCart(all),choices:details.map(d=>({variantId:d.variantId,schemaDigest:d.schemaDigest,selections:d.selections}))};
+   const input={cart:linkedPickupCart(all),choices:details.map(d=>({variantId:d.variantId,schemaDigest:d.schemaDigest,selections:d.selections})),...(coupon?{couponCode:coupon}:{})};
    const verified=confirm?await signed.confirm(input,prior.proof):await signed.preview(input);
    const proof=validateSignedQuote(verified,input,details,q,Date.now());
-   if(confirm&&(verified.reviewConfirmed!==true||JSON.stringify(proof)!==JSON.stringify(prior.proof)||prior.totalMinor!==String(q.totalMinor)))throw Error('SIGNED_REVIEW_CHANGED');
+   if(confirm&&(verified.reviewConfirmed!==true||JSON.stringify(proof)!==JSON.stringify(prior.proof)||prior.totalMinor!==verified.finalTotalMinor))throw Error('SIGNED_REVIEW_CHANGED');
    const evidenceId=verified.evidenceId;
    if(evidenceId!==undefined&&(!confirm||typeof evidenceId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(evidenceId)))throw Error('SIGNED_REVIEW_EVIDENCE_INVALID');
-   basket.customReview={digest:customBasketDigest(basket),proof,totalMinor:String(q.totalMinor),status:confirm?'confirmed':'reviewed',...(evidenceId?{evidenceId}:{})};
-   return say('Carrito Food · Recogida de prueba\n'+summary+'\nProductos con extras: '+money(q.itemsMinor)+'\nServicio: '+money(q.serviceFeeMinor)+'\nTotal validado: '+money(q.totalMinor)+' MXN.\n'+(confirm?'Cotización firmada confirmada.':'Revisión firmada vigente. Puedes decir «sí, confirmo» para aprobar esta cotización.')+' No se creó un pedido ni se solicitó un pago.');
+   basket.customReview={digest:customBasketDigest(basket),proof,totalMinor:verified.finalTotalMinor,status:confirm?'confirmed':'reviewed',...(evidenceId?{evidenceId}:{})};
+   return say('Carrito Food · Recogida de prueba\n'+summary+'\nProductos con extras: '+money(q.itemsMinor)+'\nServicio: '+money(q.serviceFeeMinor)+(coupon?'\nCupón '+coupon+': −'+money(verified.coupon.discountMinor):'')+'\nTotal validado: '+money(verified.finalTotalMinor)+' MXN.\n'+(confirm?'Cotización firmada confirmada.':'Revisión firmada vigente. Puedes decir «sí, confirmo» para aprobar esta cotización.')+' No se creó un pedido ni se solicitó un pago.');
   }
   return say('Carrito Food · Recogida de prueba\n'+summary+'\nProductos con extras: '+money(q.itemsMinor)+'\nServicio: '+money(q.serviceFeeMinor)+'\nImporte estimado de toda la selección: '+money(q.totalMinor)+' MXN. Falta la revisión firmada del pedido personalizado; no hay reserva, confirmación ni pago.');
  }catch{return say('Tu selección se conservó:\n'+summary+'\nNo pude verificar el importe completo. Revisa los productos y sus personalizaciones. No hay total confirmado ni pago.');}
