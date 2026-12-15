@@ -278,6 +278,10 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    }};
   }
   if(pickupRequested&&(!pickupCheckout||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_DISABLED');
+  if(env.TALA_HOSTED_NATIVE_PICKUP_HELD_WORKER_APPROVAL){
+   const {nativePickupHeldWorkerRequested}=await import('./native-pickup-held-worker-lab.ts');
+   nativePickupHeldWorkerRequested(env,Boolean(settlement&&pickupCheckout));
+  }
   if(customCheckoutRequested&&(!pickupCheckout?.prepareCustom||!pickupCheckout?.issueCustom))throw Error('TELEGRAM_NATIVE_CUSTOM_CHAT_CHECKOUT_DISABLED');
   if(deliveryRequested&&(!deliveryCheckout||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_DELIVERY_CHAT_CHECKOUT_DISABLED');
   if(orderReadRequested&&(!orderRead||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
