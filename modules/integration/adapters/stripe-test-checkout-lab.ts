@@ -870,7 +870,7 @@ export async function cancelExpiredUnissuedDineInCheckoutLab(config:StripeTestLa
 /** Recover an already committed native pickup order when preparation was
  * interrupted before linking its local M8 payment or persisting the window.
  * Never create M1 orders, reserve stock, extend holds or call the provider. */
-async function verifiedCustomHostedEvidence(c:PoolClient,config:StripeTestLabConfig,i:Intent,o:{id:string;buyer_id:string;total_minor:string;price_snapshot:Record<string,unknown>},hold:NonNullable<Awaited<ReturnType<typeof inspectM6StockHold>>>,allowCompensated=false):Promise<CustomOrderEvidence>{
+async function verifiedCustomHostedEvidence(c:PoolClient,config:StripeTestLabConfig,i:Intent,o:{id:string;buyer_id:string;restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>},hold:NonNullable<Awaited<ReturnType<typeof inspectM6StockHold>>>,allowCompensated=false):Promise<CustomOrderEvidence>{
    // Verify immutable saved review and M1/M6 evidence before repairing references.
    const bound={...i,m1_order_id:o.id},order=o;
    const verified=await verifyBoundCustomPickupLab(c,config.restaurantsPool,bound,order,hold);
