@@ -1,3 +1,4 @@
+import {verifyBoundNativeCustomDeliveryLab} from './native-custom-delivery-evidence-lab.js';
 import {createNativeFoodDeliveryPreviewLab} from './telegram-native-food-delivery-preview-lab.js';
 import {hostedWindowEnabled,HOSTED_HOLD_SECONDS,hostedExpiryFromHold} from './hosted-window-lab.js';
 import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
@@ -638,8 +639,8 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
     canReadPayments:true,canReadAllPayments:true},i.m8_payment_id);
    const order=await config.ordersPool.query<{id:string,
     buyer_id:string,restaurant_id:string,total_minor:string,
-    payment_method:string,status:string,fulfillment:string,price_snapshot:Record<string,unknown>}>(
-    'SELECT id,buyer_id,restaurant_id,total_minor::text,'+
+    payment_method:string,status:string,fulfillment:string,price_snapshot:Record<string,unknown>;delivery_address:string|null}>(
+    'SELECT id,buyer_id,restaurant_id,total_minor::text,delivery_address,'+
     'payment_method,status,fulfillment,price_snapshot FROM tala_core_v2.orders '+
     'WHERE id=$1::uuid',[i.m1_order_id]);
    const row=order.rows[0];
@@ -669,8 +670,8 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
    const hold=await inspectM6StockHold(config.restaurantsPool,id);
    if(!hold||hold.state==='released'||(hold.state==='confirmed'&&hold.orderId!==row.id))throw new IntegrationError('M11_STRIPE_HOLD_UNAVAILABLE');
    if(i.idempotency_key.startsWith('custom-review-')||row.price_snapshot.customizationEvidenceId!==undefined){
-    if(fulfillment!=='pickup')throw new IntegrationError('M11_CUSTOM_EVIDENCE_BOUND_MISMATCH');
-    await verifyBoundCustomPickupLab(c,config.restaurantsPool,current,row,hold);
+    if(fulfillment==='delivery'&&i.idempotency_key.startsWith('native-food-delivery-'))await verifyBoundNativeCustomDeliveryLab(c,config.restaurantsPool,current,row,hold);
+    else {if(fulfillment!=='pickup')throw new IntegrationError('M11_CUSTOM_EVIDENCE_BOUND_MISMATCH');await verifyBoundCustomPickupLab(c,config.restaurantsPool,current,row,hold);}
    }
    // Native hosted delivery cannot use the older direct-PaymentIntent
    // delivery reconciliation path to bypass the durable Checkout proof.
@@ -958,19 +959,20 @@ async function repairCommittedPickup(config:StripeTestLabConfig,input:CommittedI
   hostedExpiryFromHold(hold.expiresAt);
   if((await config.restaurantsPool.query("SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3",[id,i.store_id,i.branch_id])).rowCount!==1)throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
   const cart=normalizedCart({storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))});
-  const evidence=custom?await verifiedCustomHostedEvidence(c,config,i,{...o,buyer_id:buyerId},hold):undefined;
+  let evidence=custom?await verifiedCustomHostedEvidence(c,config,i,{...o,buyer_id:buyerId},hold):undefined;
   let pricing:DeliveryPricingEvidence|undefined;
   let mode:IntentMode={fulfillment:'pickup'};
   if(delivery){
    pricing=normalizeDeliveryPricing(o.price_snapshot.deliveryPricing as DeliveryPricingEvidence|undefined,'delivery');
-   if(!pricing||typeof o.delivery_address!=='string'||!o.delivery_address.startsWith('Destino ficticio ')||o.price_snapshot.tipMinor!==(pricing.tipMinor??'0')||o.price_snapshot.customizationEvidenceId!==undefined||(await c.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1',[id])).rowCount!==1)throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
+   if(!pricing||typeof o.delivery_address!=='string'||!o.delivery_address.startsWith('Destino ficticio ')||o.price_snapshot.tipMinor!==(pricing.tipMinor??'0')||(await c.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1',[id])).rowCount!==1)throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
+   if(o.price_snapshot.customizationEvidenceId!==undefined)evidence=(await verifyBoundNativeCustomDeliveryLab(c,config.restaurantsPool,i,{...o,buyer_id:buyerId},hold)).custom;
    mode={fulfillment:'delivery',deliveryAddress:o.delivery_address};
   }
-  if(cartDigest(cart,mode,pricing,evidence,custom)!==i.request_hash)throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
+  if(cartDigest(cart,mode,pricing,evidence,Boolean(evidence))!==i.request_hash)throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
   const mapped=await mapping(c,cart),frozen=o.price_snapshot.lines as FrozenOfferLine[];
   if(mapped.restaurantId!==o.restaurant_id||frozen.length!==hold.lines.length||mapped.links.some(link=>{
    const h=hold.lines.find(l=>l.variantId===link.variantId),line=frozen.find(l=>l.productId===link.productId);
-   return !h||!line||h.quantity!==line.quantity||h.priceMinor!==(custom?evidence?.lines.find(x=>x.productId===link.productId)?.baseUnitMinor:line.unitMinor)||h.name!==line.name;
+   return !h||!line||h.quantity!==line.quantity||h.priceMinor!==(evidence?evidence.lines.find(x=>x.productId===link.productId)?.baseUnitMinor:line.unitMinor)||h.name!==line.name;
   }))throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
   // Same durable M8 operation ID as original preparation: recover a commit
   // that lost its pointer, or create only the missing local pending record.
@@ -1165,7 +1167,8 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    if(scoped.rowCount!==1||hold.orderId!==null)throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    const mapped=await mapping(c,{storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))});
    const configuredEvidence=configured?await verifyBoundConfiguredOrderLab(c,i,o,hold):null;
-   const frozen=configuredEvidence?.plan.baseLines??o.price_snapshot.lines as FrozenOfferLine[];
+   const deliveryEvidence=delivery&&o.price_snapshot.customizationEvidenceId!==undefined?await verifyBoundNativeCustomDeliveryLab(c,config.restaurantsPool,i,o,hold):null;
+   const frozen=configuredEvidence?.plan.baseLines??deliveryEvidence?.baseLines??o.price_snapshot.lines as FrozenOfferLine[];
    if(mapped.restaurantId!==o.restaurant_id||frozen.length!==hold.lines.length||mapped.links.some(link=>{
     const h=hold.lines.find(l=>l.variantId===link.variantId),f=frozen.find(l=>l.productId===link.productId);
     return !h||!f||h.quantity!==f.quantity||h.priceMinor!==f.unitMinor||h.name!==f.name||Boolean(configuredEvidence&&!configuredEvidence.plan.variantRefs.some(r=>r.variantId===link.variantId&&r.productId===link.productId));
@@ -1173,7 +1176,7 @@ async function cancelUnissuedCheckoutLab(config:StripeTestLabConfig,intentId:str
    if(await hasStripeTestRefundFence(config.ordersPool,o.id))throw new IntegrationError('DINE_IN_PENDING_RECONCILIATION_REQUIRED');
    if(delivery){
     const pricing=normalizeDeliveryPricing(o.price_snapshot.deliveryPricing as DeliveryPricingEvidence|undefined,'delivery');
-    if(!pricing||typeof o.delivery_address!=='string'||!o.delivery_address.startsWith('Destino ficticio ')||o.price_snapshot.tipMinor!==(pricing.tipMinor??'0')||o.price_snapshot.customizationEvidenceId!==undefined||(await c.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1',[id])).rowCount!==1||cartDigest(normalizedCart({storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))}),{fulfillment:'delivery',deliveryAddress:o.delivery_address},pricing)!==i.request_hash)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
+    if(!pricing||typeof o.delivery_address!=='string'||!o.delivery_address.startsWith('Destino ficticio ')||o.price_snapshot.tipMinor!==(pricing.tipMinor??'0')||(await c.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1',[id])).rowCount!==1||cartDigest(normalizedCart({storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))}),{fulfillment:'delivery',deliveryAddress:o.delivery_address},pricing,deliveryEvidence?.custom,Boolean(deliveryEvidence))!==i.request_hash)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    }
    if(!delivery&&missingNativeWindow&&cartDigest(normalizedCart({storeId:i.store_id,branchId:i.branch_id,lines:hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion}))}),{fulfillment:'pickup'})!==i.request_hash)throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
    // Repair missing references only after verifying the frozen order, hold,
