@@ -1712,7 +1712,8 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        await assert.rejects(readTelegramBuyerReceiptLab(config,{...op,orderId:purchase.orderId}));
        const financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL,max:8}),notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL,max:8}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL,max:8});
        try{
-        const downstream={...cfg,financePool,notificationPool,analyticsPool,kid:'stripe01',keys:{orders:{stripe01:randomBytes(32)},logistics:{stripe01:randomBytes(32)},payments:{stripe01:randomBytes(32)}}} satisfies IssuerKeys;
+        const keys={orders:{stripe01:randomBytes(32)},logistics:{stripe01:randomBytes(32)},payments:{stripe01:randomBytes(32)}} satisfies IssuerKeys;
+        const downstream={...cfg,financePool,notificationPool,analyticsPool,kid:'stripe01',keys};
         const authority={authenticated:true,canRelayM1Outbox:true,canRecordHeldFinance:true},auditHost={authenticated:true,canAuditHeldFinance:true};
         await assert.rejects(connectCompletedStripeTestDelivery(downstream,{...authority,canRecordHeldFinance:false},purchase.orderId),isError('M11_DELIVERY_HOST_FORBIDDEN'));
         assert.equal((await auditCompletedDeliveryFinance(downstream,auditHost,[purchase.orderId])).entries[0]?.reason,'M3_ALLOCATION_MISSING');
