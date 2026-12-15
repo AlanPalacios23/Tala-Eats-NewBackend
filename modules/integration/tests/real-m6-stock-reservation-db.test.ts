@@ -2471,6 +2471,31 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
    assert.deepEqual(await physical(config,row),{m6:2,m1:2});
    await assert.rejects(config.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[firstHosted.intentId]),/NONISSUANCE_CONFLICT/);
    await assert.rejects(prepareOwnedCustomHostedPickupLab(hostedConfig,args2));
+   const {expireUncommittedCustomHostedPickupLab}=await import('../adapters/stripe-test-checkout-lab.js');
+   const expiredEvidence=id(),partialId=id(),partialKey='custom-review-'+expiredEvidence;
+   const saved=await createTelegramCustomCheckoutEvidenceLab(config).read(other.m4Id,e.evidenceId);
+   assert.ok(saved);
+   const frozen={evidenceId:expiredEvidence,storeId:row.storeId,branchId:row.branchId,lines:saved.snapshot.lines.map(l=>({productId:l.productId,variantId:l.variantId,baseUnitMinor:l.baseUnitMinor,unitMinor:l.unitMinor,schemaDigest:l.schemaDigest,selections:l.selections,labels:l.labels}))};
+   const cart={storeId:row.storeId,branchId:row.branchId,lines:saved.snapshot.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.version}))};
+   const hash=createHash('sha256').update(JSON.stringify({...cart,lines:[...cart.lines].sort((a,b)=>a.variantId.localeCompare(b.variantId)),paymentMethod:'stripe_test',fulfillment:'pickup',customization:frozen,customHosted:true})).digest('hex');
+   await config.integrationPool.query(`INSERT INTO tala_integration_v2.telegram_custom_checkout_reviews(id,actor_id,operation_id,fingerprint,signature_digest,input_digest,recorded_at,expires_at,snapshot)
+    VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()-interval '7 minutes',clock_timestamp()-interval '3 minutes',$7::jsonb)`,[expiredEvidence,other.m4Id,id(),randomBytes(32).toString('hex'),randomBytes(32).toString('hex'),randomBytes(32).toString('hex'),JSON.stringify(saved.snapshot)]);
+   await config.integrationPool.query(`INSERT INTO tala_integration_v2.stripe_test_checkout_intents(intent_id,m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id,state)
+    VALUES($1,$2,$3,$4,$5,$6,$7,'reserved')`,[partialId,other.m4Id,other.buyerId,partialKey,hash,row.storeId,row.branchId]);
+   await reserveM6BranchStock(config.restaurantsPool,{holdId:partialId,storeId:row.storeId,branchId:row.branchId,fulfillment:'pickup',lines:saved.snapshot.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVersion:l.version,expectedPriceMinor:l.baseUnitMinor,expectedName:l.name}))});
+   assert.deepEqual(await physical(config,row),{m6:0,m1:2});
+   const expiryFlag=process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL;
+   await assert.rejects(expireUncommittedCustomHostedPickupLab(config,host,partialId),/NONISSUANCE_DISABLED/);
+   process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PREORDER_EXPIRY_ONLY';
+   try{
+    await assert.rejects(expireUncommittedCustomHostedPickupLab(config,host,partialId),/REVIEW_STILL_ACTIVE/);
+    await config.integrationPool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET created_at=clock_timestamp()-interval '6 minutes',updated_at=clock_timestamp()-interval '6 minutes' WHERE intent_id=$1",[partialId]);
+    const compensated=await expireUncommittedCustomHostedPickupLab(config,host,partialId);
+    assert.equal(compensated.state,'expired');assert.equal(compensated.replayed,false);
+    assert.equal((await expireUncommittedCustomHostedPickupLab(config,host,partialId)).replayed,true);
+    assert.deepEqual(await physical(config,row),{m6:2,m1:2});
+    assert.equal((await config.integrationPool.query("SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1",[partialId])).rowCount,0);
+   }finally{if(expiryFlag===undefined)delete process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL;else process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL=expiryFlag;}
    const {reconcileHostedPaidLab,reconcileHostedExpiredLab}=await import('../adapters/hosted-paid-reconcile-lab.js');
    const {createHostedTestClient}=await import('../adapters/hosted-test-client-lab.js');
    const terminalFlags={TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY',TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY',TALA_HOSTED_CUSTOM_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_DURABLE_INBOX_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_HOSTED_CUSTOM_RECOVERY_WORKER_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CUSTOM_RECOVERY_ONLY'};
