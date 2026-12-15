@@ -15,6 +15,7 @@ import {verifyM8TestSignature,ingestM8StripeTestWebhook,verifyReceivedM8TestSign
 import {reconcileStripeTestLabPickup,reconcileStripeTestLabDelivery,reconcileStripeTestLabDineIn,reconcileCouponStripeTestLabPickup,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {cancelExpiredHostedLabOrder} from '../m1-extension/stripe-test-orders.js';
 import {inspectM6StockHold,releaseM6BranchStock} from '../m6-extension/reservations.js';
+import {verifyBoundNativeCustomDeliveryLab} from './native-custom-delivery-evidence-lab.js';
 import {verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
 import {checkCouponApplicationLab,couponSettlementGuard} from './crece-coupon-consumption-lab.js';
 import {createCustomHostedSignedInboxLab,createNativeDeliverySignedInboxLab} from './telegram-native-food-signed-inbox-lab.js';
@@ -41,7 +42,7 @@ async function verifyCustomTerminal(c:Config,db:PoolClient,id:string,row:CustomI
 }
 const deliveryKey=/^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 async function verifyDeliveryTerminal(c:Config,db:Pool|PoolClient,id:string,row:CustomIntent&{request_hash:string},order:{restaurant_id:string;buyer_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null},hold:NonNullable<Awaited<ReturnType<typeof inspectM6StockHold>>>){
- if(!deliveryKey.test(row.idempotency_key)||Math.floor(Date.parse(hold.expiresAt)/1000)-300!==row.expires||(hold.state==='confirmed'?hold.orderId!==row.m1_order_id:hold.orderId!==null)||typeof order.delivery_address!=='string'||!order.delivery_address.startsWith('Destino ficticio ')||order.price_snapshot.customizationEvidenceId!==undefined||await hasStripeTestRefundFence(c.ordersPool,row.m1_order_id))throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
+ if(!deliveryKey.test(row.idempotency_key)||Math.floor(Date.parse(hold.expiresAt)/1000)-300!==row.expires||(hold.state==='confirmed'?hold.orderId!==row.m1_order_id:hold.orderId!==null)||typeof order.delivery_address!=='string'||!order.delivery_address.startsWith('Destino ficticio ')||await hasStripeTestRefundFence(c.ordersPool,row.m1_order_id))throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
  const pricing=normalizeDeliveryPricing(order.price_snapshot.deliveryPricing as DeliveryPricingEvidence|undefined,'delivery');
  if(!pricing||order.price_snapshot.tipMinor!==(pricing.tipMinor??'0'))throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
  requireApprovedV4Snapshot(order.price_snapshot,'delivery',order.total_minor);
@@ -50,6 +51,7 @@ async function verifyDeliveryTerminal(c:Config,db:Pool|PoolClient,id:string,row:
  const binding=await db.query("SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs r WHERE r.intent_id=$1 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=r.intent_id) AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=r.intent_id)",[id]);
  const stock=await c.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,row.store_id,row.branch_id]);
  if(scoped.rowCount!==1||binding.rowCount!==1||stock.rowCount!==1)throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
+ if(order.price_snapshot.customizationEvidenceId!==undefined){await verifyBoundNativeCustomDeliveryLab(db,c.restaurantsPool,{...row,intent_id:id},{...order,id:row.m1_order_id},hold);return;}
  const links=(await db.query<{m6_variant_id:string;m1_product_id:string;m1_restaurant_id:string}>('SELECT m6_variant_id,m1_product_id,m1_restaurant_id FROM tala_integration_v2.variant_catalog_links WHERE m6_store_id=$1 AND m6_branch_id=$2 AND m6_variant_id=ANY($3::uuid[])',[row.store_id,row.branch_id,hold.lines.map(l=>l.variantId)])).rows;
  const frozen=order.price_snapshot.lines as {productId:string;quantity:number;unitMinor:string;name?:string}[];
  if(!Array.isArray(frozen)||frozen.length!==hold.lines.length||links.length!==hold.lines.length||links.some(l=>{const h=hold.lines.find(x=>x.variantId===l.m6_variant_id),f=frozen.find(x=>x.productId===l.m1_product_id);return l.m1_restaurant_id!==order.restaurant_id||!h||!f||h.quantity!==f.quantity||h.priceMinor!==f.unitMinor||h.name!==f.name;}))throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
