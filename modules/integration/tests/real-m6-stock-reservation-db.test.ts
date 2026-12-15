@@ -1953,9 +1953,13 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       const refundQuote=await native.quote(buyer.sessionToken,refundInput);
       const refundable=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:refundInput,review:refundQuote.review,expectedTotalMinor:'8780',confirmed:true});
       assert.deepEqual(await physical(f.config,refundItem),{m6:2,m1:2});
-      const replay=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:refundInput,review:refundQuote.review,expectedTotalMinor:'8780',confirmed:true});
-      assert.equal(replay.orderId,refundable.orderId);assert.equal(replay.paymentId,refundable.paymentId);
+      // A reservation changes the signed inventory snapshot. Do not reuse
+      // the old review to create a second purchase; recover the committed IDs.
+      await assert.rejects(reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:refundInput,review:refundQuote.review,expectedTotalMinor:'8780',confirmed:true}),/REVIEW_CHANGED/);
       const refundWindow=await persistOwnedHostedWindowLab(planCfg,{sessionToken:buyer.sessionToken,orderId:refundable.orderId,paymentId:refundable.paymentId,fulfillment:'delivery'});
+      const replay=await recoverOwnedNativeDeliveryLab(planCfg,buyer.sessionToken);
+      assert.equal(replay?.orderId,refundable.orderId);assert.equal(replay?.paymentId,refundable.paymentId);
+      assert.deepEqual(await physical(f.config,refundItem),{m6:2,m1:2});
       await cfg.ordersPool.query('UPDATE tala_whatsapp_v2.food_modifier_schemas SET groups=$4::jsonb WHERE store_id=$1 AND branch_id=$2 AND variant_id=$3',[refundItem.storeId,refundItem.branchId,refundItem.variantId,JSON.stringify([{...customGroups[0],options:[{...customGroups[0]!.options[0],extraMinor:'900'}]}])]);
       await cfg.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[refundable.intentId]);
       const refundMeta={order_id:refundable.orderId,m8_payment_id:refundable.paymentId},refundPi='pi_'+randomBytes(12).toString('hex');
