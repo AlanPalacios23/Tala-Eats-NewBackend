@@ -1731,7 +1731,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        const driver=(await cfg.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Hosted Driver TEST',$2,'driver') RETURNING id",['hosted-driver-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
        await cfg.ordersPool.query("INSERT INTO tala_core_v2.driver_profiles(account_id,approved,is_online,dispatch_heartbeat_at) VALUES($1,true,true,clock_timestamp())",[driver]);
        const opBotId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,opBotToken=opBotId+':'+randomBytes(32).toString('base64url');
-       const opConfig={...cfg,botToken:opBotToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','123456788','123456787','123456786','123456785','123456784'])};
+       const opConfig={...cfg,botToken:opBotToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','123456788','123456787','123456786','123456785','123456784','123456783'])};
        const proofFor=(n:number,sessionToken:string)=>{
         const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:n})};
         const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(opBotToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
@@ -1778,7 +1778,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
          const linked=proofFor(n,await issueSession(cfg.ordersPool,id2));
          await linkTelegramOperatorLab(opConfig,linked);return {id:id2,proof:linked};
         };
-        const a=await alternate(123456785),b=await alternate(123456784);
+        const a=await alternate(123456785),b=await alternate(123456784),stalled=await alternate(123456783);
         const offerTo=async(driverId:string)=>{
          process.env.TELEGRAM_NATIVE_DELIVERY_DISPATCH_DRIVER_IDS=driverId;
          const offer=(await tickNativeDeliveryDispatchLab(cfg,cursor)).results.find(x=>x.orderId===purchase.orderId);
@@ -1800,6 +1800,31 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.order_driver_assignments WHERE order_id=$1",[purchase.orderId])).rowCount,0);
         assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND status='ready' AND payment_status='paid' AND version=$2",[purchase.orderId,version])).rowCount,1);
         assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
+        const stalledOffer=await offerTo(stalled.id);
+        const firstAssignment=await respondTelegramDigitalOfferLab(opConfig,{...stalled.proof,offerId:stalledOffer,accept:true});
+        assert.ok('version' in firstAssignment&&firstAssignment.version&&firstAssignment.status==='assigned');
+        const {recoverNativeHostedDeliveryAssignmentLab}=await import('../adapters/stripe-test-dispatch-lab.js');
+        const recoveryInput={orderId:purchase.orderId,expectedVersion:String(firstAssignment.version),commandKey:id()};
+        const recoveryHost={authenticated:true,canRecoverNativeDeliveryAssignment:true};
+        const recoveryFlag=process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL;
+        try{
+         delete process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL;
+         await assert.rejects(recoverNativeHostedDeliveryAssignmentLab(cfg,recoveryHost,recoveryInput),/RECOVERY_DISABLED/);
+         process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL='I_APPROVE_ISOLATED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_ONLY';
+         await assert.rejects(recoverNativeHostedDeliveryAssignmentLab(cfg,{authenticated:true},recoveryInput),/RECOVERY_DISABLED/);
+         await assert.rejects(recoverNativeHostedDeliveryAssignmentLab(cfg,recoveryHost,recoveryInput),/RECOVERY_NOT_DUE/);
+         await cfg.ordersPool.query("UPDATE tala_core_v2.order_driver_assignments SET assigned_at=assigned_at-interval '21 minutes' WHERE order_id=$1 AND driver_id=$2",[purchase.orderId,stalled.id]);
+         await assert.rejects(recoverNativeHostedDeliveryAssignmentLab(cfg,recoveryHost,{...recoveryInput,expectedVersion:String(BigInt(recoveryInput.expectedVersion)+1n)}),/ORDER_VERSION_CONFLICT/);
+         const releases=await Promise.all([recoverNativeHostedDeliveryAssignmentLab(cfg,recoveryHost,recoveryInput),recoverNativeHostedDeliveryAssignmentLab(cfg,recoveryHost,recoveryInput)]);
+         assert.equal(releases.filter(x=>!x.replayed).length,1);
+         assert.equal(releases[0]!.status,'ready');assert.equal(releases[0]!.version,releases[1]!.version);
+         assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.order_driver_assignments WHERE order_id=$1",[purchase.orderId])).rowCount,0);
+         assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.outbox WHERE aggregate_id=$1 AND event_type='dispatch.assignment.recovered'",[purchase.orderId])).rowCount,1);
+         await assert.rejects(respondTelegramDigitalOfferLab(opConfig,{...stalled.proof,offerId:stalledOffer,accept:true}),/OFFER_NO_LONGER_ASSIGNED/);
+         await assert.rejects(advanceTelegramDigitalDeliveryLab(opConfig,{...stalled.proof,orderId:purchase.orderId,expectedVersion:releases[0]!.version,commandKey:id(),target:'picked_up'}));
+         assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
+         assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='succeeded'",[purchase.paymentId])).rowCount,1);
+        }finally{if(recoveryFlag===undefined)delete process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL;else process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL=recoveryFlag;}
         process.env.TELEGRAM_NATIVE_DELIVERY_DISPATCH_DRIVER_IDS=driver;
         await cfg.ordersPool.query("UPDATE tala_core_v2.driver_profiles SET dispatch_heartbeat_at=clock_timestamp() WHERE account_id=$1",[driver]);
         const batches=await Promise.all([tickNativeDeliveryDispatchLab(cfg,cursor),tickNativeDeliveryDispatchLab(cfg,cursor)]);
@@ -1818,6 +1843,12 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        assert.ok('version' in assignment&&assignment.version&&assignment.status==='assigned');
        const pickup=await advanceTelegramDigitalDeliveryLab(opConfig,{...dp,orderId:purchase.orderId,expectedVersion:String(assignment.version),commandKey:id(),target:'picked_up'});
        const transit=await advanceTelegramDigitalDeliveryLab(opConfig,{...dp,orderId:purchase.orderId,expectedVersion:pickup.version,commandKey:id(),target:'on_the_way'});
+       const {recoverNativeHostedDeliveryAssignmentLab}=await import('../adapters/stripe-test-dispatch-lab.js');
+       const postPickupRecoveryFlag=process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL;
+       try{
+        process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL='I_APPROVE_ISOLATED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_ONLY';
+        await assert.rejects(recoverNativeHostedDeliveryAssignmentLab(cfg,{authenticated:true,canRecoverNativeDeliveryAssignment:true},{orderId:purchase.orderId,expectedVersion:transit.version,commandKey:id()}),isError('M11_STRIPE_DISPATCH_NOT_VERIFIED'));
+       }finally{if(postPickupRecoveryFlag===undefined)delete process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL;else process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL=postPickupRecoveryFlag;}
        // Tracking must use the same verified Hosted order and assigned driver.
        const trackBuyer=proofFor(123456787,buyer.sessionToken),trackOther=proofFor(123456786,other.sessionToken);
        await linkTelegramCustomerLab(opConfig,trackBuyer);await linkTelegramCustomerLab(opConfig,trackOther);
