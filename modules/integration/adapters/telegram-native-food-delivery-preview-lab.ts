@@ -132,6 +132,19 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    const operationId=id.slice(0,8)+'-'+id.slice(8,12)+'-4'+id.slice(13,16)+'-8'+id.slice(17,20)+'-'+id.slice(20);
    return Object.freeze({operationId,cart:normalizedCart(input.cart),placeId:confirmed.placeId,placeVersion:confirmed.placeVersion,expectedTotalMinor,expectedDistance:Object.freeze({tariffVersion:confirmed.pricing.tariffVersion,distanceMeters:confirmed.pricing.distanceMeters}),...(confirmed.pricing.tipMinor?{tipMinor:confirmed.pricing.tipMinor}:{}),reviewExpires:review.expires,fulfillment:'delivery' as const,method:'hosted_checkout' as const,orderCreated:false as const,stockReserved:false as const,paymentConfirmed:false as const,providerSessionCreated:false as const,executable:false as const,commercialReady:false as const,testOnly:true as const});
   },
+  /** Frozen coupon preparation; the ordinary checkout ports remain closed.
+   * Uses the same operation identity, owner, cart, price and review signature. */
+  async prepareCouponCheckout(sessionToken:string,input:Input,review:Review,expectedTotalMinor:string){
+   if(process.env.TALA_NATIVE_DELIVERY_COUPON_HOLD_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_HOLD_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHECKOUT_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHECKOUT_PLAN_ONLY'||process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('TELEGRAM_NATIVE_DELIVERY_COUPON_HOLD_DISABLED');
+   const {confirmed,checkoutLines}=await verifyReview(sessionToken,input,review);
+   if(!confirmed.coupon||!confirmed.pricing||confirmed.source!=='native_distance_lab_tariff'||confirmed.coupon.customerTotalMinor!==expectedTotalMinor)throw Error('TELEGRAM_NATIVE_DELIVERY_COUPON_REVIEW_REQUIRED');
+   const cart=normalizedCart(input.cart);
+   if(checkoutLines.length!==cart.lines.length||new Set(checkoutLines.map(l=>l.productId)).size!==checkoutLines.length||new Set(checkoutLines.map(l=>l.variantId)).size!==checkoutLines.length)throw Error('TELEGRAM_NATIVE_DELIVERY_COUPON_REVIEW_REQUIRED');
+   const id=mac('native-food-delivery-checkout-v1:'+review.fingerprint).slice(0,32);
+   const operationId=id.slice(0,8)+'-'+id.slice(8,12)+'-4'+id.slice(13,16)+'-8'+id.slice(17,20)+'-'+id.slice(20);
+   const customization:CustomOrderEvidence={evidenceId:operationId,storeId:cart.storeId,branchId:cart.branchId,lines:checkoutLines};
+   return Object.freeze({operationId,cart,customization,pricing:confirmed.pricing,coupon:confirmed.coupon,quote:confirmed.quote,placeId:confirmed.placeId,placeVersion:confirmed.placeVersion,expectedTotalMinor,reviewExpires:review.expires,fulfillment:'delivery' as const,method:'hosted_checkout' as const,orderCreated:false as const,stockReserved:false as const,paymentConfirmed:false as const,providerSessionCreated:false as const,executable:false as const,commercialReady:false as const,testOnly:true as const});
+  },
   /** Separate immutable preparation contract for configured delivery.
    * No order/hold/payment writes. The plain executor intentionally still
    * rejects configured carts until reservation and terminal proofs are wired. */

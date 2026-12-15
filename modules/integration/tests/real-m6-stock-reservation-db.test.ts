@@ -1332,7 +1332,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
    delete process.env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHECKOUT_PLAN_APPROVAL;
    await assert.rejects(native.prepareCheckout(buyer.sessionToken,nativeInput,nativeQuote.review,'7245'),/CHECKOUT_PLAN_DISABLED/);
    Object.assign(process.env,checkoutPlanFlags);
-   const couponFlags={TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY'};
+   const couponFlags={TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY',TALA_NATIVE_DELIVERY_COUPON_HOLD_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_HOLD_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_EVIDENCE_ONLY'};
    const couponPrior=Object.fromEntries(Object.keys(couponFlags).map(k=>[k,process.env[k]]));
    try{
     delete process.env.TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL;
@@ -1354,6 +1354,20 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
     await assert.rejects(native.confirm(other.sessionToken,discounted,discountedQuote.review),/PLACE_CHANGED/);
     await assert.rejects(native.prepareCheckout(buyer.sessionToken,discounted,discountedQuote.review,'6895'),/COUPON_CHECKOUT_NOT_CONNECTED/);
     assert.equal((await f.config.integrationPool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_holds WHERE rule_id=$1',[rule.ruleId])).rowCount,0);
+    const {createNativeCustomDeliveryEvidenceLab}=await import('../adapters/native-custom-delivery-evidence-lab.js');
+    const evidence=createNativeCustomDeliveryEvidenceLab(nativeConfig);
+    const saved=await evidence.record(buyer.sessionToken,discounted,discountedQuote.review,'6895');
+    assert.equal(saved.snapshot.expectedTotalMinor,'6895');
+    assert.equal((await evidence.record(buyer.sessionToken,discounted,discountedQuote.review,'6895')).operationId,saved.operationId);
+    await assert.rejects(evidence.reserveCoupon(other.sessionToken,saved.operationId),/COUPON_EVIDENCE_REQUIRED/);
+    const hold=await evidence.reserveCoupon(buyer.sessionToken,saved.operationId);
+    const retry=await evidence.reserveCoupon(buyer.sessionToken,saved.operationId);
+    assert.equal(hold.holdId,retry.holdId);assert.equal(retry.replayed,true);
+    assert.equal(hold.reviewedTotalMinor,'6895');assert.equal(hold.paymentConfirmed,false);
+    assert.equal((await f.config.integrationPool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_holds WHERE rule_id=$1',[rule.ruleId])).rowCount,1);
+    assert.equal((await f.config.integrationPool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_applications WHERE hold_id=$1',[hold.holdId])).rowCount,0);
+    await createCreceCouponReservationLab(f.config.integrationPool).release({storeId:s.storeId,ruleId:rule.ruleId,holdId:hold.holdId,operationId:id()});
+    await assert.rejects(evidence.reserveCoupon(buyer.sessionToken,saved.operationId),/COUPON_HOLD_UNAVAILABLE/);
     await f.config.integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,2,$4)',[draftId,id(),owner,JSON.stringify({...proposal,percentBps:2000})]);
     await assert.rejects(native.confirm(buyer.sessionToken,discounted,discountedQuote.review),/COUPON_UNAVAILABLE/);
    }finally{for(const [k,v] of Object.entries(couponPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
