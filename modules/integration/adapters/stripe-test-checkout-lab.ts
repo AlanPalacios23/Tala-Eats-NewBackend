@@ -670,6 +670,13 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
     if(fulfillment!=='pickup')throw new IntegrationError('M11_CUSTOM_EVIDENCE_BOUND_MISMATCH');
     await verifyBoundCustomPickupLab(c,config.restaurantsPool,current,row,hold);
    }
+   // Native hosted delivery cannot use the older direct-PaymentIntent
+   // delivery reconciliation path to bypass the durable Checkout proof.
+   if(i.idempotency_key.startsWith('native-food-delivery-')){
+    if(fulfillment!=='delivery'||process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_TERMINAL_ONLY'||!['payment_created','verified'].includes(current.state))throw new IntegrationError('M11_NATIVE_DELIVERY_HOSTED_PROOF_REQUIRED');
+    const binding=(await c.query<{session_id:string}>("SELECT s.session_id FROM tala_integration_v2.hosted_checkout_sessions s JOIN tala_integration_v2.hosted_checkout_windows w USING(intent_id) JOIN tala_integration_v2.hosted_checkout_claims q USING(intent_id) JOIN tala_integration_v2.covered_delivery_place_refs r USING(intent_id) WHERE s.intent_id=$1 AND w.payment_id=$2 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=s.intent_id)",[id,p.id])).rows[0];
+    if(!binding||(await config.paymentsPool.query("SELECT 1 FROM tala_payments_v2.hosted_test_terminal_evidence e JOIN tala_payments_v2.payments p ON p.id=e.payment_id JOIN tala_payments_v2.stripe_test_intents pi ON pi.payment_id=p.id AND pi.stripe_intent_id=p.provider_ref JOIN tala_payments_v2.stripe_test_methods m ON m.payment_id=p.id AND m.method='hosted_checkout' WHERE e.payment_id=$1 AND e.session_id=$2 AND e.terminal_state='paid' AND e.stripe_intent_id=p.provider_ref AND p.state='succeeded' AND NOT EXISTS(SELECT 1 FROM tala_payments_v2.hosted_test_nonissuance n WHERE n.payment_id=p.id)",[p.id,binding.session_id])).rowCount!==1)throw new IntegrationError('M11_NATIVE_DELIVERY_HOSTED_PROOF_REQUIRED');
+   }
    let configuredReview:{reviewId:string;draftDigest:string;expectedTotalMinor:string}|undefined;
    let configuredTx=false;
    try{
