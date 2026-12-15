@@ -3315,6 +3315,49 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
      assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[a.hold_id])).rowCount,terminal==='paid'?1:0);
      assert.equal((await financePool.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[pending.orderId])).rowCount,terminal==='paid'?1:0);
      assert.deepEqual(await physical(config,row2),terminal==='paid'?{m6:0,m1:0}:{m6:2,m1:2});
+     if(terminal==='paid'){
+      const ops={TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY',TALA_TELEGRAM_FINANCE_APPROVAL:'I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY',TALA_TELEGRAM_PICKUP_HELD_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_HELD_ONLY',TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY',TALA_HOSTED_NATIVE_PICKUP_HELD_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_PICKUP_HELD_ONLY',TALA_HOSTED_CUSTOM_PICKUP_HELD_APPROVAL:'I_APPROVE_ISOLATED_CUSTOM_PICKUP_HELD_ONLY',TALA_HOSTED_NATIVE_PICKUP_HELD_WORKER_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_PICKUP_HELD_WORKER_ONLY',TALA_WORKER_LOOP_APPROVAL:'I_APPROVE_SYNTHETIC_WORKER_LOOP_ONLY',CORE_V2_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false'};
+      const priorOps=Object.fromEntries(Object.keys(ops).map(k=>[k,process.env[k]]));Object.assign(process.env,ops);
+      try{
+       const merchant=await merchantM1(config,row2),foreignMerchant=await merchantM1(config,row);
+       const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url');
+       const opConfig={...cfg,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','123456788'])};
+       const proofFor=(n:number,sessionToken:string)=>{
+        const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:n})};
+        const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+        return {initData:new URLSearchParams({...data,hash}).toString(),sessionToken};
+       };
+       const mp=proofFor(123456789,merchant.sessionToken),cp=proofFor(987654321,other.sessionToken),fp=proofFor(123456788,foreignMerchant.sessionToken);
+       await linkTelegramOperatorLab(opConfig,mp);await linkTelegramCustomerLab(opConfig,cp);await linkTelegramOperatorLab(opConfig,fp);
+       const journalBefore=(await financePool.query<{id:string;snapshot:{totalMinor:string;discountMinor:string;merchantPayableMinor:string;platformGrossMinor:string};lines:{side:string;amountMinor:string}[]}>('SELECT id,snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1',[pending.orderId])).rows[0]!;
+       assert.equal(journalBefore.snapshot.totalMinor,'7760');assert.equal(journalBefore.snapshot.discountMinor,'800');assert.equal(journalBefore.snapshot.merchantPayableMinor,'6640');assert.equal(journalBefore.snapshot.platformGrossMinor,'1120');
+       const queue=await listTelegramOperatorOrdersLab(opConfig,mp,{details:true}),own=queue.orders.find(o=>o.orderId===pending.orderId);assert.ok(own);
+       assert.ok(!(await listTelegramOperatorOrdersLab(opConfig,fp)).orders.some(o=>o.orderId===pending.orderId));
+       let version=own.version;
+       await assert.rejects(advanceTelegramMerchantLab(opConfig,{...fp,orderId:pending.orderId,target:'confirmed',expectedVersion:version,commandKey:id()}));
+       for(const target of ['confirmed','preparing','ready'] as const){
+        const advanced=await advanceTelegramMerchantLab(opConfig,{...mp,orderId:pending.orderId,target,expectedVersion:version,commandKey:id()});version=advanced.version;assert.equal(advanced.status,target);
+       }
+       const pin=await issueTelegramDigitalPickupPinLab(opConfig,{...cp,orderId:pending.orderId});
+       const command={...mp,orderId:pending.orderId,expectedVersion:version,commandKey:id(),pin:pin.pin};
+       assert.equal((await finishTelegramDigitalPickupLab(opConfig,command)).status,'delivered');
+       assert.equal((await finishTelegramDigitalPickupLab(opConfig,command)).replayed,true);
+       const {readNativeFoodOrderLab}=await import('../adapters/telegram-native-food-order-read-lab.js');
+       const receipt=await readNativeFoodOrderLab(cfg,other.sessionToken,'pickup',pending.orderId.slice(0,8));
+       assert.equal(receipt?.status,'delivered');assert.equal(receipt?.totalMinor,'7760');assert.equal(receipt?.discountMinor,'800');assert.ok(receipt?.lines.some(l=>l.modifierLabels?.length));
+       assert.equal(await readNativeFoodOrderLab(cfg,buyer.sessionToken,'pickup',pending.orderId.slice(0,8)),null);
+       await assert.rejects(recordCompletedDigitalPickupHeldLab(opConfig,{authenticated:true,canRecordHeldFinance:true},pending.orderId),/PICKUP_HELD_POLICY_OUT_OF_SCOPE/);
+       const {tickNativePickupHeldWorkerLab}=await import('../adapters/native-pickup-held-worker-lab.js');
+       const cursor=(await pool.query<{intent_id:string}>('SELECT intent_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id<$1 ORDER BY intent_id DESC LIMIT 1',[pending.intentId])).rows[0]?.intent_id??null;
+       await tickNativePickupHeldWorkerLab(opConfig,cursor);
+       const journalAfter=(await financePool.query('SELECT id,snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1',[pending.orderId])).rows;
+       assert.deepEqual(journalAfter,[journalBefore]);
+       assert.equal(journalBefore.lines.reduce((n,l)=>n+(l.side==='debit'?1n:-1n)*BigInt(l.amountMinor),0n),0n);
+       assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1 AND order_id=$2 AND journal_id=$3',[a.hold_id,pending.orderId,journalBefore.id])).rowCount,1);
+       assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[a.hold_id])).rowCount,0);
+       assert.deepEqual(await physical(config,row2),{m6:0,m1:0});
+      }finally{for(const [k,v] of Object.entries(priorOps)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+     }
     }
    }finally{for(const [k,v] of Object.entries(beforeHosted)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
   }finally{await financePool.end();if(previousOffline===undefined)delete process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL;else process.env.TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL=previousOffline;if(previousSettlement===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL=previousSettlement;}
