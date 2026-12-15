@@ -1,4 +1,4 @@
-import {createNativeCustomDeliveryEvidenceLab,verifyBoundNativeCustomDeliveryLab,requireCommittedNativeCustomDeliveryLab,releaseNativeDeliveryPreorderCouponLab} from './native-custom-delivery-evidence-lab.js';
+import {createNativeCustomDeliveryEvidenceLab,verifyBoundNativeCustomDeliveryLab,requireCommittedNativeCustomDeliveryLab,releaseNativeDeliveryPreorderCouponLab,bindNativeDeliveryCouponInTransactionLab} from './native-custom-delivery-evidence-lab.js';
 import {createNativeFoodDeliveryPreviewLab} from './telegram-native-food-delivery-preview-lab.js';
 import {hostedWindowEnabled,HOSTED_HOLD_SECONDS,hostedExpiryFromHold} from './hosted-window-lab.js';
 import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
@@ -249,9 +249,11 @@ export async function reserveHostedNativeFoodDeliveryLab(config:NativeDeliveryCo
  const target=(await config.paymentsPool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
  if(target?.name!=='tala_payments_v2_test'||target.local!==true)throw Error('M11_LAB_ONLY');
  const preview=createNativeFoodDeliveryPreviewLab(config);
- const configured=Boolean(input.delivery.choices?.length);
+ const discounted=input.delivery.couponCode!==undefined;
+ if(discounted&&process.env.TALA_NATIVE_DELIVERY_COUPON_LOCAL_ORDER_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_LOCAL_ORDER_ONLY')throw Error('NATIVE_DELIVERY_COUPON_LOCAL_ORDER_DISABLED');
+ const configured=Boolean(input.delivery.choices?.length)||discounted;
  if(configured&&process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_RESERVATION_ONLY')throw Error('NATIVE_CUSTOM_DELIVERY_RESERVATION_DISABLED');
- const prepare=()=>configured?preview.prepareCustomizedCheckout(input.sessionToken,input.delivery,input.review,input.expectedTotalMinor):preview.prepareCheckout(input.sessionToken,input.delivery,input.review,input.expectedTotalMinor);
+ const prepare=()=>discounted?preview.prepareCouponCheckout(input.sessionToken,input.delivery,input.review,input.expectedTotalMinor):configured?preview.prepareCustomizedCheckout(input.sessionToken,input.delivery,input.review,input.expectedTotalMinor):preview.prepareCheckout(input.sessionToken,input.delivery,input.review,input.expectedTotalMinor);
  const initial=await prepare();
  const key='native-food-delivery-'+initial.operationId;
  return withPickupAdmission(config,input.sessionToken,key,async()=>{
@@ -266,9 +268,14 @@ export async function reserveHostedNativeFoodDeliveryLab(config:NativeDeliveryCo
   let customization:CustomOrderEvidence|undefined;
   if('customization' in plan){
    if(JSON.stringify(pricing)!==JSON.stringify(plan.pricing))throw Error('NATIVE_FOOD_DELIVERY_REVIEW_REQUIRED');
-   const saved=await createNativeCustomDeliveryEvidenceLab(config).record(input.sessionToken,input.delivery,input.review,input.expectedTotalMinor);
+   const evidence=createNativeCustomDeliveryEvidenceLab(config);
+   const saved=await evidence.record(input.sessionToken,input.delivery,input.review,input.expectedTotalMinor);
    if(saved.operationId!==plan.operationId)throw Error('NATIVE_FOOD_DELIVERY_REVIEW_REQUIRED');
    customization=plan.customization;
+   if('coupon' in plan){
+    const r=plan.coupon,h=await evidence.reserveCoupon(input.sessionToken,plan.operationId);
+    customization={...plan.customization,coupon:{holdId:h.holdId,ruleId:r.ruleId,revision:r.revision,code:r.code,percentBps:r.percentBps,discountMinor:r.discountMinor,originalTotalMinor:r.originalTotalMinor,customerTotalMinor:r.customerTotalMinor,platformNetMinor:r.platformNetMinor}};
+   }
   }
   const result=await prepareStripeTestCheckout(config,{m4SessionToken:input.sessionToken,cart:plan.cart,idempotencyKey:key,expectedTotalMinor:plan.expectedTotalMinor,reviewExpires:plan.reviewExpires},{fulfillment:'delivery',deliveryAddress:normalizeLinkedDeliveryAddress(place.deliveryAddress)},(paymentId,m4Id,orderId,totalMinor)=>reserveHostedCheckoutMethodLab(config.paymentsPool,{paymentId,customerId:m4Id,orderId,totalMinor}),true,pricing,{placeId:plan.placeId,version:plan.placeVersion},customization,true);
   return Object.freeze({...result.summary,totalMinor:plan.expectedTotalMinor,method:result.providerResult.method,methodReserved:true as const,providerSessionCreated:false as const,paymentConfirmed:false as const,executable:false as const});
@@ -504,7 +511,7 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
  if(input.expectedTotalMinor!==undefined&&!/^[1-9]\d{0,8}$/.test(input.expectedTotalMinor))throw new IntegrationError('M11_STRIPE_REVIEW_INVALID');
  if(input.reviewExpires!==undefined&&(!Number.isSafeInteger(input.reviewExpires)||input.reviewExpires<=Date.now()))throw new IntegrationError('M11_STRIPE_REVIEW_EXPIRED');
  if(input.idempotencyKey.startsWith('native-food-pickup-')&&(!hosted||mode.fulfillment!=='pickup'||input.reviewExpires===undefined||input.reviewExpires>Date.now()+300000||input.expectedTotalMinor===undefined||custom||pricing||placeRef))throw new IntegrationError('NATIVE_FOOD_REVIEW_REQUIRED');
- if(input.idempotencyKey.startsWith('native-food-delivery-')&&(!authorizedDelivery||!hosted||mode.fulfillment!=='delivery'||!pricing||!placeRef||(custom&&(process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_RESERVATION_ONLY'||custom.coupon||input.idempotencyKey!=='native-food-delivery-'+custom.evidenceId))||input.expectedTotalMinor===undefined||input.reviewExpires===undefined||input.reviewExpires>Date.now()+300000))throw new IntegrationError('NATIVE_FOOD_DELIVERY_REVIEW_REQUIRED');
+ if(input.idempotencyKey.startsWith('native-food-delivery-')&&(!authorizedDelivery||!hosted||mode.fulfillment!=='delivery'||!pricing||!placeRef||(custom&&(process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_RESERVATION_ONLY'||(custom.coupon&&process.env.TALA_NATIVE_DELIVERY_COUPON_LOCAL_ORDER_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_LOCAL_ORDER_ONLY')||input.idempotencyKey!=='native-food-delivery-'+custom.evidenceId))||input.expectedTotalMinor===undefined||input.reviewExpires===undefined||input.reviewExpires>Date.now()+300000))throw new IntegrationError('NATIVE_FOOD_DELIVERY_REVIEW_REQUIRED');
  await Promise.all([
   db(config.paymentsPool,'tala_payments_v2_test'),
   db(config.restaurantsPool,'tala_restaurants_v2_test'),
@@ -529,12 +536,20 @@ async function prepareStripeTestCheckout<T>(config:StripeTestLabConfig,input:Pic
    const i=await ensure(c,cart,buyerId,m4Id,input.idempotencyKey,mode,pricing,custom,Boolean(hosted&&custom));
    if(hosted&&custom&&(!['started','reserved','order_created','payment_created'].includes(i.state)||(await c.query('SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1',[i.intent_id])).rowCount))throw Error('M11_CUSTOM_HOSTED_NONISSUANCE_CONFLICT');
    if(i.idempotency_key.startsWith('native-food-pickup-')&&(!hosted||mode.fulfillment!=='pickup'||(await c.query('SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1',[i.intent_id])).rowCount))throw Error('NATIVE_FOOD_NONISSUANCE_CONFLICT');
-   if(custom?.coupon)await bindCustomizedCouponApplicationLab(c,{actorId:m4Id,evidenceId:custom.evidenceId,intentId:i.intent_id,storeId:cart.storeId,application:custom.coupon});
+   if(custom?.coupon&&mode.fulfillment==='pickup')await bindCustomizedCouponApplicationLab(c,{actorId:m4Id,evidenceId:custom.evidenceId,intentId:i.intent_id,storeId:cart.storeId,application:custom.coupon});
    if(placeRef){
     await c.query("INSERT INTO tala_integration_v2.covered_delivery_place_refs(intent_id,place_id,place_version) VALUES($1::uuid,$2::uuid,$3) ON CONFLICT(intent_id) DO NOTHING",[i.intent_id,placeRef.placeId,placeRef.version]);
     const ref=(await c.query<{place_id:string;place_version:number}>("SELECT place_id,place_version FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1::uuid",[i.intent_id])).rows[0];
     if(!ref||ref.place_id!==placeRef.placeId||ref.place_version!==placeRef.version)throw new IntegrationError('M11_PLACE_VERSION_CONFLICT');
    }else if((await c.query("SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1::uuid",[i.intent_id])).rowCount)throw new IntegrationError('M11_PLACE_VERSION_CONFLICT');
+   if(mode.fulfillment==='delivery'&&custom?.coupon){
+    await c.query('BEGIN');
+    try{
+     const bound=await bindNativeDeliveryCouponInTransactionLab(c,{intentId:i.intent_id,operationId:custom.evidenceId,actorId:m4Id,buyerId,holdId:custom.coupon.holdId,deliveryAddress:mode.deliveryAddress});
+     if(JSON.stringify(bound.application)!==JSON.stringify(custom.coupon))throw Error('NATIVE_DELIVERY_COUPON_BIND_CONFLICT');
+     await c.query('COMMIT');
+    }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
+   }
    if(i.state==='verified'&&hosted)throw new IntegrationError('M11_STRIPE_ALREADY_VERIFIED');
    const mapped=await mapping(c,cart);
    const pricedUnit=(productId:string,baseMinor:string)=>{
@@ -970,7 +985,9 @@ async function repairCommittedPickup(config:StripeTestLabConfig,input:CommittedI
   if(!committed||(i.m1_order_id&&i.m1_order_id!==committed.id)||(i.m8_payment_id&&!i.m1_order_id))throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
   const o=(await config.ordersPool.query<{id:string;restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null}>("SELECT id,restaurant_id,total_minor::text,price_snapshot,delivery_address FROM tala_core_v2.orders WHERE id=$1 AND buyer_id=$2 AND idempotency_key=$3 AND fulfillment=$4 AND payment_method='stripe' AND status='awaiting_payment' AND payment_status='pending'",[committed.id,buyerId,i.idempotency_key,fulfillment])).rows[0];
   if(!o||await hasStripeTestRefundFence(config.ordersPool,committed.id))throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
-  if(!custom)requireApprovedV4Snapshot(o.price_snapshot,fulfillment,o.total_minor);
+  const deliveryCoupon=delivery&&o.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
+  if(deliveryCoupon){if(process.env.TALA_NATIVE_DELIVERY_COUPON_LOCAL_ORDER_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_LOCAL_ORDER_ONLY')throw Error('NATIVE_DELIVERY_COUPON_LOCAL_ORDER_DISABLED');requireCouponOrderSnapshot(o.price_snapshot,o.total_minor,'delivery');}
+  else if(!custom)requireApprovedV4Snapshot(o.price_snapshot,fulfillment,o.total_minor);
   await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
   const hold=await inspectM6StockHold(config.restaurantsPool,id);
   if(!hold||hold.state!=='reserved'||hold.orderId!==null||Date.parse(hold.expiresAt)<=Date.now())throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
@@ -983,7 +1000,8 @@ async function repairCommittedPickup(config:StripeTestLabConfig,input:CommittedI
   if(delivery){
    pricing=normalizeDeliveryPricing(o.price_snapshot.deliveryPricing as DeliveryPricingEvidence|undefined,'delivery');
    if(!pricing||typeof o.delivery_address!=='string'||!o.delivery_address.startsWith('Destino ficticio ')||o.price_snapshot.tipMinor!==(pricing.tipMinor??'0')||(await c.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1',[id])).rowCount!==1)throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
-   if(o.price_snapshot.customizationEvidenceId!==undefined)evidence=(await verifyBoundNativeCustomDeliveryLab(c,config.restaurantsPool,i,{...o,buyer_id:buyerId},hold)).custom;
+   if(o.price_snapshot.customizationEvidenceId!==undefined)evidence=(await verifyBoundNativeCustomDeliveryLab(c,config.restaurantsPool,i,{...o,buyer_id:buyerId},hold,deliveryCoupon)).custom;
+   if(deliveryCoupon&&!evidence?.coupon)throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
    mode={fulfillment:'delivery',deliveryAddress:o.delivery_address};
   }
   if(cartDigest(cart,mode,pricing,evidence,Boolean(evidence))!==i.request_hash)throw Error('NATIVE_FOOD_COMMITTED_RECOVERY_REQUIRED');
