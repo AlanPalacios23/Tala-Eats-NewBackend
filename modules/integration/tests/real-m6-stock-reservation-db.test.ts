@@ -1823,9 +1823,9 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      assert.deepEqual(await physical(f.config,offer),{m6:3,m1:3});
      assert.equal((await pool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[app.hold_id])).rows[0]?.operation_id,pending.intentId);
      assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[app.hold_id])).rowCount,0);
-     // Seed only the issuance records a future certified executor would create.
+     // Exercise the normal window and link executor, with synthetic provider only.
      // Transport is synthetic; reconciliation and all domain DB writes are real LAB.
-     const terminalFlags={...accountingFlags,...previewFlags,TALA_NATIVE_DELIVERY_COUPON_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_TERMINAL_ONLY',TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_TERMINAL_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'};
+     const terminalFlags={...accountingFlags,...previewFlags,TALA_HOSTED_NATIVE_DELIVERY_COUPON_ISSUANCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_ISSUANCE_ONLY',TALA_HOSTED_NATIVE_DELIVERY_LINK_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_LINK_ONLY',TALA_HOSTED_NATIVE_DELIVERY_RECOVERY_WORKER_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_RECOVERY_ONLY',TALA_DINE_IN_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_DURABLE_INBOX_ONLY',TALA_HOSTED_NATIVE_DELIVERY_DURABLE_INBOX_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_DURABLE_INBOX_ONLY',TALA_NATIVE_DELIVERY_COUPON_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_TERMINAL_ONLY',TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_TERMINAL_ONLY',TALA_HOSTED_EXECUTOR_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_CHECKOUT_TEST_ONLY',TALA_HOSTED_RECONCILIATION_APPROVAL:'I_APPROVE_SIGNED_HOSTED_TEST_RECONCILIATION_ONLY'};
      const priorTerminal=Object.fromEntries(Object.keys(terminalFlags).map(k=>[k,process.env[k]]));
      const terminalFinance=new pg.Pool({connectionString:process.env.FINANCE_CI_URL,max:4});
      try{
@@ -1833,12 +1833,13 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       const nextDelivery={...delivery,cart:{...offer.cart,lines:offer.cart.lines.map(l=>({...l,quantity:2}))}};
       const nextQuote=await native.quote(buyer.sessionToken,nextDelivery);
       const next=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:nextDelivery,review:nextQuote.review,expectedTotalMinor:'10290',confirmed:true});
-      const preview=await previewOwnedDeliveryCouponHostedPlanLab(planCfg,{sessionToken:buyer.sessionToken,orderId:next.orderId,paymentId:next.paymentId,fulfillment:'delivery'});
-      const expiry=Math.floor(Date.parse(preview.holdExpiresAt)/1000)-300;
-      const params=new URLSearchParams(preview.request.body);params.set('expires_at',String(expiry));
-      const fingerprint=createHash('sha256').update(JSON.stringify([preview.request.idempotencyKey,params.toString()])).digest('hex');
-      await pool.query('INSERT INTO tala_integration_v2.hosted_checkout_windows(intent_id,payment_id,request_hash,expires_at) VALUES($1,$2,$3,to_timestamp($4))',[next.intentId,next.paymentId,fingerprint,expiry]);
-      await pool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[next.intentId]);
+      const issuedCfg={...planCfg,financePool:terminalFinance};
+      const ownedInput={sessionToken:buyer.sessionToken,orderId:next.orderId,paymentId:next.paymentId,fulfillment:'delivery' as const};
+      delete process.env.TALA_HOSTED_NATIVE_DELIVERY_COUPON_ISSUANCE_APPROVAL;
+      await assert.rejects(persistOwnedHostedWindowLab(issuedCfg,ownedInput),/COUPON_PLAN_DISABLED/);
+      Object.assign(process.env,terminalFlags);
+      const window=await persistOwnedHostedWindowLab(issuedCfg,ownedInput);
+      const expiry=Math.floor(Date.parse(window.expiresAt)/1000);
       const secret='whsec_'+randomBytes(24).toString('hex'),metadata={order_id:next.orderId,m8_payment_id:next.paymentId};
       const pi='pi_'+randomBytes(12).toString('hex'),cs='cs_test_'+randomBytes(12).toString('hex');
       const sign=(type:string,obj:Record<string,unknown>)=>{const raw=Buffer.from(JSON.stringify({id:'evt_'+randomBytes(12).toString('hex'),type,livemode:false,data:{object:obj}}));const stamp=Math.floor(Date.now()/1000);return {raw,signature:'t='+stamp+',v1='+createHmac('sha256',secret).update(String(stamp)+'.').update(raw).digest('hex')};};
@@ -1847,6 +1848,28 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       const sessionEvent=sign('checkout.session.completed',remote);
       const {createHostedTestClient}=await import('../adapters/hosted-test-client-lab.js');
       const {reconcileHostedPaidLab}=await import('../adapters/hosted-paid-reconcile-lab.js');
+      const {issueNativeDeliveryHostedLinkLab}=await import('../adapters/telegram-hosted-session-lab.js');
+      const issueHost={authenticated:true,canCreateHostedTest:true,canReconcileHostedTest:true};
+      const issueInput={sessionToken:buyer.sessionToken,orderId:next.orderId,webhookSecret:secret};
+      const open={...remote,status:'open',payment_status:'unpaid',payment_intent:null,url:'https://checkout.stripe.com/c/pay/'+cs};
+      let posts=0,linkReads=0;
+      const issuer=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{
+       if(options?.method==='POST'){
+        posts++;
+        assert.equal((options.headers as Record<string,string>)['Idempotency-Key'],'te-checkout-'+next.paymentId);
+        assert.equal(new URLSearchParams(String(options.body)).get('line_items[0][price_data][unit_amount]'),'10290');
+        assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[next.intentId])).rowCount,1);
+        if(posts===1)throw Error('lost response');
+       }else{assert.equal(options?.method,'GET');linkReads++;}
+       return Response.json(open);
+      }});
+      await assert.rejects(issueNativeDeliveryHostedLinkLab(issuedCfg,issuer,issueHost,{...issueInput,sessionToken:other.sessionToken}),/ORDER_UNAVAILABLE/);
+      assert.equal(posts,0);
+      await assert.rejects(issueNativeDeliveryHostedLinkLab(issuedCfg,issuer,issueHost,issueInput),/NETWORK_UNCERTAIN/);
+      const link=await issueNativeDeliveryHostedLinkLab(issuedCfg,issuer,issueHost,issueInput);
+      assert.equal(link.sessionId,cs);assert.equal(link.totalMinor,'10290');assert.equal(link.paymentConfirmed,false);
+      assert.equal((await issueNativeDeliveryHostedLinkLab(issuedCfg,issuer,issueHost,issueInput)).sessionId,cs);
+      assert.equal(posts,2);assert.equal(linkReads,2);
       let mismatch=true,gets=0;
       const client=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{assert.equal(options?.method,'GET');gets++;return Response.json(mismatch?{...remote,amount_total:10289}:remote);}});
       const authority={authenticated:true,canReconcileHostedTest:true},request={intentId:next.intentId,secret,sessionEvent,intentEvent,fulfillment:'delivery' as const};
