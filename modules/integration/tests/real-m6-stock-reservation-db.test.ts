@@ -1981,6 +1981,12 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       }});
       await assert.rejects(requestFullStripeTestCancellation(cfg,refundClient,refundHost,purchase.intentId),/CANCELLATION_NOT_ALLOWED/);
       assert.equal(refundPosts,0);
+      const originalEvidenceGate=process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL;
+      try{
+       delete process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL;
+       await assert.rejects(requestFullStripeTestCancellation(cfg,refundClient,refundHost,refundable.intentId),/EVIDENCE_DISABLED/);
+       assert.equal(refundPosts,0);
+      }finally{if(originalEvidenceGate===undefined)delete process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL;else process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL=originalEvidenceGate;}
       const requested=await requestFullStripeTestCancellation(cfg,refundClient,refundHost,refundable.intentId);
       assert.equal(refundPosts,1);
       const refundObj={id:requested.stripeRefundId,object:'refund',livemode:false,amount:8780,currency:'mxn',status:'succeeded',payment_intent:refundPi,metadata:{m8_refund_id:requested.refundId}};
@@ -2009,6 +2015,10 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         const reference=refundable.orderId.slice(0,8);
         const receipt=await readNativeFoodOrderLab(planCfg,buyer.sessionToken,'delivery',reference);
         assert.equal(receipt?.status,'cancelled');assert.equal(receipt?.paymentStatus,'refunded');assert.equal(receipt?.totalMinor,'8780');
+        assert.deepEqual(receipt?.lines[0]?.modifierLabels,['Salsa: Especial']);
+        const original=process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL;
+        try{delete process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL;await assert.rejects(readNativeFoodOrderLab(planCfg,buyer.sessionToken,'delivery',reference),/EVIDENCE_DISABLED/);}
+        finally{if(original===undefined)delete process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL;else process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL=original;}
         assert.equal(await readNativeFoodOrderLab(planCfg,other.sessionToken,'delivery',reference),null);
         assert.equal(await readNativeFoodOrderLab(planCfg,buyer.sessionToken,'pickup',reference),null);
        }finally{if(readFlag===undefined)delete process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL;else process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL=readFlag;}
