@@ -943,19 +943,28 @@ async function repairCommittedPickup(config:StripeTestLabConfig,input:CommittedI
  * was created. Uses the same buyer/key lock as preparation. A committed but
  * unlinked M1 order, window or claim is never interpreted as non-issuance. */
 export async function expireUncommittedNativeFoodPickupLab(config:StripeTestLabConfig,host:{authenticated?:boolean;canCancelNativeFoodUnissued?:boolean},intentId:string){
- if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||process.env.TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY'||host?.authenticated!==true||host.canCancelNativeFoodUnissued!==true)throw Error('NATIVE_FOOD_NONISSUANCE_DISABLED');
+ return expireUncommittedPickup(config,host,intentId,false);
+}
+export async function expireUncommittedCustomHostedPickupLab(config:StripeTestLabConfig,host:{authenticated?:boolean;canCancelUnissuedCustom?:boolean},intentId:string){
+ return expireUncommittedPickup(config,{authenticated:host?.authenticated,canCancelNativeFoodUnissued:host?.canCancelUnissuedCustom},intentId,true);
+}
+async function expireUncommittedPickup(config:StripeTestLabConfig,host:{authenticated?:boolean;canCancelNativeFoodUnissued?:boolean},intentId:string,custom:boolean){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||(custom?(process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PREORDER_EXPIRY_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'):(process.env.TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY'))||host?.authenticated!==true||host.canCancelNativeFoodUnissued!==true)throw Error('NATIVE_FOOD_NONISSUANCE_DISABLED');
  const id=validUuid(intentId);
  for(const [pool,name] of [[config.integrationPool,'tala_integration_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.paymentsPool,'tala_payments_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test']] as const){
   const d=(await pool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
   if(d?.name!==name||d.local!==true)throw Error('M11_LAB_ONLY');
  }
- const c=await config.integrationPool.connect();let lock:string|undefined,destroy=false;
+ const c=await config.integrationPool.connect();let lock:string|undefined,admission:string|undefined,destroy=false;
  try{
   const first=await byId(c,id);if(!first)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
+  if(custom){
+   await c.query('SELECT pg_advisory_lock(hashtextextended($1,965117))',[first.m1_buyer_id]);admission=first.m1_buyer_id;
+  }
   lock=first.m1_buyer_id+'|'+first.idempotency_key;
   await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
   const i=await byId(c,id);
-  if(!i||!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(i.idempotency_key)||!['started','reserved','expired'].includes(i.state)||i.m1_order_id||i.m8_payment_id||await m1ByKey(config.ordersPool,i.m1_buyer_id,i.idempotency_key))throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
+  if(!i||!(custom?/^custom-review-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/:/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/).test(i.idempotency_key)||!['started','reserved','expired'].includes(i.state)||i.m1_order_id||i.m8_payment_id||await m1ByKey(config.ordersPool,i.m1_buyer_id,i.idempotency_key))throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
   if((await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings WHERE intent_id=$1',[id])).rowCount)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
   const age=(await c.query<{expired:boolean}>("SELECT greatest(created_at,updated_at)<=clock_timestamp()-interval '5 minutes' AS expired FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1",[id])).rows[0];
   if(i.state!=='expired'&&!age?.expired)throw Error('NATIVE_FOOD_REVIEW_STILL_ACTIVE');
@@ -965,16 +974,42 @@ export async function expireUncommittedNativeFoodPickupLab(config:StripeTestLabC
    const scoped=await config.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[id,i.store_id,i.branch_id]);
    if(scoped.rowCount!==1)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
   }
-  if(hold?.state==='reserved')await releaseM6BranchStock(config.restaurantsPool,id);
   await c.query('BEGIN');
   try{
+   if(custom){
+    if((await config.paymentsPool.query('SELECT 1 FROM tala_payments_v2.idempotency_receipts WHERE actor_id=$1 AND operation_id=$2',[i.m4_customer_id,id])).rowCount)throw Error('M11_CUSTOM_PREORDER_PAYMENT_CONFLICT');
+    type Snapshot=NonNullable<Awaited<ReturnType<ReturnType<typeof createTelegramCustomCheckoutEvidenceLab>['read']>>>['snapshot'];
+    const evidenceId=i.idempotency_key.slice('custom-review-'.length);
+    const e=(await c.query<{snapshot:Snapshot;expired:boolean}>('SELECT snapshot,expires_at<=clock_timestamp() AS expired FROM tala_integration_v2.telegram_custom_checkout_reviews WHERE id=$1 AND actor_id=$2',[evidenceId,i.m4_customer_id])).rows[0];
+    const s=e?.snapshot;
+    if(!e?.expired||!s||s.reviewConfirmed!==true||s.fulfillment!=='pickup'||s.storeId!==i.store_id||s.branchId!==i.branch_id||!Array.isArray(s.lines)||!s.lines.length||s.additionalPlatformFundingMinor!=='0')throw Error('M11_CUSTOM_PREORDER_EVIDENCE_REQUIRED');
+    const cart=normalizedCart({storeId:s.storeId,branchId:s.branchId,lines:s.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.version}))});
+    let coupon:CouponApplication|undefined;
+    const app=(await c.query<{hold_id:string;rule_id:string;actor_id:string;evidence_id:string;original_total_minor:string;discount_minor:string;customer_total_minor:string;platform_net_minor:string}>('SELECT * FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[id])).rows[0];
+    if(s.coupon){
+     const a=s.coupon;
+     await c.query('SELECT id FROM tala_integration_v2.crece_coupon_lab_rules WHERE id=$1 AND store_id=$2 FOR UPDATE',[a.ruleId,i.store_id]);
+     const h=(await c.query<{id:string;rule_id:string;checkout_ref:string;operation_id:string}>('SELECT id,rule_id,checkout_ref,operation_id FROM tala_integration_v2.crece_coupon_lab_holds WHERE operation_id=$1',[evidenceId])).rows[0];
+     if(!h||h.rule_id!==a.ruleId||h.checkout_ref!==evidenceId||h.operation_id!==evidenceId||app&&(app.hold_id!==h.id||app.rule_id!==a.ruleId||app.actor_id!==i.m4_customer_id||app.evidence_id!==evidenceId||app.original_total_minor!==s.totals.totalMinor||app.discount_minor!==a.discountMinor||app.customer_total_minor!==s.finalTotalMinor||app.platform_net_minor!==s.platformNetMinor))throw Error('M11_CUSTOM_PREORDER_COUPON_CONFLICT');
+     if((await c.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.crece_coupon_lab_applications WHERE hold_id=$1 AND intent_id<>$2',[h.id,id])).rowCount)throw Error('M11_CUSTOM_PREORDER_COUPON_CONFLICT');
+     coupon={holdId:h.id,ruleId:a.ruleId,revision:a.revision,code:a.code,percentBps:a.percentBps,discountMinor:a.discountMinor,originalTotalMinor:s.totals.totalMinor,customerTotalMinor:s.finalTotalMinor,platformNetMinor:s.platformNetMinor};
+    }else if(app)throw Error('M11_CUSTOM_PREORDER_COUPON_CONFLICT');
+    const frozen:CustomOrderEvidence={evidenceId,storeId:s.storeId,branchId:s.branchId,lines:s.lines.map(l=>({productId:l.productId,variantId:l.variantId,baseUnitMinor:l.baseUnitMinor,unitMinor:l.unitMinor,schemaDigest:l.schemaDigest,selections:l.selections,labels:l.labels})),...(coupon?{coupon}:{})};
+    if(cartDigest(cart,{fulfillment:'pickup'},undefined,frozen,true)!==i.request_hash)throw Error('M11_CUSTOM_PREORDER_EVIDENCE_REQUIRED');
+    if(hold&&(hold.lines.length!==s.lines.length||s.lines.some(l=>!hold.lines.some(h=>h.variantId===l.variantId&&h.variantVersion===l.version&&h.quantity===l.quantity&&h.priceMinor===l.baseUnitMinor&&h.name===l.name))))throw Error('M11_CUSTOM_PREORDER_EVIDENCE_REQUIRED');
+    if(coupon){
+     await c.query('INSERT INTO tala_integration_v2.crece_coupon_lab_releases(hold_id,operation_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[coupon.holdId,id]);
+     if((await c.query<{operation_id:string}>('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[coupon.holdId])).rows[0]?.operation_id!==id)throw Error('M11_CUSTOM_PREORDER_COUPON_CONFLICT');
+    }
+   }
+   if(hold?.state==='reserved')await releaseM6BranchStock(config.restaurantsPool,id);
    const changed=await c.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='expired',updated_at=clock_timestamp() WHERE intent_id=$1 AND state IN ('started','reserved','expired') AND m1_order_id IS NULL AND m8_payment_id IS NULL",[id]);
    if(changed.rowCount!==1)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
    await c.query("INSERT INTO tala_integration_v2.stripe_test_intent_events(intent_id,event_type) VALUES($1,'stripe.expired') ON CONFLICT DO NOTHING",[id]);
    await c.query('COMMIT');
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
   return {intentId:id,state:'expired' as const,replayed:i.state==='expired',reservationReleased:hold!==null,paymentConfirmed:false as const,commercialReady:false as const,testOnly:true as const};
- }finally{if(lock)try{await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}c.release(destroy);}
+ }finally{if(lock)try{await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}if(admission)try{await c.query('SELECT pg_advisory_unlock(hashtextextended($1,965117))',[admission]);}catch{destroy=true;}c.release(destroy);}
 }
 /** Local cancellation only: no provider claim, no remote session, and
  * no financial fact. A deliberate host cancellation may precede expiry. */
