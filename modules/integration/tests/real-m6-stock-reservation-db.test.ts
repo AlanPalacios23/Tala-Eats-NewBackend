@@ -1342,6 +1342,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
     const owner=id(),draftId=id(),proposal={code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'};
     await f.config.integrationPool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,s.storeId,owner]);
     await f.config.integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify(proposal)]);
+    const {createCreceCouponReservationLab}=await import('../adapters/crece-coupon-reservation-lab.js');
     const rule=await createCreceCouponReservationLab(f.config.integrationPool).registerRule({storeId:s.storeId,draftId,revision:1});
     const discountedQuote=await native.quote(buyer.sessionToken,discounted);
     assert.equal(discountedQuote.coupon?.ruleId,rule.ruleId);
