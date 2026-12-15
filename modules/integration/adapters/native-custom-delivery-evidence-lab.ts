@@ -9,7 +9,7 @@ import {createNativeFoodDeliveryPreviewLab} from './telegram-native-food-deliver
 import {validUuid} from '../src/events.js';
 import {createCreceCouponReservationLab} from './crece-coupon-reservation-lab.js';
 import {previewCreceCoupon} from '../src/crece-coupon-preview.js';
-import {requireCouponAllocation,type CouponApplication} from '../src/crece-coupon-order-policy.js';
+import {requireCouponAllocation,requireCouponOrderSnapshot,COUPON_ORDER_POLICY,type CouponApplication} from '../src/crece-coupon-order-policy.js';
 type Config=Parameters<typeof createNativeFoodDeliveryPreviewLab>[0];
 type Prepare=ReturnType<typeof createNativeFoodDeliveryPreviewLab>['prepareCustomizedCheckout'];
 type Plan=Awaited<ReturnType<Prepare>>;
@@ -173,7 +173,7 @@ export async function releaseNativeDeliveryPreorderCouponLab(db:PoolClient,i:{in
 export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('pg').Pool,restaurantsPool:import('pg').Pool,
  i:{intent_id:string;idempotency_key:string;m4_customer_id:string;m1_buyer_id:string;store_id:string;branch_id:string;request_hash:string},
  o:{id:string;buyer_id:string;restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null},
- hold:NonNullable<Awaited<ReturnType<typeof import('../m6-extension/reservations.js').inspectM6StockHold>>>){
+ hold:NonNullable<Awaited<ReturnType<typeof import('../m6-extension/reservations.js').inspectM6StockHold>>>,couponProofOnly=false){
  guard();
  const fail=()=>{throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');};
  const operationId=i.idempotency_key.slice('native-food-delivery-'.length);
@@ -182,7 +182,19 @@ export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('p
  const row=(await db.query<Row>(select+'WHERE operation_id=$1 AND m4_customer_id=$2 AND m1_buyer_id=$3',[operationId,i.m4_customer_id,i.m1_buyer_id])).rows[0];
  if(!row)return fail();
  const p=receipt(row,true).snapshot;
- if('coupon' in p)return fail(); // no discounted order is executable until bound terminal support exists
+ let coupon:CouponApplication|undefined;
+ if('coupon' in p){
+  // Explicit isolated proof only: existing hosted/terminal callers stay closed.
+  if(!couponProofOnly||process.env.TALA_NATIVE_DELIVERY_COUPON_FROZEN_PROOF_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_FROZEN_PROOF_ONLY')return fail();
+  const r=p.coupon,q=requireCouponOrderSnapshot(o.price_snapshot,o.total_minor,'delivery');
+  const a=q.application;
+  const bound=(await db.query<{hold_id:string;evidence_id:string;delivery_evidence_id:string;intent_id:string;rule_id:string;actor_id:string;original_total_minor:string;discount_minor:string;customer_total_minor:string;platform_net_minor:string}>('SELECT * FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[i.intent_id])).rows[0];
+  if(!bound||bound.hold_id!==a.holdId||bound.evidence_id!==operationId||bound.delivery_evidence_id!==operationId||bound.intent_id!==i.intent_id||bound.actor_id!==i.m4_customer_id||bound.rule_id!==a.ruleId||bound.original_total_minor!==a.originalTotalMinor||bound.discount_minor!==a.discountMinor||bound.customer_total_minor!==a.customerTotalMinor||bound.platform_net_minor!==a.platformNetMinor||a.ruleId!==r.ruleId||a.revision!==r.revision||a.code!==r.code||a.percentBps!==r.percentBps||a.originalTotalMinor!==r.originalTotalMinor||a.discountMinor!==r.discountMinor||a.customerTotalMinor!==r.customerTotalMinor||a.platformNetMinor!==r.platformNetMinor)return fail();
+  const held=await db.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_holds h WHERE h.id=$1 AND h.rule_id=$2 AND h.checkout_ref=$3 AND h.operation_id=$3 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases x WHERE x.hold_id=h.id) AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions x WHERE x.hold_id=h.id)',[a.holdId,a.ruleId,operationId]);
+  if(held.rowCount!==1||hold.state!=='reserved'||hold.orderId!==null)return fail();
+  for(const key of ['itemsMinor','merchantCommissionMinor','merchantPayableMinor','serviceFeeMinor','deliveryFeeMinor','driverPayableMinor','tipMinor','totalMinor','platformGrossMinor'] as const)if(q.base[key]!==p.quote[key])return fail();
+  coupon=a;
+ }else if(o.price_snapshot.policyVersion===COUPON_ORDER_POLICY||o.price_snapshot.couponApplication!==undefined)return fail();
  if(p.cart.storeId!==i.store_id||p.cart.branchId!==i.branch_id||p.customization.storeId!==i.store_id||p.customization.branchId!==i.branch_id||p.customization.coupon!==undefined||p.expectedTotalMinor!==o.total_minor||digest(p.pricing)!==digest(o.price_snapshot.deliveryPricing)||p.cart.lines.length!==hold.lines.length||p.customization.lines.length!==hold.lines.length)return fail();
  const binding=await db.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1 AND place_id=$2 AND place_version=$3',[i.intent_id,p.placeId,p.placeVersion]);
  const scoped=await restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[i.intent_id,i.store_id,i.branch_id]);
@@ -191,7 +203,7 @@ export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('p
  const frozen=o.price_snapshot.lines;
  if(!Array.isArray(frozen)||frozen.length!==hold.lines.length||mapped.length!==hold.lines.length)return fail();
  const lines=p.customization.lines.map(x=>({productId:x.productId,variantId:x.variantId,baseUnitMinor:x.baseUnitMinor,unitMinor:x.unitMinor,schemaDigest:x.schemaDigest,selections:x.selections.map(s=>({groupId:s.groupId,optionIds:[...s.optionIds]})),labels:[...x.labels]}));
- const custom={evidenceId:operationId,storeId:i.store_id,branchId:i.branch_id,lines};
+ const custom={evidenceId:operationId,storeId:i.store_id,branchId:i.branch_id,lines,...(coupon?{coupon}:{})};
  for(const l of lines){
   const h=hold.lines.find(x=>x.variantId===l.variantId),cart=p.cart.lines.find(x=>x.variantId===l.variantId),link=mapped.find(x=>x.m6_variant_id===l.variantId),f=frozen.filter(x=>x?.productId===l.productId);
   if(!h||!cart||!link||link.m1_product_id!==l.productId||link.m1_restaurant_id!==o.restaurant_id||cart.quantity!==h.quantity||cart.expectedVariantVersion!==h.variantVersion||h.priceMinor!==l.baseUnitMinor||f.length!==1)return fail();
