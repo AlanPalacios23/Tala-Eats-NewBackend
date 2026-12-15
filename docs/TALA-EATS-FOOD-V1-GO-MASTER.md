@@ -1,5 +1,5 @@
 # TALA EATS Food V1.0 — Tablero maestro y evidencia GO
-Corte: 14 diciembre 2026, 23:39 CST (15 diciembre UTC). Estado: **NO-GO comercial**. Candidato acumulativo de laboratorio; PR apilados en borrador, no fusionados. Este documento distingue código, pruebas CI, certificación integral y despliegue. No sustituye el manifiesto de migraciones ni autoriza operación.
+Corte: 14 diciembre 2026, sesión posterior a las 23:57 CST (15 diciembre UTC). Estado: **NO-GO comercial**. Candidato acumulativo de laboratorio; PR apilados en borrador, no fusionados. Este documento distingue código, pruebas CI, certificación integral y despliegue. No sustituye el manifiesto de migraciones ni autoriza operación.
 
 ## Alcance y arquitectura
 Telegram chat-first, roles cliente/restaurante/repartidor, Mini Apps auxiliares; reutilizar Node.js, PostgreSQL, Redis, PM2/Kali. No N8N, aplicaciones nuevas, efectivo, LIVE ni payouts. Stripe Checkout/Connect, tarjeta únicamente. Política V4: comisión restaurante 17%, cliente 7% con tope 2500 centavos MXN, propina sin comisión. Tarifa de distancia LAB asignada al conductor; falta validar tarifa comercial, ruta vial y ETA. Los cupones LAB se financian con margen de plataforma sin alterar importe del restaurante. El candidato Menú Inteligente es independiente; no confundir sus pruebas con Food.
@@ -25,9 +25,10 @@ Cada PASS significa cuatro workflows satisfactorios para el SHA indicado: pedido
 | [84](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/84) | Inbox firmado delivery, rechazo de ACK sin consumidor | 4c6353d | 4/4 PASS verificado; M11 [49457121141](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49457121141) |
 | [85](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/85) | Conciliación delivery pagado/vencido | b0d5f1f | 4/4 PASS verificado; M11 [49459664141](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49459664141) |
 | [86](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/86) | Worker y receptor delivery | 0904450 | 4/4 PASS verificado; M11 [49469081466](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49469081466) |
-| Candidato siguiente | Emisor host-only de enlace delivery, claim y retry | 0ac9add | Implementado; CI pendiente |
+| [87](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/87) | Emisor host-only de enlace delivery, claim y retry | b1647458 | 3/4 PASS; M11 [49472990600](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49472990600) FAIL, TS1005/TS1135 en telegram-hosted-session-lab.ts |
+| 87 corrección | Restaurar literal SQL y gate de autorización delivery en ejecutor compartido | d6c2870 | Corrección aplicada; CI del nuevo candidato pendiente |
 
-Conteo del tablero al PR86: 49/49 incrementos (100% de los registrados), no avance comercial. Con nuevo incremento: 49/50 (98%), pendiente CI. Los PR previos 38–69 se contabilizan según tablero histórico, no se reconsultaron individualmente en este corte. 127 migraciones previstas, incluida M11 056; aplicar únicamente manifiesto revisado sobre DB TEST y respaldo verificado.
+Conteo del tablero al PR86: 49/49 incrementos (100% de los registrados), no avance comercial. Con nuevo incremento: 49/50 (98%); PR87 no certificado hasta 4/4 PASS del candidato corregido. Los PR previos 38–69 se contabilizan según tablero histórico, no se reconsultaron individualmente en este corte. 127 migraciones previstas, incluida M11 056; aplicar únicamente manifiesto revisado sobre DB TEST y respaldo verificado.
 
 ## Inventario de componentes y recorridos
 | Componente | Evidencia/archivo | Estado y límite |
