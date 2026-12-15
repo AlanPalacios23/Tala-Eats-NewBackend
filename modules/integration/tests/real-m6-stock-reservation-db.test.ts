@@ -1584,9 +1584,30 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL='I_APPROVE_ISOLATED_NATIVE_DELIVERY_TERMINAL_ONLY';
       await assert.rejects(reconcileNativeDeliveryInboxLab(cfg,client,authority,{intentId:purchase.intentId,secret}));
       assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='pending'",[purchase.paymentId])).rowCount,1);
-      providerMismatch=false;
+      const {tickNativeDeliveryHostedRecoveryLab}=await import('../adapters/hosted-recovery-worker-lab.js');
+      const {listNativeDeliveryHostedRecoveryLab}=await import('../adapters/hosted-recovery-queue-lab.js');
+      const workerFlag=process.env.TALA_HOSTED_NATIVE_DELIVERY_RECOVERY_WORKER_APPROVAL;
+      const worker={config:cfg,client,host:authority,webhookSecret:secret,limit:1};
+      try{
+       delete process.env.TALA_HOSTED_NATIVE_DELIVERY_RECOVERY_WORKER_APPROVAL;
+       await assert.rejects(tickNativeDeliveryHostedRecoveryLab(worker),/RECOVERY_WORKER_DISABLED/);
+       process.env.TALA_HOSTED_NATIVE_DELIVERY_RECOVERY_WORKER_APPROVAL='I_APPROVE_ISOLATED_NATIVE_DELIVERY_RECOVERY_ONLY';
+       const page=await listNativeDeliveryHostedRecoveryLab(cfg.integrationPool,authority,{limit:100});
+       assert.ok(page.items.some(x=>x.intentId===purchase.intentId));
+       await assert.rejects(listNativeDeliveryHostedRecoveryLab(cfg.integrationPool,authority,{limit:0}),/RECOVERY_LIMIT/);
+       const stopped=new AbortController();stopped.abort();
+       assert.equal((await tickNativeDeliveryHostedRecoveryLab({...worker,signal:stopped.signal})).scanned,0);
+       const h=(BigInt('0x'+purchase.intentId.replaceAll('-',''))-1n).toString(16).padStart(32,'0');
+       const before=[h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');
+       const failed=await tickNativeDeliveryHostedRecoveryLab(worker,before);
+       assert.equal(failed.failed,1);assert.equal(failed.reconciled,0);
+       providerMismatch=false;
       await assert.rejects(reconcileHostedPaidLab(cfg,client,authority,{intentId:purchase.intentId,secret,fulfillment:'delivery',sessionEvent:{...recovered.sessionEvent,receivedAt:recovered.sessionEvent.receivedAt+1},intentEvent:recovered.intentEvent}),/RECEIPT_REQUIRED/);
-      const paid=await reconcileNativeDeliveryInboxLab(cfg,client,authority,{intentId:purchase.intentId,secret});assert.ok(paid&&'verified' in paid&&paid.verified===true);assert.equal(paid.status,'received');
+       const processed=await tickNativeDeliveryHostedRecoveryLab(worker,before);
+       assert.equal(processed.reconciled,1);assert.equal(processed.failed,0);
+       assert.equal((await listNativeDeliveryHostedRecoveryLab(cfg.integrationPool,authority,{limit:100})).items.some(x=>x.intentId===purchase.intentId),false);
+      }finally{if(workerFlag===undefined)delete process.env.TALA_HOSTED_NATIVE_DELIVERY_RECOVERY_WORKER_APPROVAL;else process.env.TALA_HOSTED_NATIVE_DELIVERY_RECOVERY_WORKER_APPROVAL=workerFlag;}
+
       assert.equal(await reconcileNativeDeliveryInboxLab(cfg,client,authority,{intentId:purchase.intentId,secret}),null);
       assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='succeeded'",[purchase.paymentId])).rowCount,1);
       assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND payment_status='paid'",[purchase.orderId])).rowCount,1);

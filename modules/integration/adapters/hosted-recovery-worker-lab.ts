@@ -3,8 +3,8 @@
  * no fabricated events, new Checkout POST, or inference from missing data.
  */
 import {assertHostedExecutor,type createHostedTestClient} from './hosted-test-client-lab.js';
-import {listDineInHostedRecoveryLab,listNativeFoodHostedRecoveryLab,listCustomHostedRecoveryLab} from './hosted-recovery-queue-lab.js';
-import {reconcileHostedPaidLab,reconcileHostedExpiredLab,reconcileCustomHostedInboxLab} from './hosted-paid-reconcile-lab.js';
+import {listDineInHostedRecoveryLab,listNativeFoodHostedRecoveryLab,listCustomHostedRecoveryLab,listNativeDeliveryHostedRecoveryLab} from './hosted-recovery-queue-lab.js';
+import {reconcileHostedPaidLab,reconcileHostedExpiredLab,reconcileCustomHostedInboxLab,reconcileNativeDeliveryInboxLab} from './hosted-paid-reconcile-lab.js';
 import {expireUncommittedNativeFoodDeliveryLab,cancelUnissuedNativeFoodDeliveryLab,expireUncommittedCustomHostedPickupLab,cancelUnissuedHostedCustomCheckoutLab,expireUncommittedNativeFoodPickupLab,cancelUnissuedNativeFoodPickupLab,expireUncommittedDineInCheckoutLab,cancelExpiredUnissuedDineInCheckoutLab,reconcileFullStripeTestCancellation,type StripeTestLabConfig} from './stripe-test-checkout-lab.js';
 import {recordCompletedDineInHeldLab} from './completed-digital-pickup-finance-lab.js';
 import {IntegrationError,validUuid} from '../src/events.js';
@@ -12,7 +12,7 @@ import type {Pool} from 'pg';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {runLabTickLoop} from '../src/lab-tick-loop.js';
 import {reconcileNativeFoodPickupInboxLab} from './telegram-native-food-pickup-reconcile-lab.js';
-import {createNativeFoodSignedInboxLab,createCustomHostedSignedInboxLab} from './telegram-native-food-signed-inbox-lab.js';
+import {createNativeFoodSignedInboxLab,createCustomHostedSignedInboxLab,createNativeDeliverySignedInboxLab} from './telegram-native-food-signed-inbox-lab.js';
 
 type Host={authenticated?:boolean;canReconcileHostedTest?:boolean};
 type Signed={raw:Buffer;signature:string;receivedAt?:number};
@@ -159,8 +159,12 @@ export async function runDineInHostedRecoveryWorkerLab(o:Options&{intervalMs:num
 }
 
 type NativeOptions=Omit<Options,'readEvidence'|'maintenance'|'config'>&{config:StripeTestLabConfig&{financePool?:Pool}};
-function assertNativeWorker(o:NativeOptions,custom=false){
+function assertNativeWorker(o:NativeOptions,custom=false,delivery=false){
  assertHostedExecutor();
+ if(delivery){
+  if(process.env.TALA_HOSTED_NATIVE_DELIVERY_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_RECOVERY_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_TERMINAL_ONLY'||o.host?.authenticated!==true||o.host.canReconcileHostedTest!==true)throw Error('NATIVE_DELIVERY_RECOVERY_WORKER_DISABLED');
+  createNativeDeliverySignedInboxLab(o.config.integrationPool,o.host,o.webhookSecret);return;
+ }
  if(custom){
   if(process.env.TALA_HOSTED_CUSTOM_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RECOVERY_ONLY'||o.host?.authenticated!==true||o.host.canReconcileHostedTest!==true)throw Error('M11_CUSTOM_HOSTED_RECOVERY_WORKER_DISABLED');
   createCustomHostedSignedInboxLab(o.config.integrationPool,o.host,o.webhookSecret);return;
@@ -173,17 +177,18 @@ function assertNativeWorker(o:NativeOptions,custom=false){
  * receipt timestamps, no Checkout POST and no cancellation on missing data. */
 export async function tickNativeFoodHostedRecoveryLab(o:NativeOptions,afterIntentId?:string){return tickPickupRecovery(o,afterIntentId,false);}
 export async function tickCustomHostedRecoveryLab(o:NativeOptions,afterIntentId?:string){return tickPickupRecovery(o,afterIntentId,true);}
-async function tickPickupRecovery(o:NativeOptions,afterIntentId:string|undefined,custom:boolean){
- assertNativeWorker(o,custom);
+export async function tickNativeDeliveryHostedRecoveryLab(o:NativeOptions,afterIntentId?:string){return tickPickupRecovery(o,afterIntentId,false,true);}
+async function tickPickupRecovery(o:NativeOptions,afterIntentId:string|undefined,custom:boolean,delivery=false){
+ assertNativeWorker(o,custom,delivery);
  const result={scanned:0,reconciled:0,waiting:0,failed:0,nextCursor:afterIntentId??null as string|null};
  if(o.signal?.aborted)return result;
- const page=await (custom?listCustomHostedRecoveryLab:listNativeFoodHostedRecoveryLab)(o.config.integrationPool,o.host,{limit:o.limit??25,...(afterIntentId?{afterIntentId}:{})});
+ const page=await (delivery?listNativeDeliveryHostedRecoveryLab:custom?listCustomHostedRecoveryLab:listNativeFoodHostedRecoveryLab)(o.config.integrationPool,o.host,{limit:o.limit??25,...(afterIntentId?{afterIntentId}:{})});
  for(const item of page.items){
   if(o.signal?.aborted)return result;
-  assertNativeWorker(o,custom);
+  assertNativeWorker(o,custom,delivery);
   result.scanned++;
   try{
-   const recovered=await (custom?reconcileCustomHostedInboxLab:reconcileNativeFoodPickupInboxLab)(o.config,o.client,o.host,{intentId:item.intentId,secret:o.webhookSecret});
+   const recovered=await (delivery?reconcileNativeDeliveryInboxLab:custom?reconcileCustomHostedInboxLab:reconcileNativeFoodPickupInboxLab)(o.config,o.client,o.host,{intentId:item.intentId,secret:o.webhookSecret});
    if(recovered===null)result.waiting++;else result.reconciled++;
   }catch{result.failed++;}
   result.nextCursor=item.intentId;
@@ -267,6 +272,18 @@ export async function runFoodDeliveryLocalMaintenanceLab(o:LocalMaintenanceOptio
  let cursor:string|undefined;
  return runLabTickLoop({intervalMs:o.intervalMs,signal:o.signal,...(o.onFailure?{onFailure:o.onFailure}:{}),tick:async()=>{
   const result=await tickFoodDeliveryLocalMaintenanceLab({config:o.config,host:o.host,signal:o.signal,...(o.limit?{limit:o.limit}:{}),...(cursor?{afterIntentId:cursor}:{})});
+  cursor=result.nextCursor??undefined;
+  if(result.failed)try{o.onFailure?.();}catch{/* no private evidence in logs */}
+ }});
+}
+
+/** Signed delivery recovery uses the same nonoverlapping host scheduler.
+ * No new provider sessions or inferred cancellation; partial evidence waits. */
+export async function runNativeDeliveryHostedRecoveryWorkerLab(o:PickupLoop){
+ assertNativeWorker(o,false,true);
+ let cursor:string|undefined;
+ return runLabTickLoop({intervalMs:o.intervalMs,signal:o.signal,...(o.onFailure?{onFailure:o.onFailure}:{}),tick:async()=>{
+  const result=await tickNativeDeliveryHostedRecoveryLab(o,cursor);
   cursor=result.nextCursor??undefined;
   if(result.failed)try{o.onFailure?.();}catch{/* no private evidence in logs */}
  }});
