@@ -98,15 +98,20 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    const fingerprint=mac(JSON.stringify(['native-food-delivery-v1',owner.actorId,cart,resolved,result]));
    return {result,fingerprint,checkoutLines:checkoutLines.sort((a,b)=>a.variantId.localeCompare(b.variantId))};
  }
- async function verifyReview(sessionToken:string,input:Input,review:Review){
+ function identifySignedReview(review:Review){
    guard();
    if(!review||Object.keys(review).sort().join('|')!=='expires|fingerprint|signature'||typeof review.fingerprint!=='string'||!hex.test(review.fingerprint)||typeof review.signature!=='string'||!hex.test(review.signature)||!Number.isSafeInteger(review.expires)||review.expires<=Date.now()||review.expires>Date.now()+REVIEW_TTL)throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_INVALID');
    if(!timingSafeEqual(Buffer.from(mac(review.fingerprint+':'+review.expires),'hex'),Buffer.from(review.signature,'hex')))throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_INVALID');
-   const {result,fingerprint,checkoutLines}=await calculate(sessionToken,input,operationFor(review.fingerprint));
+   return operationFor(review.fingerprint);
+ }
+ async function verifyReview(sessionToken:string,input:Input,review:Review){
+   const operationId=identifySignedReview(review);
+   const {result,fingerprint,checkoutLines}=await calculate(sessionToken,input,operationId);
    if(fingerprint!==review.fingerprint||review.expires<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_CHANGED');
    return {confirmed:{...result,review,estimateConfirmed:true as const},checkoutLines};
  }
  return {
+  identifySignedReview,
   async places(sessionToken:string){return (await owned(sessionToken)).places.map(p=>({id:p.id,version:p.version,label:p.data.label}));},
   async quote(sessionToken:string,input:Input){
    const {result,fingerprint}=await calculate(sessionToken,input);
