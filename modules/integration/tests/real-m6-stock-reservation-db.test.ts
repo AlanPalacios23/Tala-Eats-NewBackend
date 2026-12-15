@@ -1730,8 +1730,27 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         const authority={authenticated:true,canRelayM1Outbox:true,canRecordHeldFinance:true},auditHost={authenticated:true,canAuditHeldFinance:true};
         await assert.rejects(connectCompletedStripeTestDelivery(downstream,{...authority,canRecordHeldFinance:false},purchase.orderId),isError('M11_DELIVERY_HOST_FORBIDDEN'));
         assert.equal((await auditCompletedDeliveryFinance(downstream,auditHost,[purchase.orderId])).entries[0]?.reason,'M3_ALLOCATION_MISSING');
+        const {nativeDeliveryHeldWorkerRequested,tickNativeDeliveryHeldWorkerLab,runNativeDeliveryHeldWorkerLab}=await import('../adapters/native-delivery-held-worker-lab.js');
+        const heldFlags={TALA_HOSTED_NATIVE_DELIVERY_HELD_WORKER_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_HELD_WORKER_ONLY',TALA_TELEGRAM_FINANCE_APPROVAL:'I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY',TALA_WORKER_LOOP_APPROVAL:'I_APPROVE_SYNTHETIC_WORKER_LOOP_ONLY',CORE_V2_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false'};
+        const heldPrior=Object.fromEntries(Object.keys(heldFlags).map(k=>[k,process.env[k]]));
+        try{
+         delete process.env.TALA_HOSTED_NATIVE_DELIVERY_HELD_WORKER_APPROVAL;
+         await assert.rejects(tickNativeDeliveryHeldWorkerLab(downstream),/WORKER_DISABLED/);
+         Object.assign(process.env,heldFlags);
+         assert.throws(()=>nativeDeliveryHeldWorkerRequested(process.env,false),/WORKER_DISABLED/);
+         assert.throws(()=>nativeDeliveryHeldWorkerRequested({...process.env,CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'true'},true),/WORKER_DISABLED/);
+         const before=(await cfg.integrationPool.query<{intent_id:string}>('SELECT intent_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id<$1 ORDER BY intent_id DESC LIMIT 1',[purchase.intentId])).rows[0]?.intent_id??null;
+         const failedFinance=new Proxy(financePool,{get(target,key){if(key==='connect')return async()=>{throw Error('CI_FINANCE_UNAVAILABLE');};const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
+         assert.ok((await tickNativeDeliveryHeldWorkerLab({...downstream,financePool:failedFinance},before)).retry>=1);
+         assert.equal((await financePool.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[purchase.orderId])).rowCount,0);
+         assert.ok((await tickNativeDeliveryHeldWorkerLab(downstream,before)).posted>=1);
+         assert.ok((await tickNativeDeliveryHeldWorkerLab(downstream,before)).present>=1);
+         const controller=new AbortController();let cycles=0;
+         const stopped=await runNativeDeliveryHeldWorkerLab(downstream,{intervalMs:5000,signal:controller.signal,onCycle:()=>{cycles++;controller.abort();},onFailure:()=>controller.abort()});
+         assert.equal(stopped.ticks,1);assert.equal(cycles,1);
+        }finally{for(const [k,v] of Object.entries(heldPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
         const posted=await connectCompletedStripeTestDelivery(downstream,authority,purchase.orderId);
-        assert.equal(posted.paymentMethod,'stripe');assert.equal(posted.journalReplayed,false);assert.equal(posted.driverClaimReplayed,false);
+        assert.equal(posted.paymentMethod,'stripe');assert.equal(posted.journalReplayed,true);assert.equal(posted.driverClaimReplayed,true);
         assert.equal(posted.merchantPendingMinor,'2905');assert.equal(posted.driverPendingMinor,'3500');
         assert.equal(posted.withdrawable,false);assert.equal(posted.externalTransfersEnabled,false);
         const replay=await connectCompletedStripeTestDelivery(downstream,authority,purchase.orderId);
