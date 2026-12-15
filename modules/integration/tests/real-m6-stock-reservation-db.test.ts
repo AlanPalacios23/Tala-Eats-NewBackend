@@ -1685,9 +1685,27 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         const result=await advanceTelegramMerchantLab(opConfig,{...mp,orderId:purchase.orderId,target,expectedVersion:version,commandKey:id()});
         version=result.version;assert.equal(result.status,target);
        }
-       const dispatchHost={authenticated:true,canDispatchStripeTest:true};
-       const batches=await Promise.all([dispatchVerifiedStripeTestOrder(cfg,dispatchHost,purchase.orderId,[driver]),dispatchVerifiedStripeTestOrder(cfg,dispatchHost,purchase.orderId,[driver])]);
-       assert.equal(batches.filter(x=>x.state==='offered').length,1);
+       const {nativeDispatchCohort,tickNativeDeliveryDispatchLab,runNativeDeliveryDispatchLab}=await import('../adapters/native-delivery-dispatch-worker-lab.js');
+       const dispatchFlags={TALA_HOSTED_NATIVE_DELIVERY_DISPATCH_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_DISPATCH_ONLY',TALA_DISPATCH_WORKER_APPROVAL:'I_APPROVE_SYNTHETIC_DISPATCH_COHORT_ONLY',TALA_WORKER_LOOP_APPROVAL:'I_APPROVE_SYNTHETIC_WORKER_LOOP_ONLY',TELEGRAM_NATIVE_DELIVERY_DISPATCH_DRIVER_IDS:driver,CORE_V2_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false'};
+       const dispatchPrior=Object.fromEntries(Object.keys(dispatchFlags).map(k=>[k,process.env[k]]));
+       try{
+        delete process.env.TALA_HOSTED_NATIVE_DELIVERY_DISPATCH_APPROVAL;
+        await assert.rejects(tickNativeDeliveryDispatchLab(cfg),/NATIVE_DISPATCH_DISABLED/);
+        Object.assign(process.env,dispatchFlags);
+        assert.throws(()=>nativeDispatchCohort(process.env,false),/NATIVE_DISPATCH_DISABLED/);
+        assert.throws(()=>nativeDispatchCohort({...process.env,TELEGRAM_NATIVE_DELIVERY_DISPATCH_DRIVER_IDS:driver+','+driver},true),/COHORT_INVALID/);
+        const cursor=(await cfg.integrationPool.query<{intent_id:string}>('SELECT intent_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id<$1 ORDER BY intent_id DESC LIMIT 1',[purchase.intentId])).rows[0]?.intent_id??null;
+        await cfg.ordersPool.query("UPDATE tala_core_v2.driver_profiles SET dispatch_heartbeat_at=clock_timestamp()-interval '2 minutes' WHERE account_id=$1",[driver]);
+        const noDriver=await tickNativeDeliveryDispatchLab(cfg,cursor);
+        assert.equal(noDriver.results.find(x=>x.orderId===purchase.orderId)?.state,'no_driver');
+        await cfg.ordersPool.query("UPDATE tala_core_v2.driver_profiles SET dispatch_heartbeat_at=clock_timestamp() WHERE account_id=$1",[driver]);
+        const batches=await Promise.all([tickNativeDeliveryDispatchLab(cfg,cursor),tickNativeDeliveryDispatchLab(cfg,cursor)]);
+        assert.equal(batches.flatMap(x=>x.results).filter(x=>x.orderId===purchase.orderId&&x.state==='offered').length,1);
+        assert.equal((await tickNativeDeliveryDispatchLab(cfg,cursor)).results.find(x=>x.orderId===purchase.orderId)?.state,'idle');
+        const controller=new AbortController();let cycles=0;
+        const stopped=await runNativeDeliveryDispatchLab(cfg,{intervalMs:5000,signal:controller.signal,onCycle:()=>{cycles++;controller.abort();},onFailure:()=>controller.abort()});
+        assert.equal(stopped.ticks,1);assert.equal(cycles,1);
+       }finally{for(const [k,v] of Object.entries(dispatchPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
        const offers=await listTelegramDigitalOffersLab(opConfig,dp);
        assert.equal(offers.offers.length,1);assert.equal(offers.offers[0]!.orderId,purchase.orderId);
        const offerId=offers.offers[0]!.offerId;
