@@ -110,3 +110,22 @@ export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('p
  const baseLines=lines.map(l=>{const h=hold.lines.find(x=>x.variantId===l.variantId)!;return {productId:l.productId,name:h.name,quantity:h.quantity,unitMinor:h.priceMinor};});
  return {custom,baseLines,pricing};
 }
+
+/** Downstream guard for a committed native delivery. Re-use the immutable
+ * proof rather than re-price ingredients. Legacy/plain orders are unchanged.
+ * Called after the caller has verified payment and inventory/role scope. */
+export async function requireCommittedNativeCustomDeliveryLab(c:Pick<Config,'integrationPool'|'ordersPool'|'restaurantsPool'>,orderId:string,intentId:string){
+ const i=(await c.integrationPool.query<{intent_id:string;idempotency_key:string;m4_customer_id:string;m1_buyer_id:string;store_id:string;branch_id:string;request_hash:string}>( "SELECT intent_id,idempotency_key,m4_customer_id,m1_buyer_id,store_id,branch_id,request_hash FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1 AND m1_order_id=$2 AND state='verified'",[validUuid(intentId),validUuid(orderId)])).rows[0];
+ if(!i)throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
+ if(!i.idempotency_key.startsWith('native-food-delivery-'))return;
+ const o=(await c.ordersPool.query<{id:string;buyer_id:string;restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null}>("SELECT id,buyer_id,restaurant_id,total_minor::text,price_snapshot,delivery_address FROM tala_core_v2.orders WHERE id=$1 AND fulfillment='delivery' AND idempotency_key=$2",[orderId,i.idempotency_key])).rows[0];
+ if(!o)throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
+ const operationId=validUuid(i.idempotency_key.slice('native-food-delivery-'.length));
+ const exists=await c.integrationPool.query('SELECT 1 FROM tala_integration_v2.native_food_custom_delivery_evidence WHERE operation_id=$1',[operationId]);
+ if(!exists.rowCount&&o.price_snapshot.customizationEvidenceId===undefined)return;
+ if(exists.rowCount!==1||o.price_snapshot.customizationEvidenceId!==operationId)throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
+ const {inspectM6StockHold}=await import('../m6-extension/reservations.js');
+ const hold=await inspectM6StockHold(c.restaurantsPool,intentId);
+ if(!hold||hold.orderId!==orderId||!['confirmed','released'].includes(hold.state))throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
+ await verifyBoundNativeCustomDeliveryLab(c.integrationPool,c.restaurantsPool,i,o,hold);
+}
