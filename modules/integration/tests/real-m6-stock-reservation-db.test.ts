@@ -1744,7 +1744,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
     try{
      Object.assign(process.env,localCouponFlags);
      const offer=await setup(f.config,3,'Entrega cupón local DEMO '+id().slice(0,8),true),pool=f.config.integrationPool,draftId=id(),owner=id();
-     const proposal={code:'LAB10',percentBps:1000,maxUses:2,expiresOn:'2099-01-01'};
+     const proposal={code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'};
      await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,offer.storeId,owner]);
      await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify(proposal)]);
      const {createCreceCouponReservationLab}=await import('../adapters/crece-coupon-reservation-lab.js');
@@ -1757,6 +1757,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      const pending=await reserveHostedNativeFoodDeliveryLab(cfg,host,req);
      assert.equal(pending.totalMinor,'6895');assert.equal(pending.paymentConfirmed,false);assert.equal(pending.providerSessionCreated,false);
      assert.deepEqual(await physical(f.config,offer),{m6:2,m1:2});
+     await assert.rejects(native.quote(buyer.sessionToken,delivery),/COUPON/);
      const repeat=await reserveHostedNativeFoodDeliveryLab(cfg,host,req);
      assert.equal(repeat.orderId,pending.orderId);assert.equal(repeat.paymentId,pending.paymentId);
      const app=(await pool.query('SELECT hold_id,discount_minor::text,customer_total_minor::text FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1 AND rule_id=$2',[pending.intentId,rule.ruleId])).rows[0];
