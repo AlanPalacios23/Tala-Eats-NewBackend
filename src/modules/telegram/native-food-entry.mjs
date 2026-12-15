@@ -3,7 +3,7 @@
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {catalogCartReply,cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket,linkedPickupCart} from './catalog-cart.mjs';
-import {nativeFoodModifierReply,nativeFoodCombinedCartReply,cleanFoodCombinedLines,cleanNativeFoodCustomReview} from './native-food-modifiers.mjs';
+import {nativeFoodModifierReply,nativeFoodCombinedCartReply,cleanFoodCombinedLines,cleanNativeFoodCustomReview,cleanNativeFoodCoupon} from './native-food-modifiers.mjs';
 import {nativeDeliveryCartReply} from './native-food-delivery-cart.mjs';
 import {nativeFoodDeliveryReply,cleanNativeDeliveryReview} from './native-food-delivery.mjs';
 import {isWithdrawal} from './onboarding.mjs';
@@ -28,7 +28,8 @@ export function cleanNativeFoodBasket(value,restore=false,delivery=false){
   const review=cleanNativeDeliveryReview({...out,deliveryReview:value.deliveryReview});if(review)out.deliveryReview=review;
  }else if(!restore){
   const choices=cleanCatalogChoices(value.catalogChoices);if(choices)out.catalogChoices=choices;
-  const review=cleanCheckoutReview(value.catalogReview,cart);if(review&&!custom.length)out.catalogReview=review;
+  const coupon=cleanNativeFoodCoupon(value.couponCode);if(coupon&&cart.length+custom.length)out.couponCode=coupon;
+  const review=cleanCheckoutReview(value.catalogReview,cart);if(review&&!custom.length&&!coupon)out.catalogReview=review;
   const signed=cleanNativeFoodCustomReview({...out,customReview:value.customReview});if(signed)out.customReview=signed;
  }
  return out;
@@ -39,6 +40,8 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
  if((pickupCheckout||env.TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL)&&(env.TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_CHAT_CHECKOUT_ONLY'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof pickupCheckout?.prepare!=='function'||typeof pickupCheckout?.recover!=='function'||typeof pickupCheckout?.issue!=='function'))throw Error('TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_DISABLED');
  const customEnabled=env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_ONLY';
  if((env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_APPROVAL||pickupCheckout?.prepareCustom||pickupCheckout?.issueCustom)&&(!customEnabled||!pickupCheckout||typeof pickupCheckout.prepareCustom!=='function'||typeof pickupCheckout.issueCustom!=='function'||typeof customReview?.confirm!=='function'||env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_EVIDENCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_EVIDENCE_ONLY'))throw Error('TELEGRAM_NATIVE_CUSTOM_CHAT_CHECKOUT_DISABLED');
+ const couponsEnabled=env.TALA_TELEGRAM_NATIVE_FOOD_COUPON_CHAT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_FOOD_COUPON_CHAT_ONLY';
+ if(env.TALA_TELEGRAM_NATIVE_FOOD_COUPON_CHAT_APPROVAL&&(!couponsEnabled||!customEnabled||env.TALA_HOSTED_COUPON_CONTRACT_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY'))throw Error('TELEGRAM_NATIVE_COUPON_CHAT_DISABLED');
  async function paymentReply(token,working,recoverOnly){
   const reviewed=cleanCheckoutReview(working.catalogReview,working.catalogCart),signed=cleanNativeFoodCustomReview(working);
   let expectedTotal,customPurchase=false;
@@ -48,7 +51,8 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
    const recovered=Boolean(pending);
    if(!pending){
     if(recoverOnly)return {text:'No encontré un pago pendiente recuperable en tu cuenta de prueba. Revisa tu carrito antes de iniciar otro pedido.',reply_markup:keyboard};
-    if(working.catalogCustomBasket?.length){
+    if(working.catalogCustomBasket?.length||working.couponCode){
+     if(working.couponCode&&!couponsEnabled)return {text:'Los cupones no están habilitados. Quita el cupón y revisa nuevamente tu carrito.',reply_markup:keyboard};
      if(!customEnabled)return {text:'El pago de pedidos personalizados todavía no está conectado. Conservé tu carrito.',reply_markup:keyboard};
      if(!signed||signed.status!=='confirmed'||signed.proof.expires<=Date.now()||!signed.evidenceId)return {text:'Primero revisa y confirma la cotización personalizada vigente. Después escribe «Pagar».',reply_markup:keyboard};
      expectedTotal=signed.totalMinor;customPurchase=true;
@@ -64,7 +68,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
    const url=new URL(link?.url);
    if(url.origin!=='https://checkout.stripe.com'||url.username||url.password||link.orderId!==pending.orderId||link.totalMinor!==pending.totalMinor||link.paymentConfirmed!==false||link.testOnly!==true||link.commercialReady!==false||link.providerSessionCreated!==true||!/^cs_test_[A-Za-z0-9_]{8,256}$/.test(link.sessionId??'')||!url.pathname.split('/').includes(link.sessionId)||link.expiresAt!==pending.checkoutExpiresAt||Date.parse(link.expiresAt)<=Date.now())throw Error('TELEGRAM_NATIVE_PICKUP_LINK_INVALID');
    delete working.catalogReview;delete working.customReview;
-   if(!recovered){working.catalogCart=[];delete working.catalogChoices;delete working.catalogCustomBasket;}
+   if(!recovered){working.catalogCart=[];delete working.catalogChoices;delete working.catalogCustomBasket;delete working.couponCode;}
    const amount=(Number(pending.totalMinor)/100).toFixed(2);
    const text=[recovered?'Recuperé tu pedido pendiente de prueba.':'Tu pedido de prueba está reservado.','Pedido #'+pending.orderId.slice(0,8).toUpperCase(),'Total: $'+amount+' MXN','Pago pendiente de verificación. No se realizará un cobro real.'].join('\n');
    return {text,reply_markup:{inline_keyboard:[[{text:'Abrir Stripe Checkout TEST',url:url.href}]]}};
@@ -117,12 +121,23 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
         const working={role:'customer',...cleanNativeFoodBasket(session.nativeFoodBasket)};
         const signed=customReview?{preview:input=>customReview.preview(token,input),confirm:(input,review)=>customReview.confirm(token,input,review)}:undefined;
         if(!signed)delete working.customReview;
+        if(!couponsEnabled&&working.couponCode){delete working.couponCode;delete working.customReview;delete working.catalogReview;}
+        const couponIntent=/^(?:aplicar cupon|usar cupon|cupon)(?: |$)/.test(t),removeCoupon=/^(?:quitar|eliminar) cupon$/.test(t);
+        if(couponIntent||removeCoupon){
+         if(!couponsEnabled)return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Los cupones todavía no están habilitados en este piloto.',reply_markup:keyboard}};
+         const code=cleanNativeFoodCoupon(t.match(/^(?:aplicar cupon|usar cupon|cupon) ([a-z0-9_-]{4,16})$/)?.[1]?.toUpperCase());
+         if(couponIntent&&(!code||!cleanFoodCombinedLines(working.catalogCart,working.catalogCustomBasket)?.length))return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Agrega productos y escribe «Aplicar cupón CODIGO».',reply_markup:keyboard}};
+         delete working.customReview;delete working.catalogReview;
+         if(removeCoupon){delete working.couponCode;return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Quité el cupón. Revisa Mi carrito para obtener una nueva cotización.',reply_markup:keyboard}};}
+         working.couponCode=code;
+         return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Anoté el cupón '+code+'. Escribe «Mi carrito» para verificar si aplica y conocer el total. Todavía no se reservó ni aplicó un descuento.',reply_markup:keyboard}};
+        }
         // Cart edits must check modifiers too; absent modifier contract is not permission.
         const guarded={read:ref=>port.read(ref),search:q=>port.search(q),modifierPreview:port.modifierPreview??{describe:async()=>{throw Error('TELEGRAM_FOOD_MODIFIER_VERIFICATION_REQUIRED');}},...(typeof port.preview==='function'?{preview:cart=>port.preview(cart)}:{})};
         if(!guarded.preview)delete working.catalogReview;
         const confirm=/^(?:confirmar pedido|confirmo|si,? confirmo)$/.test(t);
         // No confirmation from a local estimate or an expired/missing review.
-        if(confirm&&!working.catalogCustomBasket?.length&&(!guarded.preview||!cleanCheckoutReview(working.catalogReview,working.catalogCart)||working.catalogReview.expires<=Date.now())){
+        if(confirm&&!working.catalogCustomBasket?.length&&!working.couponCode&&(!guarded.preview||!cleanCheckoutReview(working.catalogReview,working.catalogCart)||working.catalogReview.expires<=Date.now())){
          delete working.catalogReview;
          return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Primero revisa tu carrito con una cotización vigente validada por el backend. No se creó ningún pedido ni se solicitó un pago.',reply_markup:keyboard}};
         }
@@ -142,10 +157,11 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
          }
         }
         if(answer){
+         if(working.couponCode)delete working.catalogReview;
          const reviewed=cleanCheckoutReview(working.catalogReview,working.catalogCart);
          const signedReview=cleanNativeFoodCustomReview(working);
          if(customEnabled&&confirm&&signedReview?.status==='confirmed'&&signedReview.evidenceId&&signedReview.proof.expires>Date.now())return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Cotización personalizada confirmada. Escribe «Pagar» para reservar tu pedido y abrir Stripe Checkout TEST. Aún no se creó ningún pedido ni se solicitó un pago.',reply_markup:keyboard}};
-         if(pickupCheckout&&confirm&&reviewed?.status==='confirmed'&&reviewed.expires>Date.now()&&!working.catalogCustomBasket?.length){
+         if(pickupCheckout&&confirm&&reviewed?.status==='confirmed'&&reviewed.expires>Date.now()&&!working.catalogCustomBasket?.length&&!working.couponCode){
           return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:'Cotización confirmada. Escribe «Pagar» para reservar tu pedido y abrir Stripe Checkout TEST. Aún no se creó ningún pedido ni se solicitó un pago.',reply_markup:keyboard}};
          }
          const text=answer.text.replace(' Si estás de acuerdo, puedes decir «sí, confirmo».','');
