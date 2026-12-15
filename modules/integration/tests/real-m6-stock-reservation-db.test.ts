@@ -1398,6 +1398,29 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      assert.equal((await schemaDb.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[intentId])).rows[0]?.n,1);
      const linked=(await schemaDb.query('SELECT evidence_id,pickup_evidence_id,delivery_evidence_id FROM tala_integration_v2.crece_coupon_lab_applications WHERE hold_id=$1',[hold.holdId])).rows[0];
      assert.deepEqual(linked,{evidence_id:saved.operationId,pickup_evidence_id:null,delivery_evidence_id:saved.operationId});
+     // Real M6 hold + reconstructed pending M1 snapshot, no M1 or M8 writes.
+     const {verifyBoundNativeCustomDeliveryLab}=await import('../adapters/native-custom-delivery-evidence-lab.js');
+     const {buildCouponOrderSnapshot}=await import('../src/crece-coupon-order-policy.js');
+     const proofKey='TALA_NATIVE_DELIVERY_COUPON_FROZEN_PROOF_APPROVAL',oldProof=process.env[proofKey];
+     try{
+      await reserveM6BranchStock(f.config.restaurantsPool,{holdId:intentId,storeId:s.storeId,branchId:s.branchId,fulfillment:'delivery',lines:[{variantId:s.variantId,quantity:1,expectedVersion:p.cart.lines[0]!.expectedVariantVersion,expectedPriceMinor:'3500',expectedName:discountedQuote.lines[0]!.name}]});
+      const stock=await inspectM6StockHold(f.config.restaurantsPool,intentId);
+      if(!stock)throw Error('missing stock proof');
+      const l=p.customization.lines[0]!;
+      const frozen={...p.quote,currency:'MXN',fulfillment:'delivery',customizationEvidenceId:saved.operationId,deliveryPricing:p.pricing,lines:[{productId:l.productId,name:stock.lines[0]!.name,quantity:1,unitMinor:l.unitMinor,baseUnitMinor:l.baseUnitMinor,extraUnitMinor:String(BigInt(l.unitMinor)-BigInt(l.baseUnitMinor)),modifierSchemaDigest:l.schemaDigest,modifierSelections:l.selections,modifierLabels:l.labels}]};
+      const order={id:id(),buyer_id:buyer.buyerId,restaurant_id:s.restaurantId,total_minor:'6895',price_snapshot:buildCouponOrderSnapshot(frozen,application,'delivery'),delivery_address:'Destino ficticio A'};
+      const intent={intent_id:intentId,idempotency_key:'native-food-delivery-'+saved.operationId,m4_customer_id:buyer.m4Id,m1_buyer_id:buyer.buyerId,store_id:s.storeId,branch_id:s.branchId,request_hash:hash};
+      delete process.env[proofKey];
+      await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,order,stock,true),/BOUND_MISMATCH/);
+      process.env[proofKey]='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_FROZEN_PROOF_ONLY';
+      await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,order,stock),/BOUND_MISMATCH/);
+      assert.deepEqual((await verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,order,stock,true)).custom.coupon,application);
+      await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,{...intent,request_hash:'0'.repeat(64)},order,stock,true),/BOUND_MISMATCH/);
+      await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,{...order,price_snapshot:{...order.price_snapshot,driverPayableMinor:'3499'}},stock,true));
+     }finally{
+      if(oldProof===undefined)delete process.env[proofKey];else process.env[proofKey]=oldProof;
+      await releaseM6BranchStock(f.config.restaurantsPool,intentId);
+     }
     }finally{await schemaDb.query('ROLLBACK').catch(()=>{});schemaDb.release();}
     await createCreceCouponReservationLab(f.config.integrationPool).release({storeId:s.storeId,ruleId:rule.ruleId,holdId:hold.holdId,operationId:id()});
     await assert.rejects(evidence.reserveCoupon(buyer.sessionToken,saved.operationId),/COUPON_HOLD_UNAVAILABLE/);
