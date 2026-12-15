@@ -1375,8 +1375,9 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      const intentId=id(),p=saved.snapshot;
      if(!('coupon' in p))throw Error('missing coupon evidence');
      const r=p.coupon,application={holdId:hold.holdId,ruleId:r.ruleId,revision:r.revision,code:r.code,percentBps:r.percentBps,discountMinor:r.discountMinor,originalTotalMinor:r.originalTotalMinor,customerTotalMinor:r.customerTotalMinor,platformNetMinor:r.platformNetMinor};
-     const custom={...p.customization,coupon:application};
-     const hash=createHash('sha256').update(JSON.stringify({storeId:p.cart.storeId,branchId:p.cart.branchId,lines:[...p.cart.lines].sort((a,b)=>a.variantId.localeCompare(b.variantId)),paymentMethod:'stripe_test',fulfillment:'delivery',deliveryAddress:'Destino ficticio A',deliveryPricing:p.pricing,customization:custom,customHosted:true})).digest('hex');
+     const custom={evidenceId:saved.operationId,storeId:p.cart.storeId,branchId:p.cart.branchId,lines:p.customization.lines.map(x=>({productId:x.productId,variantId:x.variantId,baseUnitMinor:x.baseUnitMinor,unitMinor:x.unitMinor,schemaDigest:x.schemaDigest,selections:x.selections.map(s=>({groupId:s.groupId,optionIds:[...s.optionIds]})),labels:[...x.labels]})),coupon:application};
+     const canonicalPricing={source:p.pricing.source,tariffVersion:p.pricing.tariffVersion,distanceMeters:p.pricing.distanceMeters,deliveryFeeMinor:p.pricing.deliveryFeeMinor,driverBaseMinor:p.pricing.driverBaseMinor,...(p.pricing.tipMinor?{tipMinor:p.pricing.tipMinor}:{})};
+     const hash=createHash('sha256').update(JSON.stringify({storeId:p.cart.storeId,branchId:p.cart.branchId,lines:p.cart.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.expectedVariantVersion})).sort((a,b)=>a.variantId.localeCompare(b.variantId)),paymentMethod:'stripe_test',fulfillment:'delivery',deliveryAddress:'Destino ficticio A',deliveryPricing:canonicalPricing,customization:custom,customHosted:true})).digest('hex');
      await schemaDb.query("INSERT INTO tala_integration_v2.stripe_test_checkout_intents(intent_id,m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id,state) VALUES($1,$2,$3,$4,$5,$6,$7,'started')",[intentId,buyer.m4Id,buyer.buyerId,'native-food-delivery-'+saved.operationId,hash,s.storeId,s.branchId]);
      await schemaDb.query('INSERT INTO tala_integration_v2.covered_delivery_place_refs(intent_id,place_id,place_version) VALUES($1,$2,$3)',[intentId,p.placeId,p.placeVersion]);
      const values=[hold.holdId,saved.operationId,intentId,rule.ruleId,buyer.m4Id,'7245','350','6895','490'];
@@ -1398,6 +1399,29 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      assert.equal((await schemaDb.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[intentId])).rows[0]?.n,1);
      const linked=(await schemaDb.query('SELECT evidence_id,pickup_evidence_id,delivery_evidence_id FROM tala_integration_v2.crece_coupon_lab_applications WHERE hold_id=$1',[hold.holdId])).rows[0];
      assert.deepEqual(linked,{evidence_id:saved.operationId,pickup_evidence_id:null,delivery_evidence_id:saved.operationId});
+     // Real M6 hold + reconstructed pending M1 snapshot, no M1 or M8 writes.
+     const {verifyBoundNativeCustomDeliveryLab}=await import('../adapters/native-custom-delivery-evidence-lab.js');
+     const {buildCouponOrderSnapshot}=await import('../src/crece-coupon-order-policy.js');
+     const proofKey='TALA_NATIVE_DELIVERY_COUPON_FROZEN_PROOF_APPROVAL',oldProof=process.env[proofKey];
+     try{
+      await reserveM6BranchStock(f.config.restaurantsPool,{holdId:intentId,storeId:s.storeId,branchId:s.branchId,fulfillment:'delivery',lines:[{variantId:s.variantId,quantity:1,expectedVersion:p.cart.lines[0]!.expectedVariantVersion,expectedPriceMinor:'3500',expectedName:discountedQuote.lines[0]!.name}]});
+      const stock=await inspectM6StockHold(f.config.restaurantsPool,intentId);
+      if(!stock)throw Error('missing stock proof');
+      const l=p.customization.lines[0]!;
+      const frozen={...p.quote,currency:'MXN',fulfillment:'delivery',customizationEvidenceId:saved.operationId,deliveryPricing:p.pricing,lines:[{productId:l.productId,name:stock.lines[0]!.name,quantity:1,unitMinor:l.unitMinor,baseUnitMinor:l.baseUnitMinor,extraUnitMinor:String(BigInt(l.unitMinor)-BigInt(l.baseUnitMinor)),modifierSchemaDigest:l.schemaDigest,modifierSelections:l.selections,modifierLabels:l.labels}]};
+      const order={id:id(),buyer_id:buyer.buyerId,restaurant_id:s.restaurantId,total_minor:'6895',price_snapshot:buildCouponOrderSnapshot(frozen,application,'delivery'),delivery_address:'Destino ficticio A'};
+      const intent={intent_id:intentId,idempotency_key:'native-food-delivery-'+saved.operationId,m4_customer_id:buyer.m4Id,m1_buyer_id:buyer.buyerId,store_id:s.storeId,branch_id:s.branchId,request_hash:hash};
+      delete process.env[proofKey];
+      await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,order,stock,true),/BOUND_MISMATCH/);
+      process.env[proofKey]='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_FROZEN_PROOF_ONLY';
+      await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,order,stock),/BOUND_MISMATCH/);
+      assert.deepEqual((await verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,order,stock,true)).custom.coupon,application);
+      await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,{...intent,request_hash:'0'.repeat(64)},order,stock,true),/BOUND_MISMATCH/);
+      await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,{...order,price_snapshot:{...order.price_snapshot,driverPayableMinor:'3499'}},stock,true));
+     }finally{
+      if(oldProof===undefined)delete process.env[proofKey];else process.env[proofKey]=oldProof;
+      await releaseM6BranchStock(f.config.restaurantsPool,intentId);
+     }
     }finally{await schemaDb.query('ROLLBACK').catch(()=>{});schemaDb.release();}
     await createCreceCouponReservationLab(f.config.integrationPool).release({storeId:s.storeId,ruleId:rule.ruleId,holdId:hold.holdId,operationId:id()});
     await assert.rejects(evidence.reserveCoupon(buyer.sessionToken,saved.operationId),/COUPON_HOLD_UNAVAILABLE/);
