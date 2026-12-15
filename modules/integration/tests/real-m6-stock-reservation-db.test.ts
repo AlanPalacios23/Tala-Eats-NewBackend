@@ -1764,6 +1764,31 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      assert.equal(repeat.orderId,pending.orderId);assert.equal(repeat.paymentId,pending.paymentId);
      const app=(await pool.query('SELECT hold_id,discount_minor::text,customer_total_minor::text FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1 AND rule_id=$2',[pending.intentId,rule.ruleId])).rows[0];
      assert.ok(app);assert.equal(app.discount_minor,'350');assert.equal(app.customer_total_minor,'6895');
+     // A real pending M8 record must never become coupon consumption or M3 funds.
+     const {checkCouponApplicationLab,recordCouponConsumptionLab}=await import('../adapters/crece-coupon-consumption-lab.js');
+     const {readM8TestPayment}=await import('../adapters/m8-test-boundary.js');
+     const {reconcileCouponStripeTestLabDelivery}=await import('../adapters/stripe-test-checkout-lab.js');
+     const accountingFlags={TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_HELD_ACCOUNTING_ONLY',TALA_NATIVE_DELIVERY_COUPON_SETTLEMENT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_SETTLEMENT_ONLY'};
+     const priorAccounting=Object.fromEntries(Object.keys(accountingFlags).map(k=>[k,process.env[k]]));
+     const finance=new pg.Pool({connectionString:process.env.FINANCE_CI_URL,max:4}),accountingDb=await pool.connect();
+     try{
+      const i=(await accountingDb.query('SELECT * FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[pending.intentId])).rows[0];
+      const o=(await f.config.ordersPool.query('SELECT id,restaurant_id,buyer_id,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[pending.orderId])).rows[0];
+      const payment=await readM8TestPayment(paymentsPool,{actorId:buyer.m4Id,canReadPayments:true},pending.paymentId);
+      delete process.env.TALA_NATIVE_DELIVERY_COUPON_SETTLEMENT_APPROVAL;
+      process.env.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL=accountingFlags.TALA_TELEGRAM_CUSTOM_COUPON_SETTLEMENT_APPROVAL;
+      await assert.rejects(checkCouponApplicationLab(accountingDb,i,o,'delivery'),/DELIVERY_COUPON_SETTLEMENT_DISABLED/);
+      Object.assign(process.env,accountingFlags);
+      const allocation=await checkCouponApplicationLab(accountingDb,i,o,'delivery');
+      assert.equal(allocation.application.holdId,app.hold_id);
+      assert.equal(allocation.base.driverPayableMinor,'3500');
+      await assert.rejects(checkCouponApplicationLab(accountingDb,{...i,m4_customer_id:other.m4Id},o,'delivery'),/APPLICATION_MISMATCH/);
+      await assert.rejects(recordCouponConsumptionLab(accountingDb,finance,i,o,payment,'delivery'),/PAYMENT_PROOF_REQUIRED/);
+      await assert.rejects(reconcileCouponStripeTestLabDelivery({...cfg,financePool:finance},{authenticated:true,canReconcileStripeTest:true},pending.intentId),/PAYMENT_ORDER_MISMATCH/);
+      assert.equal((await finance.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[pending.orderId])).rowCount,0);
+      assert.equal((await accountingDb.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[app.hold_id])).rowCount,0);
+     }finally{accountingDb.release();await finance.end();for(const [k,v] of Object.entries(priorAccounting)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+
      const {repairCommittedNativeFoodDeliveryLab}=await import('../adapters/stripe-test-checkout-lab.js');
      await pool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='reserved',m1_order_id=NULL,m8_payment_id=NULL WHERE intent_id=$1",[pending.intentId]);
      const recovered=await repairCommittedNativeFoodDeliveryLab(cfg,{sessionToken:buyer.sessionToken,intentId:pending.intentId});
