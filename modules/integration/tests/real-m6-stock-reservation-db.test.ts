@@ -3681,8 +3681,28 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
    delete process.env.TALA_HOSTED_NATIVE_PICKUP_HELD_APPROVAL;
    await assert.rejects(recordCompletedDigitalPickupHeldLab(opConfig,authority,pending.orderId),/NATIVE_PICKUP_HELD_DISABLED/);
    process.env.TALA_HOSTED_NATIVE_PICKUP_HELD_APPROVAL=pickupOps.TALA_HOSTED_NATIVE_PICKUP_HELD_APPROVAL;
-   const results=await Promise.all([recordCompletedDigitalPickupHeldLab(opConfig,authority,pending.orderId),recordCompletedDigitalPickupHeldLab(opConfig,authority,pending.orderId)]);
-   assert.equal(results.filter(x=>!x.replayed).length,1);assert.ok(results.every(x=>!x.withdrawable));
+   const {nativePickupHeldWorkerRequested,tickNativePickupHeldWorkerLab,runNativePickupHeldWorkerLab}=await import('../adapters/native-pickup-held-worker-lab.js');
+   const workerFlags={TALA_HOSTED_NATIVE_PICKUP_HELD_WORKER_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_PICKUP_HELD_WORKER_ONLY',TALA_WORKER_LOOP_APPROVAL:'I_APPROVE_SYNTHETIC_WORKER_LOOP_ONLY',CORE_V2_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false'};
+   const workerPrior=Object.fromEntries(Object.keys(workerFlags).map(k=>[k,process.env[k]]));
+   try{
+    delete process.env.TALA_HOSTED_NATIVE_PICKUP_HELD_WORKER_APPROVAL;
+    await assert.rejects(tickNativePickupHeldWorkerLab(opConfig),/WORKER_DISABLED/);
+    Object.assign(process.env,workerFlags);
+    assert.throws(()=>nativePickupHeldWorkerRequested(process.env,false),/WORKER_DISABLED/);
+    assert.throws(()=>nativePickupHeldWorkerRequested({...process.env,CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'true'},true),/WORKER_DISABLED/);
+    const before=(await config.integrationPool.query<{intent_id:string}>("SELECT intent_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id<$1 ORDER BY intent_id DESC LIMIT 1",[pending.intentId])).rows[0]?.intent_id??null;
+    const failedFinance=new Proxy(pickupFinance,{get(target,key){if(key==='connect')return async()=>{throw Error('CI_FINANCE_UNAVAILABLE');};const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
+    const failed=await tickNativePickupHeldWorkerLab({...opConfig,financePool:failedFinance},before);
+    assert.ok(failed.retry>=1);
+    assert.equal((await pickupFinance.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[pending.orderId])).rowCount,0);
+    const recovered=await tickNativePickupHeldWorkerLab(opConfig,before);assert.ok(recovered.posted>=1);
+    const replay=await tickNativePickupHeldWorkerLab(opConfig,before);assert.ok(replay.present>=1);
+    const results=await Promise.all([recordCompletedDigitalPickupHeldLab(opConfig,authority,pending.orderId),recordCompletedDigitalPickupHeldLab(opConfig,authority,pending.orderId)]);
+    assert.ok(results.every(x=>x.replayed&&!x.withdrawable));
+    const controller=new AbortController();let cycles=0;
+    const stopped=await runNativePickupHeldWorkerLab(opConfig,{intervalMs:5000,signal:controller.signal,onCycle:()=>{cycles++;controller.abort();},onFailure:()=>controller.abort()});
+    assert.equal(stopped.ticks,1);assert.equal(cycles,1);
+   }finally{for(const [k,v] of Object.entries(workerPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
    const journals=(await pickupFinance.query<{snapshot:{totalMinor:string;merchantPayableMinor:string;platformGrossMinor:string};lines:{side:string;amountMinor:string}[]}>('SELECT snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1',[pending.orderId])).rows;
    assert.equal(journals.length,1);const journal=journals[0]!;
    assert.equal(journal.snapshot.totalMinor,'3745');assert.equal(journal.snapshot.merchantPayableMinor,'2905');assert.equal(journal.snapshot.platformGrossMinor,'840');
