@@ -295,6 +295,34 @@ test('Food confirms only a signed current mixed pickup review via the native act
  assert.match(reply.text,/Recuperé tu pedido/);assert.match(reply.text,/745\.00/);
  assert.equal(reply.reply_markup.inline_keyboard[0][0].url,'https://checkout.stripe.com/c/pay/'+sessionId);
  assert.equal(prepares,1);assert.equal(issues,2);
+ const couponCfg={...cfg,TALA_TELEGRAM_NATIVE_FOOD_COUPON_CHAT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_COUPON_CHAT_ONLY',TALA_HOSTED_COUPON_CONTRACT_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY'};
+ let couponPrepares=0,invalidDiscount=false,couponPending=null;
+ const couponResponse=(token,input)=>{
+  const q=response(token,input);assert.equal(input.couponCode,'LAB10');
+  const discount=(BigInt(q.totals.itemsMinor)*1000n+5000n)/10000n;
+  return {...q,coupon:{ruleId:'77777777-7777-4777-8777-777777777777',revision:1,code:'LAB10',percentBps:1000,expiresOn:'2099-01-01',discountMinor:String(discount)},finalTotalMinor:String(BigInt(q.totals.totalMinor)-discount+(invalidDiscount?1n:0n)),merchantPayableMinor:q.totals.merchantPayableMinor,platformNetMinor:String(BigInt(q.totals.platformGrossMinor)-discount),additionalPlatformFundingMinor:'0'};
+ };
+ const couponReview={preview:async(token,input)=>couponResponse(token,input),confirm:async(token,input,r)=>{assert.deepEqual(r,proof);return {...couponResponse(token,input),reviewConfirmed:true,evidenceId};}};
+ const couponCheckout={...checkout,recover:async()=>couponPending,prepareCustom:async(token,input)=>{assert.equal(token,'native-token');assert.deepEqual(input,{evidenceId,totalMinor:'67300',confirmed:true});couponPrepares++;return couponPending={orderId,totalMinor:'67300',status:'awaiting_payment',checkoutExpiresAt:expiresAt,customPickup:true,testOnly:true,commercialReady:false,paymentConfirmed:false};},issueCustom:async()=>({orderId,totalMinor:'67300',sessionId,url:'https://checkout.stripe.com/c/pay/'+sessionId,expiresAt,testOnly:true,commercialReady:false,paymentConfirmed:false,providerSessionCreated:true})};
+ const couponEntry=createNativeFoodEntry({env:couponCfg,allowed,registration,customReview:couponReview,pickupCheckout:couponCheckout});
+ const couponSession={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[{...pizza,quantity:1}],catalogCustomBasket:[{...taco,quantity:2,schemaDigest:digest,selections,labels}]}};
+ assert.match((await couponEntry.handle(update('Aplicar cupón lab10'),port,couponSession)).text,/Anoté el cupón LAB10/);
+ assert.equal(couponSession.nativeFoodBasket.couponCode,'LAB10');
+ assert.match((await couponEntry.handle(update('Pagar'),port,couponSession)).text,/Primero revisa/);
+ invalidDiscount=true;
+ assert.match((await couponEntry.handle(update('Mi carrito'),port,couponSession)).text,/No pude verificar/);
+ assert.equal(couponSession.nativeFoodBasket.customReview,undefined);
+ invalidDiscount=false;
+ assert.match((await couponEntry.handle(update('Mi carrito'),port,couponSession)).text,/673\.00/);
+ assert.match((await couponEntry.handle(update('confirmo'),port,couponSession)).text,/Pagar/);
+ await couponEntry.handle(update('Quitar cupón'),port,couponSession);
+ assert.equal(couponSession.nativeFoodBasket.customReview,undefined);
+ assert.equal(couponSession.nativeFoodBasket.couponCode,undefined);
+ await couponEntry.handle(update('Aplicar cupón LAB10'),port,couponSession);
+ await couponEntry.handle(update('Mi carrito'),port,couponSession);
+ await couponEntry.handle(update('confirmo'),port,couponSession);
+ assert.match((await couponEntry.handle(update('Pagar'),port,couponSession)).text,/673\.00/);
+ assert.equal(couponPrepares,1);assert.equal(couponSession.nativeFoodBasket.couponCode,undefined);
 });
 
 test('Food delivery previews only owned versioned synthetic destinations and never authorizes payment',async()=>{
