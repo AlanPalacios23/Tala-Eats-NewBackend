@@ -42,6 +42,8 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
  if((orderRead||env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL)&&(env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof orderRead!=='function'))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
  const deliveryEnabled=env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHAT_CHECKOUT_ONLY';
  if((deliveryCheckout||env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL)&&(!deliveryEnabled||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof deliveryPreview?.confirm!=='function'||typeof deliveryCheckout?.prepare!=='function'||typeof deliveryCheckout?.recover!=='function'||typeof deliveryCheckout?.issue!=='function'))throw Error('TELEGRAM_NATIVE_DELIVERY_CHAT_CHECKOUT_DISABLED');
+ const customDeliveryEnabled=env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_CHAT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_CHAT_ONLY';
+ if(env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_CHAT_APPROVAL&&(!customDeliveryEnabled||!deliveryEnabled||!deliveryCheckout||env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY'||env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_EVIDENCE_ONLY'||env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_RESERVATION_ONLY'))throw Error('TELEGRAM_NATIVE_CUSTOM_DELIVERY_CHAT_DISABLED');
  const tipEnabled=env.TALA_NATIVE_FOOD_DELIVERY_TIP_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_DELIVERY_TIP_ONLY';
  if(env.TALA_NATIVE_FOOD_DELIVERY_TIP_APPROVAL&&(!tipEnabled||!deliveryEnabled||!deliveryCheckout))throw Error('TELEGRAM_NATIVE_DELIVERY_TIP_DISABLED');
  const customEnabled=env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_FOOD_CUSTOM_CHAT_CHECKOUT_ONLY';
@@ -88,16 +90,18 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
    // Recover before any reservation, including after process/session restart.
    let pending=await deliveryCheckout.recover(token);
    const recovered=Boolean(pending);
-   let expectedTotal;
+   let expectedTotal,customPurchase=false;
    if(!pending){
     if(recoverOnly)return {text:'No encontré un pago a domicilio pendiente recuperable en tu cuenta de prueba. Revisa tu carrito.',reply_markup:keyboard};
     const review=cleanNativeDeliveryReview(working);
     if(!review||review.status!=='confirmed')return {text:'Primero cotiza un domicilio y confirma el envío vigente. Después escribe «Pagar».',reply_markup:keyboard};
-    if(working.catalogCustomBasket?.length||!review.tariffVersion.startsWith('distance-lab-'))return {text:'Esta compra de prueba requiere un carrito sin personalizaciones y una tarifa por distancia LAB. Conservé tu carrito.',reply_markup:keyboard};
-    expectedTotal=review.totalMinor;
-    pending=await deliveryCheckout.prepare(token,{delivery:{placeId:review.placeId,placeVersion:review.placeVersion,cart:linkedPickupCart(working.catalogCart),...(tipEnabled&&cleanNativeDeliveryTip(working.deliveryTipMinor)?{tipMinor:working.deliveryTipMinor}:{})},review:review.proof,expectedTotalMinor:expectedTotal,confirmed:true});
+    const custom=cleanCustomBasket(working.catalogCustomBasket??[]);
+    const combined=cleanFoodCombinedLines(working.catalogCart,custom);
+    if(!custom||!combined?.length||!review.tariffVersion.startsWith('distance-lab-')||(custom.length&&!customDeliveryEnabled))return {text:'Esta compra de prueba requiere una tarifa por distancia LAB y personalizaciones habilitadas. Conservé tu carrito.',reply_markup:keyboard};
+    expectedTotal=review.totalMinor;customPurchase=custom.length>0;
+    pending=await deliveryCheckout.prepare(token,{delivery:{placeId:review.placeId,placeVersion:review.placeVersion,cart:linkedPickupCart(combined),...(customPurchase?{choices:custom.map(l=>({variantId:l.variantId,schemaDigest:l.schemaDigest,selections:l.selections}))}:{}),...(tipEnabled&&cleanNativeDeliveryTip(working.deliveryTipMinor)?{tipMinor:working.deliveryTipMinor}:{})},review:review.proof,expectedTotalMinor:expectedTotal,confirmed:true});
    }
-   if(!pending||pending.delivery!==true||pending.status!=='awaiting_payment'||pending.paymentConfirmed!==false||pending.testOnly!==true||pending.commercialReady!==false||typeof pending.orderId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(pending.orderId)||typeof pending.totalMinor!=='string'||!/^[1-9][0-9]{0,8}$/.test(pending.totalMinor)||(!recovered&&pending.totalMinor!==expectedTotal)||!Number.isFinite(Date.parse(pending.checkoutExpiresAt))||Date.parse(pending.checkoutExpiresAt)<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_PENDING_MISMATCH');
+   if(!pending||pending.delivery!==true||pending.status!=='awaiting_payment'||pending.paymentConfirmed!==false||pending.testOnly!==true||pending.commercialReady!==false||typeof pending.orderId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(pending.orderId)||typeof pending.totalMinor!=='string'||!/^[1-9][0-9]{0,8}$/.test(pending.totalMinor)||(!recovered&&(pending.totalMinor!==expectedTotal||Boolean(pending.customDelivery)!==customPurchase))||(pending.customDelivery!==undefined&&pending.customDelivery!==true)||(pending.customDelivery===true&&!customDeliveryEnabled)||!Number.isFinite(Date.parse(pending.checkoutExpiresAt))||Date.parse(pending.checkoutExpiresAt)<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_PENDING_MISMATCH');
    const link=await deliveryCheckout.issue(token,pending.orderId);
    const url=new URL(link?.url);
    if(url.origin!=='https://checkout.stripe.com'||url.username||url.password||link.orderId!==pending.orderId||link.totalMinor!==pending.totalMinor||link.paymentConfirmed!==false||link.testOnly!==true||link.commercialReady!==false||link.providerSessionCreated!==true||!/^cs_test_[A-Za-z0-9_]{8,256}$/.test(link.sessionId??'')||!url.pathname.split('/').includes(link.sessionId)||link.expiresAt!==pending.checkoutExpiresAt||Date.parse(link.expiresAt)<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_LINK_INVALID');
@@ -179,7 +183,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
        const edit=locationIntent?null:await nativeDeliveryCartReply(raw,basket,port);
        const reply=edit??await nativeFoodDeliveryReply(raw,basket,{places:()=>deliveryPreview.places(token),quote:input=>deliveryPreview.quote(token,input),...(typeof deliveryPreview.confirm==='function'?{confirm:(input,review)=>deliveryPreview.confirm(token,input,review)}:{})},port);
        const confirmed=cleanNativeDeliveryReview(basket);
-       if(deliveryCheckout&&confirmed?.status==='confirmed'&&!basket.catalogCustomBasket?.length&&confirmed.tariffVersion.startsWith('distance-lab-')&&/^(?:confirmar envio|confirmo|si,? confirmo)$/.test(t))reply.text+=' Escribe «Pagar» para reservar y abrir Stripe Checkout TEST.';
+       if(deliveryCheckout&&confirmed?.status==='confirmed'&&(!basket.catalogCustomBasket?.length||customDeliveryEnabled)&&confirmed.tariffVersion.startsWith('distance-lab-')&&/^(?:confirmar envio|confirmo|si,? confirmo)$/.test(t))reply.text+=' Escribe «Pagar» para reservar y abrir Stripe Checkout TEST.';
        return {next:current,basket:cleanNativeFoodBasket(basket,false,true),reply:{...reply,reply_markup:{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}}};
       }
       if(current==='pickup'&&typeof port.read==='function'&&typeof port.search==='function'){
