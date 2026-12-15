@@ -2,7 +2,7 @@
  * selection/locking/expiry/idempotency and M1 transitions. M8 and M6 are
  * checked before the explicit cohort is sent to M2, not a cross-DB transaction.
  */
-import {dispatchNext} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
+import {dispatchNext,recoverVerifiedStripeTestUncollectedAssignment} from '../../../src/modules/logistics/tala-dispatch-engine.ts';
 import {issueVerifiedStripeTestHandoffPin,finishVerifiedStripeTestDelivery} from '../../../src/modules/orders/handoff.ts';
 import {resolveLinkedBuyer} from './catalog-checkout-lab.js';
 import {requireLabAccountRole} from '../../users/src/auth.js';
@@ -80,3 +80,17 @@ export async function completeLinkedStripeTestDelivery(config:StripeTestLabConfi
  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
 
+
+/** Explicit manual host recovery for an uncollected native Hosted order.
+ * Never automatically reassign an order after custody may have transferred.
+ * M1 repeats version, state, payment and custody checks under its order lock. */
+export async function recoverNativeHostedDeliveryAssignmentLab(config:StripeTestLabConfig,host:{authenticated?:boolean;canRecoverNativeDeliveryAssignment?:boolean},input:{orderId:string;expectedVersion:string;commandKey:string}){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_ONLY'||host?.authenticated!==true||host.canRecoverNativeDeliveryAssignment!==true)throw new IntegrationError('M11_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_DISABLED');
+ const orderId=validUuid(input.orderId),commandKey=validUuid(input.commandKey);
+ if(typeof input.expectedVersion!=='string'||!/^[1-9][0-9]{0,18}$/.test(input.expectedVersion)||BigInt(input.expectedVersion)>9223372036854775806n)throw new IntegrationError('M11_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_INVALID');
+ const proof=await verifyStripeDelivery(config,orderId,['assigned','ready']);
+ const binding=await config.integrationPool.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id) JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id AND w.payment_id=i.m8_payment_id JOIN tala_integration_v2.hosted_checkout_claims q ON q.intent_id=i.intent_id WHERE i.intent_id=$1 AND i.m1_order_id=$2 AND i.state='verified' AND i.idempotency_key ~ '^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=i.intent_id)",[proof.intent.intent_id,orderId]);
+ if(binding.rowCount!==1)throw new IntegrationError('M11_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_SCOPE');
+ const result=await recoverVerifiedStripeTestUncollectedAssignment(config.ordersPool,orderId,BigInt(input.expectedVersion),commandKey);
+ return {...result,testOnly:true as const,commercialReady:false as const,automaticAssignment:false as const};
+}

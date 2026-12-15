@@ -5,6 +5,7 @@
  */
 import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
+import {hasStripeTestRefundFence} from '../orders/cancel.ts';
 import {transitionOrder,OrderTransitionError} from '../orders/order-machine.ts';
 export class DispatchError extends Error{
   readonly code:string;
@@ -399,15 +400,24 @@ export async function declineDispatchOffer(pool:Pool,driverId:string,offerId:str
  */
 export async function recoverUncollectedAssignment(
   pool:Pool,orderId:string,expectedVersion:bigint,commandKey:string){
+  return recoverUncollected(pool,orderId,expectedVersion,commandKey,'cash');
+}
+/** Trusted M11-only TEST entry; M11 must verify external payment/hold first. */
+export async function recoverVerifiedStripeTestUncollectedAssignment(pool:Pool,orderId:string,expectedVersion:bigint,commandKey:string){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||process.env.TALA_HOSTED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_ASSIGNMENT_RECOVERY_ONLY'||!await stripeTestEnabled(pool))throw new DispatchError('RECOVERY_FORBIDDEN');
+ return recoverUncollected(pool,orderId,expectedVersion,commandKey,'stripe');
+}
+async function recoverUncollected(pool:Pool,orderId:string,expectedVersion:bigint,commandKey:string,method:'cash'|'stripe'){
   if(!uuid.test(orderId)||!commandRe.test(commandKey)||
     typeof expectedVersion!=='bigint'||expectedVersion<1n)
     throw new DispatchError('RECOVERY_INVALID');
-  const k=eventKey('dispatch.manual.recovery.v1',orderId+'|'+commandKey);
+  const k=eventKey(method==='cash'?'dispatch.manual.recovery.v1':'dispatch.stripe.test.manual.recovery.v1',orderId+'|'+commandKey);
   const c=await pool.connect();
   try{
     await begin(c);
     const order=await lockOrder(c,orderId);
     if(!order)throw new DispatchError('ORDER_NOT_FOUND');
+    if(method==='stripe'&&(order.fulfillment!=='delivery'||order.payment_method!==method||!await eligiblePayment(c,order,true)||await hasStripeTestRefundFence(c,orderId)))throw new DispatchError('RECOVERY_FORBIDDEN');
     const previous=await c.query<{data:{expectedVersion?:string;version?:string}}>(`
       SELECT data FROM tala_core_v2.order_events
       WHERE order_id=$1::uuid AND event_key=$2`,[orderId,k]);
@@ -418,8 +428,7 @@ export async function recoverUncollectedAssignment(
       await c.query('COMMIT');
       return {orderId,status:'ready',version:prev.version,replayed:true};
     }
-    if(order.status!=='assigned'||order.fulfillment!=='delivery'||
-      order.payment_method!=='cash'||order.payment_status!=='pending')
+    if(order.status!=='assigned'||order.fulfillment!=='delivery'||order.payment_method!==method||!await eligiblePayment(c,order,method==='stripe'))
       throw new DispatchError('RECOVERY_FORBIDDEN');
     if(BigInt(order.version)!==expectedVersion)
       throw new DispatchError('ORDER_VERSION_CONFLICT');
@@ -449,7 +458,7 @@ export async function recoverUncollectedAssignment(
       LIMIT 1`,[orderId]);
     if(proof.rowCount)throw new DispatchError('RECOVERY_CUSTODY_REVIEW_REQUIRED');
     try{transitionOrder({current:'assigned',target:'ready',fulfillment:'delivery',
-      paymentMethod:'cash',actor:'system',reassignmentAuthorized:true});}
+      paymentMethod:method,actor:'system',reassignmentAuthorized:true});}
     catch(e){if(e instanceof OrderTransitionError)throw new DispatchError(e.code);throw e;}
     await c.query('DELETE FROM tala_core_v2.order_driver_assignments WHERE order_id=$1::uuid',[orderId]);
     const updated=await c.query<{version:string}>(`
@@ -461,7 +470,7 @@ export async function recoverUncollectedAssignment(
         (order_id,event_key,previous_status,new_status,actor_role,data)
       VALUES($1::uuid,$2,'assigned','ready','system',$3::jsonb)`,
       [orderId,k,JSON.stringify({expectedVersion:String(expectedVersion),version,
-        reason:'manual_timeout_before_pickup',driverId:assignment.rows[0].driver_id})]);
+        reason:'manual_timeout_before_pickup',driverId:assignment.rows[0].driver_id,...(method==='stripe'?{paymentProvider:'stripe_test',testOnly:true}:{})})]);
     await c.query(`
       INSERT INTO tala_core_v2.outbox(aggregate_id,event_key,event_type,payload)
       VALUES($1::uuid,$2,'dispatch.assignment.recovered',$3::jsonb)`,
