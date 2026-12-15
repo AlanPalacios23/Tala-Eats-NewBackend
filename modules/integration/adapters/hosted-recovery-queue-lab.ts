@@ -44,10 +44,15 @@ export async function listNativeFoodHostedRecoveryLab(pool:Pool,host:PickupHost,
 export async function listCustomHostedRecoveryLab(pool:Pool,host:PickupHost,input:PickupPage={}){
  return listPickupRecovery(pool,host,input,true);
 }
-async function listPickupRecovery(pool:Pool,host:PickupHost,input:PickupPage,custom:boolean){
+export async function listNativeDeliveryHostedRecoveryLab(pool:Pool,host:PickupHost,input:PickupPage={}){
+ return listPickupRecovery(pool,host,input,false,true);
+}
+async function listPickupRecovery(pool:Pool,host:PickupHost,input:PickupPage,custom:boolean,delivery=false){
  assertHostedExecutor();
  if(host?.authenticated!==true||host.canReconcileHostedTest!==true)throw Error('NATIVE_FOOD_RECOVERY_DISABLED');
- if(custom){
+ if(delivery){
+  if(process.env.TALA_HOSTED_NATIVE_DELIVERY_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_RECOVERY_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_DURABLE_INBOX_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_DURABLE_INBOX_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_TERMINAL_ONLY')throw Error('NATIVE_DELIVERY_RECOVERY_DISABLED');
+ }else if(custom){
   if(process.env.TALA_HOSTED_CUSTOM_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RECOVERY_ONLY'||process.env.TALA_HOSTED_CUSTOM_DURABLE_INBOX_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_DURABLE_INBOX_ONLY'||process.env.TALA_HOSTED_CUSTOM_TERMINAL_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_TERMINAL_ONLY')throw Error('M11_CUSTOM_HOSTED_RECOVERY_DISABLED');
  }else if(process.env.TALA_TELEGRAM_NATIVE_FOOD_RECOVERY_WORKER_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECOVERY_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_RECONCILIATION_ONLY')throw Error('NATIVE_FOOD_RECOVERY_DISABLED');
  const limit=input.limit??25;
@@ -69,7 +74,7 @@ async function listPickupRecovery(pool:Pool,host:PickupHost,input:PickupPage,cus
    AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance n WHERE n.intent_id=i.intent_id)
    AND EXISTS(SELECT 1 FROM tala_integration_v2.table_signed_inbox e WHERE e.intent_id=i.intent_id)
    AND ($1::uuid IS NULL OR i.intent_id>$1::uuid)
-   ORDER BY i.intent_id LIMIT $2`,[after,limit+1,'^'+(custom?'custom-review-':'native-food-pickup-')+'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'])).rows;
+   ORDER BY i.intent_id LIMIT $2`,[after,limit+1,'^'+(delivery?'native-food-delivery-':custom?'custom-review-':'native-food-pickup-')+'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'])).rows;
   await db.query('COMMIT');
   const page=rows.slice(0,limit);
   return {items:page.map(r=>({intentId:r.intent_id})),nextCursor:rows.length>limit?page[page.length-1]!.intent_id:null,testOnly:true as const,commercialReady:false as const};
