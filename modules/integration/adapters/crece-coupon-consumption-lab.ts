@@ -14,19 +14,25 @@ export function couponSettlementGuard(){
 }
 type Order={id:string;restaurant_id:string;buyer_id:string;total_minor:string;price_snapshot:Record<string,unknown>};
 type Intent={intent_id:string;m4_customer_id:string;m1_buyer_id:string;m1_order_id:string|null;m8_payment_id:string|null};
-export async function checkCouponApplicationLab(c:PoolClient,i:Intent,row:Order){
- const q=requireCouponOrderSnapshot(row.price_snapshot,row.total_minor),a=q.application;
- const b=(await c.query<{hold_id:string;rule_id:string;actor_id:string;evidence_id:string;original_total_minor:string;discount_minor:string;customer_total_minor:string;platform_net_minor:string}>('SELECT hold_id,rule_id,actor_id,evidence_id,original_total_minor::text,discount_minor::text,customer_total_minor::text,platform_net_minor::text FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[i.intent_id])).rows[0];
- if(!b||b.hold_id!==a.holdId||b.rule_id!==a.ruleId||b.actor_id!==i.m4_customer_id||b.evidence_id!==row.price_snapshot.customizationEvidenceId||b.original_total_minor!==a.originalTotalMinor||b.discount_minor!==a.discountMinor||b.customer_total_minor!==a.customerTotalMinor||b.platform_net_minor!==a.platformNetMinor||i.m1_buyer_id!==row.buyer_id||i.m1_order_id!==row.id)throw Error('M11_CRECE_COUPON_APPLICATION_MISMATCH');
+export function deliveryCouponSettlementGuard(){
+ couponSettlementGuard();
+ if(process.env.TALA_NATIVE_DELIVERY_COUPON_SETTLEMENT_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_SETTLEMENT_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('M11_CRECE_DELIVERY_COUPON_SETTLEMENT_DISABLED');
+}
+export async function checkCouponApplicationLab(c:PoolClient,i:Intent,row:Order,fulfillment:'pickup'|'delivery'='pickup'){
+ if(fulfillment==='delivery')deliveryCouponSettlementGuard();
+ const q=requireCouponOrderSnapshot(row.price_snapshot,row.total_minor,fulfillment),a=q.application;
+ const b=(await c.query<{hold_id:string;rule_id:string;actor_id:string;evidence_id:string;delivery_evidence_id:string|null;original_total_minor:string;discount_minor:string;customer_total_minor:string;platform_net_minor:string}>('SELECT hold_id,rule_id,actor_id,evidence_id,delivery_evidence_id,original_total_minor::text,discount_minor::text,customer_total_minor::text,platform_net_minor::text FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[i.intent_id])).rows[0];
+ if(!b||b.hold_id!==a.holdId||b.rule_id!==a.ruleId||b.actor_id!==i.m4_customer_id||b.evidence_id!==row.price_snapshot.customizationEvidenceId||(fulfillment==='delivery'?b.delivery_evidence_id!==b.evidence_id:b.delivery_evidence_id!==null)||b.original_total_minor!==a.originalTotalMinor||b.discount_minor!==a.discountMinor||b.customer_total_minor!==a.customerTotalMinor||b.platform_net_minor!==a.platformNetMinor||i.m1_buyer_id!==row.buyer_id||i.m1_order_id!==row.id)throw Error('M11_CRECE_COUPON_APPLICATION_MISMATCH');
  return q;
 }
-export async function recordCouponConsumptionLab(c:PoolClient,financePool:Pool,i:Intent,row:Order,p:M8ReadPayment){
+export async function recordCouponConsumptionLab(c:PoolClient,financePool:Pool,i:Intent,row:Order,p:M8ReadPayment,fulfillment:'pickup'|'delivery'='pickup'){
  couponSettlementGuard();
- const q=await checkCouponApplicationLab(c,i,row),a:CouponApplication=q.application;
+ const q=await checkCouponApplicationLab(c,i,row,fulfillment),a:CouponApplication=q.application;
  const facts=p.stripeTestFacts.filter(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.currency==='MXN'&&x.refundId===null&&x.amountCents===p.amountCents);
  if(p.state!=='succeeded'||p.provider!=='stripe_test'||p.orderRef!==row.id||p.customerRef!==i.m4_customer_id||p.id!==i.m8_payment_id||p.currency!=='MXN'||String(p.amountCents)!==row.total_minor||facts.length!==1||p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw Error('M11_CRECE_COUPON_PAYMENT_PROOF_REQUIRED');
  const db=(await financePool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
  if(db?.name!=='tala_finance_v2_test'||db.local!==true)throw Error('M11_CRECE_COUPON_FINANCE_DB_ONLY');
+ if((await c.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[a.holdId])).rowCount)throw Error('M11_CRECE_COUPON_RELEASE_CONFLICT');
  const snapshot={...q.base,policyVersion:'pilot-2026-12-v4-crece-platform-coupon-lab',totalMinor:a.customerTotalMinor,platformGrossMinor:a.platformNetMinor,originalTotalMinor:a.originalTotalMinor,discountMinor:a.discountMinor,couponPercentBps:String(a.percentBps)};
  const journal=await recordLabHeldAllocation(financePool,{orderId:row.id,restaurantId:row.restaurant_id,snapshot,commandKey:'m11-coupon-held-'+row.id});
  const audit=await auditInternalLedger(financePool,{orderIds:[row.id],limit:1});
