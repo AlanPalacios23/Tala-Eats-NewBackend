@@ -14,7 +14,7 @@ import {quoteOrder} from '../../../src/modules/orders/pricing.js';
 import {createTelegramCustomCheckoutEvidenceLab,verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
 import {reserveCustomizedCouponLab,bindCustomizedCouponApplicationLab} from './telegram-custom-coupon-reservation-lab.js';
 import {COUPON_ORDER_POLICY,requireCouponOrderSnapshot,type CouponApplication} from '../src/crece-coupon-order-policy.js';
-import {checkCouponApplicationLab,recordCouponConsumptionLab,couponSettlementGuard,checkCouponRefundLab,compensateCouponRefundLab} from './crece-coupon-consumption-lab.js';
+import {checkCouponApplicationLab,recordCouponConsumptionLab,couponSettlementGuard,deliveryCouponSettlementGuard,checkCouponRefundLab,compensateCouponRefundLab} from './crece-coupon-consumption-lab.js';
 import type {CustomOrderEvidence} from '../m1-extension/stripe-test-orders.js';
 import type {Pool,PoolClient} from 'pg';
 import {readAuthenticatedProfile,requireLabAccountRole} from '../../users/src/auth.js';
@@ -659,6 +659,10 @@ export async function reconcileStripeTestLabDelivery(config:StripeTestLabConfig,
 export async function reconcileCouponStripeTestLabPickup(config:StripeTestLabConfig&{financePool:Pool},trusted:ReconcileAuthority,intentId:string){
  couponSettlementGuard();return reconcileStripeTestLabCheckout(config,trusted,intentId,'pickup',config.financePool);
 }
+/** Internal verified delivery settlement; never issues a session or a PI. */
+export async function reconcileCouponStripeTestLabDelivery(config:StripeTestLabConfig&{financePool:Pool},trusted:ReconcileAuthority,intentId:string){
+ deliveryCouponSettlementGuard();return reconcileStripeTestLabCheckout(config,trusted,intentId,'delivery',config.financePool);
+}
 /** Only a persisted hosted terminal proof and M8 FundsConfirmed can advance dine-in. */
 export async function reconcileStripeTestLabDineIn(config:StripeTestLabConfig,trusted:ReconcileAuthority,intentId:string){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_DINE_IN_HOSTED_RECONCILIATION_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RECONCILIATION_ONLY')throw new IntegrationError('DINE_IN_HOSTED_RECONCILIATION_DISABLED');
@@ -703,7 +707,7 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
    const configured=fulfillment==='dine_in'&&i.idempotency_key.startsWith('configured-review-');
    if(configured)requireConfiguredHostedGate();
    const coupon=row.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
-   if(coupon){if(!couponFinance||fulfillment!=='pickup')throw Error('M11_CRECE_COUPON_SETTLEMENT_DISABLED');couponSettlementGuard();await checkCouponApplicationLab(c,i,row);}
+   if(coupon){if(!couponFinance||fulfillment==='dine_in')throw Error('M11_CRECE_COUPON_SETTLEMENT_DISABLED');couponSettlementGuard();if(fulfillment==='delivery'){deliveryCouponSettlementGuard();if(!i.idempotency_key.startsWith('native-food-delivery-')||row.price_snapshot.customizationEvidenceId===undefined)throw Error('M11_CRECE_COUPON_SETTLEMENT_DISABLED');}await checkCouponApplicationLab(c,i,row,fulfillment);}
    else{if(couponFinance)throw Error('M11_CRECE_COUPON_ORDER_REQUIRED');if(fulfillment==='dine_in'){if(!configured)requireApprovedDineInSnapshot(row.price_snapshot,row.total_minor);}else requireApprovedV4Snapshot(row.price_snapshot,fulfillment,row.total_minor);}
    await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
    if(await hasStripeTestRefundFence(config.ordersPool,row.id)||p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw new IntegrationError('M11_STRIPE_REFUND_RECONCILIATION_REQUIRED');
@@ -720,7 +724,7 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
    const hold=await inspectM6StockHold(config.restaurantsPool,id);
    if(!hold||hold.state==='released'||(hold.state==='confirmed'&&hold.orderId!==row.id))throw new IntegrationError('M11_STRIPE_HOLD_UNAVAILABLE');
    if(i.idempotency_key.startsWith('custom-review-')||row.price_snapshot.customizationEvidenceId!==undefined){
-    if(fulfillment==='delivery'&&i.idempotency_key.startsWith('native-food-delivery-'))await verifyBoundNativeCustomDeliveryLab(c,config.restaurantsPool,current,row,hold);
+    if(fulfillment==='delivery'&&i.idempotency_key.startsWith('native-food-delivery-'))await verifyBoundNativeCustomDeliveryLab(c,config.restaurantsPool,current,row,hold,coupon?'paid':false);
     else {if(fulfillment!=='pickup')throw new IntegrationError('M11_CUSTOM_EVIDENCE_BOUND_MISMATCH');await verifyBoundCustomPickupLab(c,config.restaurantsPool,current,row,hold);}
    }
    // Native hosted delivery cannot use the older direct-PaymentIntent
@@ -769,7 +773,7 @@ async function reconcileStripeTestLabCheckout(config:StripeTestLabConfig,trusted
     }
     await confirmM6BranchStock(config.restaurantsPool,id,row.id);
    }
-   const accounting=coupon&&couponFinance?await recordCouponConsumptionLab(c,couponFinance,i,row,p):undefined;
+   const accounting=coupon&&couponFinance&&fulfillment!=='dine_in'?await recordCouponConsumptionLab(c,couponFinance,i,row,p,fulfillment):undefined;
    const saved=await commitVerifiedLabStripePayment(config.ordersPool,{
     orderId:row.id,paymentId:p.id,amountCents:p.amountCents,
     source:'stripe_test_verified_in_m8_lab',...(dineInContext?{dineInContext}:{}),...(configuredReview?{configuredReview}:{})
