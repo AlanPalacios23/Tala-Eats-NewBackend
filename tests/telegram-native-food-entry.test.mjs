@@ -535,6 +535,68 @@ test('native Food delivery stages M12 options and signs the complete customized 
  assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/Primero cotiza/);assert.equal(confirms,1);
 });
 
+test('native Food configured delivery checkout requires confirmed full basket and recovers without another reservation',async()=>{
+ const {schemaDigest}=await import('../src/modules/whatsapp/modifiers.ts');
+ const {quoteOrder}=await import('../src/modules/orders/pricing.ts');
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:9};
+ const groups=[{id:'salsa',title:'Salsa',min:1,max:1,options:[{id:'especial',title:'Especial',extraMinor:'1000'}]}],digest=schemaDigest(groups),selections=[{groupId:'salsa',optionIds:['especial']}],labels=['Salsa: Especial'];
+ const flags={previewOnly:true,cartChanged:false,stockReserved:false,paymentConfirmed:false,commercialReady:false};
+ const port={discover:async()=>[],search:async()=>[offer],read:async()=>offer,modifierPreview:{describe:async()=>({...flags,version:1,baseUnitMinor:'10000',groups,schemaDigest:digest}),preview:async()=>({...flags,schemaDigest:digest,version:1,baseUnitMinor:'10000',extraUnitMinor:'1000',illustrativeUnitMinor:'11000',quantity:2,labels,itemsMinor:'22000',serviceFeeMinor:'1540',illustrativeTotalMinor:'23540',currency:'MXN'})}};
+ const place={id:'44444444-4444-4444-8444-444444444444',version:1,label:'DEMO Centro'};
+ const proof={fingerprint:'a'.repeat(64),signature:'b'.repeat(64),expires:Date.now()+240000};
+ let wrong=false,confirms=0;
+ const pricing=unit=>Object.fromEntries(Object.entries(quoteOrder({lines:[{unitMinor:unit,quantity:2}],fulfillment:'delivery',deliveryFeeMinor:3500n,driverBaseMinor:3500n,tipMinor:0n})).map(([k,v])=>[k,String(v)]));
+ const response=(token,input)=>{
+  assert.equal(token,'native-token');assert.equal(input.placeId,place.id);
+  assert.deepEqual(input.choices,[{variantId:offer.variantId,schemaDigest:digest,selections}]);
+  return {source:'native_distance_lab_tariff',tariffVersion:'distance-lab-native-v1',tariff:{version:'distance-lab-native-v1',baseMinor:2000,perKmMinor:500,maxMeters:5000},pricing:{source:'synthetic_lab',tariffVersion:'distance-lab-native-v1',distanceMeters:3000,deliveryFeeMinor:'3500',driverBaseMinor:'3500'},testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false,placeId:place.id,placeVersion:1,storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,expectedVersion:1,unitMinor:'10000',quantity:2,name:offer.name+' — '+offer.label}],configured:[{variantId:offer.variantId,schemaDigest:digest,selections,labels,unitMinor:wrong?'11001':'11000'}],baseQuote:pricing(10000n),quote:pricing(11000n),review:proof};
+ };
+ const deliveryPreview={places:async()=>[place],quote:async(token,input)=>response(token,input),confirm:async(token,input,r)=>{confirms++;assert.deepEqual(r,proof);return {...response(token,input),estimateConfirmed:true};}};
+ const config={...env,CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHAT_CHECKOUT_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_CHAT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_CHAT_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_EVIDENCE_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_RESERVATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_RESERVATION_ONLY'};
+ const registration={withCustomer:async(u,work)=>work('native-token')};
+ const orderId='55555555-5555-4555-8555-555555555555',sessionId='cs_test_customdelivery123',expires=new Date(Date.now()+2000000).toISOString(),total=pricing(11000n).totalMinor;
+ let pending=null,prepares=0,issues=0,fail=true,wrongKind=false;
+ const cart={storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,quantity:2,expectedVariantVersion:1}]};
+ const deliveryCheckout={recover:async()=>pending,prepare:async(token,input)=>{
+  assert.equal(token,'native-token');assert.deepEqual(input,{delivery:{placeId:place.id,placeVersion:1,cart,choices:[{variantId:offer.variantId,schemaDigest:digest,selections}]},review:proof,expectedTotalMinor:total,confirmed:true});
+  prepares++;return pending={orderId,totalMinor:total,status:'awaiting_payment',delivery:true,...(wrongKind?{}:{customDelivery:true}),checkoutExpiresAt:expires,testOnly:true,commercialReady:false,paymentConfirmed:false};
+ },issue:async(token,id)=>{assert.equal(token,'native-token');assert.equal(id,orderId);issues++;if(fail)throw Error('lost response');return {orderId,totalMinor:total,sessionId,url:'https://checkout.stripe.com/c/pay/'+sessionId,expiresAt:expires,testOnly:true,commercialReady:false,providerSessionCreated:true,paymentConfirmed:false};}};
+ for(const key of ['TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL','TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL','TALA_NATIVE_FOOD_CUSTOM_DELIVERY_RESERVATION_APPROVAL'])assert.throws(()=>createNativeFoodEntry({env:{...config,[key]:undefined},allowed,registration,deliveryPreview,deliveryCheckout}),/CUSTOM_DELIVERY_CHAT_DISABLED/);
+ const entry=createNativeFoodEntry({env:config,allowed,registration,deliveryPreview,deliveryCheckout});
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'delivery'};
+ await entry.handle(update('busca tacos'),port,session);
+ const shown=await entry.handle(update('personalizar 1'),port,session);
+ const code=shown.text.match(/cotizar personalización 1 ([a-f0-9]{12}) cantidad/)[1];
+ const preview=await entry.handle(update('cotizar personalización 1 '+code+' cantidad 2 opciones 1'),port,session);
+ assert.match(preview.text,/vista previa sin envío/);assert.doesNotMatch(preview.text,/Total de prueba|para recoger/);
+ assert.match((await entry.handle(update('guardar personalización 1 '+code+' cantidad 2 opciones 1'),port,session)).text,/Guardé 2/);
+ assert.equal(session.nativeFoodBasket.catalogCustomBasket[0].quantity,2);
+ const list=await entry.handle(update('Mis domicilios'),port,session);
+ const placeCode=list.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];
+ const cmd='cotizar domicilio 1 '+placeCode;
+ const reviewed=await entry.handle(update(cmd),port,session);
+ assert.match(reviewed.text,/\$270\.40 MXN/);
+ assert.match((await entry.handle(update('Pagar'),port,session)).text,/Primero cotiza/);
+ assert.equal(prepares,0);
+ assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/Pagar/);
+ const disabled=createNativeFoodEntry({env:{...config,TALA_NATIVE_FOOD_CUSTOM_DELIVERY_CHAT_APPROVAL:undefined},allowed,registration,deliveryPreview,deliveryCheckout});
+ assert.match((await disabled.handle(update('Pagar'),port,session)).text,/personalizaciones habilitadas/);assert.equal(prepares,0);
+ wrongKind=true;assert.match((await entry.handle(update('Pagar'),port,session)).text,/Puede existir/);assert.equal(issues,0);
+ pending=null;wrongKind=false;
+ assert.match((await entry.handle(update('Pagar'),port,session)).text,/Puede existir/);assert.equal(prepares,2);assert.equal(issues,1);
+ assert.equal(session.nativeFoodBasket.catalogCustomBasket[0].quantity,2);
+ const restored=cleanSession(session,true);assert.equal(restored.nativeFoodBasket.deliveryReview,undefined);
+ fail=false;
+ assert.match((await disabled.handle(update('Recuperar pago'),port,restored)).text,/No pude verificar/);assert.equal(issues,1);
+ const recovered=await entry.handle(update('Recuperar pago'),port,restored);
+ assert.match(recovered.text,/Recuperé tu pedido/);assert.match(recovered.text,/Pago pendiente/);
+ assert.equal(recovered.reply_markup.inline_keyboard[0][0].url,'https://checkout.stripe.com/c/pay/'+sessionId);assert.equal(prepares,2);assert.equal(issues,2);
+ assert.equal(await entry.handle(update('Pagar',{chat:{type:'group',id:17}}),port,restored),null);
+ pending=null;assert.match((await entry.handle(update('Pagar'),port,restored)).text,/Primero cotiza/);
+ assert.equal(prepares,2);
+});
+
+
 test('native Food chat checkout uses confirmed server cart and recovers pending order without a second preparation',async()=>{
  const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'50000',version:1,tracked:true,stock:9};
  const cart={storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,quantity:1,expectedVariantVersion:1}]};
