@@ -119,7 +119,7 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
  const coupon=customEvidence?.coupon?.application;
  const snapshot:CheckoutSnapshot={orderId:row.id,paymentId:p.id,policyVersion:coupon?COUPON_ORDER_POLICY:verified.policyVersion,totalMinor:coupon?coupon.customerTotalMinor:verified.totalMinor,quote:{lines,fulfillment:mode,deliveryFeeMinor:BigInt(verified.deliveryFeeMinor),driverBaseMinor:BigInt(verified.driverPayableMinor)-BigInt(verified.tipMinor),tipMinor:BigInt(verified.tipMinor)},...(coupon?{coupon:{percentBps:coupon.percentBps,originalTotalMinor:coupon.originalTotalMinor,discountMinor:coupon.discountMinor,platformNetMinor:coupon.platformNetMinor}}:{})};
  const request=hostedCheckoutLabRequest(snapshot,config.returnOrigin);
- return {snapshot,request,holdExpiresAt:hold.expiresAt,intentId:intent.intent_id,...(custom?{customPickup:true as const}:{}),executable:false as const,commercialReady:false as const};
+ return {snapshot,request,holdExpiresAt:hold.expiresAt,intentId:intent.intent_id,...(custom?{customPickup:true as const}:{}),...(mode==='delivery'&&row.price_snapshot.customizationEvidenceId!==undefined?{customDelivery:true as const}:{}),executable:false as const,commercialReady:false as const};
 }
 /** Durable preflight only: never sends a request or creates a provider session.
  * Persist a fingerprint and a fixed deadline so later host retries cannot
@@ -226,7 +226,7 @@ async function repairOwnedCustomHostedWindow(config:CheckoutPlanLabConfig,input:
 
 /** Recover an existing owned delivery only; repair is explicit and uses the
  * original M6 expiry and M8 operation. Never renew or issue provider sessions. */
-type NativeDeliveryPending={intentId:string;orderId:string;paymentId:string;totalMinor:string;checkoutExpiresAt:string;status:'awaiting_payment';delivery:true;testOnly:true;commercialReady:false;paymentConfirmed:false};
+type NativeDeliveryPending={intentId:string;orderId:string;paymentId:string;totalMinor:string;checkoutExpiresAt:string;status:'awaiting_payment';delivery:true;customDelivery?:true;testOnly:true;commercialReady:false;paymentConfirmed:false};
 export async function recoverOwnedNativeDeliveryLab(config:CheckoutPlanLabConfig,sessionToken:string,repair=false):Promise<NativeDeliveryPending|null>{
  if(!hostedWindowEnabled()||process.env.TALA_HOSTED_NATIVE_DELIVERY_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_RESERVATION_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('M13_NATIVE_DELIVERY_PLAN_DISABLED');
  await Promise.all([check(config.usersPool,'tala_users_v2_test'),check(config.integrationPool,'tala_integration_v2_test')]);
@@ -270,5 +270,5 @@ export async function recoverOwnedNativeDeliveryLab(config:CheckoutPlanLabConfig
  const plan=await prepareOwnedCheckoutPlanLab(config,{sessionToken,orderId:row.m1_order_id,paymentId:row.m8_payment_id,fulfillment:'delivery'});
  const expiry=Math.floor(row.expires_at.getTime()/1000),body=new URLSearchParams(plan.request.body);body.set('expires_at',String(expiry));
  if(plan.intentId!==row.intent_id||expiry+300!==Math.floor(Date.parse(plan.holdExpiresAt)/1000)||createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex')!==row.request_hash)throw Error('M13_NATIVE_DELIVERY_RECONCILIATION_REQUIRED');
- return {intentId:row.intent_id,orderId:row.m1_order_id,paymentId:row.m8_payment_id,totalMinor:plan.snapshot.totalMinor,checkoutExpiresAt:row.expires_at.toISOString(),status:'awaiting_payment' as const,delivery:true as const,testOnly:true as const,commercialReady:false as const,paymentConfirmed:false as const};
+ return {intentId:row.intent_id,orderId:row.m1_order_id,paymentId:row.m8_payment_id,totalMinor:plan.snapshot.totalMinor,checkoutExpiresAt:row.expires_at.toISOString(),status:'awaiting_payment' as const,delivery:true as const,...(plan.customDelivery?{customDelivery:true as const}:{}),testOnly:true as const,commercialReady:false as const,paymentConfirmed:false as const};
 }
