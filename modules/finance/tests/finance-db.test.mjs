@@ -159,3 +159,20 @@ test('M3 native table service: SQL checks exact policy and one held allocation',
   assert.equal((await pool.query('SELECT tala_finance_v2.valid_snapshot($1::jsonb) AS ok',[JSON.stringify(invalid)])).rows[0].ok,false);
  }finally{await pool.end();}
 });
+
+test('M3 delivery coupon SQL validates exact fare, tip, journal and idempotent replay',{skip:!enabled,timeout:70000},async()=>{
+ const pool=new Pool({connectionString:url,max:4});
+ try{
+  const snapshot={currency:'MXN',fulfillment:'delivery',policyVersion:'pilot-2026-12-v4-crece-platform-coupon-lab',itemsMinor:'3500',merchantCommissionMinor:'595',merchantPayableMinor:'2905',serviceFeeMinor:'245',deliveryFeeMinor:'3500',driverPayableMinor:'4000',tipMinor:'500',totalMinor:'7395',platformGrossMinor:'490',originalTotalMinor:'7745',discountMinor:'350',couponPercentBps:'1000'};
+  const sql=async(s)=>(await pool.query('SELECT tala_finance_v2.valid_snapshot($1::jsonb) AS ok',[JSON.stringify(s)])).rows[0].ok;
+  assert.equal(await sql(snapshot),true);
+  for(const bad of [{...snapshot,driverPayableMinor:'3999',platformGrossMinor:'491'},{...snapshot,discountMinor:'351',totalMinor:'7394',platformGrossMinor:'489'},{...snapshot,fulfillment:'dine_in'}])assert.equal(await sql(bad),false);
+  const orderId=randomUUID(),restaurantId=randomUUID(),commandKey=key();
+  const request={orderId,restaurantId,commandKey,snapshot};
+  const j=await recordLabHeldAllocation(pool,request),retry=await recordLabHeldAllocation(pool,request);
+  assert.equal(retry.journalId,j.journalId);assert.equal(retry.replayed,true);
+  const audit=await auditInternalLedger(pool,{orderIds:[orderId],limit:1});
+  assert.equal(audit.consistent,1);assert.equal(audit.entries[0].totalMinor,'7395');
+  assert.equal((await readMerchantFinancialBalance(pool,restaurantId)).availableMinor,'0');
+ }finally{await pool.end();}
+});
