@@ -9,6 +9,7 @@ import {createNativeFoodDeliveryPreviewLab} from './telegram-native-food-deliver
 import {validUuid} from '../src/events.js';
 import {createCreceCouponReservationLab} from './crece-coupon-reservation-lab.js';
 import {previewCreceCoupon} from '../src/crece-coupon-preview.js';
+import {requireCouponAllocation,type CouponApplication} from '../src/crece-coupon-order-policy.js';
 type Config=Parameters<typeof createNativeFoodDeliveryPreviewLab>[0];
 type Prepare=ReturnType<typeof createNativeFoodDeliveryPreviewLab>['prepareCustomizedCheckout'];
 type Plan=Awaited<ReturnType<Prepare>>;
@@ -95,6 +96,48 @@ export function createNativeCustomDeliveryEvidenceLab(c:Config){
   });
  }
  };
+}
+
+/** Internal binding under the caller's open transaction and checkout lock.
+ * No M1/M6/M8 writes. The coordinator must first independently resolve the
+ * covered address from the same authenticated place/version. */
+export async function bindNativeDeliveryCouponInTransactionLab(db:PoolClient,input:{intentId:string;operationId:string;actorId:string;buyerId:string;holdId:string;deliveryAddress:string}){
+ guard();
+ if(process.env.TALA_NATIVE_DELIVERY_COUPON_BIND_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_BIND_ONLY')throw Error('NATIVE_DELIVERY_COUPON_BIND_DISABLED');
+ const {intentId,operationId,actorId,buyerId,holdId}=input;
+ for(const id of [intentId,operationId,actorId,buyerId,holdId])validUuid(id);
+ if(typeof input.deliveryAddress!=='string'||!input.deliveryAddress.startsWith('Destino ficticio '))throw Error('NATIVE_DELIVERY_COUPON_BIND_SCOPE');
+ const target=(await db.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+ if(target?.name!=='tala_integration_v2_test'||target.local!==true)throw Error('NATIVE_CUSTOM_DELIVERY_EVIDENCE_DB_ONLY');
+ const row=(await db.query<Row>(select+'WHERE operation_id=$1 AND m4_customer_id=$2 AND m1_buyer_id=$3',[operationId,actorId,buyerId])).rows[0];
+ if(!row)throw Error('NATIVE_DELIVERY_COUPON_BIND_SCOPE');
+ const p=receipt(row,true).snapshot;
+ if(!('coupon' in p)||!p.coupon)throw Error('NATIVE_DELIVERY_COUPON_BIND_SCOPE');
+ const r=p.coupon;
+ const application:CouponApplication={holdId,ruleId:r.ruleId,revision:r.revision,code:r.code,percentBps:r.percentBps,discountMinor:r.discountMinor,originalTotalMinor:r.originalTotalMinor,customerTotalMinor:r.customerTotalMinor,platformNetMinor:r.platformNetMinor};
+ const custom={...p.customization,coupon:application};
+ const lines=p.customization.lines.map(l=>({productId:l.productId,unitMinor:l.unitMinor,quantity:p.cart.lines.find(x=>x.variantId===l.variantId)?.quantity}));
+ requireCouponAllocation({...p.quote,fulfillment:'delivery',currency:'MXN',lines},application,'delivery');
+ if(p.expectedTotalMinor!==application.customerTotalMinor)throw Error('NATIVE_DELIVERY_COUPON_BIND_SCOPE');
+ const hash=createHash('sha256').update(JSON.stringify({storeId:p.cart.storeId,branchId:p.cart.branchId,lines:[...p.cart.lines].sort((a,b)=>a.variantId.localeCompare(b.variantId)),paymentMethod:'stripe_test',fulfillment:'delivery',deliveryAddress:input.deliveryAddress,deliveryPricing:p.pricing,customization:custom,customHosted:true})).digest('hex');
+ const intent=(await db.query<{state:string;request_hash:string}>("SELECT i.state,i.request_hash FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.covered_delivery_place_refs x USING(intent_id) WHERE i.intent_id=$1 AND i.idempotency_key=$2 AND i.m4_customer_id=$3 AND i.m1_buyer_id=$4 AND i.store_id=$5 AND i.branch_id=$6 AND x.place_id=$7 AND x.place_version=$8 AND i.m1_order_id IS NULL AND i.m8_payment_id IS NULL FOR UPDATE OF i",[intentId,'native-food-delivery-'+operationId,actorId,buyerId,p.cart.storeId,p.cart.branchId,p.placeId,p.placeVersion])).rows[0];
+ if(!intent||intent.state!=='started'||intent.request_hash!==hash)throw Error('NATIVE_DELIVERY_COUPON_BIND_SCOPE');
+ await db.query('LOCK TABLE tala_integration_v2.crece_feature_draft_versions IN SHARE MODE');
+ const rule=(await db.query<{revision:number;code:string;percent_bps:number;expires_on:string;latest:number}>("SELECT r.revision,r.code,r.percent_bps,r.expires_on::text,(SELECT max(v.revision) FROM tala_integration_v2.crece_feature_draft_versions v WHERE v.draft_id=r.draft_id) AS latest FROM tala_integration_v2.crece_coupon_lab_rules r WHERE r.id=$1 AND r.store_id=$2 FOR UPDATE",[r.ruleId,p.cart.storeId])).rows[0];
+ if(!rule||rule.revision!==r.revision||rule.code!==r.code||rule.percent_bps!==r.percentBps||rule.expires_on!==r.expiresOn)throw Error('NATIVE_DELIVERY_COUPON_RULE_CHANGED');
+ const prior=(await db.query<{hold_id:string;evidence_id:string;delivery_evidence_id:string;intent_id:string;rule_id:string;actor_id:string;original_total_minor:string;discount_minor:string;customer_total_minor:string;platform_net_minor:string}>('SELECT * FROM tala_integration_v2.crece_coupon_lab_applications WHERE hold_id=$1 OR evidence_id=$2 OR intent_id=$3',[holdId,operationId,intentId])).rows;
+ const released=await db.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[holdId]);
+ if(released.rowCount)throw Error('NATIVE_DELIVERY_COUPON_HOLD_UNAVAILABLE');
+ if(prior.length){
+  const x=prior[0]!;
+  if(prior.length!==1||x.hold_id!==holdId||x.evidence_id!==operationId||x.delivery_evidence_id!==operationId||x.intent_id!==intentId||x.rule_id!==r.ruleId||x.actor_id!==actorId||x.original_total_minor!==r.originalTotalMinor||x.discount_minor!==r.discountMinor||x.customer_total_minor!==r.customerTotalMinor||x.platform_net_minor!==r.platformNetMinor)throw Error('NATIVE_DELIVERY_COUPON_BIND_CONFLICT');
+  return {application,custom,replayed:true as const};
+ }
+ if(rule.latest!==rule.revision)throw Error('NATIVE_DELIVERY_COUPON_RULE_CHANGED');
+ const active=await db.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_holds h JOIN tala_integration_v2.native_food_custom_delivery_evidence e ON e.operation_id=h.checkout_ref WHERE h.id=$1 AND h.rule_id=$2 AND h.checkout_ref=$3 AND h.operation_id=$3 AND h.expires_at>clock_timestamp() AND e.reviewed_until>clock_timestamp()',[holdId,r.ruleId,operationId]);
+ if(active.rowCount!==1)throw Error('NATIVE_DELIVERY_COUPON_HOLD_UNAVAILABLE');
+ await db.query('INSERT INTO tala_integration_v2.crece_coupon_lab_applications(hold_id,evidence_id,delivery_evidence_id,intent_id,rule_id,actor_id,original_total_minor,discount_minor,customer_total_minor,platform_net_minor) VALUES($1,$2,$2,$3,$4,$5,$6,$7,$8,$9)',[holdId,operationId,intentId,r.ruleId,actorId,r.originalTotalMinor,r.discountMinor,r.customerTotalMinor,r.platformNetMinor]);
+ return {application,custom,replayed:false as const};
 }
 
 /** Independently check a frozen M1 order and M6 hold against the durable
