@@ -1332,7 +1332,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
    delete process.env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHECKOUT_PLAN_APPROVAL;
    await assert.rejects(native.prepareCheckout(buyer.sessionToken,nativeInput,nativeQuote.review,'7245'),/CHECKOUT_PLAN_DISABLED/);
    Object.assign(process.env,checkoutPlanFlags);
-   const couponFlags={TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY',TALA_NATIVE_DELIVERY_COUPON_HOLD_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_HOLD_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_EVIDENCE_ONLY'};
+   const couponFlags={TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY',TALA_NATIVE_DELIVERY_COUPON_HOLD_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_HOLD_ONLY',TALA_NATIVE_DELIVERY_COUPON_BIND_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_BIND_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_EVIDENCE_ONLY'};
    const couponPrior=Object.fromEntries(Object.keys(couponFlags).map(k=>[k,process.env[k]]));
    try{
     delete process.env.TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL;
@@ -1372,8 +1372,13 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
     const schemaDb=await f.config.integrationPool.connect();
     try{
      await schemaDb.query('BEGIN');
-     const intentId=id();
-     await schemaDb.query("INSERT INTO tala_integration_v2.stripe_test_checkout_intents(intent_id,m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id,state) VALUES($1,$2,$3,$4,$5,$6,$7,'started')",[intentId,buyer.m4Id,buyer.buyerId,'native-food-delivery-'+saved.operationId,'0'.repeat(64),s.storeId,s.branchId]);
+     const intentId=id(),p=saved.snapshot;
+     if(!('coupon' in p))throw Error('missing coupon evidence');
+     const r=p.coupon,application={holdId:hold.holdId,ruleId:r.ruleId,revision:r.revision,code:r.code,percentBps:r.percentBps,discountMinor:r.discountMinor,originalTotalMinor:r.originalTotalMinor,customerTotalMinor:r.customerTotalMinor,platformNetMinor:r.platformNetMinor};
+     const custom={...p.customization,coupon:application};
+     const hash=createHash('sha256').update(JSON.stringify({storeId:p.cart.storeId,branchId:p.cart.branchId,lines:[...p.cart.lines].sort((a,b)=>a.variantId.localeCompare(b.variantId)),paymentMethod:'stripe_test',fulfillment:'delivery',deliveryAddress:'Destino ficticio A',deliveryPricing:p.pricing,customization:custom,customHosted:true})).digest('hex');
+     await schemaDb.query("INSERT INTO tala_integration_v2.stripe_test_checkout_intents(intent_id,m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id,state) VALUES($1,$2,$3,$4,$5,$6,$7,'started')",[intentId,buyer.m4Id,buyer.buyerId,'native-food-delivery-'+saved.operationId,hash,s.storeId,s.branchId]);
+     await schemaDb.query('INSERT INTO tala_integration_v2.covered_delivery_place_refs(intent_id,place_id,place_version) VALUES($1,$2,$3)',[intentId,p.placeId,p.placeVersion]);
      const values=[hold.holdId,saved.operationId,intentId,rule.ruleId,buyer.m4Id,'7245','350','6895','490'];
      const insert='INSERT INTO tala_integration_v2.crece_coupon_lab_applications(hold_id,evidence_id,intent_id,rule_id,actor_id,original_total_minor,discount_minor,customer_total_minor,platform_net_minor';
      await schemaDb.query('SAVEPOINT missing_pickup');
@@ -1382,7 +1387,15 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      await schemaDb.query('SAVEPOINT mismatched_delivery');
      await assert.rejects(schemaDb.query(insert+',delivery_evidence_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[...values,id()]),(e:unknown)=>['23503','23514'].includes((e as {code:string}).code));
      await schemaDb.query('ROLLBACK TO SAVEPOINT mismatched_delivery');
-     await schemaDb.query(insert+',delivery_evidence_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$2)',values);
+     const {bindNativeDeliveryCouponInTransactionLab}=await import('../adapters/native-custom-delivery-evidence-lab.js');
+     const args={intentId,operationId:saved.operationId,actorId:buyer.m4Id,buyerId:buyer.buyerId,holdId:hold.holdId,deliveryAddress:'Destino ficticio A'};
+     await assert.rejects(bindNativeDeliveryCouponInTransactionLab(schemaDb,{...args,actorId:other.m4Id}),/COUPON_BIND_SCOPE/);
+     await assert.rejects(bindNativeDeliveryCouponInTransactionLab(schemaDb,{...args,deliveryAddress:'Destino ficticio B'}),/COUPON_BIND_SCOPE/);
+     await assert.rejects(bindNativeDeliveryCouponInTransactionLab(schemaDb,{...args,holdId:id()}),/COUPON_BIND_SCOPE/);
+     const bound=await bindNativeDeliveryCouponInTransactionLab(schemaDb,args);
+     assert.deepEqual(bound.application,application);assert.equal(bound.replayed,false);
+     assert.equal((await bindNativeDeliveryCouponInTransactionLab(schemaDb,args)).replayed,true);
+     assert.equal((await schemaDb.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[intentId])).rows[0]?.n,1);
      const linked=(await schemaDb.query('SELECT evidence_id,pickup_evidence_id,delivery_evidence_id FROM tala_integration_v2.crece_coupon_lab_applications WHERE hold_id=$1',[hold.holdId])).rows[0];
      assert.deepEqual(linked,{evidence_id:saved.operationId,pickup_evidence_id:null,delivery_evidence_id:saved.operationId});
     }finally{await schemaDb.query('ROLLBACK').catch(()=>{});schemaDb.release();}
