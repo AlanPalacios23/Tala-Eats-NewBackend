@@ -1766,7 +1766,28 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      await pool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='reserved',m1_order_id=NULL,m8_payment_id=NULL WHERE intent_id=$1",[pending.intentId]);
      const recovered=await repairCommittedNativeFoodDeliveryLab(cfg,{sessionToken:buyer.sessionToken,intentId:pending.intentId});
      assert.equal(recovered.orderId,pending.orderId);assert.equal(recovered.paymentId,pending.paymentId);
-     await assert.rejects(prepareOwnedCheckoutPlanLab(planCfg,{sessionToken:buyer.sessionToken,orderId:pending.orderId,paymentId:pending.paymentId,fulfillment:'delivery'}));
+     const planInput={sessionToken:buyer.sessionToken,orderId:pending.orderId,paymentId:pending.paymentId,fulfillment:'delivery' as const};
+     const {previewOwnedDeliveryCouponHostedPlanLab}=await import('../adapters/owned-checkout-plan-lab.js');
+     const previewFlags={TALA_HOSTED_NATIVE_DELIVERY_COUPON_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_PLAN_ONLY',TALA_HOSTED_COUPON_CONTRACT_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY'};
+     const previewPrior=Object.fromEntries(Object.keys(previewFlags).map(k=>[k,process.env[k]]));
+     try{
+      delete process.env.TALA_HOSTED_NATIVE_DELIVERY_COUPON_PLAN_APPROVAL;
+      await assert.rejects(previewOwnedDeliveryCouponHostedPlanLab(planCfg,planInput),/COUPON_PLAN_DISABLED/);
+      Object.assign(process.env,previewFlags);
+      const preview=await previewOwnedDeliveryCouponHostedPlanLab(planCfg,planInput);
+      assert.equal(preview.snapshot.totalMinor,'6895');
+      assert.equal(preview.snapshot.coupon?.originalTotalMinor,'7245');
+      assert.equal(preview.snapshot.coupon?.discountMinor,'350');
+      assert.equal(preview.snapshot.coupon?.platformNetMinor,'490');
+      assert.equal(preview.snapshot.quote.driverBaseMinor,3500n);
+      assert.equal(new URLSearchParams(preview.request.body).get('line_items[0][price_data][unit_amount]'),'6895');
+      assert.equal(preview.request.idempotencyKey,'te-checkout-'+pending.paymentId);
+      assert.equal(preview.executable,false);
+      await assert.rejects(previewOwnedDeliveryCouponHostedPlanLab(planCfg,{...planInput,sessionToken:other.sessionToken}),/ORDER_NOT_ELIGIBLE/);
+      await assert.rejects(prepareOwnedCheckoutPlanLab(planCfg,planInput),/COUPON_PLAN_DISABLED/);
+      await assert.rejects(persistOwnedHostedWindowLab(planCfg,planInput),/COUPON_PLAN_DISABLED/);
+      assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_windows WHERE intent_id=$1',[pending.intentId])).rowCount,0);
+     }finally{for(const [k,v] of Object.entries(previewPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
      assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[pending.intentId])).rowCount,0);
      await f.config.restaurantsPool.query('UPDATE tala_restaurants_v2.order_stock_holds SET expires_at=to_timestamp($2) WHERE hold_id=$1',[pending.intentId,Math.floor(Date.now()/1000)-60]);
      const canceled=await cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,pending.intentId,'expired');
