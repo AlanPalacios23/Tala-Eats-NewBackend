@@ -1401,6 +1401,30 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
   const snapshot=(await f.config.ordersPool.query<{price_snapshot:Record<string,unknown>}>('SELECT price_snapshot FROM tala_core_v2.orders WHERE id=$1',[delivery.orderId])).rows[0]!.price_snapshot;
   assert.deepEqual(snapshot.deliveryPricing,{source:'synthetic_lab',tariffVersion:'demo-v1',distanceMeters:3000,deliveryFeeMinor:'3500',driverBaseMinor:'3500'});
   assert.equal(snapshot.totalMinor,'7245');
+  const {reserveHostedNativeFoodDeliveryLab,reserveHostedStripeTestLabPickup}=await import('../adapters/stripe-test-checkout-lab.js');
+  const deliveryFlags={...checkoutPlanFlags,TALA_HOSTED_NATIVE_DELIVERY_RESERVATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_RESERVATION_ONLY',TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY',TALA_HOSTED_WINDOW_APPROVAL:'I_APPROVE_SYNTHETIC_HOSTED_WINDOW_ONLY'};
+  const deliveryPrior=Object.fromEntries(Object.keys(deliveryFlags).map(k=>[k,process.env[k]]));Object.assign(process.env,deliveryFlags);
+  try{
+   const newOffer=await setup(f.config,4,'Entrega hosted DEMO '+id().slice(0,8),true);
+   const newInput={...nativeInput,cart:newOffer.cart},quote=await native.quote(buyer.sessionToken,newInput);
+   const req={sessionToken:buyer.sessionToken,delivery:newInput,review:quote.review,expectedTotalMinor:'7245',confirmed:true as const};
+   const cfg={...nativeConfig,paymentsPool},host={authenticated:true,canReserveNativeDelivery:true};
+   await assert.rejects(reserveHostedNativeFoodDeliveryLab(cfg,{authenticated:true},req),/RESERVATION_DISABLED/);
+   await assert.rejects(reserveHostedNativeFoodDeliveryLab(cfg,host,{...req,sessionToken:other.sessionToken}),/PLACE_CHANGED/);
+   await assert.rejects(reserveHostedNativeFoodDeliveryLab(cfg,host,{...req,expectedTotalMinor:'7244'}),/REVIEW_CHANGED/);
+   assert.deepEqual(await physical(f.config,newOffer),{m6:4,m1:4});
+   const pending=await reserveHostedNativeFoodDeliveryLab(cfg,host,req);
+   assert.equal(pending.totalMinor,'7245');assert.equal(pending.orderStatus,'awaiting_payment');assert.equal(pending.method,'hosted_checkout');assert.equal(pending.providerSessionCreated,false);assert.equal(pending.paymentConfirmed,false);
+   assert.deepEqual(await physical(f.config,newOffer),{m6:3,m1:3});
+   const row=(await f.config.ordersPool.query<{fulfillment:string;price_snapshot:Record<string,unknown>}>('SELECT fulfillment,price_snapshot FROM tala_core_v2.orders WHERE id=$1',[pending.orderId])).rows[0]!;
+   assert.equal(row.fulfillment,'delivery');assert.equal(row.price_snapshot.totalMinor,'7245');
+   assert.deepEqual(row.price_snapshot.deliveryPricing,{source:'synthetic_lab',tariffVersion:'distance-lab-native-v1',distanceMeters:3000,deliveryFeeMinor:'3500',driverBaseMinor:'3500'});
+   assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1 AND method='hosted_checkout'",[pending.paymentId])).rowCount,1);
+   assert.equal((await f.config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[pending.intentId])).rowCount,0);
+   const pickup=await setup(f.config,4,'Recogida bloqueada DEMO '+id().slice(0,8));
+   await assert.rejects(reserveHostedStripeTestLabPickup(cfg,{m4SessionToken:buyer.sessionToken,cart:pickup.cart,idempotencyKey:'native-food-pickup-'+id(),expectedTotalMinor:'3745',reviewExpires:Date.now()+240000}),isError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS'));
+   assert.deepEqual(await physical(f.config,pickup),{m6:4,m1:4});
+  }finally{for(const [k,v] of Object.entries(deliveryPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
   await deleteTelegramDeliveryPlaceLab(config,{...cp,placeId:place.id,expectedVersion:places[0]!.version});
   await assert.rejects(confirmTelegramDeliveryEstimateLab(config,{...input,review:q.review}),/PLACE_NOT_AVAILABLE/);
   assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
