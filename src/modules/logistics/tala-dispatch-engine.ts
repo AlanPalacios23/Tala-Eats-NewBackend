@@ -417,7 +417,7 @@ async function recoverUncollected(pool:Pool,orderId:string,expectedVersion:bigin
     await begin(c);
     const order=await lockOrder(c,orderId);
     if(!order)throw new DispatchError('ORDER_NOT_FOUND');
-    if(order.fulfillment!=='delivery'||order.payment_method!==method||!await eligiblePayment(c,order,method==='stripe')||(method==='stripe'&&await hasStripeTestRefundFence(c,orderId)))throw new DispatchError('RECOVERY_FORBIDDEN');
+    if(method==='stripe'&&(order.fulfillment!=='delivery'||order.payment_method!==method||!await eligiblePayment(c,order,true)||await hasStripeTestRefundFence(c,orderId)))throw new DispatchError('RECOVERY_FORBIDDEN');
     const previous=await c.query<{data:{expectedVersion?:string;version?:string}}>(`
       SELECT data FROM tala_core_v2.order_events
       WHERE order_id=$1::uuid AND event_key=$2`,[orderId,k]);
@@ -428,7 +428,7 @@ async function recoverUncollected(pool:Pool,orderId:string,expectedVersion:bigin
       await c.query('COMMIT');
       return {orderId,status:'ready',version:prev.version,replayed:true};
     }
-    if(order.status!=='assigned')
+    if(order.status!=='assigned'||order.fulfillment!=='delivery'||order.payment_method!==method||!await eligiblePayment(c,order,method==='stripe'))
       throw new DispatchError('RECOVERY_FORBIDDEN');
     if(BigInt(order.version)!==expectedVersion)
       throw new DispatchError('ORDER_VERSION_CONFLICT');
