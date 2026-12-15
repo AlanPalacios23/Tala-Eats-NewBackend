@@ -1556,7 +1556,45 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      const inbox=createNativeDeliverySignedInboxLab(cfg.integrationPool,authority,secret);
      const receive=(e:{raw:Buffer;signature:string})=>receiveNativeDeliveryWebhookIfScopedLab(cfg.integrationPool,authority,secret,e.raw,e.signature,inbox);
      await assert.rejects(receive(event),/INBOX_SCOPE/);
-     await cfg.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[purchase.intentId]);
+     const {issueNativeDeliveryHostedLinkLab}=await import('../adapters/telegram-hosted-session-lab.js');
+     const {createHostedTestClient:linkClientFactory}=await import('../adapters/hosted-test-client-lab.js');
+     const linkFlags={TALA_HOSTED_NATIVE_DELIVERY_LINK_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_LINK_ONLY',TALA_HOSTED_NATIVE_DELIVERY_RECOVERY_WORKER_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_RECOVERY_ONLY',TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_TERMINAL_ONLY'};
+     const linkPrior=Object.fromEntries(Object.keys(linkFlags).map(k=>[k,process.env[k]]));
+     const issue={sessionToken:buyer.sessionToken,orderId:purchase.orderId,webhookSecret:secret};
+     const issueHost={...authority,canCreateHostedTest:true};
+     const open={...remote,status:'open',payment_status:'unpaid',payment_intent:null,url:'https://checkout.stripe.com/c/pay/'+remote.id};
+     let posts=0,reads=0;
+     const linkClient=linkClientFactory({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{
+      if(options?.method==='POST'){
+       posts++;
+       assert.equal((options.headers as Record<string,string>)['Idempotency-Key'],'te-checkout-'+purchase.paymentId);
+       const body=new URLSearchParams(String(options.body));
+       assert.equal(body.get('line_items[0][price_data][unit_amount]'),'7245');
+       assert.equal(body.get('expires_at'),String(remote.expires_at));
+       assert.equal((await cfg.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[purchase.intentId])).rowCount,1);
+       if(posts===1)throw Error('lost response');
+      }else{assert.equal(options?.method,'GET');reads++;}
+      return Response.json(open);
+     }});
+     try{
+      Object.assign(process.env,linkFlags);
+      delete process.env.TALA_HOSTED_NATIVE_DELIVERY_LINK_APPROVAL;
+      await assert.rejects(issueNativeDeliveryHostedLinkLab(planCfg,linkClient,issueHost,issue),/LINK_DISABLED/);
+      Object.assign(process.env,linkFlags);
+      await assert.rejects(issueNativeDeliveryHostedLinkLab(planCfg,linkClient,{authenticated:true},issue),/LINK_DISABLED/);
+      await assert.rejects(issueNativeDeliveryHostedLinkLab(planCfg,linkClient,issueHost,{...issue,sessionToken:other.sessionToken}),/ORDER_UNAVAILABLE/);
+      await assert.rejects(issueNativeDeliveryHostedLinkLab(planCfg,linkClient,issueHost,{...issue,orderId:id()}),/ORDER_UNAVAILABLE/);
+      assert.equal(posts,0);
+      await assert.rejects(issueNativeDeliveryHostedLinkLab(planCfg,linkClient,issueHost,issue),/NETWORK_UNCERTAIN/);
+      assert.equal((await cfg.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[purchase.intentId])).rowCount,1);
+      await assert.rejects(cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,purchase.intentId,'cancel_before_issue'),/NONISSUANCE_CONFLICT/);
+      const issued=await issueNativeDeliveryHostedLinkLab(planCfg,linkClient,issueHost,issue);
+      assert.equal(issued.sessionId,remote.id);assert.equal(issued.url,open.url);assert.equal(issued.totalMinor,'7245');assert.equal(issued.paymentConfirmed,false);assert.equal(issued.commercialReady,false);
+      assert.equal((await issueNativeDeliveryHostedLinkLab(planCfg,linkClient,issueHost,issue)).url,issued.url);
+      assert.equal(posts,2);assert.equal(reads,2);
+      assert.equal((await cfg.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 AND session_id=$2',[purchase.intentId,remote.id])).rowCount,1);
+      assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
+     }finally{for(const [k,v] of Object.entries(linkPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
      await assert.rejects(receiveNativeDeliveryWebhookIfScopedLab(cfg.integrationPool,authority,secret,event.raw,event.signature),/INBOX_DISABLED/);
      await assert.rejects(receive({...event,signature:'invalid'}));
      await assert.rejects(receive(sign('payment_intent.succeeded',{...intent,metadata:{...metadata,order_id:id()}})),/INBOX_SCOPE/);
