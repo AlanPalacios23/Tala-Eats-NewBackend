@@ -1,4 +1,4 @@
-import {createNativeCustomDeliveryEvidenceLab,verifyBoundNativeCustomDeliveryLab,requireCommittedNativeCustomDeliveryLab} from './native-custom-delivery-evidence-lab.js';
+import {createNativeCustomDeliveryEvidenceLab,verifyBoundNativeCustomDeliveryLab,requireCommittedNativeCustomDeliveryLab,releaseNativeDeliveryPreorderCouponLab} from './native-custom-delivery-evidence-lab.js';
 import {createNativeFoodDeliveryPreviewLab} from './telegram-native-food-delivery-preview-lab.js';
 import {hostedWindowEnabled,HOSTED_HOLD_SECONDS,hostedExpiryFromHold} from './hosted-window-lab.js';
 import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
@@ -1050,11 +1050,12 @@ async function expireUncommittedPickup(config:StripeTestLabConfig,host:{authenti
    // Fail closed if an operation receipt, claim, signed evidence, or coupon
    // application exists. Release only the local hold scoped above.
    if((await config.paymentsPool.query('SELECT 1 FROM tala_payments_v2.idempotency_receipts WHERE actor_id=$1 AND operation_id=$2',[i.m4_customer_id,id])).rowCount||
-      (await c.query('SELECT 1 FROM tala_integration_v2.table_signed_inbox WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1',[id])).rowCount)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
+      (await c.query('SELECT 1 FROM tala_integration_v2.table_signed_inbox WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.native_food_pickup_nonissuance WHERE intent_id=$1',[id])).rowCount)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
    if(hold&&(await c.query('SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs WHERE intent_id=$1',[id])).rowCount!==1)throw Error('NATIVE_FOOD_PARTIAL_RECONCILIATION_REQUIRED');
   }
   await c.query('BEGIN');
   try{
+   if(delivery&&(await c.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[id])).rowCount)await releaseNativeDeliveryPreorderCouponLab(c,i,hold);
    if(custom){
     if((await config.paymentsPool.query('SELECT 1 FROM tala_payments_v2.idempotency_receipts WHERE actor_id=$1 AND operation_id=$2',[i.m4_customer_id,id])).rowCount)throw Error('M11_CUSTOM_PREORDER_PAYMENT_CONFLICT');
     type Snapshot=NonNullable<Awaited<ReturnType<ReturnType<typeof createTelegramCustomCheckoutEvidenceLab>['read']>>>['snapshot'];
