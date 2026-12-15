@@ -1,4 +1,4 @@
-import {createNativeCustomDeliveryEvidenceLab,verifyBoundNativeCustomDeliveryLab} from './native-custom-delivery-evidence-lab.js';
+import {createNativeCustomDeliveryEvidenceLab,verifyBoundNativeCustomDeliveryLab,requireCommittedNativeCustomDeliveryLab} from './native-custom-delivery-evidence-lab.js';
 import {createNativeFoodDeliveryPreviewLab} from './telegram-native-food-delivery-preview-lab.js';
 import {hostedWindowEnabled,HOSTED_HOLD_SECONDS,hostedExpiryFromHold} from './hosted-window-lab.js';
 import {reserveHostedCheckoutMethodLab} from '../m8-extension/hosted-method-lab.js';
@@ -832,6 +832,7 @@ export async function reconcileFullStripeTestCancellation(config:StripeTestLabCo
    await tableFinancialProof(config,c,i,o);
   }else requireApprovedV4Snapshot(o.price_snapshot,o.fulfillment,o.total_minor);
   await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
+  if(o.fulfillment==='delivery')await requireCommittedNativeCustomDeliveryLab(config,o.id,id);
   const confirmation=await config.restaurantsPool.query<{order_id:string}>("SELECT order_id FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=$1 AND event_type='inventory.confirmed'",[id]);
   if(confirmation.rows.length!==1||confirmation.rows[0]?.order_id!==o.id)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');
   const version=BigInt(o.version)-(o.status==='cancelled'?1n:0n);
@@ -883,6 +884,7 @@ export async function requestFullStripeTestCancellation(config:StripeTestLabConf
   await assertStoredM1OrderLines(config.ordersPool,i.m1_order_id,o.price_snapshot);
   const hold=await inspectM6StockHold(config.restaurantsPool,id);
   if(hold?.state!=='confirmed'||hold.orderId!==i.m1_order_id)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');
+  if(o.fulfillment==='delivery')await requireCommittedNativeCustomDeliveryLab(config,o.id,id);
   const existingFence=await hasStripeTestRefundFence(config.ordersPool,i.m1_order_id);
   if(!existingFence&&p.refunds.length)throw new IntegrationError('M11_STRIPE_REFUND_MANUAL_REVIEW');
   const operationId=m1OutboxEventUuid(createHash('sha256').update('full-stripe-test-cancel|'+id).digest('hex'));
