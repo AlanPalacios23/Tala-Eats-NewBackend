@@ -1731,7 +1731,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        const driver=(await cfg.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Hosted Driver TEST',$2,'driver') RETURNING id",['hosted-driver-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
        await cfg.ordersPool.query("INSERT INTO tala_core_v2.driver_profiles(account_id,approved,is_online,dispatch_heartbeat_at) VALUES($1,true,true,clock_timestamp())",[driver]);
        const opBotId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,opBotToken=opBotId+':'+randomBytes(32).toString('base64url');
-       const opConfig={...cfg,botToken:opBotToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','123456788','123456787','123456786'])};
+       const opConfig={...cfg,botToken:opBotToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','123456788','123456787','123456786','123456785','123456784'])};
        const proofFor=(n:number,sessionToken:string)=>{
         const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:n})};
         const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(opBotToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
@@ -1770,6 +1770,37 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         await cfg.ordersPool.query("UPDATE tala_core_v2.driver_profiles SET dispatch_heartbeat_at=clock_timestamp()-interval '2 minutes' WHERE account_id=$1",[driver]);
         const noDriver=await tickNativeDeliveryDispatchLab(cfg,cursor);
         assert.equal(noDriver.results.find(x=>x.orderId===purchase.orderId)?.state,'no_driver');
+        // The same paid Hosted order must remain ready after refusal or
+        // expiry. Each offer goes only to the currently approved cohort.
+        const alternate=async(n:number)=>{
+         const id2=(await cfg.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Alternate Driver TEST',$2,'driver') RETURNING id",['hosted-alternate-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
+         await cfg.ordersPool.query("INSERT INTO tala_core_v2.driver_profiles(account_id,approved,is_online,dispatch_heartbeat_at) VALUES($1,true,true,clock_timestamp())",[id2]);
+         const linked=proofFor(n,await issueSession(cfg.ordersPool,id2));
+         await linkTelegramOperatorLab(opConfig,linked);return {id:id2,proof:linked};
+        };
+        const a=await alternate(123456785),b=await alternate(123456784);
+        const offerTo=async(driverId:string)=>{
+         process.env.TELEGRAM_NATIVE_DELIVERY_DISPATCH_DRIVER_IDS=driverId;
+         const offer=(await tickNativeDeliveryDispatchLab(cfg,cursor)).results.find(x=>x.orderId===purchase.orderId);
+         assert.equal(offer?.state,'offered');assert.ok(offer?.offerId);return offer.offerId;
+        };
+        const rejectedOffer=await offerTo(a.id);
+        await assert.rejects(respondTelegramDigitalOfferLab(opConfig,{...b.proof,offerId:rejectedOffer,accept:true}),/OFFER_DENIED/);
+        const declined=await respondTelegramDigitalOfferLab(opConfig,{...a.proof,offerId:rejectedOffer,accept:false});
+        assert.ok('declined' in declined&&declined.declined);assert.equal(declined.replayed,false);
+        assert.equal((await respondTelegramDigitalOfferLab(opConfig,{...a.proof,offerId:rejectedOffer,accept:false})).replayed,true);
+        assert.equal((await tickNativeDeliveryDispatchLab(cfg,cursor)).results.find(x=>x.orderId===purchase.orderId)?.state,'no_driver');
+        const timedOffer=await offerTo(b.id);
+        // Fixture-only clock shift preserves the 60-second offer duration.
+        await cfg.ordersPool.query("UPDATE tala_core_v2.dispatch_offers SET created_at=created_at-interval '61 seconds',expires_at=expires_at-interval '61 seconds' WHERE id=$1 AND state='offered'",[timedOffer]);
+        await assert.rejects(respondTelegramDigitalOfferLab(opConfig,{...b.proof,offerId:timedOffer,accept:true}),/OFFER_EXPIRED/);
+        assert.equal((await tickNativeDeliveryDispatchLab(cfg,cursor)).results.find(x=>x.orderId===purchase.orderId)?.state,'no_driver');
+        const rejectedStates=(await cfg.ordersPool.query<{id:string;state:string}>("SELECT id,state FROM tala_core_v2.dispatch_offers WHERE id=ANY($1::uuid[])",[[rejectedOffer,timedOffer]])).rows;
+        assert.equal(rejectedStates.find(x=>x.id===rejectedOffer)?.state,'declined');assert.equal(rejectedStates.find(x=>x.id===timedOffer)?.state,'expired');
+        assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.order_driver_assignments WHERE order_id=$1",[purchase.orderId])).rowCount,0);
+        assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND status='ready' AND payment_status='paid' AND version=$2",[purchase.orderId,version])).rowCount,1);
+        assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
+        process.env.TELEGRAM_NATIVE_DELIVERY_DISPATCH_DRIVER_IDS=driver;
         await cfg.ordersPool.query("UPDATE tala_core_v2.driver_profiles SET dispatch_heartbeat_at=clock_timestamp() WHERE account_id=$1",[driver]);
         const batches=await Promise.all([tickNativeDeliveryDispatchLab(cfg,cursor),tickNativeDeliveryDispatchLab(cfg,cursor)]);
         assert.equal(batches.flatMap(x=>x.results).filter(x=>x.orderId===purchase.orderId&&x.state==='offered').length,1);
