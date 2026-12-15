@@ -121,6 +121,8 @@ export async function requireVerifiedOrder(c:Pick<MerchantConfig,'ordersPool'|'r
  if(hold?.state!=='confirmed'||hold.orderId!==orderId)throw Error('TELEGRAM_CONFIRMED_HOLD_REQUIRED');
  const payment=await readM8TestPayment(c.paymentsPool,{actorId:i.m4_customer_id,canReadPayments:true},i.m8_payment_id);
  if(payment.provider!=='stripe_test'||payment.state!=='succeeded'||payment.orderRef!==orderId||payment.customerRef!==i.m4_customer_id||payment.currency!=='MXN'||String(payment.amountCents)!==o.total_minor||!payment.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.refundId===null&&x.amountCents===payment.amountCents)||payment.stripeTestFacts.some(x=>x.refundId!==null)||payment.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw Error('TELEGRAM_VERIFIED_TEST_PAYMENT_REQUIRED');
+ const {requireCommittedNativeCustomDeliveryLab}=await import('./native-custom-delivery-evidence-lab.js');
+ await requireCommittedNativeCustomDeliveryLab(c,orderId,i.intent_id);
 }
 export async function readTelegramOperatorOrderLab(c:MerchantConfig,p:Proof&{orderId:string}){
  const s=await association(c,p,'read');
