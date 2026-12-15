@@ -1758,6 +1758,8 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      assert.equal(pending.totalMinor,'6895');assert.equal(pending.paymentConfirmed,false);assert.equal(pending.providerSessionCreated,false);
      assert.deepEqual(await physical(f.config,offer),{m6:2,m1:2});
      await assert.rejects(native.quote(buyer.sessionToken,delivery),/COUPON/);
+     await assert.rejects(reserveHostedNativeFoodDeliveryLab(cfg,host,{...req,expectedTotalMinor:'6894'}),/REVIEW_CHANGED/);
+     await assert.rejects(reserveHostedNativeFoodDeliveryLab(cfg,host,{...req,delivery:{...delivery,tipMinor:'100'}}),/REVIEW_CHANGED/);
      const repeat=await reserveHostedNativeFoodDeliveryLab(cfg,host,req);
      assert.equal(repeat.orderId,pending.orderId);assert.equal(repeat.paymentId,pending.paymentId);
      const app=(await pool.query('SELECT hold_id,discount_minor::text,customer_total_minor::text FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1 AND rule_id=$2',[pending.intentId,rule.ruleId])).rows[0];
