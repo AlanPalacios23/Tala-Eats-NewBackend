@@ -1663,7 +1663,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        const driver=(await cfg.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Hosted Driver TEST',$2,'driver') RETURNING id",['hosted-driver-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
        await cfg.ordersPool.query("INSERT INTO tala_core_v2.driver_profiles(account_id,approved,is_online,dispatch_heartbeat_at) VALUES($1,true,true,clock_timestamp())",[driver]);
        const opBotId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,opBotToken=opBotId+':'+randomBytes(32).toString('base64url');
-       const opConfig={...cfg,botToken:opBotToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','123456788'])};
+       const opConfig={...cfg,botToken:opBotToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','123456788','123456787','123456786'])};
        const proofFor=(n:number,sessionToken:string)=>{
         const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:n})};
         const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(opBotToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
@@ -1694,12 +1694,61 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        assert.ok('version' in assignment&&assignment.version&&assignment.status==='assigned');
        const pickup=await advanceTelegramDigitalDeliveryLab(opConfig,{...dp,orderId:purchase.orderId,expectedVersion:String(assignment.version),commandKey:id(),target:'picked_up'});
        const transit=await advanceTelegramDigitalDeliveryLab(opConfig,{...dp,orderId:purchase.orderId,expectedVersion:pickup.version,commandKey:id(),target:'on_the_way'});
+       // Tracking must use the same verified Hosted order and assigned driver.
+       const trackBuyer=proofFor(123456787,buyer.sessionToken),trackOther=proofFor(123456786,other.sessionToken);
+       await linkTelegramCustomerLab(opConfig,trackBuyer);await linkTelegramCustomerLab(opConfig,trackOther);
+       const trackingProof={...trackBuyer,orderId:purchase.orderId};
+       const gps={...dp,orderId:purchase.orderId,latitude:1.0031,longitude:1.0041,accuracyMeters:20,sequence:'1',observedAt:new Date().toISOString()};
+       const trackingFlags={TALA_TELEGRAM_TRACKING_APPROVAL:'I_APPROVE_PRIVATE_LAB_ORDER_LOCATION_SHARE_ONLY',TALA_OSRM_ROUTE_APPROVAL:'I_APPROVE_LOCAL_LAB_ROUTE_PREVIEW_ONLY'};
+       const trackingPrior=Object.fromEntries(Object.keys(trackingFlags).map(k=>[k,process.env[k]]));
+       try{
+        delete process.env.TALA_TELEGRAM_TRACKING_APPROVAL;
+        await assert.rejects(shareTelegramDeliveryLocationLab(opConfig,{...gps,consent:true}),/SHARE_DISABLED/);
+        assert.equal((await readTelegramSharedDeliveryTrackingLab(opConfig,trackingProof)).location,null);
+        Object.assign(process.env,trackingFlags);
+        assert.equal((await recordTelegramDigitalLocationLab(opConfig,gps)).accepted,true);
+        assert.equal((await readTelegramSharedDeliveryTrackingLab(opConfig,trackingProof)).location,null);
+        await assert.rejects(shareTelegramDeliveryLocationLab(opConfig,{...gps,...fp,consent:true}));
+        assert.equal((await shareTelegramDeliveryLocationLab(opConfig,{...gps,consent:true})).shared,true);
+        const tracked=await readTelegramSharedDeliveryTrackingLab(opConfig,trackingProof);
+        assert.equal(tracked.status,'on_the_way');assert.equal(tracked.location?.latitude,1);assert.equal(tracked.location?.longitude,1);assert.equal(tracked.location?.approximate,true);
+        assert.doesNotMatch(JSON.stringify(tracked),/driverId|subjectHash|sequence|Destino ficticio|1\.0031|1\.0041/);
+        await assert.rejects(readTelegramSharedDeliveryTrackingLab(opConfig,{...trackOther,orderId:purchase.orderId}));
+        let routeCalls=0;
+        const routing={...opConfig,trackingRoute:{locationsPool,cipher:config.cipher,route:async(p:{origin:{latitude:number;longitude:number};destination:{latitude:number;longitude:number}})=>{
+         routeCalls++;assert.deepEqual(p.origin,{latitude:1,longitude:1});assert.deepEqual(p.destination,data.point);
+         return {source:'osrm_local_lab' as const,distanceMeters:700,durationSeconds:121,geometry:[[1,1],[1.01,1.01]] as const,trafficVerified:false as const,commercialReady:false as const};
+        }}};
+        const estimate=await readTelegramSharedDeliveryTrackingLab(routing,trackingProof);
+        assert.equal(estimate.etaMinutes,3);assert.equal(estimate.routeDistanceMeters,700);assert.equal(routeCalls,1);
+        // Consent revoked while the route is being calculated must suppress all GPS/ETA.
+        const revokedDuringRoute={...routing,trackingRoute:{...routing.trackingRoute,route:async(p:Parameters<typeof routing.trackingRoute.route>[0])=>{
+         const result=await routing.trackingRoute.route(p);await stopTelegramDeliveryLocationLab(opConfig,{...dp,orderId:purchase.orderId});return result;
+        }}};
+        const stopped=await readTelegramSharedDeliveryTrackingLab(revokedDuringRoute,trackingProof);
+        assert.equal(stopped.location,null);assert.equal(stopped.etaMinutes,null);
+        assert.equal((await readTelegramSharedDeliveryTrackingLab(opConfig,trackingProof)).location,null);
+        // Keep the real M2 two-second minimum between new GPS samples.
+        await new Promise(resolve=>setTimeout(resolve,2100));
+        const refreshed={...gps,sequence:'2',observedAt:new Date().toISOString()};
+        assert.equal((await shareTelegramDeliveryLocationLab(opConfig,{...refreshed,consent:true})).shared,true);
+        await cfg.integrationPool.query("UPDATE tala_integration_v2.telegram_order_location_shares SET expires_at=clock_timestamp()-interval '1 second' WHERE order_id=$1",[purchase.orderId]);
+        assert.equal((await readTelegramSharedDeliveryTrackingLab(opConfig,trackingProof)).location,null);
+        await new Promise(resolve=>setTimeout(resolve,2100));
+        assert.equal((await shareTelegramDeliveryLocationLab(opConfig,{...gps,sequence:'3',observedAt:new Date().toISOString(),consent:true})).shared,true);
+       }finally{for(const [k,v] of Object.entries(trackingPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
        await assert.rejects(issueLinkedStripeTestDeliveryPin(cfg,{sessionToken:other.sessionToken,orderId:purchase.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
        const pin=await issueLinkedStripeTestDeliveryPin(cfg,{sessionToken:buyer.sessionToken,orderId:purchase.orderId});
        const command={...dp,orderId:purchase.orderId,expectedVersion:transit.version,commandKey:id(),pin:pin.pin};
        await assert.rejects(finishTelegramDigitalDeliveryLab(opConfig,{...command,commandKey:id(),pin:pin.pin==='10000000'?'10000001':'10000000'}),(e:unknown)=>e instanceof OrderServiceError&&e.code==='PIN_INVALID');
        const delivered=await finishTelegramDigitalDeliveryLab(opConfig,command);
        assert.equal(delivered.status,'delivered');assert.equal(delivered.cashCollected,false);
+       const terminalTrackingFlag=process.env.TALA_TELEGRAM_TRACKING_APPROVAL;
+       try{
+        process.env.TALA_TELEGRAM_TRACKING_APPROVAL='I_APPROVE_PRIVATE_LAB_ORDER_LOCATION_SHARE_ONLY';
+        assert.equal((await readTelegramSharedDeliveryTrackingLab(opConfig,trackingProof)).location,null);
+        await assert.rejects(shareTelegramDeliveryLocationLab(opConfig,{...gps,sequence:'4',observedAt:new Date().toISOString(),consent:true}));
+       }finally{if(terminalTrackingFlag===undefined)delete process.env.TALA_TELEGRAM_TRACKING_APPROVAL;else process.env.TALA_TELEGRAM_TRACKING_APPROVAL=terminalTrackingFlag;}
        assert.equal((await finishTelegramDigitalDeliveryLab(opConfig,command)).replayed,true);
        const terminal=(await cfg.ordersPool.query<{status:string;payment_status:string;events:number;consumed:boolean}>("SELECT o.status,o.payment_status,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=o.id AND event_type='order.delivered') AS events,h.pin_consumed_at IS NOT NULL AS consumed FROM tala_core_v2.orders o JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id WHERE o.id=$1",[purchase.orderId])).rows[0];
        assert.deepEqual(terminal,{status:'delivered',payment_status:'paid',events:1,consumed:true});

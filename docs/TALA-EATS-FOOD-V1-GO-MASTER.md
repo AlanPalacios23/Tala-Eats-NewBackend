@@ -1,5 +1,79 @@
 # TALA EATS Food V1.0 — Tablero maestro y evidencia GO
-Corte: 15 diciembre 2026, sesión posterior a las 00:43 CST. Estado: **NO-GO comercial**. Candidato acumulativo de laboratorio; PR apilados en borrador, no fusionados. Este documento distingue código, pruebas CI, certificación integral y despliegue. No sustituye el manifiesto de migraciones ni autoriza operación.
+
+**Corte vigente: 15 de diciembre de 2026, 10:53 CST (16:53 UTC).** Estado: **NO-GO comercial**. Candidato acumulativo de laboratorio, PR apilados en borrador, no fusionados. Esta sección consolidada sustituye los estados de corte anteriores; el historial se conserva debajo. No constituye autorización de despliegue.
+
+- Repositorio: AlanPalacios23/Tala-Eats-NewBackend. Rama acumulativa: `codex/food-hosted-delivery-tracking-proof`, [PR #100](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/100).
+- SHA de código revisado: `7e784c5832cc4eb6fd827286c560b8fd91284936`. Una actualización documental posterior no sustituye la evidencia CI del SHA de código; certificar nuevamente el SHA final congelado.
+- Contabilización histórica: 62/63 incrementos registrados (98.41%); los 62 incluyen PR anteriores contabilizados en el historial, no todos reconsultados en este corte. PR100: 3/4 workflows PASS, M11 en ejecución. No es porcentaje de avance comercial.
+- 128 migraciones previstas (57 SQL del stream M11); pendiente verificar historial, checksums y conjunto exacto en Kali. No inferir historial real desde el manifiesto. No se han aplicado migraciones en Kali en esta intervención.
+- Alcance: Food pickup y delivery vía Telegram; Mini Apps auxiliares, reutilizar Node.js/PostgreSQL 18/Redis/PM2. Solo tarjeta Stripe Checkout/Connect; 17% comisión restaurante, 7% tarifa cliente tope 2500 centavos MXN, propina sin comisión. No ampliar a Ride/Market/Express, N8N, efectivo o aplicaciones nuevas. Menú Inteligente permanece separado.
+
+## Estado vigente: evidencia CI de los incrementos recientes
+
+Cuatro workflows: Pedidos, Telegram Food, preproducción (NO-GO por diseño) e integración M11. PASS LAB = pruebas automatizadas con DB aisladas y transporte sintético cuando corresponda; no implica GO comercial. Historial PR88–97 según evidencias registradas en sesiones previas; PR98/99 verificados en esta conversación y PR100 consultado a las 10:53 CST.
+
+| PR | SHA de evidencia | Alcance | Estado | M11 |
+|---|---|---|---|---|
+| 88 | 384c2629 | Checkout delivery por chat, reserva y enlace | 4/4 PASS LAB | [49481940494](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49481940494) |
+| 89 | 60b3c8e | Comanda, asignación exclusiva, PIN delivery | 4/4 PASS LAB | [49486703991](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49486703991) |
+| 90 | 1dab69b | Recibo, M3/M5/M10, claim conductor | 4/4 PASS LAB | [49488856838](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49488856838) |
+| 91 | cb5509d | Consulta de pedido/recibo propio | 4/4 PASS LAB | [49489117612](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49489117612) |
+| 92 | dc43026 | Reembolso total previo a preparación y restock | 4/4 PASS LAB | [49490751838](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49490751838) |
+| 93 | e4f46bb | Evidencia M8/M6 de recibo reembolsado | 4/4 PASS LAB | [49491838881](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49491838881) |
+| 94 | 4ecbad7 | Recogida Hosted, PIN, recibo y asiento | 4/4 PASS LAB | [49493434580](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49493434580) |
+| 95 | 0ef8ef9 | Recuperación automática de asiento pickup | 4/4 PASS LAB | [49495013456](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49495013456) |
+| 96 | e10c4b4 | Recogida personalizada sin cupón | 4/4 PASS LAB | [49495628329](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49495628329) |
+| 97 | d1c08e9 | Recogida con cupón, asiento único | 4/4 PASS LAB | [49495949865](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49495949865) |
+| 98 | cdab1b5 | Worker delivery y consumidores M3/M5/M10 | 4/4 PASS LAB | [49497492743](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49497492743) |
+| 99 | faf6862 | Avisos Food persistentes; corrección manifiesto 057 | 4/4 PASS LAB | [49498647836](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49498647836) |
+| 100 | 7e784c5 | GPS, consentimiento, ETA sintética y privacidad | 3/4 PASS; M11 en ejecución | [49594113842](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49594113842) |
+
+PR100: [Pedidos](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49594113848), [Telegram](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49594113846), [Preproducción](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49594113872) PASS. Jobs private-pilot-upgrade-rehearsal PG16/18 PASS; isolated-composed-core en ejecución al corte.
+
+## Recorridos funcionales y límites
+
+| Recorrido | Evidencia disponible | Qué no se ha certificado |
+|---|---|---|
+| Recogida básica | M4/M1 identidad; M6 catálogo/reserva; M8 Hosted simulado y prueba terminal; comanda, PIN, entrega, comprobante, M3 held automático (PR94/95) | Un mismo pedido iniciado por chat real hasta cierre con Stripe TEST remoto y aviso recibido |
+| Recogida personalizada | Revisión y modificadores congelados, entrega PIN, comprobante y asiento (PR96) | Operación real en el mismo host |
+| Recogida con cupón | Consumo único, descuento de margen de plataforma, journal original sin duplicar, PIN y recibo (PR97) | Operación real y excepciones externas |
+| Domicilio básico | Cobertura/dirección propia, cotización sintética firmada, reserva/ventana/replay, Hosted, comanda, despacho exclusivo, PIN, recibo y M3/M5/M10 (PR88–90,98) | Personalizaciones, propinas y descuento en el checkout nativo; despacho y cierre por canales reales, tarifa vial aprobada |
+| Ubicación | GPS y privacidad previos con fixture PI; PR100 extiende el mismo Hosted con consentimiento/ETA/revocación | CI PR100 pendiente, GPS físico/ruta vial real no certificado |
+| Posventa | Estado/recibo propio, cancelación antes de preparación, refund total TEST sintético, restock y verificación M8/M6 (PR91–93) | Solicitud autorizada desde operación, parciales/post-entrega, evidencia remota y reversión de saldos según caso |
+| Avisos | PR99: port de avisos de estado actual, persistencia por intent/status, transporte simulado, reintentos y reinicio | Bot real, recepción de cliente y roles, consentimiento real; ACK incierto puede duplicar avisos, no exactamente una vez en red |
+
+## Matriz vigente de cierre G1–G7
+
+Ningún gate global se declara certificado hasta comprobar sus criterios completos. Los siguientes criterios son una lista operativa de aceptación, no una estimación porcentual ni una lista de defectos probados. Usar los ID para seguir el cierre, sin inventar certificados.
+
+| Gate | Estado actual | Criterios verificables de salida pendientes |
+|---|---|---|
+| G1 Cliente/Telegram | Parcial LAB | G1.1 Alta/consentimiento y sesión real autorizada; G1.2 catálogo, carrito y revisión final en chat normal; G1.3 domicilio personalizado, propina y descuento; G1.4 notificaciones reales, reintentos y recibo en Telegram |
+| G2 Pagos | Parcial LAB | G2.1 Stripe Checkout TEST remoto con firma y consulta independiente, importe exacto; G2.2 rechazo/vencimiento/abandono, eventos tardíos, repetidos o desordenados, reconciliación y recuperación del carrito; G2.3 Connect TEST, conciliación del cargo, comisiones de procesador y destino de fondos, sin pagos LIVE ni payouts reales |
+| G3 Restaurante/recogida | Recorridos PASS LAB | G3.1 comanda pagada, personalizaciones y cupón en interfaz habitual del restaurante; G3.2 confirmar, preparar, listo, entrega PIN, inventario y asiento del mismo pedido remoto; G3.3 aislamiento entre restaurantes y concurrencia bajo operación real |
+| G4 Domicilio/repartidor | Básico PASS LAB; GPS CI pendiente | G4.1 PR100 4/4; G4.2 distancia vial/ETA y tarifa aprobada, cobertura, dirección y privacidad; G4.3 asignación automática desde flujo normal, aceptación exclusiva, recogida, GPS consentido, PIN y entrega con dispositivos autorizados; G4.4 sin repartidor, rechazo, expiración de oferta, pérdida de conexión, PIN errado y recuperación segura |
+| G5 Finanzas/posventa | Parcial LAB | G5.1 cierre M3/M5/M10 en operación con importes congelados y un asiento/claim; G5.2 soporte/cancelación y refund total remoto, una compensación; G5.3 parciales y posentrega con política aprobada, autorización y revisión contable (manual supervisada o automatizada, nunca inferir restitución); G5.4 auditoría de saldos, conciliación y no duplicados |
+| G6 Seguridad/infraestructura | Parcial LAB | G6.1 revisión de roles, privacidad, secretos, aislamiento, rate limits y controles de administración; G6.2 consolidar stack de PR y congelar SHA, 4/4 CI, PG16/18; G6.3 inventario read-only Kali, historial y checksums de 128 migraciones previstas, backup/restore y rollback probado; G6.4 configuración aislada de diez DB, Redis/PM2/Cloudflare, health, observabilidad y recuperación tras reinicio |
+| G7 Certificación E2E | Pendiente | G7.1 evidencia remota de recogida básica, personalizada y cupón; G7.2 evidencia remota de domicilio básico y personalizado con propina/descuento; G7.3 excepciones de pago/entrega/posventa y prueba de regresión Menú Inteligente; G7.4 informe final firmado por responsable, autorización explícita para desplegar y posterior decisión comercial independiente |
+
+## Orden de ejecución: seis paquetes finales
+
+1. **C1 — Cerrar CI y consolidación.** PR100, corregir cualquier fallo, documentar SHA y los cuatro workflows. No declarar PASS por ejecución pendiente; no fusionar a producción.
+2. **C2 — Completar domicilio.** Reutilizar revisión de modificadores y precios congelados; extender reserva M6/M1/M8, hash de compra, ventana Hosted, conciliación pagada/vencida, compensación, comprobante, M3/M5/M10 para personalización/propina/cupón. Actualmente `telegram-native-food-delivery-preview-lab.ts` limita `prepareCheckout` a tarifa LAB por distancia y sin elecciones; `delivery-tariff-lab.ts` fija propina cero; `owned-checkout-plan-lab.ts` y `stripe-test-checkout-lab.ts` validan esa restricción en recuperación/compensación. No eliminar guards sin contrato verificable. Reusar política V4 y no alterar beneficiarios ni margen sin aprobación. Validar tarifa vial y ETA; la geodésica LAB no es recorrido de carretera.
+3. **C3 — Operación y posventa.** Comprobar host de restaurante/repartidor y asignación automática desde pedido pagado, incidencias/reintentos; habilitar solo avisos autorizados y trazables. Definir política de cancelación/reembolso parcial/posentrega (responsable, límites, evidencia y contabilidad); no activar acciones automáticas sin contrato probado. Confirmar comprobante y soporte accesible.
+4. **C4 — Pruebas externas TEST.** Requiere entorno aislado, credenciales TEST y webhook firmante configurados por canal seguro, bot privado con testers y dispositivos autorizados, ruta/servicio aprobado. Ejecutar escenarios Stripe TEST/Connect y Telegram reales con identificadores anonimizados; no confundir pago de prueba con dinero real ni hacer transferencias/payouts reales.
+5. **C5 — Infraestructura y auditoría.** Revisar diez módulos M1–M11 (conjunto existente), seguridad y concurrencia; reconciliar stock y ledger. Inventario Kali sin escritura, generar plan exacto, backup verificado, restauración independiente y ensayo de rollback; preparar PM2/Redis, configuración y salud. No aplicar cambios a Kali sin autorización de despliegue.
+6. **C6 — RC-GO.** Congelar candidato, CI final 4/4, G1–G7 PASS con evidencia fechada y misma versión; decisión técnica de candidata GO antes de cualquier autorización comercial. Si falla un criterio o falta evidencia, NO-GO y corrección focalizada.
+
+## Registro mínimo de una prueba de aceptación
+
+Por cada escenario: ID de criterio, SHA, fecha/hora, entorno, transporte (sintético/remoto TEST), roles autorizados, referencia anonimizada del pedido, estado M1, hold M6, hecho terminal M8, monto/currency, evidencia de entrega PIN sin almacenar PIN, journal/claim M3, aviso M5/Telegram, resultado, evidencia y responsable. No incluir token, claves, datos bancarios, teléfono, dirección real ni GPS preciso. Para excepciones comprobar efectos únicos e idempotencia; un resultado incierto nunca equivale a éxito o cancelación.
+
+**Regla de salida:** CI verde no equivale a certificación remota ni comercial. Mantener LIVE, payouts y escrituras comerciales deshabilitados; conservar restricciones y no mezclar Menú Inteligente. Los estados que aparecen a continuación son históricos y pueden estar superados por este corte.
+
+---
+
+## Historial previo (conservado)
 
 ## Alcance y arquitectura
 Telegram chat-first, roles cliente/restaurante/repartidor, Mini Apps auxiliares; reutilizar Node.js, PostgreSQL, Redis, PM2/Kali. No N8N, aplicaciones nuevas, efectivo, LIVE ni payouts. Stripe Checkout/Connect, tarjeta únicamente. Política V4: comisión restaurante 17%, cliente 7% con tope 2500 centavos MXN, propina sin comisión. Tarifa de distancia LAB asignada al conductor; falta validar tarifa comercial, ruta vial y ETA. Los cupones LAB se financian con margen de plataforma sin alterar importe del restaurante. El candidato Menú Inteligente es independiente; no confundir sus pruebas con Food.
@@ -108,3 +182,6 @@ PR95 SHA 0ef8ef9: 4/4 PASS [M11](https://github.com/AlanPalacios23/Tala-Eats-New
 
 ### G1/G5 — 15 diciembre 2026, avisos nativos Food
 PR96 SHA e10c4b4: 4/4 PASS [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49495628329). PR97 SHA d1c08e9: 4/4 PASS [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49495949865). PR98 SHA cdab1b5: 3/4 PASS, [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49497492743) en ejecución al corte. Candidato `codex/food-native-telegram-notices`: gate TALA_TELEGRAM_NATIVE_FOOD_NOTICES_APPROVAL=I_APPROVE_ISOLATED_NATIVE_FOOD_NOTICES_ONLY, requiere lectura Food y settlement existentes; notificador separado de mesa, destinatario autenticado por binding y consentimiento vigentes, consulta estado actual de pedidos propios, prueba M8/M6 compartida con comprobante, mensajes de entrega/reembolso sin PII y protect_content, cursor acotado. Migración M11 057 registra por intent/status dentro de la transacción del destinatario, rollback si envío falla. Un ACK incierto de Telegram o fallo de commit posterior al envío puede causar repetición; no se garantiza exactamente una vez en red. Prueba candidata de destinatario, ausencia de consentimiento, fallo de envío, reintento y reinicio usando PostgreSQL TEST y transporte simulado, no envío real ni certificación de la identidad integrada de esta prueba. Manifiesto 128 migraciones previstas, ninguna aplicada a Kali. 60/62 incrementos históricos, CI pendiente. Sin merge, LIVE, payouts ni deploy; quedan personalización/tip/descuento delivery, posventa, transporte real y auditoría final.
+
+### G4 — 15 diciembre 2026, GPS/privacidad en el mismo pedido Hosted
+PR98 SHA cdab1b5: 4/4 PASS [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49497492743). PR99 corregido SHA faf6862: 4/4 PASS [M11](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49498647836); corrección de inventario de migraciones 1–57, sin desactivar pruebas. Candidato `codex/food-hosted-delivery-tracking-proof`: extiende el mismo recorrido Hosted ya verificado con GPS de repartidor asignado, consentimiento explícito, aislamiento entre compradores, coordenadas aproximadas, ETA de transporte sintético, revocación durante cálculo de ruta, expiración y bloqueo después de entrega. No cambia lógica comercial, sin migraciones nuevas; 128 previstas. CI pendiente para el nuevo incremento; 62/63 incrementos históricos. No certifica GPS real de dispositivos ni rutas comerciales. Pendientes personalizaciones, propinas/descuentos delivery, posventa, Stripe TEST y Telegram remotos, auditoría y despliegue Kali. Sin merge, deploy, LIVE ni payouts.
