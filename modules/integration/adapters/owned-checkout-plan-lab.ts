@@ -14,7 +14,7 @@ import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
 import {checkCouponApplicationLab,couponSettlementGuard} from './crece-coupon-consumption-lab.js';
 import {COUPON_ORDER_POLICY} from '../src/crece-coupon-order-policy.js';
-import {reserveHostedCustomizedStripeTestLabPickup} from './stripe-test-checkout-lab.js';
+import {reserveHostedCustomizedStripeTestLabPickup,repairCommittedCustomHostedPickupLab} from './stripe-test-checkout-lab.js';
 import {hostedCheckoutLabRequest,type CheckoutSnapshot} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
 export type CheckoutPlanLabConfig=CatalogLabConfig&{paymentsPool:Pool,returnOrigin:string};
 async function check(pool:Pool,name:string){
@@ -160,7 +160,13 @@ export async function recoverOwnedCustomHostedPickupLab(config:CheckoutPlanLabCo
  if(!rows.length)return null;
  if(rows.length!==1)throw Error('M11_CUSTOM_HOSTED_MULTIPLE_PENDING');
  const r=rows[0]!;
- if(r.nonissuance||r.state!=='payment_created'||!r.m1_order_id||!r.m8_payment_id)throw Error('M11_CUSTOM_HOSTED_RECONCILIATION_REQUIRED');
+ if(r.nonissuance)throw Error('M11_CUSTOM_HOSTED_RECONCILIATION_REQUIRED');
+ if(r.state!=='payment_created'||!r.m1_order_id||!r.m8_payment_id){
+  if(!repairMissingWindow||r.expires_at||r.request_hash||process.env.TALA_HOSTED_CUSTOM_COMMITTED_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_COMMITTED_RECOVERY_ONLY'||process.env.TALA_HOSTED_CUSTOM_WINDOW_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_WINDOW_RECOVERY_ONLY')throw Error('M11_CUSTOM_HOSTED_RECONCILIATION_REQUIRED');
+  const pending=await repairCommittedCustomHostedPickupLab(config,{sessionToken,intentId:r.intent_id});
+  await repairOwnedCustomHostedWindow(config,{sessionToken,orderId:pending.orderId,paymentId:pending.paymentId},r.intent_id);
+  return recoverOwnedCustomHostedPickupLab(config,sessionToken);
+ }
  if(!r.expires_at&&!r.request_hash&&repairMissingWindow){
   if(process.env.TALA_HOSTED_CUSTOM_WINDOW_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_WINDOW_RECOVERY_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY')throw Error('M11_CUSTOM_HOSTED_WINDOW_RECOVERY_DISABLED');
   await repairOwnedCustomHostedWindow(config,{sessionToken,orderId:r.m1_order_id,paymentId:r.m8_payment_id},r.intent_id);
