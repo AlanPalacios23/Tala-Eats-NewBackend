@@ -126,6 +126,10 @@ export async function requireCommittedNativeCustomDeliveryLab(c:Pick<Config,'int
  if(exists.rowCount!==1||o.price_snapshot.customizationEvidenceId!==operationId)throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
  const {inspectM6StockHold}=await import('../m6-extension/reservations.js');
  const hold=await inspectM6StockHold(c.restaurantsPool,intentId);
- if(!hold||hold.orderId!==orderId||!['confirmed','released'].includes(hold.state))throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
+ if(!hold||(hold.state==='confirmed'?hold.orderId!==orderId:hold.state!=='released'||hold.orderId!==null))throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
+ if(hold.state==='released'){
+  const original=await c.restaurantsPool.query("SELECT 1 FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=$1 AND order_id=$2 AND event_type='inventory.confirmed'",[intentId,orderId]);
+  if(original.rowCount!==1)throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
+ }
  await verifyBoundNativeCustomDeliveryLab(c.integrationPool,c.restaurantsPool,i,o,hold);
 }
