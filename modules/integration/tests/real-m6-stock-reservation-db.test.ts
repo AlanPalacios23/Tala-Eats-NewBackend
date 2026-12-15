@@ -2412,7 +2412,17 @@ test('5I.2 persisted custom review creates one existing M1 pending pickup order 
    const e=await recordNativeFoodCustomReviewLab(config,other.sessionToken,input,fresh.review);
    const args2={sessionToken:other.sessionToken,evidenceId:e.evidenceId};
    await assert.rejects(prepareOwnedCustomHostedPickupLab(hostedConfig,{...args2,sessionToken:buyer.sessionToken}),/EVIDENCE_REQUIRED/);
+   const {reserveHostedStripeTestLabPickup:reservePlain}=await import('../adapters/stripe-test-checkout-lab.js');
+   const plainRow=await setup(config,4,'Taco compra transversal '+id().slice(0,8));
+   const plainArgs={m4SessionToken:other.sessionToken,cart:plainRow.cart,idempotencyKey:'native-food-pickup-'+id(),expectedTotalMinor:'3745',reviewExpires:Date.now()+240000};
+   const another=await createTelegramCustomizedCheckoutLab(config).preview(other.m4Id,{...input,cart:{...input.cart,lines:[{...input.cart.lines[0]!,quantity:1}]}});
+   const anotherEvidence=await createTelegramCustomCheckoutEvidenceLab(config).record(other.m4Id,id(),{...input,cart:{...input.cart,lines:[{...input.cart.lines[0]!,quantity:1}]}},another.review);
    const firstHosted=await prepareOwnedCustomHostedPickupLab(hostedConfig,args2);
+   await assert.rejects(reservePlain(hostedConfig,plainArgs),/PENDING_CHECKOUT_EXISTS/);
+   assert.deepEqual(await physical(config,plainRow),{m6:4,m1:4});
+   await assert.rejects(prepareOwnedCustomHostedPickupLab(hostedConfig,{sessionToken:other.sessionToken,evidenceId:anotherEvidence.evidenceId}),/PENDING_CHECKOUT_EXISTS/);
+   const original=(await config.integrationPool.query<{m1_buyer_id:string;m4_customer_id:string;store_id:string;branch_id:string}>('SELECT m1_buyer_id,m4_customer_id,store_id,branch_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1',[firstHosted.intentId])).rows[0]!;
+   await assert.rejects(config.integrationPool.query('INSERT INTO tala_integration_v2.stripe_test_checkout_intents(m1_buyer_id,m4_customer_id,idempotency_key,request_hash,store_id,branch_id) VALUES($1,$2,$3,$4,$5,$6)',[original.m1_buyer_id,original.m4_customer_id,plainArgs.idempotencyKey,'a'.repeat(64),original.store_id,original.branch_id]),/ux_food_pickup_buyer_pending/);
    const replayHosted=await prepareOwnedCustomHostedPickupLab(hostedConfig,args2);
    assert.equal(firstHosted.orderId,replayHosted.orderId);assert.equal(firstHosted.paymentId,replayHosted.paymentId);assert.equal(firstHosted.checkoutExpiresAt,replayHosted.checkoutExpiresAt);
    assert.equal(firstHosted.totalMinor,'8560');assert.equal(firstHosted.providerSessionCreated,false);assert.equal(firstHosted.paymentConfirmed,false);
@@ -2988,7 +2998,7 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   const secondInput={cart:second.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true as const};
   await assert.rejects(preparation.prepare(buyer.sessionToken,secondInput),/PENDING_CHECKOUT_EXISTS/);
   await assert.rejects(config.integrationPool.query(`INSERT INTO tala_integration_v2.stripe_test_checkout_intents(m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id)
-   SELECT m4_customer_id,m1_buyer_id,$2,request_hash,store_id,branch_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1`,[pending.intentId,'native-food-pickup-'+id()]),/ux_native_food_buyer_pending/);
+   SELECT m4_customer_id,m1_buyer_id,$2,request_hash,store_id,branch_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1`,[pending.intentId,'native-food-pickup-'+id()]),/ux_food_pickup_buyer_pending/);
   assert.deepEqual(await physical(f.config,second),{m6:4,m1:4});
   assert.deepEqual(await restarted.recover(buyer.sessionToken),pending);
   const {issueNativeFoodPickupHostedLinkLab}=await import('../adapters/telegram-hosted-session-lab.js');

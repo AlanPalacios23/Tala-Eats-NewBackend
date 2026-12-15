@@ -89,6 +89,24 @@ async function holdLock<T>(config:StripeTestLabConfig,token:string,key:string,
   c.release(destroy);
  }
 }
+/** Serialize pickup admission before coupon capacity or stock is reserved.
+ * Existing buyer/key locks remain authoritative for each intent; no reverse
+ * acquisition of this admission lock from compensation or reconciliation. */
+async function withPickupAdmission<T>(config:StripeTestLabConfig,token:string,key:string,work:()=>Promise<T>):Promise<T>{
+ assertLab();
+ const c=await config.integrationPool.connect();let buyer:string|undefined,locked=false,destroy=false;
+ try{
+  await dbClient(c,'tala_integration_v2_test');
+  buyer=await resolveLinkedBuyer(config,token,c);
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1,965117))',[buyer]);locked=true;
+  const pending=await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key<>$2 AND (idempotency_key LIKE 'native-food-pickup-%' OR idempotency_key LIKE 'custom-review-%') AND state IN ('started','reserved','order_created','payment_created','review') LIMIT 1",[buyer,key]);
+  if(pending.rowCount)throw new IntegrationError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS');
+  return await work();
+ }finally{
+  if(locked)try{await c.query('SELECT pg_advisory_unlock(hashtextextended($1,965117))',[buyer]);}catch{destroy=true;}
+  c.release(destroy);
+ }
+}
 async function byKey(c:PoolClient,buyerId:string,key:string){
  const q=await c.query<Intent>(
   'SELECT * FROM tala_integration_v2.stripe_test_checkout_intents '+
@@ -124,9 +142,9 @@ async function ensure(c:PoolClient,cart:LinkedPickupCart,
  const cash=await c.query('SELECT 1 FROM tala_integration_v2.inventory_checkout_intents WHERE buyer_m1_id=$1 AND idempotency_key=$2',[buyerId,key]);
  if(cash.rowCount)throw new IntegrationError('M11_CHECKOUT_PAYMENT_METHOD_CONFLICT');
  const digest=cartDigest(cart,mode,pricing,custom,customHosted);
- if(key.startsWith('native-food-pickup-')){
-  if(mode.fulfillment!=='pickup'||!/^native-food-pickup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(key))throw new IntegrationError('NATIVE_FOOD_CHECKOUT_KEY_INVALID');
-  const active=await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key<>$2 AND idempotency_key LIKE 'native-food-pickup-%' AND state IN ('started','reserved','order_created','payment_created','review') LIMIT 1",[buyerId,key]);
+ if(key.startsWith('native-food-pickup-')||key.startsWith('custom-review-')){
+  if(mode.fulfillment!=='pickup'||!/^(?:native-food-pickup-|custom-review-)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(key)||key.startsWith('custom-review-')&&(!custom||key!=='custom-review-'+custom.evidenceId))throw new IntegrationError('NATIVE_FOOD_CHECKOUT_KEY_INVALID');
+  const active=await c.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents WHERE m1_buyer_id=$1 AND idempotency_key<>$2 AND (idempotency_key LIKE 'native-food-pickup-%' OR idempotency_key LIKE 'custom-review-%') AND state IN ('started','reserved','order_created','payment_created','review') LIMIT 1",[buyerId,key]);
   if(active.rowCount)throw new IntegrationError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS');
  }
  try{await c.query(
@@ -137,7 +155,7 @@ async function ensure(c:PoolClient,cart:LinkedPickupCart,
   [m4Id,buyerId,key,digest,cart.storeId,cart.branchId]);
  }catch(e){
   const failure=e as {code?:string;constraint?:string};
-  if(failure?.code==='23505'&&failure.constraint==='ux_native_food_buyer_pending')throw new IntegrationError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS');
+  if(failure?.code==='23505'&&['ux_native_food_buyer_pending','ux_food_pickup_buyer_pending'].includes(failure.constraint??''))throw new IntegrationError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS');
   throw e;
  }
  const found=await byKey(c,buyerId,key);
@@ -214,7 +232,8 @@ export async function startCoveredStripeTestLabDelivery(config:StripeTestLabConf
  * making a PI. No request to Stripe; expired holds require manual review. */
 export async function reserveHostedStripeTestLabPickup(config:StripeTestLabConfig,input:PickupInput){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_HOSTED_RESERVATION_APPROVAL!=='I_APPROVE_SYNTHETIC_HOSTED_METHOD_RESERVATION_ONLY')throw Error('M8_HOSTED_METHOD_DISABLED');
- const result=await prepareStripeTestCheckout(config,input,{fulfillment:'pickup'},(paymentId,m4Id,orderId,totalMinor)=>reserveHostedCheckoutMethodLab(config.paymentsPool,{paymentId,customerId:m4Id,orderId,totalMinor}),true);
+ const work=()=>prepareStripeTestCheckout(config,input,{fulfillment:'pickup'},(paymentId,m4Id,orderId,totalMinor)=>reserveHostedCheckoutMethodLab(config.paymentsPool,{paymentId,customerId:m4Id,orderId,totalMinor}),true);
+ const result=input.idempotencyKey.startsWith('native-food-pickup-')?await withPickupAdmission(config,input.m4SessionToken,input.idempotencyKey,work):await work();
  return Object.freeze({...result.summary,method:result.providerResult.method,executable:false as const,methodReserved:true as const});
 }
 /** Internal TEST pending order for a confirmed, persisted custom review.
@@ -238,6 +257,9 @@ export async function reserveHostedCustomizedStripeTestLabPickup(config:CustomPi
  return prepareCustomPickup(config,input,true);
 }
 async function prepareCustomPickup(config:CustomPickupConfig,input:CustomPickupInput,hosted:boolean){
+ return withPickupAdmission(config,input.m4SessionToken,'custom-review-'+validUuid(input.evidenceId),()=>prepareCustomPickupUnderAdmission(config,input,hosted));
+}
+async function prepareCustomPickupUnderAdmission(config:CustomPickupConfig,input:CustomPickupInput,hosted:boolean){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY')throw Error('M11_CUSTOM_ORDER_DISABLED');
  const user=await readAuthenticatedProfile(config.usersPool,{sessionToken:input.m4SessionToken,secret:config.usersPasswordPepper});
  if(!user)throw Error('M11_CUSTOM_ORDER_IDENTITY_REQUIRED');
