@@ -5,13 +5,15 @@ import {requireLabAccountRole} from '../../users/src/auth.js';
 import {listPlaces} from '../../locations/src/places.js';
 import {resolveCoveredDeliveryAddress} from './inventory-checkout-lab.js';
 import {previewLinkedM6M1Checkout,normalizedCart,type LinkedPickupCart} from './catalog-checkout-lab.js';
+import {createTelegramCouponRuleReaderLab} from './telegram-coupon-preview-lab.js';
+import {previewCreceCoupon} from '../src/crece-coupon-preview.js';
 import {createTelegramModifierPreviewLab} from './telegram-modifier-preview-lab.js';
 import {createWhatsAppFoodCatalogLab} from './whatsapp-food-catalog-lab.js';
 import {quoteWithDeliveryPricing,resolveDistanceTariff,normalizeNativeDeliveryTip,type DistanceTariffConfig} from './delivery-tariff-lab.js';
 
 type Config=Parameters<typeof resolveCoveredDeliveryAddress>[0]&DistanceTariffConfig&{reviewKey:Buffer};
 type Choice={variantId:string;schemaDigest:string;selections:import('../../../src/modules/whatsapp/modifiers.ts').ModifierSelection[]};
-type Input={placeId:string;placeVersion:number;cart:LinkedPickupCart;choices?:Choice[];tipMinor?:string};
+type Input={placeId:string;placeVersion:number;cart:LinkedPickupCart;choices?:Choice[];tipMinor?:string;couponCode?:string};
 type Review={fingerprint:string;expires:number;signature:string};
 const hex=/^[a-f0-9]{64}$/;
 const REVIEW_TTL=300000;
@@ -27,6 +29,7 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
  const key=Buffer.from(config.reviewKey);
  const mac=(value:string)=>createHmac('sha256',key).update(value).digest('hex');
  const modifiers=createTelegramModifierPreviewLab(config.ordersPool,createWhatsAppFoodCatalogLab(config.restaurantsPool));
+ const couponRule=createTelegramCouponRuleReaderLab(config);
  async function owned(sessionToken:string){
   guard();
   for(const [pool,name] of [[config.locationsPool,'tala_locations_v2_test'],[config.usersPool,'tala_users_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.restaurantsPool,'tala_restaurants_v2_test'],[config.integrationPool,'tala_integration_v2_test']] as const){
@@ -78,7 +81,19 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    if(JSON.stringify(await resolveDistanceTariff(config,routeInput))!==JSON.stringify(routePricing))throw Error('TELEGRAM_NATIVE_DISTANCE_CHANGED');
    const priced=mapped.lines.map(l=>({unitMinor:BigInt(configured.find(c=>c.variantId===l.variantId)?.unitMinor??l.unitMinor),quantity:l.quantity}));
    const q=quoteWithDeliveryPricing(priced,'delivery',pricing);
-   const result={placeId:place.id,placeVersion:place.version,storeId:cart.storeId,branchId:cart.branchId,lines:mapped.lines,...(configured.length?{configured,baseQuote:Object.fromEntries(Object.entries(quoteWithDeliveryPricing(lines,'delivery',pricing)).map(([k,v])=>[k,String(v)]))}:{}),quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),source:pricing?'native_distance_lab_tariff':'native_fixed_lab_tariff',tariffVersion:pricing?.tariffVersion??TARIFF_VERSION,...(pricing?{pricing,tariff:config.deliveryTariff!.tariff}:{}),testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false};
+   // Quote-only: bind rule and discounted total to the existing signed review.
+   // Never accept a client supplied discount or reserve capacity at preview.
+   let coupon;
+   if(input.couponCode!==undefined){
+    if(!pricing||process.env.TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REVIEW_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('TELEGRAM_NATIVE_DELIVERY_COUPON_DISABLED');
+    if(typeof input.couponCode!=='string'||!(/^[A-Z0-9_-]{4,16}$/i.test(input.couponCode.trim())))throw Error('TELEGRAM_NATIVE_DELIVERY_COUPON_INVALID');
+    const rule=await couponRule(cart.storeId,input.couponCode.trim().toUpperCase());
+    const snapshot={...Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),currency:'MXN',fulfillment:'delivery',lines:mapped.lines.map(l=>({productId:l.productId,unitMinor:configured.find(c=>c.variantId===l.variantId)?.unitMinor??l.unitMinor,quantity:l.quantity}))};
+    const p=previewCreceCoupon({proposal:{code:rule.code,percentBps:rule.percent_bps,maxUses:rule.max_uses,expiresOn:rule.expires_on},orderSnapshot:snapshot,fulfillment:'delivery',orderTotal:String(q.totalMinor),businessDate:rule.business_date,usedCount:rule.used_count});
+    if(p.additionalPlatformFundingMinor!=='0')throw Error('TELEGRAM_NATIVE_DELIVERY_COUPON_MARGIN');
+    coupon={ruleId:rule.id,revision:rule.revision,code:p.code,percentBps:p.percentBps,expiresOn:p.expiresOn,discountMinor:p.discountMinor,originalTotalMinor:p.originalTotalMinor,customerTotalMinor:p.illustrativeTotalMinor,platformNetMinor:p.illustrativePlatformNetMinor,previewOnly:true as const};
+   }
+   const result={placeId:place.id,placeVersion:place.version,storeId:cart.storeId,branchId:cart.branchId,lines:mapped.lines,...(configured.length?{configured,baseQuote:Object.fromEntries(Object.entries(quoteWithDeliveryPricing(lines,'delivery',pricing)).map(([k,v])=>[k,String(v)]))}:{}),quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),...(coupon?{coupon}:{}),source:pricing?'native_distance_lab_tariff':'native_fixed_lab_tariff',tariffVersion:pricing?.tariffVersion??TARIFF_VERSION,...(pricing?{pricing,tariff:config.deliveryTariff!.tariff}:{}),testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false};
    const fingerprint=mac(JSON.stringify(['native-food-delivery-v1',owner.actorId,cart,resolved,result]));
    return {result,fingerprint,checkoutLines:checkoutLines.sort((a,b)=>a.variantId.localeCompare(b.variantId))};
  }
@@ -108,6 +123,7 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    if(process.env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHECKOUT_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHECKOUT_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('TELEGRAM_NATIVE_DELIVERY_CHECKOUT_PLAN_DISABLED');
    if(typeof expectedTotalMinor!=='string'||!/^[1-9][0-9]{0,8}$/.test(expectedTotalMinor))throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_INVALID');
    const {confirmed}=await verifyReview(sessionToken,input,review);
+   if(input.couponCode!==undefined)throw Error('TELEGRAM_NATIVE_DELIVERY_COUPON_CHECKOUT_NOT_CONNECTED');
    if(confirmed.source!=='native_distance_lab_tariff'||!confirmed.pricing||confirmed.configured?.length||input.choices?.length)throw Error('TELEGRAM_NATIVE_DELIVERY_CHECKOUT_SCOPE');
    if(confirmed.quote.totalMinor!==expectedTotalMinor)throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_CHANGED');
    // Stable operation identity derived only from the authenticated signed
@@ -123,6 +139,7 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    if(process.env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY'||process.env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHECKOUT_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHECKOUT_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('TELEGRAM_NATIVE_CUSTOM_DELIVERY_PLAN_DISABLED');
    if(typeof expectedTotalMinor!=='string'||!/^[1-9][0-9]{0,8}$/.test(expectedTotalMinor))throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_INVALID');
    const {confirmed,checkoutLines}=await verifyReview(sessionToken,input,review);
+   if(input.couponCode!==undefined)throw Error('TELEGRAM_NATIVE_DELIVERY_COUPON_CHECKOUT_NOT_CONNECTED');
    if(confirmed.source!=='native_distance_lab_tariff'||!confirmed.pricing||!confirmed.configured?.length||!input.choices?.length)throw Error('TELEGRAM_NATIVE_CUSTOM_DELIVERY_PLAN_SCOPE');
    if(confirmed.quote.totalMinor!==expectedTotalMinor)throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_CHANGED');
    const cart=normalizedCart(input.cart);
