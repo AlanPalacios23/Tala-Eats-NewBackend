@@ -1332,6 +1332,30 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
    delete process.env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHECKOUT_PLAN_APPROVAL;
    await assert.rejects(native.prepareCheckout(buyer.sessionToken,nativeInput,nativeQuote.review,'7245'),/CHECKOUT_PLAN_DISABLED/);
    Object.assign(process.env,checkoutPlanFlags);
+   const couponFlags={TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REVIEW_ONLY',TALA_TELEGRAM_COUPON_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_COUPON_PREVIEW_ONLY'};
+   const couponPrior=Object.fromEntries(Object.keys(couponFlags).map(k=>[k,process.env[k]]));
+   try{
+    delete process.env.TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL;
+    const discounted={...nativeInput,couponCode:'LAB10'};
+    await assert.rejects(native.quote(buyer.sessionToken,discounted),/COUPON_DISABLED/);
+    Object.assign(process.env,couponFlags);
+    const owner=id(),draftId=id(),proposal={code:'LAB10',percentBps:1000,maxUses:1,expiresOn:'2099-01-01'};
+    await f.config.integrationPool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[draftId,s.storeId,owner]);
+    await f.config.integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[draftId,id(),owner,JSON.stringify(proposal)]);
+    const rule=await createCreceCouponReservationLab(f.config.integrationPool).registerRule({storeId:s.storeId,draftId,revision:1});
+    const discountedQuote=await native.quote(buyer.sessionToken,discounted);
+    assert.equal(discountedQuote.coupon?.ruleId,rule.ruleId);
+    assert.equal(discountedQuote.coupon?.discountMinor,'350');
+    assert.equal(discountedQuote.coupon?.customerTotalMinor,'6895');
+    assert.equal(discountedQuote.quote.driverPayableMinor,'3500');
+    assert.equal((await native.confirm(buyer.sessionToken,discounted,discountedQuote.review)).coupon?.customerTotalMinor,'6895');
+    await assert.rejects(native.confirm(buyer.sessionToken,nativeInput,discountedQuote.review),/REVIEW_CHANGED/);
+    await assert.rejects(native.confirm(other.sessionToken,discounted,discountedQuote.review),/PLACE_CHANGED/);
+    await assert.rejects(native.prepareCheckout(buyer.sessionToken,discounted,discountedQuote.review,'6895'),/COUPON_CHECKOUT_NOT_CONNECTED/);
+    assert.equal((await f.config.integrationPool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_holds WHERE rule_id=$1',[rule.ruleId])).rowCount,0);
+    await f.config.integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,2,$4)',[draftId,id(),owner,JSON.stringify({...proposal,percentBps:2000})]);
+    await assert.rejects(native.confirm(buyer.sessionToken,discounted,discountedQuote.review),/COUPON_UNAVAILABLE/);
+   }finally{for(const [k,v] of Object.entries(couponPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
    const plan=await native.prepareCheckout(buyer.sessionToken,nativeInput,nativeQuote.review,'7245');
    assert.equal(plan.fulfillment,'delivery');assert.equal(plan.method,'hosted_checkout');
    assert.deepEqual(plan.expectedDistance,{tariffVersion:'distance-lab-native-v1',distanceMeters:3000});
