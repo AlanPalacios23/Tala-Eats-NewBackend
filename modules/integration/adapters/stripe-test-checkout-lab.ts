@@ -257,7 +257,8 @@ export async function reserveHostedNativeFoodDeliveryLab(config:NativeDeliveryCo
  const initial=await prepare();
  const key='native-food-delivery-'+initial.operationId;
  return withPickupAdmission(config,input.sessionToken,key,async()=>{
-  const plan=await prepare();
+  const couponPlan=discounted?await preview.prepareCouponCheckout(input.sessionToken,input.delivery,input.review,input.expectedTotalMinor):undefined;
+  const plan=couponPlan??await prepare();
   if(plan.operationId!==initial.operationId)throw Error('NATIVE_FOOD_DELIVERY_REVIEW_REQUIRED');
   const place=await resolveCoveredDeliveryAddress(config,{sessionToken:input.sessionToken,cart:plan.cart,placeId:plan.placeId,expectedPlaceVersion:plan.placeVersion});
   const routePricing=await resolveDistanceTariff(config,{storeId:place.cart.storeId,branchId:place.cart.branchId,destination:place.destination});
@@ -272,8 +273,8 @@ export async function reserveHostedNativeFoodDeliveryLab(config:NativeDeliveryCo
    const saved=await evidence.record(input.sessionToken,input.delivery,input.review,input.expectedTotalMinor);
    if(saved.operationId!==plan.operationId)throw Error('NATIVE_FOOD_DELIVERY_REVIEW_REQUIRED');
    customization=plan.customization;
-   if('coupon' in plan){
-    const r=plan.coupon,h=await evidence.reserveCoupon(input.sessionToken,plan.operationId);
+   if(couponPlan){
+    const r=couponPlan.coupon,h=await evidence.reserveCoupon(input.sessionToken,plan.operationId);
     customization={...plan.customization,coupon:{holdId:h.holdId,ruleId:r.ruleId,revision:r.revision,code:r.code,percentBps:r.percentBps,discountMinor:r.discountMinor,originalTotalMinor:r.originalTotalMinor,customerTotalMinor:r.customerTotalMinor,platformNetMinor:r.platformNetMinor}};
    }
   }
