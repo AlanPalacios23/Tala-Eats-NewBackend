@@ -7,6 +7,8 @@ import type {Pool,PoolClient} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
+import {normalizeDeliveryPricing,type DeliveryPricingEvidence} from './delivery-tariff-lab.js';
+import {hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
 import {resolveLinkedBuyer,type CatalogLabConfig} from './catalog-checkout-lab.js';
 import {requireApprovedV4Snapshot,requireApprovedDineInSnapshot} from '../src/policy-v3.js';
 import {requireConfiguredHostedGate,verifyBoundConfiguredOrderLab} from './configured-order-evidence-lab.js';
@@ -22,7 +24,7 @@ async function check(pool:Pool,name:string){
  if(r.rows[0]?.name!==name||r.rows[0]?.local!==true)throw Error('M13_LAB_DB_ONLY');
 }
 /** Internal shared M1/M4/M8 read contract. Channel wrapper must verify its own binding before calling. */
-type OwnedInput={sessionToken:string,orderId:string,paymentId:string,fulfillment?:'dine_in'};
+type OwnedInput={sessionToken:string,orderId:string,paymentId:string,fulfillment?:'dine_in'|'delivery'};
 export async function prepareOwnedCheckoutPlanLab(config:CheckoutPlanLabConfig,input:OwnedInput){
  return preparePlan(config,input,false);
 }
@@ -33,12 +35,13 @@ export async function prepareRecoveredDineInPlanLab(config:CheckoutPlanLabConfig
 async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recovering:boolean){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false')throw Error('M13_STRIPE_LAB_ONLY');
  const mode=input.fulfillment??'pickup';
+ if(mode==='delivery'&&(!hostedWindowEnabled()||process.env.TALA_HOSTED_NATIVE_DELIVERY_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_RESERVATION_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'))throw Error('M13_NATIVE_DELIVERY_PLAN_DISABLED');
  if(mode==='dine_in'&&(!hostedWindowEnabled()||process.env.TALA_DINE_IN_HOSTED_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_RESERVATION_ONLY'))throw Error('DINE_IN_HOSTED_DISABLED');
  await Promise.all([check(config.ordersPool,'tala_core_v2_test'),check(config.usersPool,'tala_users_v2_test'),check(config.integrationPool,'tala_integration_v2_test'),check(config.paymentsPool,'tala_payments_v2_test'),check(config.restaurantsPool,'tala_restaurants_v2_test')]);
  const actor=await requireLabAccountRole(config.usersPool,{sessionToken:input.sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
  const c=await config.integrationPool.connect();let buyer:string;
  try{buyer=await resolveLinkedBuyer(config,input.sessionToken,c);}finally{c.release();}
- const found=await config.ordersPool.query<{id:string,buyer_id:string,restaurant_id:string,fulfillment:'pickup'|'delivery'|'dine_in',status:string,payment_status:string,payment_method:string,total_minor:string,price_snapshot:Record<string,unknown>}>('SELECT id,buyer_id,restaurant_id,fulfillment,status,payment_status,payment_method,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1::uuid AND buyer_id=$2::uuid',[input.orderId,buyer]);
+ const found=await config.ordersPool.query<{id:string,buyer_id:string,restaurant_id:string,fulfillment:'pickup'|'delivery'|'dine_in',status:string,payment_status:string,payment_method:string,total_minor:string,price_snapshot:Record<string,unknown>;delivery_address:string|null}>('SELECT id,buyer_id,restaurant_id,fulfillment,status,payment_status,payment_method,total_minor::text,price_snapshot,delivery_address FROM tala_core_v2.orders WHERE id=$1::uuid AND buyer_id=$2::uuid',[input.orderId,buyer]);
  const row=found.rows[0];
  if(!row||row.payment_method!=='stripe'||row.fulfillment!==mode||row.status!=='awaiting_payment'||row.payment_status!=='pending')throw Error('M13_ORDER_NOT_ELIGIBLE');
  const p=await readM8TestPayment(config.paymentsPool,{actorId:actor.userId,canReadPayments:true},input.paymentId);
@@ -65,6 +68,22 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
  const hold=await inspectM6StockHold(config.restaurantsPool,intent.intent_id);
  if(!hold||hold.state!=='reserved'||Date.parse(hold.expiresAt)<=Date.now())throw Error('M13_HOSTED_HOLD_EXPIRED_OR_INVALID');
  if(mode==='dine_in'&&!recovering)hostedExpiryFromHold(hold.expiresAt);
+ if(mode==='delivery'){
+  if(!/^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(intent.idempotency_key)||hold.orderId!==null||typeof row.delivery_address!=='string'||!row.delivery_address.startsWith('Destino ficticio ')||row.price_snapshot.customizationEvidenceId!==undefined||p.refunds.length||await hasStripeTestRefundFence(config.ordersPool,row.id))throw Error('M13_NATIVE_DELIVERY_BINDING_REQUIRED');
+  const pricing=normalizeDeliveryPricing(row.price_snapshot.deliveryPricing as DeliveryPricingEvidence|undefined,'delivery');
+  if(!pricing||row.price_snapshot.tipMinor!=='0')throw Error('M13_NATIVE_DELIVERY_BINDING_REQUIRED');
+  const binding=await config.integrationPool.query("SELECT 1 FROM tala_integration_v2.covered_delivery_place_refs r WHERE r.intent_id=$1 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=r.intent_id)",[intent.intent_id]);
+  if(binding.rowCount!==1||(await config.restaurantsPool.query('SELECT 1 FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1 AND store_id=$2 AND branch_id=$3',[intent.intent_id,intent.store_id,intent.branch_id])).rowCount!==1)throw Error('M13_NATIVE_DELIVERY_BINDING_REQUIRED');
+  const links=(await config.integrationPool.query<{m6_variant_id:string;m1_product_id:string;m1_restaurant_id:string}>('SELECT m6_variant_id,m1_product_id,m1_restaurant_id FROM tala_integration_v2.variant_catalog_links WHERE m6_store_id=$1 AND m6_branch_id=$2 AND m6_variant_id=ANY($3::uuid[])',[intent.store_id,intent.branch_id,hold.lines.map(l=>l.variantId)])).rows;
+  const frozen=row.price_snapshot.lines as {productId:string;quantity:number;unitMinor:string;name?:string}[];
+  if(!Array.isArray(frozen)||frozen.length!==hold.lines.length||links.length!==hold.lines.length||links.some(l=>{
+   const h=hold.lines.find(x=>x.variantId===l.m6_variant_id),f=frozen.find(x=>x.productId===l.m1_product_id);
+   return l.m1_restaurant_id!==row.restaurant_id||!h||!f||h.quantity!==f.quantity||h.priceMinor!==f.unitMinor||h.name!==f.name;
+  }))throw Error('M13_NATIVE_DELIVERY_BINDING_REQUIRED');
+  const cartLines=hold.lines.map(l=>({variantId:l.variantId,quantity:l.quantity,expectedVariantVersion:l.variantVersion})).sort((a,b)=>a.variantId.localeCompare(b.variantId));
+  const hash=createHash('sha256').update(JSON.stringify({storeId:intent.store_id,branchId:intent.branch_id,lines:cartLines,paymentMethod:'stripe_test',fulfillment:'delivery',deliveryAddress:row.delivery_address,deliveryPricing:pricing})).digest('hex');
+  if(hash!==intent.request_hash)throw Error('M13_NATIVE_DELIVERY_BINDING_REQUIRED');
+ }
  const configured=mode==='dine_in'&&intent.idempotency_key.startsWith('configured-review-');
  const custom=mode==='pickup'&&(intent.idempotency_key.startsWith('custom-review-')||row.price_snapshot.customizationEvidenceId!==undefined);
  const discount=row.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
@@ -89,11 +108,11 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
   requireConfiguredHostedGate();
   const evidenceDb=await config.integrationPool.connect();
   try{return (await verifyBoundConfiguredOrderLab(evidenceDb,intent,row,hold)).money;}finally{evidenceDb.release();}
- })():mode==='dine_in'?requireApprovedDineInSnapshot(row.price_snapshot,row.total_minor):requireApprovedV4Snapshot(row.price_snapshot,'pickup',row.total_minor));
+ })():mode==='dine_in'?requireApprovedDineInSnapshot(row.price_snapshot,row.total_minor):requireApprovedV4Snapshot(row.price_snapshot,mode,row.total_minor));
  await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
  const lines=(row.price_snapshot.lines as {unitMinor:string,quantity:number}[]).map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity}));
  const coupon=customEvidence?.coupon?.application;
- const snapshot:CheckoutSnapshot={orderId:row.id,paymentId:p.id,policyVersion:coupon?COUPON_ORDER_POLICY:verified.policyVersion,totalMinor:coupon?coupon.customerTotalMinor:verified.totalMinor,quote:{lines,fulfillment:mode,deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n},...(coupon?{coupon:{percentBps:coupon.percentBps,originalTotalMinor:coupon.originalTotalMinor,discountMinor:coupon.discountMinor,platformNetMinor:coupon.platformNetMinor}}:{})};
+ const snapshot:CheckoutSnapshot={orderId:row.id,paymentId:p.id,policyVersion:coupon?COUPON_ORDER_POLICY:verified.policyVersion,totalMinor:coupon?coupon.customerTotalMinor:verified.totalMinor,quote:{lines,fulfillment:mode,deliveryFeeMinor:BigInt(verified.deliveryFeeMinor),driverBaseMinor:BigInt(verified.driverPayableMinor)-BigInt(verified.tipMinor),tipMinor:BigInt(verified.tipMinor)},...(coupon?{coupon:{percentBps:coupon.percentBps,originalTotalMinor:coupon.originalTotalMinor,discountMinor:coupon.discountMinor,platformNetMinor:coupon.platformNetMinor}}:{})};
  const request=hostedCheckoutLabRequest(snapshot,config.returnOrigin);
  return {snapshot,request,holdExpiresAt:hold.expiresAt,intentId:intent.intent_id,...(custom?{customPickup:true as const}:{}),executable:false as const,commercialReady:false as const};
 }
@@ -101,11 +120,12 @@ async function preparePlan(config:CheckoutPlanLabConfig,input:OwnedInput,recover
  * Persist a fingerprint and a fixed deadline so later host retries cannot
  * silently change the request or extend the inventory reservation.
  */
-export async function persistOwnedHostedWindowLab(config:CheckoutPlanLabConfig,input:{sessionToken:string;orderId:string;paymentId:string;fulfillment?:'dine_in'}){
+export async function persistOwnedHostedWindowLab(config:CheckoutPlanLabConfig,input:{sessionToken:string;orderId:string;paymentId:string;fulfillment?:'dine_in'|'delivery'}){
  if(!hostedWindowEnabled())throw Error('M13_HOSTED_WINDOW_DISABLED');
  if(input.fulfillment==='dine_in'&&process.env.TALA_DINE_IN_HOSTED_WINDOW_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_HOSTED_WINDOW_ONLY')throw Error('DINE_IN_HOSTED_WINDOW_PERSISTENCE_DISABLED');
+ if(input.fulfillment==='delivery'&&process.env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_WINDOW_ONLY')throw Error('M13_NATIVE_DELIVERY_WINDOW_DISABLED');
  const initial=await prepareOwnedCheckoutPlanLab(config,input);
- if(input.fulfillment!=='dine_in'&&!initial.customPickup)return persistWindow(config.integrationPool,input,initial);
+ if(input.fulfillment!=='dine_in'&&input.fulfillment!=='delivery'&&!initial.customPickup)return persistWindow(config.integrationPool,input,initial);
  // Initial authorized read identifies the lock; a second read under the
  // checkout lock is authoritative. Never persist a window after cancellation.
  const c=await config.integrationPool.connect();let lock:string|undefined,destroy=false;

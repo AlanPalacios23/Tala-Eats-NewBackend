@@ -1421,6 +1421,34 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
    assert.deepEqual(row.price_snapshot.deliveryPricing,{source:'synthetic_lab',tariffVersion:'distance-lab-native-v1',distanceMeters:3000,deliveryFeeMinor:'3500',driverBaseMinor:'3500'});
    assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.stripe_test_methods WHERE payment_id=$1 AND method='hosted_checkout'",[pending.paymentId])).rowCount,1);
    assert.equal((await f.config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[pending.intentId])).rowCount,0);
+   const {prepareOwnedCheckoutPlanLab,persistOwnedHostedWindowLab}=await import('../adapters/owned-checkout-plan-lab.js');
+   const planCfg={...cfg,returnOrigin:'https://example.test'};
+   const planInput={sessionToken:buyer.sessionToken,orderId:pending.orderId,paymentId:pending.paymentId,fulfillment:'delivery' as const};
+   const planFlags={TALA_HOSTED_NATIVE_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_PLAN_ONLY',TALA_HOSTED_NATIVE_DELIVERY_WINDOW_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_WINDOW_ONLY'};
+   const priorPlanFlags=Object.fromEntries(Object.keys(planFlags).map(k=>[k,process.env[k]]));
+   try{
+    delete process.env.TALA_HOSTED_NATIVE_DELIVERY_PLAN_APPROVAL;
+    await assert.rejects(prepareOwnedCheckoutPlanLab(planCfg,planInput),/PLAN_DISABLED/);
+    process.env.TALA_HOSTED_NATIVE_DELIVERY_PLAN_APPROVAL=planFlags.TALA_HOSTED_NATIVE_DELIVERY_PLAN_APPROVAL;
+    const plan=await prepareOwnedCheckoutPlanLab(planCfg,planInput);
+    assert.equal(plan.intentId,pending.intentId);assert.equal(plan.snapshot.totalMinor,'7245');
+    assert.equal(plan.snapshot.quote.fulfillment,'delivery');
+    assert.equal(plan.snapshot.quote.deliveryFeeMinor,3500n);assert.equal(plan.snapshot.quote.driverBaseMinor,3500n);
+    assert.equal(new URLSearchParams(plan.request.body).get('line_items[0][price_data][unit_amount]'),'7245');
+    assert.doesNotMatch(plan.request.body,/Destino|latitude|longitude/);
+    await assert.rejects(prepareOwnedCheckoutPlanLab(planCfg,{...planInput,sessionToken:other.sessionToken}),/ORDER_NOT_ELIGIBLE/);
+    await assert.rejects(prepareOwnedCheckoutPlanLab(planCfg,{...planInput,paymentId:id()}));
+    delete process.env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_APPROVAL;
+    await assert.rejects(persistOwnedHostedWindowLab(planCfg,planInput),/WINDOW_DISABLED/);
+    process.env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_APPROVAL=planFlags.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_APPROVAL;
+    const window=await persistOwnedHostedWindowLab(planCfg,planInput);
+    assert.equal(window.providerSessionCreated,false);assert.equal(window.executable,false);
+    assert.deepEqual(await persistOwnedHostedWindowLab(planCfg,planInput),window);
+    assert.equal(Math.floor(Date.parse(window.expiresAt)/1000),Math.floor(Date.parse(plan.holdExpiresAt)/1000)-300);
+    await assert.rejects(persistOwnedHostedWindowLab({...planCfg,returnOrigin:'https://other.example.test'},planInput),/WINDOW_CONFLICT/);
+    assert.deepEqual(await physical(f.config,newOffer),{m6:3,m1:3});
+    assert.equal((await f.config.integrationPool.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1',[pending.intentId])).rowCount,0);
+   }finally{for(const [k,v] of Object.entries(priorPlanFlags)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
    const pickup=await setup(f.config,4,'Recogida bloqueada DEMO '+id().slice(0,8));
    await assert.rejects(reserveHostedStripeTestLabPickup(cfg,{m4SessionToken:buyer.sessionToken,cart:pickup.cart,idempotencyKey:'native-food-pickup-'+id(),expectedTotalMinor:'3745',reviewExpires:Date.now()+240000}),isError('NATIVE_FOOD_PENDING_CHECKOUT_EXISTS'));
    assert.deepEqual(await physical(f.config,pickup),{m6:4,m1:4});
