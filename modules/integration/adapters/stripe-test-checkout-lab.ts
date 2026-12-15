@@ -946,7 +946,7 @@ export async function expireUncommittedNativeFoodPickupLab(config:StripeTestLabC
  return expireUncommittedPickup(config,host,intentId,false);
 }
 export async function expireUncommittedCustomHostedPickupLab(config:StripeTestLabConfig,host:{authenticated?:boolean;canCancelUnissuedCustom?:boolean},intentId:string){
- return expireUncommittedPickup(config,{authenticated:host?.authenticated,canCancelNativeFoodUnissued:host?.canCancelUnissuedCustom},intentId,true);
+ return expireUncommittedPickup(config,{authenticated:host?.authenticated===true,canCancelNativeFoodUnissued:host?.canCancelUnissuedCustom===true},intentId,true);
 }
 async function expireUncommittedPickup(config:StripeTestLabConfig,host:{authenticated?:boolean;canCancelNativeFoodUnissued?:boolean},intentId:string,custom:boolean){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||(custom?(process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_PREORDER_EXPIRY_ONLY'||process.env.TALA_HOSTED_CUSTOM_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_HOSTED_CUSTOM_RESERVATION_ONLY'):(process.env.TALA_TELEGRAM_NATIVE_FOOD_NONISSUANCE_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_NONISSUANCE_ONLY'))||host?.authenticated!==true||host.canCancelNativeFoodUnissued!==true)throw Error('NATIVE_FOOD_NONISSUANCE_DISABLED');
