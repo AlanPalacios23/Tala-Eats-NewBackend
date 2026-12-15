@@ -60,7 +60,7 @@ export async function nativeFoodDeliveryReply(raw,basket,delivery,port){
    deliveryFee=deliveryFeeLab({distanceMeters:p.distanceMeters,source:p.source},tariff);
    if(deliveryFee>100000n||p.deliveryFeeMinor!==String(deliveryFee)||p.driverBaseMinor!==String(deliveryFee)||(p.tipMinor??'0')!==(cleanNativeDeliveryTip(basket?.deliveryTipMinor)??'0'))throw Error('QUOTE_INVALID');
    driverBase=deliveryFee;
-   tariffNote='Distancia en línea recta de prueba: '+(p.distanceMeters/1000).toFixed(2)+' km. No es una ruta vial, ETA ni tarifa comercial.';
+   tariffNote=q.tariffVersion.startsWith('distance-lab-road-')?'Distancia de ruta vial LAB: '+(p.distanceMeters/1000).toFixed(2)+' km. No incluye tráfico en tiempo real, ETA ni tarifa comercial.':'Distancia en línea recta de prueba: '+(p.distanceMeters/1000).toFixed(2)+' km. No es una ruta vial, ETA ni tarifa comercial.';
   }else if(cleanNativeDeliveryTip(basket?.deliveryTipMinor)||q.pricing!==undefined||q.tariff!==undefined||(q.tariffVersion!==undefined&&q.tariffVersion!==tariffVersion))throw Error('QUOTE_INVALID');
   const baseLines=cart.map(l=>({unitMinor:BigInt(l.priceMinor),quantity:l.quantity}));
   const price=lines=>quoteOrder({lines,fulfillment:'delivery',deliveryFeeMinor:deliveryFee,driverBaseMinor:driverBase,tipMinor:BigInt(cleanNativeDeliveryTip(basket?.deliveryTipMinor)??'0')});
