@@ -1,5 +1,5 @@
 # TALA EATS Food V1.0 — Tablero maestro y evidencia GO
-Corte: 14 diciembre 2026, 21:49 CST (15 diciembre UTC). Estado: **NO-GO comercial**. Candidato acumulativo de laboratorio; PR apilados en borrador, no fusionados. Este documento distingue código, pruebas CI, certificación integral y despliegue. No sustituye el manifiesto de migraciones ni autoriza operación.
+Corte: 14 diciembre 2026, 23:10 CST (15 diciembre UTC). Estado: **NO-GO comercial**. Candidato acumulativo de laboratorio; PR apilados en borrador, no fusionados. Este documento distingue código, pruebas CI, certificación integral y despliegue. No sustituye el manifiesto de migraciones ni autoriza operación.
 
 ## Alcance y arquitectura
 Telegram chat-first, roles cliente/restaurante/repartidor, Mini Apps auxiliares; reutilizar Node.js, PostgreSQL, Redis, PM2/Kali. No N8N, aplicaciones nuevas, efectivo, LIVE ni payouts. Stripe Checkout/Connect, tarjeta únicamente. Política V4: comisión restaurante 17%, cliente 7% con tope 2500 centavos MXN, propina sin comisión. Tarifa de distancia LAB asignada al conductor; falta validar tarifa comercial, ruta vial y ETA. Los cupones LAB se financian con margen de plataforma sin alterar importe del restaurante. El candidato Menú Inteligente es independiente; no confundir sus pruebas con Food.
@@ -22,10 +22,11 @@ Cada PASS significa cuatro workflows satisfactorios para el SHA indicado: pedido
 | [81](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/81) | Compensación delivery no emitido | a717f90 | 4/4 PASS verificado; M11 [49455027294](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49455027294) |
 | [82](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/82) | Mantenimiento local delivery | 52088d7 | 4/4 PASS verificado; M11 [49455356466](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49455356466) |
 | [83](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/83) | Runtime mantenimiento delivery | e93df1e | 4/4 PASS verificado; M11 [49456257915](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49456257915) |
-| [84](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/84) | Inbox firmado delivery, rechazo de ACK sin consumidor | 4c6353d | 3/4 PASS; M11 [49457121141](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49457121141) en curso |
-| Candidato siguiente | Conciliación delivery pagado/vencido | c1c7c58 | Implementado; CI pendiente |
+| [84](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/84) | Inbox firmado delivery, rechazo de ACK sin consumidor | 4c6353d | 4/4 PASS verificado; M11 [49457121141](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49457121141) |
+| [85](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/85) | Conciliación delivery pagado/vencido | b0d5f1f | 4/4 PASS verificado; M11 [49459664141](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/actions/runs/49459664141) |
+| Candidato siguiente | Worker y receptor delivery | f8af64c | Implementado; CI pendiente |
 
-Conteo del tablero al PR84: 46/47 incrementos (97.87%), no avance comercial. Con nuevo incremento: 46/48 (95.83%), pendiente de verificar últimos CI. Los PR previos 38–69 se contabilizan según tablero histórico, no se reconsultaron individualmente en este corte. 127 migraciones previstas, incluida M11 056; aplicar únicamente manifiesto revisado sobre DB TEST y respaldo verificado.
+Conteo del tablero al PR85: 48/48 incrementos (100% de los registrados), no avance comercial. Con nuevo incremento: 48/49 (97.96%), pendiente CI. Los PR previos 38–69 se contabilizan según tablero histórico, no se reconsultaron individualmente en este corte. 127 migraciones previstas, incluida M11 056; aplicar únicamente manifiesto revisado sobre DB TEST y respaldo verificado.
 
 ## Inventario de componentes y recorridos
 | Componente | Evidencia/archivo | Estado y límite |
@@ -37,15 +38,15 @@ Conteo del tablero al PR84: 46/47 incrementos (97.87%), no avance comercial. Con
 | Ventana | owned-checkout-plan-lab.ts, hosted-window-lab.ts | Inmutable, hold 2400s y margen 300s, hash y vencimiento, recuperación canónica |
 | Recogida | telegram-native-food-pickup-preparation-lab.ts, telegram-hosted-session-lab.ts, hosted-paid-reconcile-lab.ts, telegram-native-food-signed-inbox-lab.ts | Preparación, enlace TEST por host, recuperación, evidencia firmada y reconciliación en LAB, cupones; falta recorrido integrado remoto y operativo |
 | Compensación | stripe-test-checkout-lab.ts, hosted-recovery-worker-lab.ts, migrations/050–056 | M11/M8 fence, cancelación M1, M6 restock, replay; PR82/83 PASS LAB |
-| Inbox delivery | telegram-native-food-signed-inbox-lab.ts | Dominio HKDF/AAD independiente, firma, claim, hash y replay; PR84 pendiente CI; recepción HTTP sigue deshabilitada hasta conectar consumidor |
-| Conciliación delivery | hosted-paid-reconcile-lab.ts, stripe-test-orders.ts | Terminal pagado/vencido con firma y consulta independiente, sin POST; pruebas sintéticas añadidas, CI pendiente. Falta worker y enlace. |
+| Inbox delivery | telegram-native-food-signed-inbox-lab.ts | Dominio HKDF/AAD independiente, firma, claim, hash y replay; PR84 PASS LAB; nuevo candidato conecta receptor y consumidor con aprobaciones explícitas |
+| Conciliación delivery | hosted-paid-reconcile-lab.ts, stripe-test-orders.ts | Terminal pagado/vencido con firma y consulta independiente, sin POST; PR85 PASS LAB; nuevo candidato conecta worker, falta enlace. |
 | Restaurante | adapters de lifecycle y Telegram; pruebas existentes M1/M11 | Funciones LAB previas; certificar rol y comanda, confirmar, preparar, listo, entregar |
 | Repartidor | M2 dispatch, presencia, M7 ubicación, entrega PIN | Funciones LAB previas; certificar oferta, aceptación exclusiva, GPS/privacidad, PIN y excepciones |
 | Finanzas/posventa | M3, M8, finance, M5/M10 outbox, completed-digital-pickup-finance-lab.ts | Contabilidad LAB y asignación held; certificar delivery/recogida, reembolso, comprobante, conciliación y liquidación TEST; payouts deshabilitados |
 | Infraestructura | deploy/kali-telegram-bot.sh, docs/KALI-TELEGRAM-UNIFIED-DEPLOYMENT-READINESS.md | Backup/restore de laboratorio previo; no desplegar candidato sin aprobación y verificación |
 
 ## Prioridades GO
-P0.1 correcciones históricas PASS. P0.2 recuperación/compensación pickup PASS LAB. P0.3 recogida: certificar recorrido completo. P0.4 domicilio: terminar CI 84 y candidato terminal, worker de recuperación, enlace con claim durable y conexión al chat; no emitir enlace antes de tener consumidor seguro. P0.5 restaurante: identidad y operación pagada. P0.6 repartidor: asignación, entrega/PIN, recuperación. P0.7 finanzas/posventa: balance, comprobante, reembolsos e idempotencia. P0.8 Stripe TEST remoto y tarifas de producción aprobadas. P0.9 auditoría final, migraciones, rollback y despliegue autorizado.
+P0.1 correcciones históricas PASS. P0.2 recuperación/compensación pickup PASS LAB. P0.3 recogida: certificar recorrido completo. P0.4 domicilio: certificar candidato worker/receptor, enlace con claim durable y conexión al chat; no emitir enlace antes de tener consumidor seguro. P0.5 restaurante: identidad y operación pagada. P0.6 repartidor: asignación, entrega/PIN, recuperación. P0.7 finanzas/posventa: balance, comprobante, reembolsos e idempotencia. P0.8 Stripe TEST remoto y tarifas de producción aprobadas. P0.9 auditoría final, migraciones, rollback y despliegue autorizado.
  
 ## Gate de cierre
 Exigir CI del SHA candidato, PG16/18, pruebas de aislamiento por comprador/roles, duplicados y fallos entre commits, pago tardío o incierto nunca cancelado por ausencia de respuesta, verificación remota Stripe TEST independiente, inventario y contabilidad exactamente una vez; recorrido Telegram de inicio a fin (recogida y domicilio), evidencias con fecha/entorno/orden anonimizada, no secretos. No aprobar GO mientras haya cualquiera de los recorridos pendientes. No merge, despliegue, LIVE, transferencias ni payouts por esta documentación.
