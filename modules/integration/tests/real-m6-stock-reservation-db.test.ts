@@ -2998,7 +2998,7 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   const secondInput={cart:second.cart,review:{...review,id:id(),expires:Date.now()+240000},confirmed:true as const};
   await assert.rejects(preparation.prepare(buyer.sessionToken,secondInput),/PENDING_CHECKOUT_EXISTS/);
   await assert.rejects(config.integrationPool.query(`INSERT INTO tala_integration_v2.stripe_test_checkout_intents(m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id)
-   SELECT m4_customer_id,m1_buyer_id,$2,request_hash,store_id,branch_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1`,[pending.intentId,'native-food-pickup-'+id()]),/ux_native_food_buyer_pending/);
+   SELECT m4_customer_id,m1_buyer_id,$2,request_hash,store_id,branch_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1`,[pending.intentId,'native-food-pickup-'+id()]),/ux_food_pickup_buyer_pending/);
   assert.deepEqual(await physical(f.config,second),{m6:4,m1:4});
   assert.deepEqual(await restarted.recover(buyer.sessionToken),pending);
   const {issueNativeFoodPickupHostedLinkLab}=await import('../adapters/telegram-hosted-session-lab.js');
