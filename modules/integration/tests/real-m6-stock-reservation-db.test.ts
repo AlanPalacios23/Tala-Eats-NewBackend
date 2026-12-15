@@ -1416,6 +1416,19 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       process.env[proofKey]='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_FROZEN_PROOF_ONLY';
       await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,order,stock),/BOUND_MISMATCH/);
       assert.deepEqual((await verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,order,stock,true)).custom.coupon,application);
+      const nonissuanceKey='TALA_NATIVE_DELIVERY_COUPON_NONISSUANCE_APPROVAL',oldNonissuance=process.env[nonissuanceKey];
+      try{
+       delete process.env[nonissuanceKey];
+       await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,{...order,status:'awaiting_payment'},stock,'nonissuance'),/BOUND_MISMATCH/);
+       process.env[nonissuanceKey]='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_NONISSUANCE_ONLY';
+       assert.deepEqual((await verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,{...order,status:'awaiting_payment'},stock,'nonissuance')).custom.coupon,application);
+       await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,{...order,status:'received'},stock,'nonissuance'),/BOUND_MISMATCH/);
+       await schemaDb.query('SAVEPOINT coupon_release_proof');
+       try{
+        await schemaDb.query('INSERT INTO tala_integration_v2.crece_coupon_lab_releases(hold_id,operation_id) VALUES($1,$2)',[hold.holdId,intentId]);
+        await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,{...order,status:'awaiting_payment'},stock,'nonissuance'),/BOUND_MISMATCH/);
+       }finally{await schemaDb.query('ROLLBACK TO SAVEPOINT coupon_release_proof');}
+      }finally{if(oldNonissuance===undefined)delete process.env[nonissuanceKey];else process.env[nonissuanceKey]=oldNonissuance;}
       await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,{...intent,request_hash:'0'.repeat(64)},order,stock,true),/BOUND_MISMATCH/);
       await assert.rejects(verifyBoundNativeCustomDeliveryLab(schemaDb,f.config.restaurantsPool,intent,{...order,price_snapshot:{...order.price_snapshot,driverPayableMinor:'3499'}},stock,true));
      }finally{
