@@ -1261,7 +1261,7 @@ import {createZone,updateZone} from '../../locations/src/zones.js';
 import {saveTelegramDeliveryPlaceLab,listTelegramDeliveryPlacesLab,deleteTelegramDeliveryPlaceLab,previewTelegramDeliveryLab,confirmTelegramDeliveryEstimateLab} from '../adapters/telegram-delivery-estimate-lab.js';
 import {previewTelegramCanonicalDeliveryLab} from '../adapters/telegram-delivery-estimate-lab.js';
 import {simulateTelegramCanonicalDeliveryPaymentLab} from '../adapters/telegram-offline-payment-lab.js';
-test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip and revalidation',{skip:!enabled,timeout:120000},async()=>{
+test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip and revalidation',{skip:!enabled,timeout:180000},async()=>{
  assert.ok(process.env.LOCATIONS_CI_URL?.includes('/tala_locations_v2_test'),'M7 database required for delivery acceptance');
  const f=fixture(),locationsPool=new pg.Pool({connectionString:process.env.LOCATIONS_CI_URL,max:8}),paymentsPool=new pg.Pool({connectionString:process.env.PAYMENTS_CI_URL,max:8});
  const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY',TALA_DISTANCE_TARIFF_APPROVAL:'I_APPROVE_SYNTHETIC_DISTANCE_TARIFF_ONLY',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_NATIVE_DELIVERY_PREVIEW_ONLY',TALA_TELEGRAM_MODIFIER_PREVIEW_APPROVAL:'I_APPROVE_SYNTHETIC_MODIFIER_PREVIEW_ONLY',TALA_TELEGRAM_OFFLINE_PAYMENT_APPROVAL:'I_APPROVE_SYNTHETIC_OFFLINE_PAYMENT_CERTIFICATION_ONLY',TELEGRAM_STATE_DB_URL:urls.integration};
@@ -1609,6 +1609,8 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      await assert.rejects(cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,purchase.intentId,'cancel_before_issue'),/NONISSUANCE_CONFLICT/);
      assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
      assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='pending'",[purchase.paymentId])).rowCount,1);
+     const {requireVerifiedOrder}=await import('../adapters/telegram-operator-lab.js');
+     await assert.rejects(requireVerifiedOrder(cfg,purchase.orderId),/TELEGRAM_VERIFIED_TEST_PAYMENT_REQUIRED/);
      const {reconcileNativeDeliveryInboxLab,reconcileHostedPaidLab,reconcileHostedExpiredLab}=await import('../adapters/hosted-paid-reconcile-lab.js');
      const {createHostedTestClient}=await import('../adapters/hosted-test-client-lab.js');
      let providerMismatch=true,gets=0;
@@ -1651,6 +1653,56 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND payment_status='paid'",[purchase.orderId])).rowCount,1);
       assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
       assert.ok(gets>=2);
+      // Exercise the same hosted order, not a separate direct PI fixture.
+      // Scope dispatch to this exact order and one independent driver.
+      const operationalFlags={TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_DIGITAL_DELIVERY_ONLY',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'true'};
+      const operationalPrior=Object.fromEntries(Object.keys(operationalFlags).map(k=>[k,process.env[k]]));
+      Object.assign(process.env,operationalFlags);
+      try{
+       const merchant=await merchantM1(f.config,item),foreignMerchant=await merchantM1(f.config,s);
+       const driver=(await cfg.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Hosted Driver TEST',$2,'driver') RETURNING id",['hosted-driver-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
+       await cfg.ordersPool.query("INSERT INTO tala_core_v2.driver_profiles(account_id,approved,is_online,dispatch_heartbeat_at) VALUES($1,true,true,clock_timestamp())",[driver]);
+       const opBotId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,opBotToken=opBotId+':'+randomBytes(32).toString('base64url');
+       const opConfig={...cfg,botToken:opBotToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','123456788'])};
+       const proofFor=(n:number,sessionToken:string)=>{
+        const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:n})};
+        const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(opBotToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+        return {initData:new URLSearchParams({...data,hash}).toString(),sessionToken};
+       };
+       const mp=proofFor(123456789,merchant.sessionToken),dp=proofFor(987654321,await issueSession(cfg.ordersPool,driver)),fp=proofFor(123456788,foreignMerchant.sessionToken);
+       await linkTelegramOperatorLab(opConfig,mp);await linkTelegramOperatorLab(opConfig,dp);await linkTelegramOperatorLab(opConfig,fp);
+       await requireVerifiedOrder(cfg,purchase.orderId);
+       const before=await listTelegramOperatorOrdersLab(opConfig,mp,{details:true});
+       assert.ok(before.orders.some(o=>o.orderId===purchase.orderId));
+       assert.ok(!(await listTelegramOperatorOrdersLab(opConfig,fp)).orders.some(o=>o.orderId===purchase.orderId));
+       const row=(await cfg.ordersPool.query<{version:string}>('SELECT version::text FROM tala_core_v2.orders WHERE id=$1',[purchase.orderId])).rows[0]!;
+       let version=row.version;
+       await assert.rejects(advanceTelegramMerchantLab(opConfig,{...fp,orderId:purchase.orderId,target:'confirmed',expectedVersion:version,commandKey:id()}));
+       for(const target of ['confirmed','preparing','ready'] as const){
+        const result=await advanceTelegramMerchantLab(opConfig,{...mp,orderId:purchase.orderId,target,expectedVersion:version,commandKey:id()});
+        version=result.version;assert.equal(result.status,target);
+       }
+       const dispatchHost={authenticated:true,canDispatchStripeTest:true};
+       const batches=await Promise.all([dispatchVerifiedStripeTestOrder(cfg,dispatchHost,purchase.orderId,[driver]),dispatchVerifiedStripeTestOrder(cfg,dispatchHost,purchase.orderId,[driver])]);
+       assert.equal(batches.filter(x=>x.state==='offered').length,1);
+       const offers=await listTelegramDigitalOffersLab(opConfig,dp);
+       assert.equal(offers.offers.length,1);assert.equal(offers.offers[0]!.orderId,purchase.orderId);
+       const offerId=offers.offers[0]!.offerId;
+       const accepted=await Promise.all([respondTelegramDigitalOfferLab(opConfig,{...dp,offerId,accept:true}),respondTelegramDigitalOfferLab(opConfig,{...dp,offerId,accept:true})]);
+       assert.equal(accepted.filter(x=>!x.replayed).length,1);
+       const pickup=await advanceTelegramDigitalDeliveryLab(opConfig,{...dp,orderId:purchase.orderId,expectedVersion:String(accepted[0]!.version),commandKey:id(),target:'picked_up'});
+       const transit=await advanceTelegramDigitalDeliveryLab(opConfig,{...dp,orderId:purchase.orderId,expectedVersion:pickup.version,commandKey:id(),target:'on_the_way'});
+       await assert.rejects(issueLinkedStripeTestDeliveryPin(cfg,{sessionToken:other.sessionToken,orderId:purchase.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
+       const pin=await issueLinkedStripeTestDeliveryPin(cfg,{sessionToken:buyer.sessionToken,orderId:purchase.orderId});
+       const command={...dp,orderId:purchase.orderId,expectedVersion:transit.version,commandKey:id(),pin:pin.pin};
+       await assert.rejects(finishTelegramDigitalDeliveryLab(opConfig,{...command,commandKey:id(),pin:pin.pin==='10000000'?'10000001':'10000000'}),(e:unknown)=>e instanceof OrderServiceError&&e.code==='PIN_INVALID');
+       const delivered=await finishTelegramDigitalDeliveryLab(opConfig,command);
+       assert.equal(delivered.status,'delivered');assert.equal(delivered.cashCollected,false);
+       assert.equal((await finishTelegramDigitalDeliveryLab(opConfig,command)).replayed,true);
+       const terminal=(await cfg.ordersPool.query<{status:string;payment_status:string;events:number;consumed:boolean}>("SELECT o.status,o.payment_status,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=o.id AND event_type='order.delivered') AS events,h.pin_consumed_at IS NOT NULL AS consumed FROM tala_core_v2.orders o JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id WHERE o.id=$1",[purchase.orderId])).rows[0];
+       assert.deepEqual(terminal,{status:'delivered',payment_status:'paid',events:1,consumed:true});
+       assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
+      }finally{for(const [k,v] of Object.entries(operationalPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
       const item2=await setup(f.config,3,'Entrega terminal vencida DEMO '+id().slice(0,8),true),input2={...nativeInput,cart:item2.cart};
       const q2=await native.quote(buyer.sessionToken,input2);
       const p2=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:input2,review:q2.review,expectedTotalMinor:'7245',confirmed:true});
