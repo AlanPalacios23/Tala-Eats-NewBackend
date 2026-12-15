@@ -16,7 +16,7 @@ import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
 import {checkCouponApplicationLab,couponSettlementGuard} from './crece-coupon-consumption-lab.js';
 import {COUPON_ORDER_POLICY} from '../src/crece-coupon-order-policy.js';
-import {reserveHostedCustomizedStripeTestLabPickup,repairCommittedCustomHostedPickupLab} from './stripe-test-checkout-lab.js';
+import {reserveHostedCustomizedStripeTestLabPickup,repairCommittedCustomHostedPickupLab,repairCommittedNativeFoodDeliveryLab} from './stripe-test-checkout-lab.js';
 import {hostedCheckoutLabRequest,type CheckoutSnapshot} from '../../../src/modules/whatsapp/stripe-checkout-contract.ts';
 export type CheckoutPlanLabConfig=CatalogLabConfig&{paymentsPool:Pool,returnOrigin:string};
 async function check(pool:Pool,name:string){
@@ -217,4 +217,53 @@ async function repairOwnedCustomHostedWindow(config:CheckoutPlanLabConfig,input:
   if(conflicts.rowCount)throw Error('M11_CUSTOM_HOSTED_RECONCILIATION_REQUIRED');
   return await persistWindow(db,input,plan);
  }finally{if(locked)try{await db.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}db.release(destroy);}
+}
+
+/** Recover an existing owned delivery only; repair is explicit and uses the
+ * original M6 expiry and M8 operation. Never renew or issue provider sessions. */
+type NativeDeliveryPending={intentId:string;orderId:string;paymentId:string;totalMinor:string;checkoutExpiresAt:string;status:'awaiting_payment';delivery:true;testOnly:true;commercialReady:false;paymentConfirmed:false};
+export async function recoverOwnedNativeDeliveryLab(config:CheckoutPlanLabConfig,sessionToken:string,repair=false):Promise<NativeDeliveryPending|null>{
+ if(!hostedWindowEnabled()||process.env.TALA_HOSTED_NATIVE_DELIVERY_RESERVATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_RESERVATION_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('M13_NATIVE_DELIVERY_PLAN_DISABLED');
+ await Promise.all([check(config.usersPool,'tala_users_v2_test'),check(config.integrationPool,'tala_integration_v2_test')]);
+ const actor=await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['customer']});
+ const db=await config.integrationPool.connect();let buyer:string;
+ try{buyer=await resolveLinkedBuyer(config,sessionToken,db);}finally{db.release();}
+ const rows=(await config.integrationPool.query<{intent_id:string;m1_order_id:string|null;m8_payment_id:string|null;state:string;expires_at:Date|null;request_hash:string|null;window_payment_id:string|null}>(`
+ SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,i.state,w.expires_at,w.request_hash,w.payment_id AS window_payment_id
+ FROM tala_integration_v2.stripe_test_checkout_intents i LEFT JOIN tala_integration_v2.hosted_checkout_windows w USING(intent_id)
+ WHERE i.m1_buyer_id=$1 AND i.m4_customer_id=$2 AND i.idempotency_key ~ '^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+ AND i.state IN ('started','reserved','order_created','payment_created','review') LIMIT 2`,[buyer,actor.userId])).rows;
+ if(!rows.length)return null;
+ if(rows.length!==1)throw Error('M13_NATIVE_DELIVERY_RECONCILIATION_REQUIRED');
+ const row=rows[0]!;
+ if(row.state==='review')throw Error('M13_NATIVE_DELIVERY_RECONCILIATION_REQUIRED');
+ if(!row.expires_at&&!row.request_hash&&!row.window_payment_id){
+  if(!repair||process.env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_RECOVERY_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_WINDOW_RECOVERY_ONLY'||process.env.TALA_HOSTED_NATIVE_DELIVERY_WINDOW_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_WINDOW_ONLY')throw Error('M13_NATIVE_DELIVERY_RECONCILIATION_REQUIRED');
+  let orderId=row.m1_order_id,paymentId=row.m8_payment_id;
+  if(row.state!=='payment_created'||!orderId||!paymentId){
+   const recovered=await repairCommittedNativeFoodDeliveryLab(config,{sessionToken,intentId:row.intent_id});
+   orderId=recovered.orderId;paymentId=recovered.paymentId;
+  }
+  const input={sessionToken,orderId,paymentId,fulfillment:'delivery' as const};
+  const initial=await prepareOwnedCheckoutPlanLab(config,input);
+  if(initial.intentId!==row.intent_id)throw Error('M13_NATIVE_DELIVERY_RECONCILIATION_REQUIRED');
+  const c=await config.integrationPool.connect();let lock:string|undefined,locked=false,destroy=false;
+  try{
+   const current=(await c.query<{idempotency_key:string}>('SELECT idempotency_key FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1 AND m1_buyer_id=$2 AND m4_customer_id=$3',[row.intent_id,buyer,actor.userId])).rows[0];
+   if(!current)throw Error('M13_NATIVE_DELIVERY_RECONCILIATION_REQUIRED');
+   lock=buyer+'|'+current.idempotency_key;
+   await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);locked=true;
+   const conflicts=await c.query('SELECT 1 FROM tala_integration_v2.hosted_checkout_claims WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.hosted_checkout_sessions WHERE intent_id=$1 UNION ALL SELECT 1 FROM tala_integration_v2.table_signed_inbox WHERE intent_id=$1',[row.intent_id]);
+   if(conflicts.rowCount)throw Error('M13_NATIVE_DELIVERY_RECONCILIATION_REQUIRED');
+   const plan=await prepareOwnedCheckoutPlanLab(config,input);
+   if(plan.intentId!==row.intent_id||plan.request.body!==initial.request.body||plan.holdExpiresAt!==initial.holdExpiresAt)throw Error('M13_NATIVE_DELIVERY_RECONCILIATION_REQUIRED');
+   await persistWindow(c,input,plan);
+  }finally{if(locked)try{await c.query('SELECT pg_advisory_unlock(hashtextextended($1,7651))',[lock]);}catch{destroy=true;}c.release(destroy);}
+  return recoverOwnedNativeDeliveryLab(config,sessionToken,false);
+ }
+ if(row.state!=='payment_created'||!row.m1_order_id||!row.m8_payment_id||row.window_payment_id!==row.m8_payment_id||!row.expires_at||!row.request_hash||row.expires_at.getTime()<=Date.now())throw Error('M13_NATIVE_DELIVERY_RECONCILIATION_REQUIRED');
+ const plan=await prepareOwnedCheckoutPlanLab(config,{sessionToken,orderId:row.m1_order_id,paymentId:row.m8_payment_id,fulfillment:'delivery'});
+ const expiry=Math.floor(row.expires_at.getTime()/1000),body=new URLSearchParams(plan.request.body);body.set('expires_at',String(expiry));
+ if(plan.intentId!==row.intent_id||expiry+300!==Math.floor(Date.parse(plan.holdExpiresAt)/1000)||createHash('sha256').update(JSON.stringify([plan.request.idempotencyKey,body.toString()])).digest('hex')!==row.request_hash)throw Error('M13_NATIVE_DELIVERY_RECONCILIATION_REQUIRED');
+ return {intentId:row.intent_id,orderId:row.m1_order_id,paymentId:row.m8_payment_id,totalMinor:plan.snapshot.totalMinor,checkoutExpiresAt:row.expires_at.toISOString(),status:'awaiting_payment' as const,delivery:true as const,testOnly:true as const,commercialReady:false as const,paymentConfirmed:false as const};
 }
