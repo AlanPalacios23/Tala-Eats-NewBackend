@@ -1550,7 +1550,8 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      const metadata={order_id:purchase.orderId,m8_payment_id:purchase.paymentId},pi='pi_'+randomBytes(12).toString('hex');
      const intent={id:pi,object:'payment_intent',livemode:false,status:'succeeded',currency:'mxn',amount:7245,amount_received:7245,metadata};
      const event=sign('payment_intent.succeeded',intent);
-     const session=sign('checkout.session.completed',{id:'cs_test_'+randomBytes(12).toString('hex'),object:'checkout.session',livemode:false,status:'complete',payment_status:'paid',payment_intent:pi,currency:'mxn',amount_total:7245,expires_at:Math.floor(Date.parse(window.expiresAt)/1000),metadata});
+     const remote={id:'cs_test_'+randomBytes(12).toString('hex'),object:'checkout.session',livemode:false,mode:'payment',client_reference_id:purchase.orderId,status:'complete',payment_status:'paid',payment_intent:pi,currency:'mxn',amount_total:7245,expires_at:Math.floor(Date.parse(window.expiresAt)/1000),metadata};
+     const session=sign('checkout.session.completed',remote);
      assert.throws(()=>createNativeDeliverySignedInboxLab(cfg.integrationPool,{authenticated:true},secret),/INBOX_DISABLED/);
      const inbox=createNativeDeliverySignedInboxLab(cfg.integrationPool,authority,secret);
      const receive=(e:{raw:Buffer;signature:string})=>receiveNativeDeliveryWebhookIfScopedLab(cfg.integrationPool,authority,secret,e.raw,e.signature,inbox);
@@ -1570,6 +1571,41 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
      await assert.rejects(cancelUnissuedNativeFoodDeliveryLab(cfg,cancelHost,purchase.intentId,'cancel_before_issue'),/NONISSUANCE_CONFLICT/);
      assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
      assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='pending'",[purchase.paymentId])).rowCount,1);
+     const {reconcileNativeDeliveryInboxLab,reconcileHostedPaidLab,reconcileHostedExpiredLab}=await import('../adapters/hosted-paid-reconcile-lab.js');
+     const {createHostedTestClient}=await import('../adapters/hosted-test-client-lab.js');
+     let providerMismatch=true,gets=0;
+     const client=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{
+      assert.equal(options?.method,'GET');gets++;return Response.json(providerMismatch?{...remote,amount_total:7244}:remote);
+     }});
+     const terminalFlag=process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL;
+     try{
+      delete process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL;
+      await assert.rejects(reconcileNativeDeliveryInboxLab(cfg,client,authority,{intentId:purchase.intentId,secret}),/TERMINAL_DISABLED/);
+      process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL='I_APPROVE_ISOLATED_NATIVE_DELIVERY_TERMINAL_ONLY';
+      await assert.rejects(reconcileNativeDeliveryInboxLab(cfg,client,authority,{intentId:purchase.intentId,secret}));
+      assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='pending'",[purchase.paymentId])).rowCount,1);
+      providerMismatch=false;
+      await assert.rejects(reconcileHostedPaidLab(cfg,client,authority,{intentId:purchase.intentId,secret,fulfillment:'delivery',sessionEvent:{...recovered.sessionEvent,receivedAt:recovered.sessionEvent.receivedAt+1},intentEvent:recovered.intentEvent}),/RECEIPT_REQUIRED/);
+      const paid=await reconcileNativeDeliveryInboxLab(cfg,client,authority,{intentId:purchase.intentId,secret});assert.ok(paid&&'verified' in paid&&paid.verified===true);assert.equal(paid.status,'received');
+      assert.equal(await reconcileNativeDeliveryInboxLab(cfg,client,authority,{intentId:purchase.intentId,secret}),null);
+      assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='succeeded'",[purchase.paymentId])).rowCount,1);
+      assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND payment_status='paid'",[purchase.orderId])).rowCount,1);
+      assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
+      assert.ok(gets>=2);
+      const item2=await setup(f.config,3,'Entrega terminal vencida DEMO '+id().slice(0,8),true),input2={...nativeInput,cart:item2.cart};
+      const q2=await native.quote(buyer.sessionToken,input2);
+      const p2=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:input2,review:q2.review,expectedTotalMinor:'7245',confirmed:true});
+      const w2=await persistOwnedHostedWindowLab(planCfg,{sessionToken:buyer.sessionToken,orderId:p2.orderId,paymentId:p2.paymentId,fulfillment:'delivery'});
+      await cfg.integrationPool.query('INSERT INTO tala_integration_v2.hosted_checkout_claims(intent_id) VALUES($1)',[p2.intentId]);
+      const expiredRemote={...remote,id:'cs_test_'+randomBytes(12).toString('hex'),client_reference_id:p2.orderId,metadata:{order_id:p2.orderId,m8_payment_id:p2.paymentId},expires_at:Math.floor(Date.parse(w2.expiresAt)/1000),status:'expired',payment_status:'unpaid',payment_intent:null};
+      const expiry=sign('checkout.session.expired',expiredRemote);
+      const expiredClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{assert.equal(options?.method,'GET');return Response.json(expiredRemote);}});
+      assert.equal((await receive(expiry))?.recorded,true);
+      const canceled=await reconcileNativeDeliveryInboxLab(cfg,expiredClient,authority,{intentId:p2.intentId,secret});assert.equal(canceled?.status,'cancelled');
+      assert.equal((await reconcileHostedExpiredLab(cfg,expiredClient,authority,{intentId:p2.intentId,secret,fulfillment:'delivery',sessionEvent:expiry})).replayed,true);
+      assert.deepEqual(await physical(f.config,item2),{m6:3,m1:3});
+      assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='canceled'",[p2.paymentId])).rowCount,1);
+     }finally{if(terminalFlag===undefined)delete process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL;else process.env.TALA_HOSTED_NATIVE_DELIVERY_TERMINAL_APPROVAL=terminalFlag;}
     }finally{for(const [k,v] of Object.entries(beforeInbox)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
    }finally{if(cancelFlag===undefined)delete process.env.TALA_HOSTED_NATIVE_DELIVERY_NONISSUANCE_APPROVAL;else process.env.TALA_HOSTED_NATIVE_DELIVERY_NONISSUANCE_APPROVAL=cancelFlag;}
   }finally{for(const [k,v] of Object.entries(deliveryPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
