@@ -1704,6 +1704,36 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        const terminal=(await cfg.ordersPool.query<{status:string;payment_status:string;events:number;consumed:boolean}>("SELECT o.status,o.payment_status,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=o.id AND event_type='order.delivered') AS events,h.pin_consumed_at IS NOT NULL AS consumed FROM tala_core_v2.orders o JOIN tala_core_v2.order_handoffs h ON h.order_id=o.id WHERE o.id=$1",[purchase.orderId])).rows[0];
        assert.deepEqual(terminal,{status:'delivered',payment_status:'paid',events:1,consumed:true});
        assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
+       // G5: close the SAME hosted order using M3/M5/M10, not a direct PI
+       // fixture or a second purchase. Do not post a simulated bank payout.
+       const receipt=await readTelegramBuyerReceiptLab(config,{...cp,orderId:purchase.orderId});
+       assert.equal(receipt.status,'delivered');assert.equal(receipt.paymentStatus,'paid');
+       assert.equal(receipt.itemsMinor,'3500');assert.equal(receipt.serviceFeeMinor,'245');assert.equal(receipt.totalMinor,'7245');
+       await assert.rejects(readTelegramBuyerReceiptLab(config,{...op,orderId:purchase.orderId}));
+       const financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL,max:8}),notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL,max:8}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL,max:8});
+       try{
+        const keys={orders:{stripe01:randomBytes(32)},logistics:{stripe01:randomBytes(32)},payments:{stripe01:randomBytes(32)}} satisfies IssuerKeys;
+        const downstream={...cfg,financePool,notificationPool,analyticsPool,kid:'stripe01',keys};
+        const authority={authenticated:true,canRelayM1Outbox:true,canRecordHeldFinance:true},auditHost={authenticated:true,canAuditHeldFinance:true};
+        await assert.rejects(connectCompletedStripeTestDelivery(downstream,{...authority,canRecordHeldFinance:false},purchase.orderId),isError('M11_DELIVERY_HOST_FORBIDDEN'));
+        assert.equal((await auditCompletedDeliveryFinance(downstream,auditHost,[purchase.orderId])).entries[0]?.reason,'M3_ALLOCATION_MISSING');
+        const posted=await connectCompletedStripeTestDelivery(downstream,authority,purchase.orderId);
+        assert.equal(posted.paymentMethod,'stripe');assert.equal(posted.journalReplayed,false);assert.equal(posted.driverClaimReplayed,false);
+        assert.equal(posted.merchantPendingMinor,'2905');assert.equal(posted.driverPendingMinor,'3500');
+        assert.equal(posted.withdrawable,false);assert.equal(posted.externalTransfersEnabled,false);
+        const replay=await connectCompletedStripeTestDelivery(downstream,authority,purchase.orderId);
+        assert.equal(replay.journalId,posted.journalId);assert.equal(replay.driverClaimId,posted.driverClaimId);assert.equal(replay.duplicateEvent,true);assert.equal(replay.journalReplayed,true);assert.equal(replay.driverClaimReplayed,true);
+        assert.equal((await financePool.query("SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1 AND kind='allocation_held'",[purchase.orderId])).rowCount,1);
+        assert.equal((await financePool.query('SELECT 1 FROM tala_finance_v2.driver_held_claims WHERE order_id=$1 AND original_journal_id=$2',[purchase.orderId,posted.journalId])).rowCount,1);
+        const deliveredConsumers=await cfg.integrationPool.query<{consumer:string;state:string}>("SELECT consumer,state FROM tala_integration_v2.deliveries WHERE event_id=$1 AND consumer IN ('analytics','notifications') ORDER BY consumer",[posted.eventId]);
+        assert.deepEqual(deliveredConsumers.rows,[{consumer:'analytics',state:'delivered'},{consumer:'notifications',state:'delivered'}]);
+        const audit=await auditCompletedDeliveryFinance(downstream,auditHost,[purchase.orderId]);
+        assert.equal(audit.matched,1);assert.equal(audit.needsReview,0);assert.equal(audit.stripeTestBankUnsettledMinor,'7245');assert.equal(audit.cashCustodyUnsettledMinor,'0');
+        assert.equal(audit.merchantHeldMinor,'2905');assert.equal(audit.driverHeldMinor,'3500');assert.equal(audit.platformHeldMinor,'840');
+        assert.equal(audit.availableMinor,'0');assert.equal(audit.withdrawalsAuthorized,false);
+        assert.equal(audit.entries[0]?.stripeChargeState,'unposted');
+        assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
+       }finally{await Promise.all([financePool.end(),notificationPool.end(),analyticsPool.end()]);}
       }finally{for(const [k,v] of Object.entries(operationalPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
       const item2=await setup(f.config,3,'Entrega terminal vencida DEMO '+id().slice(0,8),true),input2={...nativeInput,cart:item2.cart};
       const q2=await native.quote(buyer.sessionToken,input2);
