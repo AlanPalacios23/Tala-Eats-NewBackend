@@ -1690,7 +1690,9 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        const offerId=offers.offers[0]!.offerId;
        const accepted=await Promise.all([respondTelegramDigitalOfferLab(opConfig,{...dp,offerId,accept:true}),respondTelegramDigitalOfferLab(opConfig,{...dp,offerId,accept:true})]);
        assert.equal(accepted.filter(x=>!x.replayed).length,1);
-       const pickup=await advanceTelegramDigitalDeliveryLab(opConfig,{...dp,orderId:purchase.orderId,expectedVersion:String(accepted[0]!.version),commandKey:id(),target:'picked_up'});
+       const assignment=accepted[0]!;
+       assert.ok('version' in assignment&&assignment.version&&assignment.status==='assigned');
+       const pickup=await advanceTelegramDigitalDeliveryLab(opConfig,{...dp,orderId:purchase.orderId,expectedVersion:String(assignment.version),commandKey:id(),target:'picked_up'});
        const transit=await advanceTelegramDigitalDeliveryLab(opConfig,{...dp,orderId:purchase.orderId,expectedVersion:pickup.version,commandKey:id(),target:'on_the_way'});
        await assert.rejects(issueLinkedStripeTestDeliveryPin(cfg,{sessionToken:other.sessionToken,orderId:purchase.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
        const pin=await issueLinkedStripeTestDeliveryPin(cfg,{sessionToken:buyer.sessionToken,orderId:purchase.orderId});
