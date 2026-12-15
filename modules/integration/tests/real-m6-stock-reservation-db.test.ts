@@ -1785,12 +1785,25 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        await assert.rejects(receiveNativeFoodRefundIfScopedLab(cfg,refundHost,secret,refundEvent.raw,'invalid'));
        const wrong=sign('refund.updated',{...refundObj,metadata:{m8_refund_id:id()}});
        await assert.rejects(receiveNativeFoodRefundIfScopedLab(cfg,refundHost,secret,wrong.raw,wrong.signature),/REFUND_SCOPE/);
+       const wrongAmount=sign('refund.updated',{...refundObj,amount:7244});
+       await assert.rejects(receiveNativeFoodRefundIfScopedLab(cfg,refundHost,secret,wrongAmount.raw,wrongAmount.signature),/REFUND_SCOPE/);
        assert.deepEqual(await physical(f.config,refundItem),{m6:2,m1:2});
+       assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND status='received' AND payment_status='paid'",[refundable.orderId])).rowCount,1);
        assert.equal((await receiveNativeFoodRefundIfScopedLab(cfg,refundHost,secret,refundEvent.raw,refundEvent.signature))?.handled,true);
        assert.equal((await receiveNativeFoodRefundIfScopedLab(cfg,refundHost,secret,refundEvent.raw,refundEvent.signature))?.handled,true);
        assert.deepEqual(await physical(f.config,refundItem),{m6:3,m1:3});
        const cancelled=(await cfg.ordersPool.query<{status:string;payment_status:string;events:number}>("SELECT status,payment_status,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=o.id AND event_type='order.cancelled') AS events FROM tala_core_v2.orders o WHERE id=$1",[refundable.orderId])).rows[0];
        assert.deepEqual(cancelled,{status:'cancelled',payment_status:'refunded',events:1});
+       const {readNativeFoodOrderLab,NATIVE_FOOD_ORDER_READ_APPROVAL}=await import('../adapters/telegram-native-food-order-read-lab.js');
+       const readFlag=process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL;
+       try{
+        process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL=NATIVE_FOOD_ORDER_READ_APPROVAL;
+        const reference=refundable.orderId.slice(0,8);
+        const receipt=await readNativeFoodOrderLab(planCfg,buyer.sessionToken,'delivery',reference);
+        assert.equal(receipt?.status,'cancelled');assert.equal(receipt?.paymentStatus,'refunded');assert.equal(receipt?.totalMinor,'7245');
+        assert.equal(await readNativeFoodOrderLab(planCfg,other.sessionToken,'delivery',reference),null);
+        assert.equal(await readNativeFoodOrderLab(planCfg,buyer.sessionToken,'pickup',reference),null);
+       }finally{if(readFlag===undefined)delete process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL;else process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL=readFlag;}
        assert.equal(refundPosts,1);
       }finally{if(refundFlag===undefined)delete process.env.TALA_HOSTED_NATIVE_FOOD_REFUND_APPROVAL;else process.env.TALA_HOSTED_NATIVE_FOOD_REFUND_APPROVAL=refundFlag;}
       const item2=await setup(f.config,3,'Entrega terminal vencida DEMO '+id().slice(0,8),true),input2={...nativeInput,cart:item2.cart};
