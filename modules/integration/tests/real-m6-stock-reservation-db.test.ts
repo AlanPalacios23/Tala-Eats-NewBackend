@@ -2745,6 +2745,23 @@ test('5I.2 coupon applied to canonical personalized pending order binds capacity
      assert.equal((await pool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[holdId])).rows[0]?.operation_id,intentId);
      assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[holdId])).rowCount,0);
     }finally{if(expiryFlag===undefined)delete process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL;else process.env.TALA_HOSTED_CUSTOM_PREORDER_EXPIRY_APPROVAL=expiryFlag;}
+    // A committed coupon purchase with missing pointers and expired stock
+    // must release both ledgers, never consume the coupon or create a session.
+    const {reserveHostedCustomizedStripeTestLabPickup,cancelUnissuedHostedCustomCheckoutLab}=await import('../adapters/stripe-test-checkout-lab.js');
+    const lostQuote=await createTelegramCustomizedCheckoutLab(cfg).preview(other.m4Id,abandonedInput);
+    const lostReview=await createTelegramCustomCheckoutEvidenceLab(cfg).record(other.m4Id,id(),abandonedInput,lostQuote.review);
+    const lost=await reserveHostedCustomizedStripeTestLabPickup(cfg,{m4SessionToken:other.sessionToken,evidenceId:lostReview.evidenceId});
+    const lostApplication=(await pool.query<{hold_id:string}>('SELECT hold_id FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[lost.intentId])).rows[0]!;
+    await pool.query("UPDATE tala_integration_v2.stripe_test_checkout_intents SET state='reserved',m1_order_id=NULL,m8_payment_id=NULL WHERE intent_id=$1",[lost.intentId]);
+    const cancelHost={authenticated:true,canCancelUnissuedCustom:true};
+    await assert.rejects(cancelUnissuedHostedCustomCheckoutLab(cfg,cancelHost,lost.intentId,'expired'),/HOLD_STILL_ACTIVE/);
+    await config.restaurantsPool.query("UPDATE tala_restaurants_v2.order_stock_holds SET expires_at=clock_timestamp()-interval '1 minute' WHERE hold_id=$1",[lost.intentId]);
+    assert.equal((await cancelUnissuedHostedCustomCheckoutLab(cfg,cancelHost,lost.intentId,'expired')).replayed,false);
+    assert.equal((await cancelUnissuedHostedCustomCheckoutLab(cfg,cancelHost,lost.intentId,'expired')).replayed,true);
+    assert.deepEqual(await physical(config,row2),{m6:2,m1:2});
+    assert.equal((await pool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[lostApplication.hold_id])).rows[0]?.operation_id,lost.intentId);
+    assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[lostApplication.hold_id])).rowCount,0);
+    assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='canceled'",[lost.paymentId])).rowCount,1);
     for(const terminal of ['expired','paid'] as const){
      const payload={cart:{...row2.cart,lines:[{...row2.cart.lines[0]!,quantity:2}]},choices:[{variantId:row2.variantId,schemaDigest:schema2.schemaDigest,selections:[{groupId:'salsa',optionIds:['especial']}]}],couponCode:'LAB20'};
      const preview=await createTelegramCustomizedCheckoutLab(cfg).preview(other.m4Id,payload);
