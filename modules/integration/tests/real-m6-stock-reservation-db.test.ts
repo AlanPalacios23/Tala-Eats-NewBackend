@@ -1401,6 +1401,35 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
     }finally{await schemaDb.query('ROLLBACK').catch(()=>{});schemaDb.release();}
     await createCreceCouponReservationLab(f.config.integrationPool).release({storeId:s.storeId,ruleId:rule.ruleId,holdId:hold.holdId,operationId:id()});
     await assert.rejects(evidence.reserveCoupon(buyer.sessionToken,saved.operationId),/COUPON_HOLD_UNAVAILABLE/);
+    // Historical synthetic fixture: expired, bound discount, no M1/M8 writes.
+    const expiryFlags={TALA_NATIVE_DELIVERY_COUPON_PREORDER_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_PREORDER_EXPIRY_ONLY',TALA_HOSTED_NATIVE_DELIVERY_PREORDER_EXPIRY_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_PREORDER_EXPIRY_ONLY',TALA_HOSTED_NATIVE_DELIVERY_NONISSUANCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_NONISSUANCE_ONLY'};
+    const oldExpiry=Object.fromEntries(Object.keys(expiryFlags).map(k=>[k,process.env[k]]));
+    try{
+     Object.assign(process.env,expiryFlags);
+     const pool=f.config.integrationPool,op=id(),intentId=id(),holdId=id(),p=saved.snapshot;
+     if(!('coupon' in p))throw Error('missing coupon evidence');
+     const r=p.coupon,snapshot={...p,operationId:op,customization:{...p.customization,evidenceId:op}};
+     const stable=(v:unknown):unknown=>Array.isArray(v)?v.map(stable):v!==null&&typeof v==='object'?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>[k,stable(x)])):v;
+     const digest=createHash('sha256').update(JSON.stringify(stable(snapshot))).digest('hex');
+     const application={holdId,ruleId:r.ruleId,revision:r.revision,code:r.code,percentBps:r.percentBps,discountMinor:r.discountMinor,originalTotalMinor:r.originalTotalMinor,customerTotalMinor:r.customerTotalMinor,platformNetMinor:r.platformNetMinor};
+     const hash=createHash('sha256').update(JSON.stringify({storeId:p.cart.storeId,branchId:p.cart.branchId,lines:[...p.cart.lines].sort((a,b)=>a.variantId.localeCompare(b.variantId)),paymentMethod:'stripe_test',fulfillment:'delivery',deliveryAddress:'Destino ficticio A',deliveryPricing:p.pricing,customization:{...snapshot.customization,coupon:application},customHosted:true})).digest('hex');
+     await pool.query("INSERT INTO tala_integration_v2.native_food_custom_delivery_evidence(operation_id,m4_customer_id,m1_buyer_id,fingerprint,snapshot_digest,snapshot,reviewed_until,recorded_at) VALUES($1,$2,$3,$4,$5,$6::jsonb,clock_timestamp()-interval '1 minute',clock_timestamp()-interval '6 minutes')",[op,buyer.m4Id,buyer.buyerId,createHash('sha256').update(op).digest('hex'),digest,JSON.stringify(snapshot)]);
+     await pool.query("INSERT INTO tala_integration_v2.crece_coupon_lab_holds(id,rule_id,checkout_ref,operation_id,created_at,expires_at) VALUES($1,$2,$3,$3,clock_timestamp()-interval '6 minutes',clock_timestamp()+interval '8 minutes')",[holdId,r.ruleId,op]);
+     await pool.query("INSERT INTO tala_integration_v2.stripe_test_checkout_intents(intent_id,m4_customer_id,m1_buyer_id,idempotency_key,request_hash,store_id,branch_id,state,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,'started',clock_timestamp()-interval '6 minutes',clock_timestamp()-interval '6 minutes')",[intentId,buyer.m4Id,buyer.buyerId,'native-food-delivery-'+op,hash,s.storeId,s.branchId]);
+     await pool.query('INSERT INTO tala_integration_v2.covered_delivery_place_refs(intent_id,place_id,place_version) VALUES($1,$2,$3)',[intentId,p.placeId,p.placeVersion]);
+     await pool.query('INSERT INTO tala_integration_v2.crece_coupon_lab_applications(hold_id,evidence_id,delivery_evidence_id,intent_id,rule_id,actor_id,original_total_minor,discount_minor,customer_total_minor,platform_net_minor) VALUES($1,$2,$2,$3,$4,$5,$6,$7,$8,$9)',[holdId,op,intentId,r.ruleId,buyer.m4Id,r.originalTotalMinor,r.discountMinor,r.customerTotalMinor,r.platformNetMinor]);
+     const {expireUncommittedNativeFoodDeliveryLab}=await import('../adapters/stripe-test-checkout-lab.js');
+     const cfg={...f.config,paymentsPool},host={authenticated:true,canCancelNativeDeliveryUnissued:true};
+     delete process.env.TALA_NATIVE_DELIVERY_COUPON_PREORDER_EXPIRY_APPROVAL;
+     await assert.rejects(expireUncommittedNativeFoodDeliveryLab(cfg,host,intentId),/COUPON_EXPIRY_DISABLED/);
+     assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[holdId])).rowCount,0);
+     Object.assign(process.env,expiryFlags);
+     assert.equal((await expireUncommittedNativeFoodDeliveryLab(cfg,host,intentId)).state,'expired');
+     assert.equal((await expireUncommittedNativeFoodDeliveryLab(cfg,host,intentId)).replayed,true);
+     assert.equal((await pool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[holdId])).rows[0]?.operation_id,intentId);
+     assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[holdId])).rowCount,0);
+     assert.deepEqual(await physical(f.config,s),{m6:5,m1:5});
+    }finally{for(const [k,v] of Object.entries(oldExpiry)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
     await f.config.integrationPool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,2,$4)',[draftId,id(),owner,JSON.stringify({...proposal,percentBps:2000})]);
     await assert.rejects(native.confirm(buyer.sessionToken,discounted,discountedQuote.review),/COUPON_UNAVAILABLE/);
    }finally{for(const [k,v] of Object.entries(couponPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
