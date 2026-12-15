@@ -1,10 +1,10 @@
 // Private Stripe TEST receiver. No browser return URL is evidence of payment.
 import {setTimeout as delay} from 'node:timers/promises';
 import {createServer} from 'node:http';
-import {classifyDineInPublicRoute,validDineInPorts} from './dine-in-http-boundary.mjs';
+import {classifyDineInPublicRoute,validDineInPorts,nativeDeliveryMaintenanceRequested} from './dine-in-http-boundary.mjs';
 import {verifyM8TestSignature,ingestM8StripeTestWebhook,createM8StripeTestClient} from './m8-test-boundary.ts';
 import {createCipheriv,createDecipheriv,createHash,randomBytes,hkdfSync} from 'node:crypto';
-import {runDineInHostedRecoveryWorkerLab,runNativeFoodHostedRecoveryWorkerLab,runCustomHostedRecoveryWorkerLab} from './hosted-recovery-worker-lab.ts';
+import {runDineInHostedRecoveryWorkerLab,runNativeFoodHostedRecoveryWorkerLab,runCustomHostedRecoveryWorkerLab,runFoodDeliveryLocalMaintenanceLab} from './hosted-recovery-worker-lab.ts';
 import {createNativeFoodSignedInboxLab,receiveNativeFoodWebhookIfScopedLab,createCustomHostedSignedInboxLab,receiveCustomHostedWebhookIfScopedLab} from './telegram-native-food-signed-inbox-lab.ts';
 import {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation} from './stripe-test-checkout-lab.ts';
 import {readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
@@ -40,6 +40,7 @@ function enabled(){
 }
 export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort}){
  enabled();
+ const deliveryMaintenance=nativeDeliveryMaintenanceRequested(process.env,true);
  if(!/^whsec_[A-Za-z0-9_]{16,}$/.test(secret??'')||!validDineInPorts(port,staffPort,Number(process.env.TELEGRAM_MINIAPP_PORT)))
   throw Error('DINE_IN_WEBHOOK_CONFIG');
  const refunds=await createM8StripeTestClient({apiKey});
@@ -166,6 +167,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
   intervalMs:5000,signal:controller.signal,onFailure:failed}).catch(failed):null;
  const customWorker=customInbox?runCustomHostedRecoveryWorkerLab({config:c,client,host,webhookSecret:secret,
   intervalMs:5000,signal:controller.signal,onFailure:failed}).catch(failed):null;
+ const deliveryWorker=deliveryMaintenance?runFoodDeliveryLocalMaintenanceLab({config:c,host,intervalMs:5000,signal:controller.signal,onFailure:failed}).catch(failed):null;
  const timer=setInterval(()=>pool.query(`DELETE FROM tala_integration_v2.table_signed_inbox e
   WHERE (received_at_ms IS NULL AND expires_at<=clock_timestamp()) OR EXISTS (SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i
   WHERE i.intent_id=e.intent_id AND i.state IN ('verified','expired'))`).catch(failed),30000);
@@ -227,7 +229,7 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
    clearInterval(timer);
    controller.abort();
    await Promise.all([server,staffServer].filter(Boolean).map(s=>new Promise(resolve=>s.close(resolve))));
-   await Promise.all([worker,nativeWorker,customWorker]);
+   await Promise.all([worker,nativeWorker,customWorker,deliveryWorker]);
   }
  };
 }
