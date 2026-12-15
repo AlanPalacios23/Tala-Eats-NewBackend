@@ -1710,6 +1710,19 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        assert.equal(receipt.status,'delivered');assert.equal(receipt.paymentStatus,'paid');
        assert.equal(receipt.itemsMinor,'3500');assert.equal(receipt.serviceFeeMinor,'245');assert.equal(receipt.totalMinor,'7245');
        await assert.rejects(readTelegramBuyerReceiptLab(config,{...op,orderId:purchase.orderId}));
+       const {readNativeFoodOrderLab,NATIVE_FOOD_ORDER_READ_APPROVAL}=await import('../adapters/telegram-native-food-order-read-lab.js');
+       const readFlag=process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL;
+       try{
+        delete process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL;
+        await assert.rejects(readNativeFoodOrderLab(planCfg,buyer.sessionToken,'delivery'),/ORDER_READ_DISABLED/);
+        process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL=NATIVE_FOOD_ORDER_READ_APPROVAL;
+        const reference=purchase.orderId.slice(0,8);
+        const nativeReceipt=await readNativeFoodOrderLab(planCfg,buyer.sessionToken,'delivery',reference);
+        assert.equal(nativeReceipt?.orderId,purchase.orderId);assert.equal(nativeReceipt?.status,'delivered');assert.equal(nativeReceipt?.totalMinor,'7245');assert.equal(nativeReceipt?.paymentStatus,'paid');
+        assert.equal(await readNativeFoodOrderLab(planCfg,other.sessionToken,'delivery',reference),null);
+        assert.equal(await readNativeFoodOrderLab(planCfg,buyer.sessionToken,'pickup',reference),null);
+        await assert.rejects(readNativeFoodOrderLab(planCfg,buyer.sessionToken,'delivery','bad'),/REFERENCE_INVALID/);
+       }finally{if(readFlag===undefined)delete process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL;else process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL=readFlag;}
        const financePool=new pg.Pool({connectionString:process.env.FINANCE_CI_URL,max:8}),notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL,max:8}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL,max:8});
        try{
         const keys={orders:{stripe01:randomBytes(32)},logistics:{stripe01:randomBytes(32)},payments:{stripe01:randomBytes(32)}} satisfies IssuerKeys;
