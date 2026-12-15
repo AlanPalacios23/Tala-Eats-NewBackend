@@ -5,7 +5,7 @@ import {classifyDineInPublicRoute,validDineInPorts,nativeDeliveryMaintenanceRequ
 import {verifyM8TestSignature,ingestM8StripeTestWebhook,createM8StripeTestClient} from './m8-test-boundary.ts';
 import {createCipheriv,createDecipheriv,createHash,randomBytes,hkdfSync} from 'node:crypto';
 import {runDineInHostedRecoveryWorkerLab,runNativeFoodHostedRecoveryWorkerLab,runCustomHostedRecoveryWorkerLab,runFoodDeliveryLocalMaintenanceLab} from './hosted-recovery-worker-lab.ts';
-import {createNativeFoodSignedInboxLab,receiveNativeFoodWebhookIfScopedLab,createCustomHostedSignedInboxLab,receiveCustomHostedWebhookIfScopedLab} from './telegram-native-food-signed-inbox-lab.ts';
+import {createNativeFoodSignedInboxLab,receiveNativeFoodWebhookIfScopedLab,createCustomHostedSignedInboxLab,receiveCustomHostedWebhookIfScopedLab,receiveNativeDeliveryWebhookIfScopedLab} from './telegram-native-food-signed-inbox-lab.ts';
 import {requestFullStripeTestCancellation,reconcileFullStripeTestCancellation} from './stripe-test-checkout-lab.ts';
 import {readBuyerReceipt} from '../../../src/modules/orders/orders-read.ts';
 import {hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
@@ -94,6 +94,9 @@ export async function openTableSettlement(c,client,{secret,apiKey,port,staffPort
    if(native)return 204;
    const custom=await receiveCustomHostedWebhookIfScopedLab(pool,host,secret,raw,signature,customInbox);
    if(custom)return 204;
+   // Until the delivery reconciler is wired, known delivery events must
+   // fail closed (503), not be silently acknowledged by the table route.
+   await receiveNativeDeliveryWebhookIfScopedLab(pool,host,secret,raw,signature);
   }
   const paymentId=refund?(await c.paymentsPool.query(
    'SELECT r.payment_id FROM tala_payments_v2.stripe_test_refunds s JOIN tala_payments_v2.refunds r ON r.id=s.refund_id WHERE s.stripe_refund_id=$1',[obj.id])).rows[0]?.payment_id:obj.metadata?.m8_payment_id;
