@@ -76,6 +76,14 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    const fingerprint=mac(JSON.stringify(['native-food-delivery-v1',owner.actorId,cart,resolved,result]));
    return {result,fingerprint};
  }
+ async function verifyReview(sessionToken:string,input:Input,review:Review){
+   guard();
+   if(!review||Object.keys(review).sort().join('|')!=='expires|fingerprint|signature'||typeof review.fingerprint!=='string'||!hex.test(review.fingerprint)||typeof review.signature!=='string'||!hex.test(review.signature)||!Number.isSafeInteger(review.expires)||review.expires<=Date.now()||review.expires>Date.now()+REVIEW_TTL)throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_INVALID');
+   if(!timingSafeEqual(Buffer.from(mac(review.fingerprint+':'+review.expires),'hex'),Buffer.from(review.signature,'hex')))throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_INVALID');
+   const {result,fingerprint}=await calculate(sessionToken,input);
+   if(fingerprint!==review.fingerprint||review.expires<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_CHANGED');
+   return {...result,review,estimateConfirmed:true as const};
+ }
  return {
   async places(sessionToken:string){return (await owned(sessionToken)).places.map(p=>({id:p.id,version:p.version,label:p.data.label}));},
   async quote(sessionToken:string,input:Input){
@@ -84,12 +92,23 @@ export function createNativeFoodDeliveryPreviewLab(config:Config){
    return {...result,review:{fingerprint,expires,signature:mac(fingerprint+':'+expires)}};
   },
   async confirm(sessionToken:string,input:Input,review:Review){
-   guard();
-   if(!review||Object.keys(review).sort().join('|')!=='expires|fingerprint|signature'||typeof review.fingerprint!=='string'||!hex.test(review.fingerprint)||typeof review.signature!=='string'||!hex.test(review.signature)||!Number.isSafeInteger(review.expires)||review.expires<=Date.now()||review.expires>Date.now()+REVIEW_TTL)throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_INVALID');
-   if(!timingSafeEqual(Buffer.from(mac(review.fingerprint+':'+review.expires),'hex'),Buffer.from(review.signature,'hex')))throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_INVALID');
-   const {result,fingerprint}=await calculate(sessionToken,input);
-   if(fingerprint!==review.fingerprint||review.expires<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_CHANGED');
-   return {...result,review,estimateConfirmed:true};
+   return verifyReview(sessionToken,input,review);
+  },
+  /** Host-only bridge to the future reservation coordinator. Revalidate the
+   * complete signed review rather than accepting cart totals from chat.
+   * No M1/M6/M8 writes and no provider request. Customized delivery cannot
+   * be executed by a plain-order adapter, even if the totals happen to match. */
+  async prepareCheckout(sessionToken:string,input:Input,review:Review,expectedTotalMinor:string){
+   if(process.env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHECKOUT_PLAN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHECKOUT_PLAN_ONLY'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('TELEGRAM_NATIVE_DELIVERY_CHECKOUT_PLAN_DISABLED');
+   if(typeof expectedTotalMinor!=='string'||!/^[1-9][0-9]{0,8}$/.test(expectedTotalMinor))throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_INVALID');
+   const confirmed=await verifyReview(sessionToken,input,review);
+   if(confirmed.source!=='native_distance_lab_tariff'||!confirmed.pricing||confirmed.configured?.length||input.choices?.length)throw Error('TELEGRAM_NATIVE_DELIVERY_CHECKOUT_SCOPE');
+   if(confirmed.quote.totalMinor!==expectedTotalMinor)throw Error('TELEGRAM_NATIVE_DELIVERY_REVIEW_CHANGED');
+   // Stable operation identity derived only from the authenticated signed
+   // fingerprint. Re-signing an unchanged quote does not create a new key.
+   const id=mac('native-food-delivery-checkout-v1:'+review.fingerprint).slice(0,32);
+   const operationId=id.slice(0,8)+'-'+id.slice(8,12)+'-4'+id.slice(13,16)+'-8'+id.slice(17,20)+'-'+id.slice(20);
+   return Object.freeze({operationId,cart:normalizedCart(input.cart),placeId:confirmed.placeId,placeVersion:confirmed.placeVersion,expectedTotalMinor,expectedDistance:Object.freeze({tariffVersion:confirmed.pricing.tariffVersion,distanceMeters:confirmed.pricing.distanceMeters}),reviewExpires:review.expires,fulfillment:'delivery' as const,method:'hosted_checkout' as const,orderCreated:false as const,stockReserved:false as const,paymentConfirmed:false as const,providerSessionCreated:false as const,executable:false as const,commercialReady:false as const,testOnly:true as const});
   }
  };
 }
