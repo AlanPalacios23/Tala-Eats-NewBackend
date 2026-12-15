@@ -247,7 +247,6 @@ export async function advanceTelegramDigitalDeliveryLab(c:MerchantConfig,p:Digit
  const cmd=await deliveryCommand(c,p),result=await advanceDelivery(c.ordersPool,cmd,p.target);
  return {...result,version:String(result.version),...driverFlags};
 }
-
 /** Report only: preserve custody, order state, payment and stock. The
  * authenticated assigned driver can record a bounded reason for human review.
  * No cancellation, refund, reassignment, notification or delivery is implied. */
@@ -256,135 +255,7 @@ export async function reportTelegramDigitalDeliveryIncidentLab(c:MerchantConfig,
  const reasons=['customer_unreachable','unsafe_destination','vehicle_issue','damaged_order','other'];
  if(!reasons.includes(p.reason))throw Error('TELEGRAM_DELIVERY_INCIDENT_REASON_INVALID');
  const cmd=await deliveryCommand(c,p),key=validUuid(p.commandKey);
- const binding=await c.integrationPool.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id) JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id AND w.payment_id=i.m8_payment_id JOIN tala_integration_v2.hosted_checkout_claims q ON q.intent_id=i.intent_id WHERE i.m1_order_id=$1 AND i.state='verified' AND i.idempotency_key ~ '^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(c:MerchantConfig,p:DigitalCommand&{pin:string}){
- if(typeof p.pin!=='string'||!/^\d{8}$/.test(p.pin))throw Error('TELEGRAM_PIN_INVALID');
- const cmd=await deliveryCommand(c,p),result=await finishVerifiedStripeTestDelivery(c.ordersPool,cmd,p.pin);
- return {...result,version:String(result.version),...driverFlags};
-}
-export async function recordTelegramDigitalLocationLab(c:MerchantConfig,p:Proof&{orderId:string;latitude:number;longitude:number;accuracyMeters:number;sequence:string;observedAt:string}){
- const id=await digitalDriver(c,p),orderId=validUuid(p.orderId);
- if(typeof p.sequence!=='string'||!/^[1-9]\d{0,17}$/.test(p.sequence))throw Error('TELEGRAM_LOCATION_SEQUENCE_INVALID');
- await readOrderTimeline(c.ordersPool,id,'driver',orderId);
- await verifyStripeDelivery(c,orderId,['assigned','picked_up','on_the_way']);
- const result=await recordDriverLocation(c.ordersPool,id,{latitude:p.latitude,longitude:p.longitude,accuracyMeters:p.accuracyMeters,sequence:BigInt(p.sequence),observedAt:p.observedAt});
- return {...result,...driverFlags};
-}
-
-/** Read-only held accounting, never available or withdrawable funds. */
-export async function readTelegramOperatorBalanceLab(c:Config&{financePool:Pool},p:Proof){
- if(process.env.TALA_TELEGRAM_FINANCE_APPROVAL!=='I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY')throw Error('TELEGRAM_FINANCE_DISABLED');
- const actor=await association(c,p,'read');
- await check(c.financePool,'tala_finance_v2_test');
- if(actor.role==='driver'){
-  const balance:{pendingHeldMinor:string}=await readDriverHeldBalance(c.financePool,actor.id);
-  if(!/^(0|[1-9]\d*)$/.test(balance.pendingHeldMinor))throw Error('TELEGRAM_FINANCE_INVALID');
-  await association(c,p,'read');
-  return {role:'driver' as const,pendingMinor:balance.pendingHeldMinor,availableMinor:'0',currency:'MXN',withdrawable:false,testOnly:true,commercialReady:false};
- }
- const memberships=await c.ordersPool.query<{id:string;name:string}>(`SELECT r.id,r.name FROM tala_core_v2.restaurant_memberships m JOIN tala_core_v2.restaurants r ON r.id=m.restaurant_id WHERE m.member_id=$1::uuid AND m.is_active ORDER BY r.id LIMIT 21`,[actor.id]);
- if(memberships.rows.length>20)throw Error('TELEGRAM_FINANCE_SCOPE_LIMIT');
- const stores=[];
- for(const row of memberships.rows){
-  const b:{pendingMinor:string}=await readMerchantFinancialBalance(c.financePool,row.id);
-  if(!/^(0|[1-9]\d*)$/.test(b.pendingMinor))throw Error('TELEGRAM_FINANCE_INVALID');
-  stores.push({restaurant:row.name,pendingMinor:b.pendingMinor,availableMinor:'0'});
- }
- // Recheck the exact actor after the cross-module reads, not just the chat role.
- await association(c,p,'read');
- return {role:'merchant' as const,stores,pendingMinor:String(stores.reduce((n,b)=>n+BigInt(b.pendingMinor),0n)),availableMinor:'0',currency:'MXN',withdrawable:false,testOnly:true,commercialReady:false};
-}
-
-/** Explicit, short-lived order-scoped sharing; never exposes general driver GPS.
- * Only the last accepted M2 sequence is shared, not a location history.
- */
-export function telegramTrackingShareEnabled(){
- return telegramDigitalDeliveryEnabled()&&process.env.TALA_TELEGRAM_TRACKING_APPROVAL==='I_APPROVE_PRIVATE_LAB_ORDER_LOCATION_SHARE_ONLY';
-}
-export async function shareTelegramDeliveryLocationLab(c:MerchantConfig,p:Parameters<typeof recordTelegramDigitalLocationLab>[1]&{consent:true}){
- if(!telegramTrackingShareEnabled()||p.consent!==true)throw Error('TELEGRAM_LOCATION_SHARE_DISABLED');
- const actor=await association(c,p,'read');if(actor.role!=='driver')throw Error('TELEGRAM_DRIVER_ACTION_DENIED');
- const id=actor.id,orderId=validUuid(p.orderId);
- await readOrderTimeline(c.ordersPool,id,'driver',orderId);
- await verifyStripeDelivery(c,orderId,['on_the_way']);
- const result=await recordTelegramDigitalLocationLab(c,p);
- await association(c,p,'read');
- await verifyStripeDelivery(c,orderId,['on_the_way']);
- await c.integrationPool.query(`INSERT INTO tala_integration_v2.telegram_order_location_shares(order_id,driver_id,bot_id,subject_hash,sequence,expires_at)
- VALUES($1::uuid,$2::uuid,$3::bigint,$4,$5::bigint,clock_timestamp()+interval '90 seconds')
- ON CONFLICT(order_id) DO UPDATE SET driver_id=EXCLUDED.driver_id,bot_id=EXCLUDED.bot_id,subject_hash=EXCLUDED.subject_hash,sequence=EXCLUDED.sequence,expires_at=EXCLUDED.expires_at
- WHERE telegram_order_location_shares.sequence<EXCLUDED.sequence OR telegram_order_location_shares.driver_id<>EXCLUDED.driver_id`,[orderId,id,actor.botId,actor.hash,result.sequence]);
- return {...result,shared:true as const,expiresInSeconds:90};
-}
-export async function stopTelegramDeliveryLocationLab(c:MerchantConfig,p:Proof&{orderId:string}){
- const id=await driverSubject(c,p),orderId=validUuid(p.orderId);
- await c.integrationPool.query('DELETE FROM tala_integration_v2.telegram_order_location_shares WHERE order_id=$1::uuid AND driver_id=$2::uuid',[orderId,id]);
- return {shared:false as const,testOnly:true as const,commercialReady:false as const};
-}
-
-/** Driver-only destination projection. Never expose destinations on offers or
- * after delivery, never disclose another driver's location, no raw route points. */
-export async function readTelegramDriverRouteLab(c:MerchantConfig&{trackingRoute?:TrackingRouteOptions},p:Proof&{orderId:string}){
- const actor=await association(c,p,'read');
- if(actor.role!=='driver'||!telegramDigitalDeliveryEnabled())throw Error('TELEGRAM_DRIVER_ACTION_DENIED');
- const orderId=validUuid(p.orderId);
- const read=async()=>{
-  await association(c,p,'read');
-  await readOrderTimeline(c.ordersPool,actor.id,'driver',orderId);
-  await verifyStripeDelivery(c,orderId,['assigned','picked_up','on_the_way']);
-  const row=(await c.ordersPool.query<{status:string;delivery_address:string}>(`SELECT o.status,o.delivery_address FROM tala_core_v2.orders o JOIN tala_core_v2.order_driver_assignments a ON a.order_id=o.id WHERE o.id=$1 AND a.driver_id=$2 AND o.status IN ('assigned','picked_up','on_the_way') AND o.payment_method='stripe' AND o.payment_status='paid'`,[orderId,actor.id])).rows[0];
-  if(!row)throw Error('TELEGRAM_DRIVER_ACTION_DENIED');
-  return row;
- };
- const row=await read(),base={orderId,status:row.status,destination:row.delivery_address,etaMinutes:null as number|null,routeDistanceMeters:null as number|null,routeDiagram:null as RouteDiagram|StreetRouteMap|null,testOnly:true as const,commercialReady:false as const};
- const opts=c.trackingRoute;
- if(!opts||row.status!=='on_the_way'||!telegramTrackingShareEnabled()||process.env.TALA_OSRM_ROUTE_APPROVAL!=='I_APPROVE_LOCAL_LAB_ROUTE_PREVIEW_ONLY')return base;
- const share=async()=>(await c.integrationPool.query<{sequence:string}>("SELECT sequence::text FROM tala_integration_v2.telegram_order_location_shares WHERE order_id=$1 AND driver_id=$2 AND bot_id=$3::bigint AND subject_hash=$4 AND expires_at>clock_timestamp()",[orderId,actor.id,actor.botId,actor.hash])).rows[0];
- const fix=async(sequence:string)=>(await c.ordersPool.query<{lat:number;lon:number}>("SELECT round(latitude_micro/10000.0)::int AS lat,round(longitude_micro/10000.0)::int AS lon FROM tala_core_v2.driver_latest_locations WHERE driver_id=$1 AND sequence=$2::bigint AND observed_at>clock_timestamp()-interval '90 seconds'",[actor.id,sequence])).rows[0];
- const active=await share();if(!active)return base;const location=await fix(active.sequence);if(!location)return base;
- try{
-  await check(opts.locationsPool,'tala_locations_v2_test');
-  const ref=(await c.integrationPool.query<{place_id:string;place_version:number;m4_customer_id:string}>("SELECT r.place_id,r.place_version,i.m4_customer_id FROM tala_integration_v2.covered_delivery_place_refs r JOIN tala_integration_v2.stripe_test_checkout_intents i ON i.intent_id=r.intent_id WHERE i.m1_order_id=$1 AND i.state='verified'",[orderId])).rows[0];
-  if(!ref)return base;
-  const place=(await listPlaces(opts.locationsPool,opts.cipher,{actorId:ref.m4_customer_id})).find(x=>x.id===ref.place_id&&x.version===ref.place_version);
-  if(!place)return base;
-  const route=await opts.route({origin:{latitude:location.lat/100,longitude:location.lon/100},destination:place.data.point});
-  const diagram=opts.streetMap?await opts.streetMap(route.geometry)??projectRouteDiagram(route.geometry):projectRouteDiagram(route.geometry);
-  const current=await share();if(current?.sequence!==active.sequence||!await fix(active.sequence))return base;
-  const rechecked=await read();if(rechecked.status!=='on_the_way')return {...base,status:rechecked.status};
-  return {...base,etaMinutes:Math.max(1,Math.ceil(route.durationSeconds/60)),routeDistanceMeters:route.distanceMeters,routeDiagram:diagram};
- }catch{
-  // An ended assignment must not leave a destination visible after the call.
-  await read();return base;
- }
-}
-
-
-/** Require the SAME pre-existing identity in M1 membership and M6 staff.
- * A store mapping does not itself grant a staff permission. No dynamic grants. */
-export async function telegramMerchantPhotoLab(c:Config&{restaurantsPool:Pool;photoRoot:string},p:Proof,input:{action:'photo-products'}|{action:'photo-upload';storeId:string;productId:string;pngBase64:string}){
- if(process.env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL!=='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY')throw Error('TELEGRAM_MERCHANT_PHOTO_DISABLED');
- const s=await association(c,p,'read');if(s.role!=='merchant')throw Error('TELEGRAM_OPERATOR_ROLE_DENIED');
- await check(c.restaurantsPool,'tala_restaurants_v2_test');
- const memberships=await c.ordersPool.query<{restaurant_id:string}>('SELECT restaurant_id FROM tala_core_v2.restaurant_memberships WHERE member_id=$1 AND is_active ORDER BY restaurant_id LIMIT 21',[s.id]);
- if(memberships.rows.length>20)throw Error('TELEGRAM_MERCHANT_PHOTO_SCOPE');
- const stores=await c.integrationPool.query<{store_id:string}>('SELECT DISTINCT m6_store_id AS store_id FROM tala_integration_v2.branch_catalog_links WHERE m1_restaurant_id=ANY($1::uuid[]) ORDER BY m6_store_id LIMIT 21',[memberships.rows.map(x=>x.restaurant_id)]);
- if(stores.rows.length>20)throw Error('TELEGRAM_MERCHANT_PHOTO_SCOPE');
- const allowed=stores.rows.map(x=>x.store_id);
- if(input.action==='photo-products'){
-  const q=await c.restaurantsPool.query<{store_id:string;product_id:string;store_name:string;name:string;has_photo:boolean}>(`SELECT p.store_id,p.id AS product_id,s.display_name AS store_name,p.name,
-  EXISTS(SELECT 1 FROM tala_restaurants_v2.product_photos ph WHERE ph.store_id=p.store_id AND ph.product_id=p.id AND ph.status='ready' AND ph.is_primary) AS has_photo
-  FROM tala_restaurants_v2.products p JOIN tala_restaurants_v2.stores s ON s.id=p.store_id JOIN tala_restaurants_v2.store_staff m ON m.store_id=p.store_id AND m.actor_id=$1 AND m.role IN ('owner','manager','editor')
-  WHERE p.store_id=ANY($2::uuid[]) AND p.archived_at IS NULL ORDER BY s.display_name,p.name,p.id LIMIT 101`,[s.id,allowed]);
-  if(q.rows.length>100)throw Error('TELEGRAM_MERCHANT_PHOTO_SCOPE');
-  return {products:q.rows.map(x=>({storeId:x.store_id,productId:x.product_id,store:x.store_name,name:x.name,hasPhoto:x.has_photo})),testOnly:true as const,commercialReady:false as const};
- }
- const storeId=validUuid(input.storeId),productId=validUuid(input.productId);
- if(!allowed.includes(storeId)||typeof input.pngBase64!=='string'||input.pngBase64.length>174764||!(/^[A-Za-z0-9+/]+={0,2}$/.test(input.pngBase64)))throw Error('TELEGRAM_MERCHANT_PHOTO_DENIED');
- const bytes=Buffer.from(input.pngBase64,'base64');if(bytes.toString('base64')!==input.pngBase64)throw Error('TELEGRAM_MERCHANT_PHOTO_DENIED');
- const upload=await createTelegramCatalogPhotoUploadLab(c.restaurantsPool,c.photoRoot);
- return upload({actorId:s.id},{storeId,productId,contentType:'image/png',bytes,makePrimary:true});
-}
- ",[cmd.orderId]);
+ const binding=await c.integrationPool.query("SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id) JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=i.intent_id AND w.payment_id=i.m8_payment_id JOIN tala_integration_v2.hosted_checkout_claims q ON q.intent_id=i.intent_id WHERE i.m1_order_id=$1 AND i.state='verified' AND i.idempotency_key ~ '^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' ",[cmd.orderId]);
  if(binding.rowCount!==1)throw Error('TELEGRAM_DELIVERY_INCIDENT_SCOPE');
  const eventKey=createHmac('sha256','native-delivery-incident:v1').update(cmd.orderId+'|'+key).digest('hex');
  const db=await c.ordersPool.connect();
