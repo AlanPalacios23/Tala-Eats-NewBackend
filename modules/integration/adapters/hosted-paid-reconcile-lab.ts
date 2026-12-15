@@ -41,9 +41,9 @@ async function verifyCustomTerminal(c:Config,db:PoolClient,id:string,row:CustomI
 }
 const deliveryKey=/^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 async function verifyDeliveryTerminal(c:Config,db:Pool|PoolClient,id:string,row:CustomIntent&{request_hash:string},order:{restaurant_id:string;buyer_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null},hold:NonNullable<Awaited<ReturnType<typeof inspectM6StockHold>>>){
- if(!deliveryKey.test(row.idempotency_key)||Math.floor(Date.parse(hold.expiresAt)/1000)-300!==row.expires||(hold.state==='confirmed'?hold.orderId!==row.m1_order_id:hold.orderId!==null)||typeof order.delivery_address!=='string'||!order.delivery_address.startsWith('Destino ficticio ')||order.price_snapshot.customizationEvidenceId!==undefined||order.price_snapshot.tipMinor!=='0'||await hasStripeTestRefundFence(c.ordersPool,row.m1_order_id))throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
+ if(!deliveryKey.test(row.idempotency_key)||Math.floor(Date.parse(hold.expiresAt)/1000)-300!==row.expires||(hold.state==='confirmed'?hold.orderId!==row.m1_order_id:hold.orderId!==null)||typeof order.delivery_address!=='string'||!order.delivery_address.startsWith('Destino ficticio ')||order.price_snapshot.customizationEvidenceId!==undefined||await hasStripeTestRefundFence(c.ordersPool,row.m1_order_id))throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
  const pricing=normalizeDeliveryPricing(order.price_snapshot.deliveryPricing as DeliveryPricingEvidence|undefined,'delivery');
- if(!pricing)throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
+ if(!pricing||order.price_snapshot.tipMinor!==(pricing.tipMinor??'0'))throw Error('M13_NATIVE_DELIVERY_TERMINAL_BINDING_REQUIRED');
  requireApprovedV4Snapshot(order.price_snapshot,'delivery',order.total_minor);
  await assertStoredM1OrderLines(c.ordersPool,row.m1_order_id,order.price_snapshot);
  const scoped=await c.ordersPool.query('SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND buyer_id=$2 AND idempotency_key=$3',[row.m1_order_id,row.m1_buyer_id,row.idempotency_key]);

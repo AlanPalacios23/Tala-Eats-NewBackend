@@ -58,6 +58,7 @@ function canonical(input:StripeLabOrderInput){
    lines:lines.map(x=>({productId:x.productId,quantity:x.quantity}))});
  }
  const deliveryPricing=fulfillment==='dine_in'?undefined:normalizeDeliveryPricing(input.deliveryPricing,fulfillment);
+ if(deliveryPricing?.tipMinor!==undefined&&!/^native-food-delivery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(input.idempotencyKey))throw new IntegrationError('M11_NATIVE_DELIVERY_TIP_SCOPE');
  const custom=input.customization;
  if(custom){
   if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_TELEGRAM_CUSTOM_ORDER_APPROVAL!=='I_APPROVE_SYNTHETIC_CUSTOM_PENDING_ORDER_ONLY'||fulfillment!=='pickup'||!Array.isArray(custom.lines)||custom.lines.length!==lines.length)throw Error('M11_CUSTOM_ORDER_DISABLED');
