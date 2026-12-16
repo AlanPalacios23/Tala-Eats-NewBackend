@@ -25,32 +25,32 @@
       "domain": "finance",
       "source": "feat/core-v2-unified",
       "path": "modules/finance",
-      "tree": "373fb333a8a03133b10e06829784de5b45569e09",
-      "note": "5I.2 explicit TEST coupon held allocation policy, original M3 tree 8018d6a39b216a9c234263f2979cd9d4fda88eac; no withdrawal. Post-lock reversal check at b1ffc9d; deterministic contention regression; historical SQL unchanged. Explicit additive dine-in held policy with 17/7 capped arithmetic, migration 010 and unit/DB regression; no payout; prior tree 1ba8abac713854fd7ad638c3ec1e2a59cd340a62. Additive 011 discounted delivery held policy, JS and SQL preserve full courier fare/tip; only four exact blobs changed; prior tree 4da0ff613eddc03354b9947c59cdb55b6d2c4f51. CI pending."
+      "tree": "55dd350196b416a2c080c5bac50a41811c90d9ca",
+      "note": "5I.2 explicit TEST coupon held allocation policy, original M3 tree 8018d6a39b216a9c234263f2979cd9d4fda88eac; no withdrawal. Post-lock reversal check at b1ffc9d; deterministic contention regression; historical SQL unchanged. Explicit additive dine-in held policy with 17/7 capped arithmetic, migration 010 and unit/DB regression; no payout; prior tree 1ba8abac713854fd7ad638c3ec1e2a59cd340a62. Additive 011 discounted delivery held policy, JS and SQL preserve full courier fare/tip; only four exact blobs changed; prior tree 4da0ff613eddc03354b9947c59cdb55b6d2c4f51. CI pending. SEC-04 audited lock added; previous tree 373fb333a8a03133b10e06829784de5b45569e09, lock blob 725130214799d0782952db8fdbdc71d801534c61."
     },
     {
       "id": "M4",
       "domain": "users",
       "source": "feat/core-v2-usuarios-foundation",
       "path": "modules/users",
-      "tree": "723ea1ba67bfac70c37aef8b89450bb29a8e8f55",
-      "note": "SEC-02 reviewed operator-scoped M4 auth: bind exact account and role under the auth transaction; atomic five-minute expiry, preserve default 12h contract. Previous tree f34c12b8d3460f690d4a8556e7952666faca2604; only src/auth.ts blob 99001e08047235fd007f1f7c74da6a493a34d03e changed. CI required. SEC-03: require MFA for scoped login and validate active enrollment and verified session on reviewed operator ports. Previous tree 68bd8213efa0d9b33d18fa1caacce75c44847f1a; only src/auth.ts blob f6c1fa5e34e70b1c6f37de42f46276e45786bf83 changed."
+      "tree": "6a9cf37ae3de0ae5b91d3ca25b52bda56fa0b9d3",
+      "note": "SEC-02 reviewed operator-scoped M4 auth: bind exact account and role under the auth transaction; atomic five-minute expiry, preserve default 12h contract. Previous tree f34c12b8d3460f690d4a8556e7952666faca2604; only src/auth.ts blob 99001e08047235fd007f1f7c74da6a493a34d03e changed. CI required. SEC-03: require MFA for scoped login and validate active enrollment and verified session on reviewed operator ports. Previous tree 68bd8213efa0d9b33d18fa1caacce75c44847f1a; only src/auth.ts blob f6c1fa5e34e70b1c6f37de42f46276e45786bf83 changed. SEC-04 audited lock added; previous tree 723ea1ba67bfac70c37aef8b89450bb29a8e8f55, lock blob 199d6ce0b62a837b7c97d0c3111ff06ab9f92011."
     },
     {
       "id": "M5",
       "domain": "notifications",
       "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/notifications",
-      "tree": "8a1f162ce00e32456c2600c12d54e318a4ff17b3",
-      "note": "RC5 bounded rollback-confirmed retry, post-commit best-effort inbox hints, deterministic priority claim return order, drained concurrent load tests."
+      "tree": "32de7f3e7e04c02a455bb44cc79fe5c3a3f4f16e",
+      "note": "RC5 bounded rollback-confirmed retry, post-commit best-effort inbox hints, deterministic priority claim return order, drained concurrent load tests. SEC-04 audited lock added; previous tree 8a1f162ce00e32456c2600c12d54e318a4ff17b3, lock blob eee960de923d4d5be15e27edeba0ffcdb53ff7a4."
     },
     {
       "id": "M6",
       "domain": "restaurants",
       "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/restaurants",
-      "tree": "ef525e3ecfa61afabcf0c5737c8829a42bad572c",
-      "note": "RC5 opt-in bounded rollback-confirmed retry for idempotent catalog stock adjustments; regression tests verify history and audit exactly once after lock timeout."
+      "tree": "222c17e4749302626804678bf53b6e1a1253a1d1",
+      "note": "RC5 opt-in bounded rollback-confirmed retry for idempotent catalog stock adjustments; regression tests verify history and audit exactly once after lock timeout. SEC-04 audited lock added; previous tree ef525e3ecfa61afabcf0c5737c8829a42bad572c, lock blob 3da9331387676f78a599c7e9b28ea16fbbb59b73."
     },
     {
       "id": "M7",
