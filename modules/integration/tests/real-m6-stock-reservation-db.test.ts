@@ -2399,7 +2399,18 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         assert.equal((await shareTelegramDeliveryLocationLab(opConfig,{...gps,sequence:'3',observedAt:new Date().toISOString(),consent:true})).shared,true);
        }finally{for(const [k,v] of Object.entries(trackingPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
        await assert.rejects(issueLinkedStripeTestDeliveryPin(cfg,{sessionToken:other.sessionToken,orderId:purchase.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
-       const pin=await issueLinkedStripeTestDeliveryPin(cfg,{sessionToken:buyer.sessionToken,orderId:purchase.orderId});
+       const pinFlags={TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_HANDOFF_ONLY',TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY'};
+       const pinPrior=Object.fromEntries(Object.keys(pinFlags).map(k=>[k,process.env[k]]));
+       const pin=await (async()=>{
+        try{
+         Object.assign(process.env,pinFlags);
+         const {issueNativeFoodHandoffPinLab}=await import('../adapters/telegram-native-food-order-read-lab.js');
+         assert.equal(await issueNativeFoodHandoffPinLab(planCfg,other.sessionToken,'delivery',purchase.orderId.slice(0,8)),null);
+         assert.equal(await issueNativeFoodHandoffPinLab(planCfg,buyer.sessionToken,'pickup',purchase.orderId.slice(0,8)),null);
+         const issued=await issueNativeFoodHandoffPinLab(planCfg,buyer.sessionToken,'delivery',purchase.orderId.slice(0,8));
+         assert.ok(issued);assert.equal(issued.fulfillment,'delivery');assert.equal(issued.expiresInSeconds,600);return issued;
+        }finally{for(const [k,v] of Object.entries(pinPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+       })();
        const command={...dp,orderId:purchase.orderId,expectedVersion:transit.version,commandKey:id(),pin:pin.pin};
        await assert.rejects(finishTelegramDigitalDeliveryLab(opConfig,{...command,commandKey:id(),pin:pin.pin==='10000000'?'10000001':'10000000'}),(e:unknown)=>e instanceof OrderServiceError&&e.code==='PIN_INVALID');
        const delivered=await finishTelegramDigitalDeliveryLab(opConfig,command);
@@ -4576,7 +4587,19 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
    for(const target of ['confirmed','preparing','ready'] as const){
     const result=await advanceTelegramMerchantLab(opConfig,{...mp,orderId:pending.orderId,target,expectedVersion:version,commandKey:id()});version=result.version;assert.equal(result.status,target);
    }
-   const pin=await issueTelegramDigitalPickupPinLab(opConfig,{...cp,orderId:pending.orderId});
+   const {issueNativeFoodHandoffPinLab}=await import('../adapters/telegram-native-food-order-read-lab.js');
+   const handoffFlag=process.env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL;
+   const pin=await (async()=>{
+    try{
+     delete process.env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL;
+     await assert.rejects(issueNativeFoodHandoffPinLab(config,buyer.sessionToken,'pickup',pending.orderId.slice(0,8)),/HANDOFF_DISABLED/);
+     process.env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL='I_APPROVE_ISOLATED_NATIVE_FOOD_HANDOFF_ONLY';
+     assert.equal(await issueNativeFoodHandoffPinLab(config,other.sessionToken,'pickup',pending.orderId.slice(0,8)),null);
+     const issued=await issueNativeFoodHandoffPinLab(config,buyer.sessionToken,'pickup',pending.orderId.slice(0,8));
+     assert.ok(issued);assert.equal(issued.fulfillment,'pickup');assert.equal(issued.expiresInSeconds,600);
+     return issued;
+    }finally{if(handoffFlag===undefined)delete process.env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL;else process.env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL=handoffFlag;}
+   })();
    const command={...mp,orderId:pending.orderId,expectedVersion:version,commandKey:id(),pin:pin.pin};
    const done=await finishTelegramDigitalPickupLab(opConfig,command);assert.equal(done.status,'delivered');
    const {readNativeFoodOrderLab}=await import('../adapters/telegram-native-food-order-read-lab.js');

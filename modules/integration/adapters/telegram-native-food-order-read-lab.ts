@@ -8,9 +8,12 @@ import {requireVerifiedOrder} from './telegram-operator-lab.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
 import {requireCommittedNativeCustomDeliveryLab} from './native-custom-delivery-evidence-lab.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
+import {issueLabDigitalPickupPin} from '../m1-extension/digital-pickup.js';
+import {issueLinkedStripeTestDeliveryPin} from './stripe-test-dispatch-lab.js';
+import {telegramDigitalDeliveryEnabled} from './telegram-operator-lab.js';
 import type {CheckoutPlanLabConfig} from './owned-checkout-plan-lab.js';
 export const NATIVE_FOOD_ORDER_READ_APPROVAL='I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY';
-export async function readNativeFoodOrderLab(c:CheckoutPlanLabConfig,sessionToken:string,mode:'pickup'|'delivery',reference?:string){
+async function resolveNativeFoodOrder(c:CheckoutPlanLabConfig,sessionToken:string,mode:'pickup'|'delivery',reference?:string){
  if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL!==NATIVE_FOOD_ORDER_READ_APPROVAL)throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
  if(!['pickup','delivery'].includes(mode)||(reference!==undefined&&(typeof reference!=='string'||!/^[a-f0-9]{8}$/.test(reference))))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_REFERENCE_INVALID');
  for(const [pool,name] of [[c.usersPool,'tala_users_v2_test'],[c.integrationPool,'tala_integration_v2_test'],[c.ordersPool,'tala_core_v2_test'],[c.paymentsPool,'tala_payments_v2_test'],[c.restaurantsPool,'tala_restaurants_v2_test']] as const){
@@ -27,7 +30,23 @@ export async function readNativeFoodOrderLab(c:CheckoutPlanLabConfig,sessionToke
   AND m1_order_id IS NOT NULL AND ($4::text IS NULL OR left(m1_order_id::text,8)=$4)
   ORDER BY created_at DESC,intent_id DESC LIMIT 2`,[actor.userId,buyer,pattern,reference??null])).rows;
  if(!rows.length||(reference&&rows.length!==1))return null;
- return readBoundNativeFoodOrderLab(c,actor.userId,buyer,rows[0]!,mode);
+ return {actorId:actor.userId,buyer,row:rows[0]!};
+}
+export async function readNativeFoodOrderLab(c:CheckoutPlanLabConfig,sessionToken:string,mode:'pickup'|'delivery',reference?:string){
+ const owned=await resolveNativeFoodOrder(c,sessionToken,mode,reference);
+ return owned?readBoundNativeFoodOrderLab(c,owned.actorId,owned.buyer,owned.row,mode):null;
+}
+/** Issue only for an explicitly identified, paid and ready own Food order.
+ * Native registration holds current Telegram consent; no raw PIN persistence here. */
+export async function issueNativeFoodHandoffPinLab(c:CheckoutPlanLabConfig,sessionToken:string,mode:'pickup'|'delivery',reference:string){
+ if(process.env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_HANDOFF_ONLY'||process.env.TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL!=='I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY'||(mode==='delivery'&&!telegramDigitalDeliveryEnabled()))throw Error('TELEGRAM_NATIVE_FOOD_HANDOFF_DISABLED');
+ if(typeof reference!=='string'||!/^[a-f0-9]{8}$/.test(reference))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_REFERENCE_INVALID');
+ const owned=await resolveNativeFoodOrder(c,sessionToken,mode,reference);
+ if(!owned)return null;
+ const receipt=await readBoundNativeFoodOrderLab(c,owned.actorId,owned.buyer,owned.row,mode);
+ if(receipt.paymentStatus!=='paid'||receipt.status!==(mode==='pickup'?'ready':'on_the_way'))throw Error('TELEGRAM_NATIVE_FOOD_HANDOFF_NOT_READY');
+ const result=mode==='pickup'?await issueLabDigitalPickupPin(c.ordersPool,owned.buyer,receipt.orderId):await issueLinkedStripeTestDeliveryPin(c,{sessionToken,orderId:receipt.orderId});
+ return {...result,fulfillment:mode,testOnly:true as const,commercialReady:false as const};
 }
 /** Internal read port: caller must already have authenticated both owner
  * bindings (native registration or the M4 session). No public entry. */

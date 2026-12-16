@@ -36,10 +36,11 @@ export function cleanNativeFoodBasket(value,restore=false,delivery=false){
  return out;
 }
 const keyboard={keyboard:[[{text:'Ver restaurantes para recoger'}],[{text:'Pedir a domicilio'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true};
-export function createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout,orderRead}){
+export function createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout,orderRead,handoffPin}){
  if(env?.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL!==NATIVE_FOOD_APPROVAL||typeof registration?.withCustomer!=='function'||!(allowed instanceof Set))throw Error('TELEGRAM_NATIVE_FOOD_DISABLED');
  if((pickupCheckout||env.TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL)&&(env.TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_CHAT_CHECKOUT_ONLY'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof pickupCheckout?.prepare!=='function'||typeof pickupCheckout?.recover!=='function'||typeof pickupCheckout?.issue!=='function'))throw Error('TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_DISABLED');
  if((orderRead||env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL)&&(env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof orderRead!=='function'))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
+ if((handoffPin||env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL)&&(env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_HANDOFF_ONLY'||env.TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL!=='I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY'||!orderRead||typeof handoffPin!=='function'))throw Error('TELEGRAM_NATIVE_FOOD_HANDOFF_DISABLED');
  const deliveryEnabled=env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHAT_CHECKOUT_ONLY';
  if((deliveryCheckout||env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL)&&(!deliveryEnabled||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||typeof deliveryPreview?.confirm!=='function'||typeof deliveryCheckout?.prepare!=='function'||typeof deliveryCheckout?.recover!=='function'||typeof deliveryCheckout?.issue!=='function'))throw Error('TELEGRAM_NATIVE_DELIVERY_CHAT_CHECKOUT_DISABLED');
  const customDeliveryEnabled=env.TALA_NATIVE_FOOD_CUSTOM_DELIVERY_CHAT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_CHAT_ONLY';
@@ -165,6 +166,18 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
       const current=cleanNativeFoodMode(session.nativeFoodMode);
       const orderIntent=normalizeCustomerText(update.message.text).match(/^(mi pedido|estado de mi pedido|donde esta mi pedido|ver comprobante|mi comprobante|comprobante)(?: #?([a-f0-9]{8}))?$/);
       if(current&&orderRead&&orderIntent)return {next:current,reply:await orderReply(token,current,orderIntent)};
+      const pinIntent=normalizeCustomerText(update.message.text).match(/^(?:mi pin|generar pin|pin de entrega|pin de recogida)(?: #?([a-f0-9]{8}))?$/);
+      if(current&&pinIntent){
+       const safe=text=>({next:current,reply:{text,protect_content:true}});
+       if(!handoffPin)return safe('El PIN de Food todavía no está habilitado en este piloto.');
+       if(!pinIntent[1])return safe('Escribe «Mi PIN» seguido de la referencia de ocho caracteres de tu pedido.');
+       try{
+        const result=await handoffPin(token,current,pinIntent[1]);
+        if(!result)return safe('No encontré ese pedido en tu cuenta de Food.');
+        if(result.testOnly!==true||result.commercialReady!==false||result.fulfillment!==current||!/^[0-9]{8}$/.test(result.pin??'')||!result.orderId?.startsWith(pinIntent[1])||result.expiresInSeconds!==600)throw Error('FOOD_PIN_INVALID');
+        return safe('PIN de '+(current==='pickup'?'recogida':'entrega')+' de prueba: '+result.pin+'\nVálido por 10 minutos. Compártelo únicamente al recibir tu pedido.');
+       }catch{return safe('No pude generar el PIN. Verifica que tu pedido esté pagado y listo para '+(current==='pickup'?'recoger.':'entregarse.'));}
+      }
       if(current==='delivery'&&deliveryPreview){
        const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,true)??{catalogCart:[]};
        const raw=update.message.text,t=normalizeCustomerText(raw);

@@ -141,7 +141,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    nativeFoodNoticesRequested(env,orderReadRequested&&(pickupRequested||deliveryRequested));
   }
   if(orderReadRequested&&(env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY'||(!pickupRequested&&!deliveryRequested)||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
-  let menu=null,tableChat=null,pickupCheckout,deliveryCheckout,orderRead;
+  let menu=null,tableChat=null,pickupCheckout,deliveryCheckout,orderRead,handoffPin;
   if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL){
    if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY')throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
    const {createTelegramDineInMenuLab}=await import('./telegram-dine-in-menu-lab.ts');
@@ -166,8 +166,9 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
     if(returnOrigin.protocol!=='https:'||returnOrigin.username||returnOrigin.password||returnOrigin.pathname!=='/'||returnOrigin.search||returnOrigin.hash)throw Error('TELEGRAM_CHECKOUT_RETURN_ORIGIN_INVALID');
     const planConfig={...menuConfig,returnOrigin:returnOrigin.origin};
     if(orderReadRequested){
-     const {readNativeFoodOrderLab}=await import('./telegram-native-food-order-read-lab.ts');
+     const {readNativeFoodOrderLab,issueNativeFoodHandoffPinLab}=await import('./telegram-native-food-order-read-lab.ts');
      orderRead=(sessionToken,mode,reference)=>readNativeFoodOrderLab(planConfig,sessionToken,mode,reference);
+     if(env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL)handoffPin=(sessionToken,mode,reference)=>issueNativeFoodHandoffPinLab(planConfig,sessionToken,mode,reference);
      if(foodNoticesRequested){
       const {createNativeFoodTelegramNotifier}=await import('./native-food-telegram-notices.mjs');
       notifyFoodOrders=createNativeFoodTelegramNotifier(planConfig,registration,allowed);
@@ -341,7 +342,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
   if(dispatchRequested&&(!settlement||!deliveryCheckout))throw Error('M11_NATIVE_DISPATCH_DISABLED');
   if(deliveryHeldRequested&&(!settlement||!deliveryCheckout))throw Error('M11_NATIVE_DELIVERY_HELD_WORKER_DISABLED');
   if(orderReadRequested&&(!orderRead||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
-  const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout,orderRead}):null;
+  const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout,orderRead,handoffPin}):null;
   if(foodNoticesRequested&&(!notifyFoodOrders||!settlement))throw Error('TELEGRAM_NATIVE_FOOD_NOTICES_DISABLED');
   const tableNotices=settlement?(await import('./dine-in-telegram-notices.mjs')).createDineInTelegramNotifier(config,registration,allowed):null;
   // Preserve the existing host callback; Food and table scopes remain independent.

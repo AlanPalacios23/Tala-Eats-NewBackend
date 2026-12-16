@@ -787,3 +787,24 @@ test('native delivery coupon uses signed net amount, invalidates changed code an
  const disabled=createNativeFoodEntry({env:{...config,TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_COUPON_CHAT_APPROVAL:undefined},allowed,registration,deliveryPreview,deliveryCheckout});
  assert.match((await disabled.handle(update('Recuperar pago'),port,restored)).text,/No pude verificar/);assert.equal(issues,2);
 });
+
+
+test('native Food handoff PIN is explicit, private, mode scoped and never persisted',async()=>{
+ const config={...env,CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY',TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_HANDOFF_ONLY',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY'};
+ let calls=0,deny=false;
+ const registration={withCustomer:async(u,work)=>work('native-token')},port={discover:async()=>{throw Error('NO_CATALOG_ACCESS');}};
+ const orderRead=async()=>null;
+ const handoffPin=async(token,mode,ref)=>{calls++;assert.equal(token,'native-token');assert.equal(ref,'55555555');if(deny)throw Error('NOT_READY');return {orderId:'55555555-5555-4555-8555-555555555555',pin:'12345678',expiresInSeconds:600,fulfillment:mode,testOnly:true,commercialReady:false};};
+ assert.throws(()=>createNativeFoodEntry({env:config,allowed,registration,orderRead}),/HANDOFF_DISABLED/);
+ const food=createNativeFoodEntry({env:config,allowed,registration,orderRead,handoffPin});
+ for(const mode of ['pickup','delivery']){
+  const session={role:'customer',nativeFoodMode:mode,nativeFoodBasket:{catalogCart:[]}},before=structuredClone(session);
+  const initial=calls;
+  assert.equal(await food.handle(update('Mi PIN 55555555',{chat:{type:'group',id:17}}),port,session),null);
+  assert.match((await food.handle(update('Mi PIN'),port,session)).text,/referencia/);assert.equal(calls,initial);
+  const result=await food.handle(update('Mi PIN 55555555'),port,session);
+  assert.equal(result.protect_content,true);assert.match(result.text,/12345678/);assert.equal(calls,initial+1);
+  assert.deepEqual(session,before);assert.ok(!JSON.stringify(session).includes('12345678'));
+  deny=true;assert.doesNotMatch((await food.handle(update('Mi PIN 55555555'),port,session)).text,/12345678/);deny=false;
+ }
+});
