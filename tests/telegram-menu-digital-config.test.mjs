@@ -20,3 +20,14 @@ test('optional Mini App configuration uses the runtime default port and rejects 
  ])assert.equal(inspectMenuDigitalConfig({...fixture(),...patch}).ready,false,JSON.stringify(patch));
  for(const patch of [{},{TELEGRAM_MINIAPP_URL:url},{TELEGRAM_MINIAPP_URL:url,TELEGRAM_MINIAPP_PORT:'18300'}])assert.equal(inspectMenuDigitalConfig({...fixture(),...patch}).ready,true);
 });
+
+test('shared Food + Menu profile requires complete reviewed isolated configuration and redacts secrets',async()=>{
+ const {FOOD_MENU_FLAGS,FOOD_MENU_DATABASES}=await import('../scripts/telegram-menu-digital-config.mjs');
+ const base=fixture(),env={...base,...FOOD_MENU_FLAGS,...Object.fromEntries(Object.entries(FOOD_MENU_DATABASES).map(([k,db])=>[k,'postgresql://tala_telegram_lab:fixture@127.0.0.1:15465/'+db])),TELEGRAM_NATIVE_FOOD_REVIEW_KEY:'d'.repeat(64),TELEGRAM_NATIVE_FOOD_LOCATION_KEY:'e'.repeat(64),TELEGRAM_NATIVE_FOOD_DELIVERY_REVIEW_KEY:'f'.repeat(64),TELEGRAM_NATIVE_DELIVERY_ANALYTICS_ORDERS_KEY:'1'.repeat(64),TELEGRAM_NATIVE_DELIVERY_ANALYTICS_LOGISTICS_KEY:'2'.repeat(64),TELEGRAM_NATIVE_DELIVERY_ANALYTICS_PAYMENTS_KEY:'3'.repeat(64),TELEGRAM_NATIVE_DELIVERY_ANALYTICS_KID:'lab-key',TELEGRAM_NATIVE_DELIVERY_DISPATCH_DRIVER_IDS:'11111111-1111-4111-8111-111111111111',TELEGRAM_NATIVE_FOOD_TARIFF_VERSION:'distance-lab-fixture',TELEGRAM_NATIVE_FOOD_TARIFF_BASE_MINOR:'2000',TELEGRAM_NATIVE_FOOD_TARIFF_PER_KM_MINOR:'500',TELEGRAM_NATIVE_FOOD_TARIFF_MAX_METERS:'5000'};
+ const result=inspectMenuDigitalConfig(env);assert.equal(result.profile,'food-menu-private-test');assert.equal(result.ready,true,JSON.stringify(result.checks.filter(x=>x.status!=='MATCH')));assert.equal(result.commercialReady,false);
+ for(const key of [...Object.keys(FOOD_MENU_FLAGS),...Object.keys(FOOD_MENU_DATABASES)]){const partial={...env};delete partial[key];assert.equal(inspectMenuDigitalConfig(partial).ready,false,key);}
+ for(const patch of [{TELEGRAM_NATIVE_FOOD_LOCATIONS_DB_URL:'postgresql://tala_telegram_lab:fixture@127.0.0.1:15445/tala_locations_v2_test'},{TELEGRAM_NATIVE_DELIVERY_ANALYTICS_PAYMENTS_KEY:env.TELEGRAM_NATIVE_DELIVERY_ANALYTICS_ORDERS_KEY},{TELEGRAM_NATIVE_FOOD_TARIFF_MAX_METERS:'999999'},{TELEGRAM_NATIVE_DELIVERY_DISPATCH_DRIVER_IDS:'invalid'},{CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'true'}])assert.equal(inspectMenuDigitalConfig({...env,...patch}).ready,false);
+ for(const key of ['TELEGRAM_NATIVE_FOOD_REVIEW_KEY','TELEGRAM_NATIVE_DELIVERY_ANALYTICS_PAYMENTS_KEY','TELEGRAM_NATIVE_FOOD_LOCATIONS_DB_URL'])assert.ok(!JSON.stringify(result).includes(env[key]));
+ assert.equal(inspectMenuDigitalConfig({...base,TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:FOOD_MENU_FLAGS.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL}).ready,false);
+ assert.equal(inspectMenuDigitalConfig(base).ready,true);
+});
