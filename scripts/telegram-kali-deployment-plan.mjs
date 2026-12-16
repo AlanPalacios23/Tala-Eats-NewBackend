@@ -96,7 +96,15 @@ try{
  }
  if(report.media!=='PRIVATE_ROOT')incomplete=true;
  const orders=connected.get('tala_core_v2_test'),restaurants=connected.get('tala_restaurants_v2_test');
- if(menuProfile){report.merchantScope='REQUIRES_AUTHENTICATED_M4_M1_M6_STAFF_PROBE';incomplete=true;}
+ if(foodProfile&&process.env.TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL){
+  try{
+   const {readReviewedOperatorManifest,inspectReviewedOperatorRoster}=await import('../modules/integration/adapters/telegram-independent-operator-runtime.mjs');
+   const {credentialMode,data}=await readReviewedOperatorManifest(process.env);if(!credentialMode)throw Error('MODE');
+   const roster=await inspectReviewedOperatorRoster(process.env,{botToken:process.env.TELEGRAM_BOT_TOKEN,allowed:new Set((process.env.TELEGRAM_TESTER_IDS??'').split(',')),usersPool:connected.get('tala_users_v2_test'),ordersPool:orders,restaurantsPool:restaurants,integrationPool:root},data);
+   report.operatorRoster=roster;report.merchantScope='ROSTER_SCOPE_MATCH_REQUIRES_AUTHENTICATED_PROBE';
+  }catch{report.operatorRoster={status:'ROSTER_SCOPE_DENIED'};report.merchantScope='CHECK_FAILED';}
+  incomplete=true;
+ }else if(menuProfile){report.merchantScope='REQUIRES_AUTHENTICATED_M4_M1_M6_STAFF_PROBE';incomplete=true;}
  else if(orders&&restaurants){
   try{
    const actors=(await orders.query("SELECT id FROM tala_core_v2.accounts WHERE email='telegram-demo-merchant@example.test' AND role='merchant' AND is_active")).rows;
