@@ -339,3 +339,20 @@ test('native cart renders each line once and distinguishes unavailable estimates
  assert.match(empty.text,/Aún no tienes productos/);
  assert.equal(empty.reply_markup.keyboard[0][0].text,'Ver menú');
 });
+
+test('RC1 menu callback security rejects forged sender, bot, forwarded message, time and malformed payload',async()=>{
+ const {nativeSelectionCallback}=await import('../src/modules/telegram/native-menu-selection.mjs');
+ const base={update_id:10,callback_query:{id:'fixture',data:'native:set:1:0123abcd:10',from:{id:123,is_bot:false},message:{message_id:4,date:100,chat:{id:123,type:'private'},from:{id:999,is_bot:true}}}};
+ const allowed=new Set(['123']);
+ const variants=[
+  u=>u.update_id=-1,u=>u.update_id=1.5,u=>u.callback_query.id='',u=>u.callback_query.id='x'.repeat(129),
+  u=>u.callback_query.from.id=456,u=>u.callback_query.from.is_bot=true,
+  u=>u.callback_query.message.chat.id=456,u=>u.callback_query.message.chat.type='group',
+  u=>u.callback_query.message.from.id=998,u=>u.callback_query.message.from.is_bot=false,
+  u=>u.callback_query.message.forward_origin={type:'user'},u=>u.callback_query.message.is_automatic_forward=true,
+  u=>u.callback_query.message.date=162,u=>u.callback_query.message.date=-199,
+  ...['native:set:0:0123abcd:10','native:set:7:0123abcd:10','native:set:1:0123abcd:101','native:set:1:0123abcd:0','native:set:1:0123abcd','native:remove:1:0123abcd:10','native:set:1:0123abcd:10 extra','native:review:5:0123abcd'].map(data=>u=>u.callback_query.data=data)
+ ];
+ for(const mutate of variants){const u=structuredClone(base);mutate(u);assert.equal(nativeSelectionCallback(u,999,allowed,101000),null,JSON.stringify(u));}
+ assert.equal(nativeSelectionCallback(base,999,allowed,101000).message.text,'Elegir 1 0123abcd cantidad 10');
+});
