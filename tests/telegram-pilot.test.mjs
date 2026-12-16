@@ -1671,3 +1671,42 @@ test('independent operator login HTTP accepts only existing credentials and retu
   assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'queue'})).status,403);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+// Local HTTP security matrix. No external traffic or real account credentials.
+test('RC1 hostile Mini App requests never reach Food customer or operator mutation ports',async()=>{
+ const {request}=await import('node:http');
+ const token='synthetic-token',id=123456789,other=987654321,origin='https://telegram.example.test';
+ const sessions=new Map([[id,{role:'merchant',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'}}],[other,{role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'}}]]);
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL:'I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let calls=0,authorized=true,revokeAtExecution=false;
+ const port={authorize:async()=>authorized,run:async()=>{calls++;return {orders:[],testOnly:true,commercialReady:false}}};
+ const server=createMiniAppServer({token,allowed:new Set([String(id),String(other)]),state:{get:who=>sessions.get(who)??{}},serialize:async fn=>{if(revokeAtExecution)authorized=false;return fn();},independentOperator:{port,origin}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const url='http://127.0.0.1:'+server.address().port+'/telegram/api/operator',valid=signedMiniData(token,id),base={initData:valid,role:'merchant',action:'queue'};
+  const send=(payload,{site=origin,host='telegram.example.test',type='application/json',method='POST',raw=false}={})=>new Promise((resolve,reject)=>{
+   const body=raw?payload:JSON.stringify(payload);const req=request(url,{method,headers:{Host:host,Origin:site,'Content-Type':type,'Content-Length':Buffer.byteLength(body)}},res=>{const chunks=[];res.on('data',v=>chunks.push(v));res.on('end',()=>resolve({status:res.statusCode,body:Buffer.concat(chunks).toString()}));});req.on('error',reject);req.end(body);
+  });
+  const bad=[
+   [{...base,initData:'invalid'},401],[{...base,initData:valid+'&auth_date=1'},401],[{...base,initData:signedMiniData('wrong-token',id)},401],
+   [{...base,initData:signedMiniData(token,111222333)},401],[{...base,initData:signedMiniData(token,id,Math.floor(Date.now()/1000)-301)},401],
+   [{...base,initData:signedMiniData(token,id,Math.floor(Date.now()/1000)+60)},401],[{...base,initData:signedMiniData(token,other)},403],
+   [{...base,role:'driver',action:'presence'},403],[{...base,role:'admin'},403],[{...base,action:'delivery-finish'},403],
+   ...['actorId','sessionToken','m4SessionToken','restaurantId','totalMinor','paymentStatus','commercialReady','orderId','roleOverride','__proto__'].map(k=>[{...base,[k]:'forged'},400]),
+   ...['refund','payout','admin','constructor','__proto__','toString'].map(action=>[{...base,action},400])
+  ];
+  for(const [payload,status] of bad){const result=await send(payload);assert.equal(result.status,status,JSON.stringify(payload));assert.doesNotMatch(result.body,/synthetic-token|sessionToken|m4SessionToken|forged/);}
+  assert.equal((await send(base,{site:'https://wrong.example.test'})).status,403);
+  assert.equal((await send(base,{host:'wrong.example.test'})).status,403);
+  assert.equal((await send(base,{type:'text/plain'})).status,415);
+  assert.equal((await send(base,{method:'PUT'})).status,404);
+  assert.equal((await send('{invalid',{raw:true})).status,409);
+  assert.equal((await send({...base,oversize:'x'.repeat(13000)})).status,413);
+  assert.equal(calls,0);
+  // Simulate revocation after the request passed ingress, before dispatch.
+  revokeAtExecution=true;assert.equal((await send(base)).status,403);assert.equal(calls,0);
+  revokeAtExecution=false;authorized=true;
+  assert.equal((await send(base)).status,200);assert.equal(calls,1);
+ }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});

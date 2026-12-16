@@ -29,3 +29,10 @@ test('native delivery recovery cannot start without terminal, inbox and local ma
  assert.throws(()=>nativeDeliveryRecoveryRequested(env,false),/RECOVERY_DISABLED/);
  for(const key of Object.keys(env))assert.throws(()=>nativeDeliveryRecoveryRequested({...env,[key]:'invalid'},true),/DISABLED/);
 });
+
+test('RC1 public table boundary rejects alternate encodings, methods and unsafe return identifiers',()=>{
+ const targets=['/mesa/personal','/mesa/personal?role=admin','/mesa/personal/','/mesa/%70ersonal','/mesa%2fpersonal','/mesa%252fpersonal','/mesa/personal%00','/checkout/resultado?session_id=cs_test_fixture123&session_id=cs_test_fixture456','/checkout/resultado?session_id=cs_test_fixture123%26next%3D%2Fmesa','/checkout/resultado?session_id=cs_live_fixture123','/checkout/resultado?session_id=cs_test_short','/checkout/cancelado?next=/mesa/personal','/stripe/test/mesa/','/stripe/test/mesa?ignored=1','/stripe/test/%6desa','/stripe/test/mesa#fragment','/stripe/test/mesa%00','/admin-lab/','/telegram/api/operator','/checkout/resultado?session_id=cs_test_'+('x'.repeat(257))];
+ for(const target of targets)for(const method of ['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(route(method,target),null,method+' '+target);
+ for(const method of ['PUT','PATCH','DELETE','HEAD','OPTIONS'])for(const target of ['/stripe/test/mesa','/checkout/resultado','/checkout/cancelado'])assert.equal(route(method,target),null);
+ assert.equal(route('POST','/stripe/test/mesa'),'webhook');assert.equal(route('GET','/checkout/resultado?session_id=cs_test_fixture123'),'result');
+});
