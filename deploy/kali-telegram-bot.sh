@@ -133,7 +133,7 @@ case "${1:---help}" in
     export NODE_ENV=test CORE_V2_INTEGRATION_RUNTIME=isolated-lab CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED=false
   fi
   # Parse the real environment rather than relying on a line prefix in pilot.env.
-  local_profile="$(node --env-file="$CFG" --input-type=module -e 'console.log(process.env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL||process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL||Object.keys(process.env).some(k=>/^(?:TALA_TELEGRAM_NATIVE_FOOD_|TALA_NATIVE_FOOD_|TALA_NATIVE_DELIVERY_COUPON_|TALA_HOSTED_NATIVE_DELIVERY_)/.test(k)&&Boolean(process.env[k]))?"menu-digital":"legacy")')"
+  local_profile="$(node --env-file="$CFG" --input-type=module -e 'import {requiresReviewedPrivateStart} from "./scripts/telegram-menu-digital-config.mjs"; console.log(requiresReviewedPrivateStart(process.env)?"menu-digital":"legacy")')"
   if [[ "$local_profile" == menu-digital ]]; then
     node --env-file="$CFG" "$ROOT/scripts/telegram-menu-digital-start-gate.mjs" || fail MENU_DIGITAL_GO_EVIDENCE_REQUIRED
   fi

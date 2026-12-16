@@ -10,7 +10,7 @@ import {homedir} from 'node:os';
 import {resolve,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseEnv} from 'node:util';
-import {inspectMenuDigitalConfig} from './telegram-menu-digital-config.mjs';
+import {inspectMenuDigitalConfig,requiresReviewedPrivateStart} from './telegram-menu-digital-config.mjs';
 const sha=/^[a-f0-9]{40}$/,hash=/^[a-f0-9]{64}$/;
 export const REQUIRED_EVIDENCE=Object.freeze(['ci','inventory','migrations','backup-integrity','restore','merchant-scope','network-isolation','pm2-single-instance']);
 const deny=()=>{throw Error('MENU_DIGITAL_START_GATE_DENIED');};
@@ -57,12 +57,23 @@ export async function verifyPrivateStart({directory,source,env,now=Date.now()}){
  const record=JSON.parse((await privateFile(join(reviewDir,'review.json'),uid,128*1024)).toString('utf8'));
  return assessStartEvidence(record,{source,configSha256:hashBytes(config),now,evidenceHashes,profile:reviewedConfig.profile});
 }
+// The PM2 wrapper is not a security boundary: check the reviewed source and
+// configuration in the actual child on every initial start or restart.
+const repositoryRoot=resolve(fileURLToPath(new URL('..',import.meta.url)));
+export async function verifyReviewedRuntimeStart({env=process.env,directory=join(homedir(),'.config','tala-telegram'),root=repositoryRoot,now=Date.now()}={}){
+ if(!requiresReviewedPrivateStart(env))return null;
+ try{
+  if(Number(process.versions.node.split('.')[0])!==24)deny();
+  const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+  if(git('rev-parse','--show-toplevel')!==await realpath(root)||git('status','--porcelain','--untracked-files=no'))deny();
+  return await verifyPrivateStart({directory,source:git('rev-parse','HEAD'),env,now});
+ }catch{throw Error('TELEGRAM_PRIVATE_START_REVIEW_REQUIRED');}
+}
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  try{
   if(process.argv.length!==2||Number(process.versions.node.split('.')[0])!==24)deny();
-  const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
-  if(git('status','--porcelain','--untracked-files=no'))deny();
-  const source=git('rev-parse','HEAD');
-  console.log(JSON.stringify(await verifyPrivateStart({directory:join(homedir(),'.config','tala-telegram'),source,env:process.env})));
+  const result=await verifyReviewedRuntimeStart();
+  if(!result)deny();
+  console.log(JSON.stringify(result));
  }catch{console.error('MENU_DIGITAL_START_GATE_DENIED');process.exitCode=1;}
 }
