@@ -49,7 +49,7 @@ async function main(){
  let tail=Promise.resolve(),pending=0;
  const serialize=async(fn)=>{if(pending>=16)throw Error('TELEGRAM_OPERATION_BUSY');pending++;const run=tail.then(fn);tail=run.catch(()=>{});try{return await run;}finally{pending--;}};
  const visualCatalogEnabled=Boolean(demoAccount&&catalog?.port&&typeof state.commitCatalog==='function');
- const server=mini?createMiniAppServer({token,allowed,state,access,serialize,mini,notify:demoAccount?.port.offlinePaymentEnabled&&allowed.size===1?async(chatId,message)=>{await api('sendMessage',{chat_id:chatId,...message});console.log('TELEGRAM_PRIVATE_NOTICE_SENT');}:undefined,catalogPort:visualCatalogEnabled?catalog.port:undefined,...(demoAccount?{demoAccount:{port:demoAccount.port,operator:demoAccount.operator,origin:new URL(mini.url).origin}}:{})}):null;
+ const server=mini?createMiniAppServer({token,allowed,state,access,serialize,mini,notify:demoAccount?.port.offlinePaymentEnabled&&allowed.size===1?async(chatId,message)=>{await api('sendMessage',{chat_id:chatId,...message});console.log('TELEGRAM_PRIVATE_NOTICE_SENT');}:undefined,catalogPort:visualCatalogEnabled?catalog.port:undefined,...(demoAccount?{demoAccount:{port:demoAccount.port,operator:demoAccount.operator,origin:new URL(mini.url).origin}}:{}),...(nativeIdentity?.operator?{independentOperator:{port:nativeIdentity.operator,origin:new URL(mini.url).origin}}:{})}):null;
  if(server){server.requestTimeout=10000;server.headersTimeout=5000;await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(mini.port,'127.0.0.1',resolve);});console.log('TELEGRAM_MINIAPP_LOOPBACK=READY');}
  let noticeRun=null;
  const noticeTimer=nativeIdentity?.notifyTableOrders?setInterval(()=>{
