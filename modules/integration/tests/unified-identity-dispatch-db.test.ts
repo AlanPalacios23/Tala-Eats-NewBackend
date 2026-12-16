@@ -55,6 +55,20 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
  let state:{close:()=>Promise<void>;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>}|undefined;
  try{
   const owner=await account(usersPool,'merchant'),courier=await account(usersPool,'courier'),foreign=await account(usersPool,'customer');
+  const unverifiedOwnerSession=owner.session;
+  const {newTotpSecret,sealTotp,totpCode}=await import('../../users/src/totp.js');
+  const {requireLabOperatorMfa}=await import('../../users/src/auth.js');
+  const totpSecret=randomBytes(32);
+   const seedMfa=async(account:{id:string,email:string,session:string},role:'merchant'|'courier')=>{
+    const secret=newTotpSecret(),sealed=sealTotp(account.id,secret,totpSecret);
+    await usersPool.query("INSERT INTO tala_users_v2.user_totp(account_id,secret_iv_hex,secret_cipher_hex,secret_tag_hex,enabled_at,last_counter,failed_attempts) VALUES($1,$2,$3,$4,clock_timestamp(),-1,0)",[account.id,sealed.iv,sealed.cipher,sealed.tag]);
+    let last=Math.floor(Date.now()/30000)-1;
+    const existing=await loginLabUser(usersPool,{email:account.email,password,secret:pepper,totpSecret,totpCode:totpCode(secret,last)});
+    account.session=existing.sessionToken;
+    assert.equal((await requireLabOperatorMfa(usersPool,{sessionToken:account.session,secret:pepper,role})).userId,account.id);
+    return ()=>{last=Math.max(last+1,Math.floor(Date.now()/30000)-1);return totpCode(secret,last);};
+   };
+  const merchantCode=await seedMfa(owner,'merchant');
   const makeM1=async(email:string,role:'merchant'|'driver')=>(await ordersPool.query<{id:string}>('INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,$2,$3,$4) RETURNING id',[email,'Unified LAB',await hashPassword(password),role])).rows[0]!.id;
   const merchantId=await makeM1(owner.email,'merchant'),driverId=await makeM1(courier.email,'driver');
   const store=await createStore(restaurantsPool,{actorId:owner.id},{operationId:uid(),slug:'unified-'+uid().slice(0,12),name:'Unified LAB',kind:'restaurant'});
@@ -1279,7 +1293,10 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    const page=await fetch(origin+'/mesa/personal');assert.equal(page.status,200);assert.match(await page.text(),/Cocina y mesas/);
    const command=(body:Record<string,unknown>,requestOrigin=origin)=>fetch(origin+'/mesa/personal',{method:'POST',headers:{'Content-Type':'application/json',Origin:requestOrigin},body:JSON.stringify({sessionToken:owner.session,...scope,...body})});
    assert.equal((await command({action:'list'},'https://example.test')).status,404);
-   assert.notEqual((await command({action:'list',sessionToken:guest.session})).status,200);
+   assert.equal((await command({action:'list',sessionToken:guest.session})).status,403);
+   for(const action of ['list','pending-payments','inspect-payment','advance','refund-retry','refund-reviewed','register-table','rotate-qr','open','close']){
+    assert.equal((await command({action,sessionToken:unverifiedOwnerSession})).status,403,action);
+   }
    const registered=await command({action:'register-table',label:'Mesa HTTP LAB '+uid().slice(0,8),capacity:12,operationId:uid()});
    assert.equal(registered.status,200);const created=await registered.json() as {tableId:string;version:number;qrLink:string};assert.match(created.qrLink,/^https:\/\/t.me\/SyntheticTalaBot\?start=t1_/);
    const list=await command({action:'list'});assert.equal(list.status,200);assert.ok(!(await list.text()).includes(created.qrLink));
@@ -1343,7 +1360,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await assert.rejects(runTelegramIndependentFoodOperatorLab(tc,tm,{action:'queue'}),/OPERATOR_DISABLED/);
   process.env.TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL='I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY';
   const {createReviewedOperatorLoginPort,inspectReviewedOperatorRoster}=await import(new URL('../adapters/telegram-independent-operator-runtime.mjs',import.meta.url).href);
-  const loginEnv={...process.env,TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL:'I_APPROVE_ISOLATED_EXISTING_OPERATOR_LOGIN_ONLY',TALA_TELEGRAM_INDEPENDENT_OPERATOR_ENROLL_APPROVAL:'I_APPROVE_REVIEWED_EXISTING_OPERATOR_LINK_ONLY',TELEGRAM_INDEPENDENT_OPERATOR_KEY:tc.subjectKey.toString('hex'),TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY:randomBytes(32).toString('hex')};
+  const loginEnv={...process.env,TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL:'I_APPROVE_ISOLATED_EXISTING_OPERATOR_LOGIN_ONLY',TALA_TELEGRAM_INDEPENDENT_OPERATOR_ENROLL_APPROVAL:'I_APPROVE_REVIEWED_EXISTING_OPERATOR_LINK_ONLY',TELEGRAM_INDEPENDENT_OPERATOR_KEY:tc.subjectKey.toString('hex'),TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY:totpSecret.toString('hex')};
   const roster=[{telegramId:String(merchantSubject),role:'merchant',m4UserId:owner.id,...scope},{telegramId:String(driverSubject),role:'driver',m4UserId:courier.id,enrollmentAllowed:true}];
   const rosterCheck=await inspectReviewedOperatorRoster(loginEnv,tc,roster);
   assert.deepEqual(rosterCheck,{operators:2,merchants:1,drivers:1,linked:1,pendingEnrollment:1,status:'REVIEWED_ROSTER_SCOPE_MATCH',testOnly:true,commercialReady:false,sessionVerified:false});
@@ -1352,22 +1369,9 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   const operatorLogin=await createReviewedOperatorLoginPort(loginEnv,tc,roster);
   try{
    const init=signed(merchantSubject),credentials={email:owner.email,password,totpCode:'000000'};
-   const {newTotpSecret,sealTotp,totpCode}=await import('../../users/src/totp.js');
-   const {requireLabOperatorMfa}=await import('../../users/src/auth.js');
-   const totpSecret=Buffer.from(loginEnv.TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY,'hex');
-   // Fixture accounts initially lack MFA: valid password alone cannot grant reviewed access.
-   await assert.rejects(operatorLogin.login(init,'merchant',credentials),/OPERATOR_DENIED/);
-   await assert.rejects(requireLabOperatorMfa(usersPool,{sessionToken:owner.session,secret:pepper,role:'merchant'}),/USERS_MFA_REQUIRED/);
-   const seedMfa=async(account:{id:string,email:string,session:string},role:'merchant'|'courier')=>{
-    const secret=newTotpSecret(),sealed=sealTotp(account.id,secret,totpSecret);
-    await usersPool.query("INSERT INTO tala_users_v2.user_totp(account_id,secret_iv_hex,secret_cipher_hex,secret_tag_hex,enabled_at,last_counter,failed_attempts) VALUES($1,$2,$3,$4,clock_timestamp(),-1,0)",[account.id,sealed.iv,sealed.cipher,sealed.tag]);
-    let last=Math.floor(Date.now()/30000)-1;
-    const existing=await loginLabUser(usersPool,{email:account.email,password,secret:pepper,totpSecret,totpCode:totpCode(secret,last)});
-    account.session=existing.sessionToken;
-    assert.equal((await requireLabOperatorMfa(usersPool,{sessionToken:account.session,secret:pepper,role})).userId,account.id);
-    return ()=>{last=Math.max(last+1,Math.floor(Date.now()/30000)-1);return totpCode(secret,last);};
-   };
-   const merchantCode=await seedMfa(owner,'merchant');tm.m4SessionToken=owner.session;
+   // The courier still lacks enrollment; the pre-enrollment merchant token is also insufficient.
+   await assert.rejects(operatorLogin.login(signed(driverSubject),'driver',{email:courier.email,password,totpCode:'000000'}),/OPERATOR_DENIED/);
+   await assert.rejects(requireLabOperatorMfa(usersPool,{sessionToken:unverifiedOwnerSession,secret:pepper,role:'merchant'}),/USERS_MFA_REQUIRED/);
    const driverCode=await seedMfa(courier,'courier');td.m4SessionToken=courier.session;
    await assert.rejects(operatorLogin.login(init,'merchant',{...credentials,totpCode:''}),/OPERATOR_DENIED/);
    assert.equal(await operatorLogin.canLogin(init,'merchant'),true);
