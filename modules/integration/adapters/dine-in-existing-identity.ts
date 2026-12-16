@@ -6,7 +6,7 @@
  * are enabled by this explicit opt-in.
  */
 import type {Pool} from 'pg';
-import {requireLabAccountRole} from '../../users/src/auth.js';
+import {requireLabAccountRole,requireLabOperatorMfa} from '../../users/src/auth.js';
 import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.js';
 import {getBranchAvailability} from '../../restaurants/src/stores.js';
 import {resolveLinkedBuyer,normalizedCart,previewLinkedDineInQuote,dineInQuoteDigest,type LinkedPickupCart,type CatalogLabConfig} from './catalog-checkout-lab.js';
@@ -25,18 +25,18 @@ async function local(pool:Pool,name:string){
  const d=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
  if(d?.db!==name||d.local!==true)throw new IntegrationError('DINE_IN_DB_ONLY');
 }
-export function createDineInExistingIdentityService(config:CatalogLabConfig&{qrKey:Buffer}){
+export function createDineInExistingIdentityService(config:CatalogLabConfig&{qrKey:Buffer;requireAdmissionCode?:boolean}){
  guard();
  const merchant=createMerchantIdentityBridgeLab(config);
  async function boundary(){
   guard();
   await Promise.all([local(config.integrationPool,'tala_integration_v2_test'),local(config.usersPool,'tala_users_v2_test'),local(config.ordersPool,'tala_core_v2_test'),local(config.restaurantsPool,'tala_restaurants_v2_test')]);
  }
- const tables=createDineInTableService({pool:config.integrationPool,qrKey:config.qrKey,auth:{
+ const tables=createDineInTableService({pool:config.integrationPool,qrKey:config.qrKey,requireAdmissionCode:config.requireAdmissionCode,auth:{
   async authorizeStaff(credential,scope){
    await boundary();
    const sessionToken=token(credential);
-   const actor=await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['merchant']});
+   const actor=config.requireAdmissionCode===true?await requireLabOperatorMfa(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,role:'merchant'}):await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['merchant']});
    await merchant.resolveReadScope({...scope,sessionToken});
    return {actorId:validUuid(actor.userId)};
   },
