@@ -1342,6 +1342,26 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await assert.rejects(readTelegramIndependentOperatorLab(tc,{...td,initData:tm.initData}),/CURRENT_CONSENT_REQUIRED/);
   await assert.rejects(runTelegramIndependentFoodOperatorLab(tc,tm,{action:'queue'}),/OPERATOR_DISABLED/);
   process.env.TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL='I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY';
+  const {createReviewedOperatorLoginPort}=await import(new URL('../adapters/telegram-independent-operator-runtime.mjs',import.meta.url).href);
+  const loginEnv={...process.env,TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL:'I_APPROVE_ISOLATED_EXISTING_OPERATOR_LOGIN_ONLY',TELEGRAM_INDEPENDENT_OPERATOR_KEY:tc.subjectKey.toString('hex'),TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY:randomBytes(32).toString('hex')};
+  const operatorLogin=await createReviewedOperatorLoginPort(loginEnv,tc,[{telegramId:String(merchantSubject),role:'merchant',m4UserId:owner.id,...scope},{telegramId:String(driverSubject),role:'driver',m4UserId:courier.id}]);
+  try{
+   const init=signed(merchantSubject),credentials={email:owner.email,password,totpCode:''};
+   assert.equal(await operatorLogin.canLogin(init,'merchant'),true);
+   assert.equal(await operatorLogin.authorize(init,'merchant'),false);
+   await assert.rejects(operatorLogin.login(init,'merchant',{...credentials,email:foreign.email}),/OPERATOR_DENIED/);
+   assert.deepEqual(await operatorLogin.login(init,'merchant',credentials),{authenticated:true,testOnly:true,commercialReady:false});
+   assert.equal(await operatorLogin.authorize(init,'merchant'),true);
+   assert.equal(await operatorLogin.authorize(init,'driver'),false);
+   assert.deepEqual((await operatorLogin.run(init,{initData:init,role:'merchant',action:'queue'})).orders,[]);
+   assert.deepEqual(await operatorLogin.logout(init,'merchant'),{authenticated:false,testOnly:true,commercialReady:false});
+   assert.equal(await operatorLogin.authorize(init,'merchant'),false);
+   await assert.rejects(operatorLogin.run(init,{initData:init,role:'merchant',action:'queue'}));
+   const driverInit=signed(driverSubject);
+   await operatorLogin.login(driverInit,'driver',{email:courier.email,password,totpCode:''});
+   assert.equal(await operatorLogin.authorize(driverInit,'driver'),true);
+   assert.equal((await operatorLogin.run(driverInit,{initData:driverInit,role:'driver',action:'presence'})).online,false);
+  }finally{await operatorLogin.close();}
   const driverBalance=await runTelegramIndependentFoodOperatorLab(tc,td,{action:'balance'});
   assert.ok('pendingMinor' in driverBalance&&'availableMinor' in driverBalance);
   assert.equal(driverBalance.availableMinor,'0');
