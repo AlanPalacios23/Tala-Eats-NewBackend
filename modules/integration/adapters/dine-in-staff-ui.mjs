@@ -107,7 +107,7 @@ async function refresh(){
  for(const table of data.tables){
   const row=append(tables,'article','');
   append(row,'p',table.label+' · '+(table.sessionId?table.guestCount+' comensales':'Disponible'));
-  if(table.sessionId){button(row,'Cerrar mesa','close',{tableId:table.tableId,sessionId:table.sessionId,expectedVersion:table.sessionVersion});paymentRecovery(row,table);}
+  if(table.sessionId){const admission=append(row,'button','Código temporal de ingreso');admission.addEventListener('click',()=>run(async()=>{const result=await command('admission-code',{tableId:table.tableId,sessionId:table.sessionId});qrResult.replaceChildren();append(qrResult,'h2','Código de ingreso · '+table.label);append(qrResult,'p',result.code);append(qrResult,'p','Entrega solo a comensales presentes. Vence: '+new Date(result.expiresAt).toLocaleTimeString());}));button(row,'Cerrar mesa','close',{tableId:table.tableId,sessionId:table.sessionId,expectedVersion:table.sessionVersion});paymentRecovery(row,table);}
   else button(row,'Abrir visita','open',{tableId:table.tableId});
   const rotate=append(row,'button','Renovar código QR');rotate.addEventListener('click',()=>run(async()=>{if(!window.confirm('¿Invalidar el QR anterior y generar otro?'))return;await qrCommand('rotate-qr',{tableId:table.tableId,expectedVersion:table.version});}));
  }
