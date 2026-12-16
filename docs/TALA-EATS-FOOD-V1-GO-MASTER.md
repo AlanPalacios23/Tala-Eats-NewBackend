@@ -1,5 +1,41 @@
 # TALA EATS Food V1.0 — Tablero maestro y evidencia GO
 
+## Corte consolidado — 16 diciembre 2026, 01:14 CST
+
+**NO-GO comercial.** Último SHA acumulativo con 4/4 PASS: `d953b3db6f856a2cfb60379242119095dd2497a0` (PR144). Esta rama incorpora el stack previo sin fusionarlo a producción. El siguiente candidato añade vinculación inicial explícita de operadores ya aprobados y requiere su propio CI. No representa autorización de despliegue.
+
+105/106 incrementos históricos registrados con CI independiente; PR122 `94b64cf` sin workflows devueltos al consultar, no se declara PASS histórico. El candidato acumulativo posterior sí tiene cuatro workflows aprobados. Con esta intervención: 105/107 históricos provisionales. No es avance comercial. Manifiesto recalculado por árbol Git: 131 migraciones previstas, sin nuevas migraciones.
+
+| PR | SHA verificado | M11 | CI |
+|---|---|---|---|
+| 138 | 9300d46 | 49706951956 | 4/4 |
+| 139 | 4bb2448 | 49714687841 | 4/4 |
+| 140 | 644daf6 | 49715077073 | 4/4 |
+| 141 | ab17f87 | 49717226900 | 4/4 |
+| 142 | b583b77 | 49717416736 | 4/4 |
+| 143 | 3e62eec | 49726808451 | 4/4 |
+| 144 | d953b3d | 49727120432 | 4/4 |
+
+### Cierre por paquetes
+- G1: chat Food, pickup/delivery personalizados, propina, cupón, PIN y avisos implementados LAB; aceptación Telegram real pendiente.
+- G2: Stripe Hosted TEST sintético, reconciliación, vencimiento, refund temprano; Stripe TEST remoto/Connect y conciliación externa pendientes.
+- G3: cocina, PIN, fotografías y saldos por identidad independiente PASS LAB; aceptación en dispositivos y sucursales autorizadas pendiente.
+- G4: despacho, recuperación antes de recogida, GPS consentido y entrega PIN PASS LAB; OSRM real, tarifa comercial aprobada y operación física pendientes.
+- G5: journal/recibo/saldo retenido, incidencias y revisión auditada PASS LAB; política de custodia y compensación postrecogida y reembolsos parciales/posentrega NO definida. No improvisar reglas monetarias.
+- G6: login privado M4, sesiones M1 acotadas, consentimiento, roles, MFA admin, arranque revisado y ensayo PG16/18 PASS LAB; primera vinculación explícita en este candidato, pendiente CI; inventario, backup/restore, rollback y configuración Kali pendientes. No alta pública de operadores.
+- G7: consolidar SHA final, certificar 4/4, ejecutar escenarios remotos con evidencias del mismo pedido. GO requiere autorización posterior.
+
+### Orden de operación restante
+1. Certificar candidato de vinculación inicial. Preparar roster revisado y eliminar permiso de enrolamiento una vez completado. No restablecer vínculos revocados automáticamente.
+2. Decisión explícita de política de devoluciones postrecogida y tarifa real; no inventar devolución de stock, compensación ni payout.
+3. Inventario read-only del Kali existente y verificación de 131 migraciones (historial/checksums), backup quiesced, restauración independiente y rollback; no reinstalar ni sembrar.
+4. Aceptación Telegram privada y Stripe TEST remoto, Connect TEST, OSRM/GPS, pruebas de concurrencia y recuperación; documentar SHA exacto, resultados sin datos privados y decisión NO-GO/GO.
+5. Congelar y revisar una sola rama candidata; no fusionar a main ni desplegar sin autorización.
+
+Alcance Food primero, Telegram chat-first, Mini Apps auxiliares; 17% comisión restaurante, 7% cliente tope 2500 centavos MXN, propina sin comisión, solo tarjeta. No N8N, Ride, Market, Express, efectivo, LIVE ni payouts.
+
+### Histórico de cortes (no usar como estado actual)
+
 **Corte vigente: 15 de diciembre de 2026, 10:53 CST (16:53 UTC).** Estado: **NO-GO comercial**. Candidato acumulativo de laboratorio, PR apilados en borrador, no fusionados. Esta sección consolidada sustituye los estados de corte anteriores; el historial se conserva debajo. No constituye autorización de despliegue.
 
 - Repositorio: AlanPalacios23/Tala-Eats-NewBackend. Rama acumulativa: `codex/food-hosted-delivery-tracking-proof`, [PR #100](https://github.com/AlanPalacios23/Tala-Eats-NewBackend/pull/100).
