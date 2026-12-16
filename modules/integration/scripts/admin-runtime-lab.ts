@@ -2,7 +2,7 @@
 import pg from 'pg';
 import {DATABASES,checkIntegrationAdmission,type DbKey} from '../src/admission.js';
 import {createIntegrationLabHttpServer} from '../src/http-lab.js';
-import {adminEnabled,createM4AdminBrowserLogin,readAdminSnapshotLab} from '../src/admin-view-lab.js';
+import {adminEnabled,createM4AdminBrowserLogin,readAdminSnapshotLab,listOpenDeliveryIncidentsAdminLab,closeDeliveredIncidentAdminLab} from '../src/admin-view-lab.js';
 async function main(){
  const env=process.env;if(!adminEnabled(env))throw Error('M11_ADMIN_DISABLED');
  const base=new URL(env.TALA_LAB_PG_BASE??'');
@@ -15,12 +15,15 @@ async function main(){
  const ordersPool=new pg.Pool({connectionString:urls.core,max:2,connectionTimeoutMillis:3000,query_timeout:5000}),integrationPool=new pg.Pool({connectionString:urls.integration,max:2,connectionTimeoutMillis:3000,query_timeout:5000});
  const usersPool=new pg.Pool({connectionString:urls.users,max:2,connectionTimeoutMillis:3000,query_timeout:5000});
  const access=createM4AdminBrowserLogin(usersPool,Buffer.from(pepper,'hex'),Buffer.from(totpKey,'hex'));
- const server=createIntegrationLabHttpServer({env,dbUrls:urls,admin:{...access,read:()=>readAdminSnapshotLab({ordersPool,integrationPool})}});
+ const incidentEnabled=env.TALA_NATIVE_DELIVERY_INCIDENT_ADMIN_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_DELIVERY_INCIDENT_ADMIN_ONLY';
+ const extraPools=incidentEnabled?{restaurantsPool:new pg.Pool({connectionString:urls.restaurants,max:2,connectionTimeoutMillis:3000,query_timeout:5000}),paymentsPool:new pg.Pool({connectionString:urls.payments,max:2,connectionTimeoutMillis:3000,query_timeout:5000})}:null;
+ const incidentConfig=extraPools?{...extraPools,ordersPool,integrationPool,usersPool,usersPasswordPepper:Buffer.from(pepper,'hex')}:null;
+ const server=createIntegrationLabHttpServer({env,dbUrls:urls,admin:{...access,read:()=>readAdminSnapshotLab({ordersPool,integrationPool}),...(incidentConfig?{incidents:{list:token=>listOpenDeliveryIncidentsAdminLab(incidentConfig,token),close:input=>closeDeliveredIncidentAdminLab(incidentConfig,input)}}:{})}});
  try{
   await readAdminSnapshotLab({ordersPool,integrationPool});
   await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
   process.stdout.write('TALA_LAB_ADMIN_LISTENING_LOOPBACK\n');
   await new Promise<void>(resolve=>{process.once('SIGINT',resolve);process.once('SIGTERM',resolve);});
- }finally{if(server.listening)await new Promise<void>(resolve=>server.close(()=>resolve()));await Promise.allSettled([ordersPool.end(),integrationPool.end(),usersPool.end()]);}
+ }finally{if(server.listening)await new Promise<void>(resolve=>server.close(()=>resolve()));await Promise.allSettled([ordersPool.end(),integrationPool.end(),usersPool.end(),...Object.values(extraPools??{}).map(p=>p.end())]);}
 }
 main().catch(()=>{process.stderr.write('TALA_LAB_ADMIN_STOPPED\n');process.exitCode=1;});
