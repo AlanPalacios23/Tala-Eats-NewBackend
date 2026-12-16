@@ -205,6 +205,64 @@ test('dine-in extends existing stock holds with distinct fingerprints, concurren
  }
 });
 
+// RC1 coexistence stress: exercise actual PostgreSQL locks, not a fake cart.
+test('RC1 shared restaurant stock withstands three rounds of 18 concurrent pickup/delivery/table holds and duplicate retries',
+ {skip:!enabled,timeout:120000},async()=>{
+ const f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_DINE_IN_STOCK_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_STOCK_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const s=await setup(f.config,6,'RC1 inventario compartido',true);
+  const modes=['pickup','delivery','dine_in'] as const;
+  for(let round=0;round<3;round++){
+   const inputs:ReserveInput[]=Array.from({length:18},(_,n)=>({holdId:id(),storeId:s.storeId,branchId:s.branchId,fulfillment:modes[(n+round)%3]!,lines:[{variantId:s.variantId,quantity:1,expectedVersion:2,expectedPriceMinor:'3500',expectedName:'RC1 inventario compartido — 500 g'}]}));
+   const outcomes=await Promise.allSettled(inputs.map(x=>reserveM6BranchStock(f.config.restaurantsPool,x)));
+   const winners=inputs.filter((_,n)=>outcomes[n]!.status==='fulfilled');
+   assert.equal(winners.length,6);
+   for(const x of outcomes)if(x.status==='rejected')assert.ok(isError('M11_HOLD_OUT_OF_STOCK')(x.reason),String(x.reason));
+   assert.deepEqual(await physical(f.config,s),{m6:0,m1:6});
+   const replays=await Promise.all(winners.flatMap(w=>[reserveM6BranchStock(f.config.restaurantsPool,w),reserveM6BranchStock(f.config.restaurantsPool,w)]));
+   assert.equal(replays.length,12);assert.ok(replays.every(x=>x.replayed));
+   for(const w of winners)await assert.rejects(reserveM6BranchStock(f.config.restaurantsPool,{...w,fulfillment:w.fulfillment==='pickup'?'dine_in':'pickup'}),isError('M11_HOLD_IDEMPOTENCY_CONFLICT'));
+   await Promise.all(winners.flatMap(w=>[releaseM6BranchStock(f.config.restaurantsPool,w.holdId),releaseM6BranchStock(f.config.restaurantsPool,w.holdId)]));
+   assert.deepEqual(await physical(f.config,s),{m6:6,m1:6});
+   const events=await f.config.restaurantsPool.query<{hold_id:string;event_type:string;n:number}>("SELECT hold_id,event_type,count(*)::int AS n FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=ANY($1::uuid[]) GROUP BY hold_id,event_type",[inputs.map(x=>x.holdId)]);
+   assert.equal(events.rows.length,12);
+   for(const w of winners)assert.deepEqual(events.rows.filter(x=>x.hold_id===w.holdId).map(x=>[x.event_type,x.n]).sort(),[['inventory.released',1],['inventory.reserved',1]]);
+  }
+  assert.equal((await f.config.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE restaurant_id=$1",[s.restaurantId])).rowCount,0);
+ }finally{for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await f.close();}
+});
+
+// Independent M1 boundary: same account, repeated purchases in both services.
+// These are intentionally pending local orders, not M11 or provider acceptance.
+test('RC1 returning buyer alternates pickup and table then races shared M1 inventory without duplicate pending orders',
+ {skip:!enabled,timeout:120000},async()=>{
+ const f=fixture();
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_DINE_IN_M1_APPROVAL:'I_APPROVE_ISOLATED_DINE_IN_PENDING_ORDER_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{
+  const s=await setup(f.config,6,'RC1 cliente recurrente'),buyer=await customer(f.config);
+  const make=(mode:'pickup'|'dine_in'):StripeLabOrderInput=>({restaurantId:s.restaurantId,fulfillment:mode,idempotencyKey:id(),lines:[{productId:s.m1ProductId,name:'RC1 cliente recurrente — 500 g',quantity:1,unitMinor:'3500'}],...(mode==='dine_in'?{dineInContext:{storeId:s.storeId,branchId:s.branchId,tableId:id(),sessionId:id()},dineInVariantRefs:[{productId:s.m1ProductId,variantId:s.variantId}]}:{})});
+  const first=make('pickup'),second=make('dine_in');
+  const a=await createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,first);
+  const b=await createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,second);
+  assert.notEqual(a.orderId,b.orderId);assert.equal(a.totalMinor,'3745');assert.equal(b.totalMinor,'3745');
+  assert.equal((await createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,first)).orderId,a.orderId);
+  assert.equal((await createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,second)).orderId,b.orderId);
+  await assert.rejects(createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,{...second,idempotencyKey:first.idempotencyKey}),isError('M11_STRIPE_ORDER_IDEMPOTENCY_CONFLICT'));
+  const attempts=Array.from({length:12},(_,n)=>make(n%2===0?'pickup':'dine_in'));
+  const outcomes=await Promise.allSettled(attempts.map(input=>createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input)));
+  const winners=attempts.filter((_,n)=>outcomes[n]!.status==='fulfilled');
+  assert.equal(winners.length,4);
+  for(const x of outcomes)if(x.status==='rejected')assert.ok(isError('M11_M1_OFFER_CHANGED')(x.reason),String(x.reason));
+  const replay=await Promise.all(winners.flatMap(input=>[createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input),createLabM1StripeAwaitingPayment(f.config.ordersPool,buyer.buyerId,input)]));assert.ok(replay.every(x=>x.replayed));
+  const rows=(await f.config.ordersPool.query<{id:string;buyer_id:string;fulfillment:string;status:string;payment_status:string;total_minor:string;dine_in_session_id:string|null}>("SELECT id,buyer_id,fulfillment,status,payment_status,total_minor::text,dine_in_session_id FROM tala_core_v2.orders WHERE restaurant_id=$1",[s.restaurantId])).rows;
+  assert.equal(rows.length,6);assert.equal(new Set(rows.map(x=>x.id)).size,6);assert.ok(rows.every(x=>x.buyer_id===buyer.buyerId&&x.status==='awaiting_payment'&&x.payment_status==='pending'&&x.total_minor==='3745'&&(x.fulfillment==='dine_in')===Boolean(x.dine_in_session_id)));
+  assert.deepEqual(await physical(f.config,s),{m6:6,m1:0});
+ }finally{for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await f.close();}
+});
+
 test('M1 native dine-in schema requires immutable table context and rejects cash or driver states',
  {skip:!enabled,timeout:120000},async()=>{
  const f=fixture();
