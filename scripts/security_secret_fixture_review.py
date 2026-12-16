@@ -27,17 +27,20 @@ def inspect(finding, mode, path, line, commit, entries):
         start,end=finding.get("StartColumn"),finding.get("EndColumn")
         if finding.get("EndLine") != line or type(start) is not int or type(end) is not int or not 0<=start<=end<=len(source)+1:
             return False
-        # Gitleaks can report the whole regex match, including delimiters.
-        # Permit only the exact reviewed literal with optional apiKey syntax and quotes;
-        # accept bounded indexing conventions, never arbitrary surrounding text.
+        # The pinned scanner's observed coordinates are part of the exact review.
+        # Its report differs from source string indexing by delimiter offsets.
+        # Require the exact recorded coordinates, a single Stripe-shaped literal
+        # on this line, and a tight bound around the reviewed literal.
+        if (start,end,finding.get("EndLine")) != (row.get("startColumn"),row.get("endColumn"),row.get("endLine")):
+            return False
         literals=list(re.finditer(r"apiKey:\s*['\"]((?:sk|rk)_test_[A-Za-z0-9_]+)['\"]",source))
-        if len(literals)!=1:
+        stripe_values=list(re.finditer(r"(?:sk|rk)_(?:test|live)_[A-Za-z0-9_]+",source))
+        if len(literals)!=1 or len(stripe_values)!=1:
             return False
         literal=literals[0]
         fragment=literal.group(1)
-        accepted={fragment, "'"+fragment+"'", '"'+fragment+'"', literal.group(0)}
-        spans=[source[lo:hi].strip() for lo,hi in ((start-1,end),(start,end),(start-1,end-1),(start,end+1),(start-1,end+1)) if 0<=lo<hi<=len(source)]
-        if not any(span in accepted for span in spans):
+        left,right=literal.span(1)
+        if stripe_values[0].span()!=(left,right) or abs(start-(left+1))>2 or abs(end-right)>3:
             return False
         if row["kind"]=="mock-transport-fixture":
             return fragment=="sk_"+"test_"+"fixture"+"0"*10 and bool(re.search(r"\btransport\s*[:,}]",source))
