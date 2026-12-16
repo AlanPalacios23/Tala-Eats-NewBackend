@@ -1956,6 +1956,49 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       }finally{for(const [k,v] of Object.entries(operationPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 
       assert.deepEqual(await physical(f.config,offer),{m6:1,m1:1});
+      // Independent last-use coupon: an issued but unpaid session must restore
+      // exactly the original M1/M6 stock and coupon capacity, with no M3 journal.
+      const expiryOffer=await setup(f.config,3,'Entrega cupón vencido DEMO '+id().slice(0,8),true),expiryDraft=id();
+      await pool.query("INSERT INTO tala_integration_v2.crece_feature_drafts(id,store_id,owner_id,feature_id) VALUES($1,$2,$3,'cupones')",[expiryDraft,expiryOffer.storeId,owner]);
+      await pool.query('INSERT INTO tala_integration_v2.crece_feature_draft_versions(draft_id,operation_id,actor_id,revision,proposal) VALUES($1,$2,$3,1,$4)',[expiryDraft,id(),owner,JSON.stringify(proposal)]);
+      await createCreceCouponReservationLab(pool).registerRule({storeId:expiryOffer.storeId,draftId:expiryDraft,revision:1});
+      const expiryDelivery={...nativeInput,cart:expiryOffer.cart,couponCode:'LAB10'};
+      const expiryQuote=await native.quote(buyer.sessionToken,expiryDelivery);
+      const unpaid=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:expiryDelivery,review:expiryQuote.review,expectedTotalMinor:'6895',confirmed:true});
+      const expiryWindow=await persistOwnedHostedWindowLab(issuedCfg,{sessionToken:buyer.sessionToken,orderId:unpaid.orderId,paymentId:unpaid.paymentId,fulfillment:'delivery'});
+      const expiryCs='cs_test_'+randomBytes(12).toString('hex');
+      const expiryOpen={...open,id:expiryCs,client_reference_id:unpaid.orderId,metadata:{order_id:unpaid.orderId,m8_payment_id:unpaid.paymentId},amount_total:6895,expires_at:Math.floor(Date.parse(expiryWindow.expiresAt)/1000),url:'https://checkout.stripe.com/c/pay/'+expiryCs};
+      let expiryPosts=0;
+      const expiryIssuer=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{
+       if(options?.method==='POST'){expiryPosts++;assert.equal((options.headers as Record<string,string>)['Idempotency-Key'],'te-checkout-'+unpaid.paymentId);}
+       else assert.equal(options?.method,'GET');
+       return Response.json(expiryOpen);
+      }});
+      const expiryLink=await issueNativeDeliveryHostedLinkLab(issuedCfg,expiryIssuer,issueHost,{sessionToken:buyer.sessionToken,orderId:unpaid.orderId,webhookSecret:secret});
+      assert.equal(expiryLink.sessionId,expiryCs);assert.equal(expiryPosts,1);
+      await assert.rejects(native.quote(buyer.sessionToken,expiryDelivery),/COUPON/);
+      const boundCoupon=(await pool.query<{hold_id:string}>('SELECT hold_id FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[unpaid.intentId])).rows[0]!;
+      const expiredRemote={...expiryOpen,status:'expired',payment_status:'unpaid',payment_intent:null};
+      const expiryEvent=sign('checkout.session.expired',expiredRemote);
+      const {reconcileHostedExpiredLab}=await import('../adapters/hosted-paid-reconcile-lab.js');
+      let expiryMismatch=true;
+      const expiryClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async(_url,options)=>{
+       assert.equal(options?.method,'GET');return Response.json(expiryMismatch?{...expiredRemote,payment_intent:'pi_'+randomBytes(12).toString('hex')}:expiredRemote);
+      }});
+      const expiryRequest={intentId:unpaid.intentId,secret,sessionEvent:expiryEvent,fulfillment:'delivery' as const};
+      await assert.rejects(reconcileHostedExpiredLab(terminalCfg,expiryClient,authority,expiryRequest));
+      assert.deepEqual(await physical(f.config,expiryOffer),{m6:2,m1:2});
+      assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[boundCoupon.hold_id])).rowCount,0);
+      expiryMismatch=false;
+      const expired=await reconcileHostedExpiredLab(terminalCfg,expiryClient,authority,expiryRequest);
+      assert.equal(expired.status,'cancelled');assert.equal(expired.inventoryRestored,true);
+      assert.equal((await reconcileHostedExpiredLab(terminalCfg,expiryClient,authority,expiryRequest)).replayed,true);
+      assert.deepEqual(await physical(f.config,expiryOffer),{m6:3,m1:3});
+      assert.equal((await paymentsPool.query("SELECT 1 FROM tala_payments_v2.payments WHERE id=$1 AND state='canceled'",[unpaid.paymentId])).rowCount,1);
+      assert.equal((await pool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[boundCoupon.hold_id])).rows[0]?.operation_id,unpaid.intentId);
+      assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[boundCoupon.hold_id])).rowCount,0);
+      assert.equal((await terminalFinance.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[unpaid.orderId])).rowCount,0);
+      assert.ok((await native.quote(buyer.sessionToken,expiryDelivery)).review);
      }finally{await terminalFinance.end();for(const [k,v] of Object.entries(priorTerminal)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 
     }finally{for(const [k,v] of Object.entries(localCouponPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
