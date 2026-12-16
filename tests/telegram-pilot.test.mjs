@@ -1641,8 +1641,9 @@ test('independent operator HTTP reuses role-scoped UI without accepting session 
   assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'queue'},'https://other.example.test')).status,403);
   assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'queue',sessionToken:'forged'})).status,400);
   assert.equal((await send('/telegram/api/operator',{role:'driver',action:'presence'})).status,403);
-  assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'queue'})).status,200);assert.equal(calls,1);
+  assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'queue'})).status,200);
+  assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'balance'})).status,200);assert.equal(calls,2);
   authorized=false;assert.equal((await send('/telegram/api/view',{space:'merchant'})).body.independentOperator,undefined);
-  assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'queue'})).status,403);assert.equal(calls,1);
+  assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'queue'})).status,403);assert.equal(calls,2);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });

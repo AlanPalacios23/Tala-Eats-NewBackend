@@ -35,7 +35,7 @@ export async function openReviewedFoodOperatorPort(env,config){
   if(!e||e.role!==role||e.expiresAt<=Date.now())return deny();
   return {user,proof:{initData,role,sessionToken:e.sessionToken,m4SessionToken:e.m4SessionToken,...(role==='merchant'?{storeId:e.storeId,branchId:e.branchId}:{})}};
  };
- return Object.freeze({photoEnabled:false,async authorize(initData,role){
+ return Object.freeze({photoEnabled:Boolean(config.photoRoot&&env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL==='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY'&&env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL==='I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY'&&env.TALA_TELEGRAM_MEDIA_APPROVAL==='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'),async authorize(initData,role){
   try{const {proof}=resolve(initData,role);await readTelegramIndependentOperatorLab(c,proof);return true;}catch{return false;}
  },async run(initData,payload){
   const {proof,user}=resolve(initData,payload.role);

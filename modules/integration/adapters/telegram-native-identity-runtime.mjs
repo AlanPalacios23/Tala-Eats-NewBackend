@@ -179,7 +179,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
      const {openReviewedFoodOperatorPort}=await import('./telegram-independent-operator-runtime.mjs');
      let trackingRoute;
      if(deliveryConfig&&env.TALA_NATIVE_FOOD_ROAD_TARIFF_APPROVAL){const {createLocalOsrmRouteLab}=await import('./local-osrm-route-lab.ts');trackingRoute={locationsPool:deliveryConfig.locationsPool,cipher:deliveryConfig.locationCipher,route:createLocalOsrmRouteLab({port:Number(env.TELEGRAM_NATIVE_FOOD_ROAD_OSRM_PORT)})};}
-     operator=await openReviewedFoodOperatorPort(env,{...planConfig,trackingRoute});
+     operator=await openReviewedFoodOperatorPort(env,{...planConfig,trackingRoute,financePool,photoRoot:env.TELEGRAM_MEDIA_ROOT});
     }
     const {openTableSettlement}=await import('./dine-in-telegram-settlement.mjs');
     const qrKey=env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY'&&/^[a-f0-9]{64}$/.test(env.TELEGRAM_DINE_IN_QR_KEY??'')?Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex'):undefined;
