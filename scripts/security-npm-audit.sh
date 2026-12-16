@@ -6,6 +6,11 @@ out="$RUNNER_TEMP/tala-sec04"
 mkdir -p "$out"
 work="$(mktemp -d "$RUNNER_TEMP/tala-sec04-work.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
+# npm must not load the same config file as both user and global configuration.
+: > "$work/user.npmrc"
+: > "$work/global.npmrc"
+export NPM_CONFIG_USERCONFIG="$work/user.npmrc"
+export NPM_CONFIG_GLOBALCONFIG="$work/global.npmrc"
 git ls-files -z -- package.json ':(glob)**/package.json' > "$work/manifests"
 printf 'manifest\tlock\tproduction_high_or_critical\tresult\n' > "$out/inventory.tsv"
 fail=0
@@ -58,6 +63,8 @@ JS
   fi
   if ! (cd "$pkg" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund > "$dest/resolve.log" 2>&1); then
     printf '%s\t%s\tunknown\tRESOLUTION_FAILED\n' "$manifest" "$lock" >> "$out/inventory.tsv"
+    # Print only allowlisted npm error-code syntax, never raw registry output.
+    grep -Eo 'npm error code [A-Z][A-Z0-9_]{1,40}' "$dest/resolve.log" | sort -u || true
     fail=1; continue
   fi
   cp -- "$pkg/package-lock.json" "$dest/package-lock.json"
