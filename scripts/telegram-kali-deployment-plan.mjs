@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {lstat,realpath} from 'node:fs/promises';
-import {inspectMenuDigitalConfig} from './telegram-menu-digital-config.mjs';
+import {inspectMenuDigitalConfig,isFoodMenuProfile,FOOD_MENU_DATABASES} from './telegram-menu-digital-config.mjs';
 const [mode,sha]=process.argv.slice(2);
 function deny(){console.error('DEPLOY_PLAN_DENIED');process.exit(2);}
 if(!['--manifest','--inspect','--inspect-menu-digital'].includes(mode)||!/^[a-f0-9]{40}$/.test(sha??''))deny();
@@ -55,8 +55,9 @@ const configGroups={
  compensation:{TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL:'I_APPROVE_SYNTHETIC_FULL_COUPON_REFUND_ONLY',TALA_TELEGRAM_CUSTOM_UNPAID_CANCEL_APPROVAL:'I_APPROVE_SYNTHETIC_UNISSUED_CUSTOM_CANCEL_ONLY'},
  delivery:{TALA_TELEGRAM_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_DELIVERY_QUOTE_ONLY',TALA_TELEGRAM_DELIVERY_PURCHASE_APPROVAL:'I_APPROVE_SYNTHETIC_CANONICAL_DELIVERY_ONLY',TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_DIGITAL_DELIVERY_ONLY',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'true',TALA_TELEGRAM_TRACKING_APPROVAL:'I_APPROVE_PRIVATE_LAB_ORDER_LOCATION_SHARE_ONLY'}
 };
-const menuProfile=mode==='--inspect-menu-digital';
-const report={source:sha,profile:menuProfile?'menu-digital-private-test':'legacy-pilot',commercialReady:false,executed:false,databases:[],flags:{},media:'NOT_CONFIGURED',merchantScope:'NOT_CHECKED',history:'REQUIRES_REVIEWED_BASELINE_AND_CHECKSUMS'};
+const menuProfile=mode==='--inspect-menu-digital',foodProfile=menuProfile&&isFoodMenuProfile(process.env);
+if(foodProfile)for(const m of manifest){const match=Object.entries(FOOD_MENU_DATABASES).find(([,db])=>db===m.db);if(match)m.env=match[0];}
+const report={source:sha,profile:foodProfile?'food-menu-private-test':menuProfile?'menu-digital-private-test':'legacy-pilot',commercialReady:false,executed:false,databases:[],flags:{},media:'NOT_CONFIGURED',merchantScope:'NOT_CHECKED',history:'REQUIRES_REVIEWED_BASELINE_AND_CHECKSUMS'};
 let incomplete=false;
 try{
  if(menuProfile){report.menuDigital=inspectMenuDigitalConfig(process.env);if(!report.menuDigital.ready)incomplete=true;}
