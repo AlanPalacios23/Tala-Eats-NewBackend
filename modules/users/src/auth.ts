@@ -140,9 +140,14 @@ export async function registerCredentialedPendingUser(pool:Pool,{
 
 /** Generic auth failure for wrong/missing/locked/inactive accounts. */
 export async function loginLabUser(pool:Pool,{
-  email,password,secret,totpCode,totpSecret
+  email,password,secret,totpCode,totpSecret,operatorScope
 }:{email:string,password:string,secret:Buffer,
-  totpCode?:string,totpSecret?:Buffer}){
+  totpCode?:string,totpSecret?:Buffer,
+  operatorScope?:{accountId:string,role:'merchant'|'courier'}}){
+  // Internal reviewed operator port only. Never forward browser-supplied scope.
+  if(operatorScope!==undefined&&(!operatorScope||!(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(operatorScope.accountId))||!['merchant','courier'].includes(operatorScope.role)))
+    throw new UsersError('USERS_INVALID_CREDENTIALS');
+  const sessionSeconds=operatorScope===undefined?43200:300;
   const pepper=validSecret(secret);
   let normalized:string;
   try{normalized=canonicalEmail(email);}
@@ -162,7 +167,9 @@ export async function loginLabUser(pool:Pool,{
       JOIN tala_users_v2.password_credentials p ON p.account_id=a.id
       JOIN tala_users_v2.account_roles roles ON roles.account_id=a.id
       LEFT JOIN tala_users_v2.user_totp t ON t.account_id=a.id
-      WHERE a.email_normalized=$1 FOR UPDATE OF a,p`,[normalized]);
+      WHERE a.email_normalized=$1 AND ($2::uuid IS NULL OR a.id=$2::uuid)
+        AND ($3::text IS NULL OR roles.role::text=$3::text) FOR UPDATE OF a,p`,
+      [normalized,operatorScope?.accountId??null,operatorScope?.role??null]);
     const row=result.rows[0];
     const correct=await matches(candidate,
       row?.salt_hex??DUMMY_SALT.toString('hex'),
@@ -220,9 +227,9 @@ export async function loginLabUser(pool:Pool,{
       WITH issued AS (SELECT clock_timestamp() AS at)
       INSERT INTO tala_users_v2.sessions
         (token_digest,account_id,created_at,expires_at,mfa_verified)
-      SELECT $1,$2::uuid,issued.at,issued.at+interval '12 hours',$3
-      FROM issued`,[tokenHash(sessionToken,pepper),row.id,mfaVerified]);
-    return {userId:row.id,sessionToken,expiresInSeconds:43200};
+      SELECT $1,$2::uuid,issued.at,issued.at+($4::integer*interval '1 second'),$3
+      FROM issued`,[tokenHash(sessionToken,pepper),row.id,mfaVerified,sessionSeconds]);
+    return {userId:row.id,sessionToken,expiresInSeconds:sessionSeconds};
   });
   if('error' in outcome)throw new UsersError(outcome.error);
   return Object.freeze(outcome);
