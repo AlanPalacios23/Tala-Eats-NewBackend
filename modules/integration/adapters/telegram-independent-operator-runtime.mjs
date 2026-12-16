@@ -65,7 +65,8 @@ export async function createReviewedOperatorLoginPort(env,config,data){
  await inspectReviewedOperatorRoster(env,config,data);
  const subjectKey=Buffer.from(env.TELEGRAM_INDEPENDENT_OPERATOR_KEY,'hex'),c={...config,subjectKey},totpSecret=Buffer.from(env.TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY,'hex');
  const {loginLabUser,logoutLabSession,requireLabAccountRole}=await import('../../users/src/auth.ts');
- const {issueSession,tokenHash}=await import('../../../src/modules/orders/lab-auth.ts');
+ const {newSessionToken,tokenHash}=await import('../../../src/modules/orders/lab-auth.ts');
+ const {canonicalEmail}=await import('../../users/src/domain.ts');
  const {readTelegramIndependentOperatorLab,runTelegramIndependentFoodOperatorLab,linkTelegramIndependentOperatorLab}=await import('./telegram-operator-lab.ts');
  const {requireTelegramRoleConsentLab}=await import('./telegram-account-onboarding-lab.ts');
  for(const [pool,name] of [[config.usersPool,'tala_users_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.integrationPool,'tala_integration_v2_test']]){
@@ -85,15 +86,20 @@ export async function createReviewedOperatorLoginPort(env,config,data){
    const n=prior&&prior.until>now?prior.count:0;if(n>=5)throw Error('TELEGRAM_OPERATOR_RATE_LIMIT');attempts.set(key,{count:n+1,until:prior&&prior.until>now?prior.until:now+600000});
    busy.add(key);let m4SessionToken,sessionToken;
    try{
+    // Never submit credentials for another M4 account to its password verifier.
+    // The reviewed roster identity is the only allowed authentication target.
+    const expected=await c.usersPool.query('SELECT email_normalized FROM tala_users_v2.accounts WHERE id=$1 AND status=\'active\'',[entry.m4UserId]);
+    if(expected.rowCount!==1||canonicalEmail(input.email)!==expected.rows[0].email_normalized)deny();
     await revoke(key);
-    const login=await loginLabUser(c.usersPool,{email:input.email,password:input.password,totpCode:input.totpCode,totpSecret,secret:c.usersPasswordPepper});m4SessionToken=login.sessionToken;
+    const login=await loginLabUser(c.usersPool,{email:expected.rows[0].email_normalized,password:input.password,totpCode:input.totpCode,totpSecret,secret:c.usersPasswordPepper});m4SessionToken=login.sessionToken;
     const actor=await requireLabAccountRole(c.usersPool,{sessionToken:m4SessionToken,secret:c.usersPasswordPepper,allowedRoles:[role==='merchant'?'merchant':'courier']});
     if(actor.userId!==entry.m4UserId)deny();
     const sql=role==='merchant'?"SELECT l.m1_merchant_id AS account_id FROM tala_integration_v2.merchant_identity_links l WHERE l.m4_user_id=$1 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.merchant_identity_revocations r WHERE r.m4_user_id=l.m4_user_id)":"SELECT l.m1_driver_id AS account_id FROM tala_integration_v2.driver_identity_links l WHERE l.m4_user_id=$1 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.driver_identity_revocations r WHERE r.m4_user_id=l.m4_user_id)";
     const linked=(await c.integrationPool.query(sql,[actor.userId])).rows;if(linked.length!==1||!uuid.test(linked[0].account_id))deny();
     // Only derive a short-lived M1 session for the existing, non-revoked domain link.
-    sessionToken=await issueSession(c.ordersPool,linked[0].account_id);
-    await c.ordersPool.query("UPDATE tala_core_v2.sessions SET expires_at=LEAST(expires_at,clock_timestamp()+interval '5 minutes') WHERE token_hash=$1",[tokenHash(sessionToken)]);
+    // Atomic short-lived grant: no temporary 24-hour token if the process dies.
+    sessionToken=newSessionToken();
+    await c.ordersPool.query("INSERT INTO tala_core_v2.sessions(token_hash,account_id,expires_at) VALUES($1,$2::uuid,clock_timestamp()+interval '5 minutes')",[tokenHash(sessionToken),linked[0].account_id]);
     const proof={initData,role,sessionToken,m4SessionToken,...(role==='merchant'?{storeId:entry.storeId,branchId:entry.branchId}:{})};
     // Only explicit, host-reviewed enrollment can create the Telegram association.
     // The existing adapter checks both domain sessions, consent, scope and revocation.
