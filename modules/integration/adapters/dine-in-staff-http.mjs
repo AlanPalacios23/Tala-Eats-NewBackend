@@ -1,6 +1,6 @@
 import {readFile} from 'node:fs/promises';
 import {createHash,randomUUID} from 'node:crypto';
-import {requireLabAccountRole} from '../../users/src/auth.ts';
+import {requireLabOperatorMfa} from '../../users/src/auth.ts';
 import {createMerchantIdentityBridgeLab} from './merchant-identity-bridge-lab.ts';
 import {createDineInExistingIdentityService} from './dine-in-existing-identity.ts';
 
@@ -67,6 +67,9 @@ export async function createDineInStaffHandler(config,port,refunds,hostedClient)
    const input=JSON.parse(Buffer.concat(chunks).toString('utf8'));
    const {sessionToken,storeId,branchId,action,tableId,sessionId}=input;
    if(typeof sessionToken!=='string'||sessionToken.length>512)return send(403,'{}');
+   const requireStaffMfa=()=>requireLabOperatorMfa(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,role:'merchant'});
+   // All staff reads and mutations require a current MFA-verified merchant session.
+   try{await requireStaffMfa();}catch{return send(403,'{}');}
    const scope={storeId,branchId};
    if(action==='list'){
     const queue=await merchant.listDineInKitchenOrders({sessionToken,...scope,limit:50,...(input.afterOrderId===undefined?{}:{afterOrderId:input.afterOrderId})});
@@ -102,6 +105,7 @@ export async function createDineInStaffHandler(config,port,refunds,hostedClient)
     if(eligible.length!==1||!hostedClient)return send(409,JSON.stringify({message:'Pago no disponible para conciliación.'}));
     const p=eligible[0];
     const diagnostic=await hostedClient.findRecoveryEvents({orderId:p.m1_order_id,paymentId:p.m8_payment_id,totalMinor:p.expected_total_minor,expires:p.expires,created:Number(p.created),sessionId:p.remote_session});
+    await requireStaffMfa();
     await merchant.resolveReadScope({sessionToken,...scope});
     return send(200,JSON.stringify({...diagnostic,orderId:p.m1_order_id,paymentId:p.m8_payment_id}));
    }
@@ -116,9 +120,10 @@ export async function createDineInStaffHandler(config,port,refunds,hostedClient)
     const queue=await merchant.listDineInKitchenOrders({sessionToken,...scope,limit:1,orderId});
     if(!queue.orders.some(o=>o.orderId===orderId&&o.status==='received'))return send(403,'{}');
     const info=await inspectRefund(orderId);
+    await requireStaffMfa();
     if(action==='refund-retry'&&info?.state==='retry')await refunds(info.intent.intent_id);
     else if(action==='refund-reviewed'&&info?.state==='failed'){
-     const actor=await requireLabAccountRole(config.usersPool,{sessionToken,secret:config.usersPasswordPepper,allowedRoles:['merchant']});
+     const actor=await requireStaffMfa();
      await releaseFailed(orderId,info,actor.userId);
     }
     else return send(409,JSON.stringify({message:'El reembolso cambió. Actualiza la comanda.'}));
