@@ -376,3 +376,6 @@ Prueba PG candidata adicional de login M4 con identidades merchant/driver existe
 
 ### P0.6 — 16 diciembre CST, preflight del roster de operadores
 PR145 consultado: Pedidos/RC3 PASS, M11/Telegram en curso. Candidato reutiliza parser del roster y verifica identidad/rol M4, vínculo M1 no revocado, M6 dueño/staff/sucursal y membresía o conductor aprobado, asociación Telegram y permiso explícito de primera vinculación. Control read-only en planner y startup credenciales, solo conteos, sin sesiones ni escrituras. Pruebas PG candidatas de sucursal/identidad ajena, pendiente de enrolamiento, vinculación y revocación. 105/108 históricos provisionales, 131 migraciones, sin merge/deploy/LIVE/payouts. No afirmar GO ni política comercial de devoluciones/tarifa.
+
+### P0.6 — 16 diciembre CST, auditoría Hosted Food de solo lectura
+PR145/146 consultados 3/4 PASS cada uno; M11 en ejecución, PG16/18 rehearsal PASS. Candidato añade auditoría por referencia única de pedido entregado pickup/delivery Hosted, M1/M6/M8/PIN/outbox y M3/claim, política V4/cupón y ledger. CLI Kali solo PG18 TEST read-only; no Stripe remoto, no reparación, no reembolso ni certificación comercial. Pruebas PG candidatas pickup y delivery. 105/109 históricos provisional, 131 migraciones, sin merge/deploy/LIVE.
