@@ -174,7 +174,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
        try{
         const result=await handoffPin(token,current,pinIntent[1]);
         if(!result)return safe('No encontré ese pedido en tu cuenta de Food.');
-        if(result.testOnly!==true||result.commercialReady!==false||result.fulfillment!==current||!/^\\d{8}$/.test(result.pin??'')||!result.orderId?.startsWith(pinIntent[1])||result.expiresInSeconds!==600)throw Error('FOOD_PIN_INVALID');
+        if(result.testOnly!==true||result.commercialReady!==false||result.fulfillment!==current||!/^[0-9]{8}$/.test(result.pin??'')||!result.orderId?.startsWith(pinIntent[1])||result.expiresInSeconds!==600)throw Error('FOOD_PIN_INVALID');
         return safe('PIN de '+(current==='pickup'?'recogida':'entrega')+' de prueba: '+result.pin+'\nVálido por 10 minutos. Compártelo únicamente al recibir tu pedido.');
        }catch{return safe('No pude generar el PIN. Verifica que tu pedido esté pagado y listo para '+(current==='pickup'?'recoger.':'entregarse.'));}
       }
