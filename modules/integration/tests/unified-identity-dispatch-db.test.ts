@@ -1351,7 +1351,25 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await assert.rejects(inspectReviewedOperatorRoster(loginEnv,tc,[{...roster[0],m4UserId:foreign.id},roster[1]]),/OPERATOR_DENIED/);
   const operatorLogin=await createReviewedOperatorLoginPort(loginEnv,tc,roster);
   try{
-   const init=signed(merchantSubject),credentials={email:owner.email,password,totpCode:''};
+   const init=signed(merchantSubject),credentials={email:owner.email,password,totpCode:'000000'};
+   const {newTotpSecret,sealTotp,totpCode}=await import('../../users/src/totp.js');
+   const {requireLabOperatorMfa}=await import('../../users/src/auth.js');
+   const totpSecret=Buffer.from(loginEnv.TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY,'hex');
+   // Fixture accounts initially lack MFA: valid password alone cannot grant reviewed access.
+   await assert.rejects(operatorLogin.login(init,'merchant',credentials),/OPERATOR_DENIED/);
+   await assert.rejects(requireLabOperatorMfa(usersPool,{sessionToken:owner.session,secret:pepper,role:'merchant'}),/USERS_MFA_REQUIRED/);
+   const seedMfa=async(account:{id:string,email:string,session:string},role:'merchant'|'courier')=>{
+    const secret=newTotpSecret(),sealed=sealTotp(account.id,secret,totpSecret);
+    await usersPool.query("INSERT INTO tala_users_v2.user_totp(account_id,secret_iv_hex,secret_cipher_hex,secret_tag_hex,enabled_at,last_counter,failed_attempts) VALUES($1,$2,$3,$4,clock_timestamp(),-1,0)",[account.id,sealed.iv,sealed.cipher,sealed.tag]);
+    let last=Math.floor(Date.now()/30000)-1;
+    const existing=await loginLabUser(usersPool,{email:account.email,password,secret:pepper,totpSecret,totpCode:totpCode(secret,last)});
+    account.session=existing.sessionToken;
+    assert.equal((await requireLabOperatorMfa(usersPool,{sessionToken:account.session,secret:pepper,role})).userId,account.id);
+    return ()=>{last=Math.max(last+1,Math.floor(Date.now()/30000)-1);return totpCode(secret,last);};
+   };
+   const merchantCode=await seedMfa(owner,'merchant');tm.m4SessionToken=owner.session;
+   const driverCode=await seedMfa(courier,'courier');td.m4SessionToken=courier.session;
+   await assert.rejects(operatorLogin.login(init,'merchant',{...credentials,totpCode:''}),/OPERATOR_DENIED/);
    assert.equal(await operatorLogin.canLogin(init,'merchant'),true);
    assert.equal(await operatorLogin.authorize(init,'merchant'),false);
    const foreignAuth=async()=>({credentials:(await usersPool.query('SELECT failed_attempts,locked_until,updated_at FROM tala_users_v2.password_credentials WHERE account_id=$1',[foreign.id])).rows[0],sessions:(await usersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_users_v2.sessions WHERE account_id=$1',[foreign.id])).rows[0]?.n});
@@ -1359,9 +1377,10 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    await assert.rejects(operatorLogin.login(init,'merchant',{...credentials,email:foreign.email}),/OPERATOR_DENIED/);
    await assert.rejects(operatorLogin.login(init,'merchant',{...credentials,email:foreign.email,password:'Wrong-synthetic-password'}),/OPERATOR_DENIED/);
    assert.deepEqual(await foreignAuth(),foreignBefore);
-   const m4ShortSessions=async()=> (await usersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_users_v2.sessions WHERE account_id=$1 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND expires_at-created_at=interval '5 minutes'",[owner.id])).rows[0]?.n;
+   const m4ShortSessions=async()=> (await usersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_users_v2.sessions WHERE account_id=$1 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND expires_at-created_at=interval '5 minutes' AND mfa_verified",[owner.id])).rows[0]?.n;
    const m4Before=await m4ShortSessions();
    const m1SessionsBefore=(await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.sessions WHERE account_id=$1',[merchantId])).rows[0]?.n;
+   credentials.totpCode=merchantCode();
    assert.deepEqual(await operatorLogin.login(init,'merchant',credentials),{authenticated:true,testOnly:true,commercialReady:false});
    assert.equal(await operatorLogin.authorize(init,'merchant'),true);
    assert.equal(await m4ShortSessions(),(m4Before??0)+1);
@@ -1376,15 +1395,17 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    assert.deepEqual(await operatorLogin.logout(init,'merchant'),{authenticated:false,testOnly:true,commercialReady:false});
    assert.equal(await m4ShortSessions(),m4Before);
    assert.equal(await operatorLogin.authorize(init,'merchant'),false);
+   await assert.rejects(operatorLogin.login(init,'merchant',credentials),/OPERATOR_DENIED/); // consumed TOTP cannot be replayed
    assert.equal((await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.sessions WHERE account_id=$1',[merchantId])).rows[0]?.n,m1SessionsBefore);
    await assert.rejects(operatorLogin.run(init,{initData:init,role:'merchant',action:'queue'}));
    const driverInit=signed(driverSubject);
-   const driverCredentials={email:courier.email,password,totpCode:''};
+   const driverCredentials={email:courier.email,password,totpCode:driverCode()};
    assert.equal(await operatorLogin.canEnroll(init,'merchant'),false);
    await assert.rejects(operatorLogin.login(init,'merchant',credentials,true),/OPERATOR_DENIED/);
    assert.equal(await operatorLogin.canEnroll(driverInit,'driver'),true);
    await assert.rejects(operatorLogin.login(driverInit,'driver',driverCredentials),/OPERATOR_DENIED/);
    assert.equal(await operatorLogin.authorize(driverInit,'driver'),false);
+   driverCredentials.totpCode=driverCode();
    await operatorLogin.login(driverInit,'driver',driverCredentials,true);
    assert.equal((await inspectReviewedOperatorRoster(loginEnv,tc,roster)).linked,2);
    assert.equal((await readTelegramIndependentOperatorLab(tc,td)).sessionIssued,false);
