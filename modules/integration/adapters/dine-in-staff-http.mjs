@@ -48,7 +48,7 @@ export async function createDineInStaffHandler(config,port,refunds,hostedClient)
   }catch(error){await integration.query('ROLLBACK');throw error;}finally{integration.release();}
  }
  const merchant=createMerchantIdentityBridgeLab(config);
- const tables=createDineInExistingIdentityService(config);
+ const tables=createDineInExistingIdentityService({...config,requireAdmissionCode:true});
  const script=await readFile(new URL('./dine-in-staff-ui.mjs',import.meta.url));
  return async(req,res)=>{
   const send=(code,body,type='application/json; charset=utf-8')=>{
@@ -136,6 +136,10 @@ export async function createDineInStaffHandler(config,port,refunds,hostedClient)
      ?await tables.registerTable(sessionToken,{...scope,operationId,label:input.label,capacity:input.capacity})
      :await tables.rotateQr(sessionToken,{...scope,operationId,tableId,expectedVersion:input.expectedVersion});
     return send(200,JSON.stringify({tableId:result.tableId,label:result.label,version:result.version,qrLink:'https://t.me/'+config.botUsername+'?start='+result.qrToken}));
+   }
+   if(action==='admission-code'){
+    const result=await tables.readAdmissionCode(sessionToken,{...scope,tableId,sessionId});
+    return send(200,JSON.stringify(result));
    }
    if(action==='open'){
     const next=await tables.openSession(sessionToken,{...scope,operationId,tableId});
