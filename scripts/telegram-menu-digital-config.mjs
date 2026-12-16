@@ -146,6 +146,7 @@ export const FOOD_MENU_FLAGS=Object.freeze({
 });
 export const FOOD_MENU_DATABASES=Object.freeze({TELEGRAM_NATIVE_FOOD_LOCATIONS_DB_URL:'tala_locations_v2_test',TELEGRAM_NATIVE_DELIVERY_NOTIFICATIONS_DB_URL:'tala_notifications_v2_test',TELEGRAM_NATIVE_DELIVERY_ANALYTICS_DB_URL:'tala_analytics_v2_test'});
 export const isFoodMenuProfile=env=>Object.keys(env).some(k=>/^(?:TALA_TELEGRAM_NATIVE_FOOD_|TALA_NATIVE_FOOD_|TALA_NATIVE_DELIVERY_COUPON_|TALA_HOSTED_NATIVE_DELIVERY_)/.test(k)&&Boolean(env[k]));
+export const requiresReviewedPrivateStart=env=>Boolean(env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL||env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL||isFoodMenuProfile(env));
 export function inspectMenuDigitalConfig(env){
  const food=isFoodMenuProfile(env),flags=food?{...MENU_DIGITAL_FLAGS,...FOOD_MENU_FLAGS}:MENU_DIGITAL_FLAGS;
  const checks=Object.entries(flags).map(([key,value])=>({key,status:env[key]===value?'MATCH':env[key]?'INVALID':'MISSING'}));

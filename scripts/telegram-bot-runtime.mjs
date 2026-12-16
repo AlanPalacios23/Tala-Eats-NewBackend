@@ -10,12 +10,15 @@ import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {verifyReviewedRuntimeStart} from './telegram-menu-digital-start-gate.mjs';
 function safeError(e){
  const m=e?.message;
  if(typeof m==='string'&&/^TELEGRAM_[A-Z0-9_]{1,64}$/.test(m))return m+(m==='TELEGRAM_NETWORK'&&/^[A-Z0-9_]{1,40}$/.test(e.networkCode??'')?' '+e.networkCode:'');
  return 'UNKNOWN';
 }
 async function main(){
+ // Before Telegram, PostgreSQL, listeners or workers: revalidate actual child env.
+ await verifyReviewedRuntimeStart();
  const {token,allowed}=parseConfig(process.env);
  const api=telegramApi(token);
  const assistant=groqEnabled(process.env)?createGroqAssistant(process.env.TELEGRAM_GROQ_API_KEY):null;
@@ -207,4 +210,4 @@ async function main(){
   }
  }}finally{if(noticeTimer)clearInterval(noticeTimer);await noticeRun;server?.close();await demoAccount?.close();await nativeIdentity?.close();await catalog?.close();await state.close?.();}
 }
-main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(['TELEGRAM_STATE_COMMIT_FAILED','TELEGRAM_HTTP_409','TELEGRAM_HTTP_401','TELEGRAM_EXISTING_WEBHOOK','TELEGRAM_BOT_INVALID','TELEGRAM_PG_STATE_BUSY','TELEGRAM_PG_STATE_LOST'].includes(e?.message)?78:1);});
+main().catch(e=>{console.error('TELEGRAM_RUNTIME_STOPPED '+safeError(e));process.exit(['TELEGRAM_STATE_COMMIT_FAILED','TELEGRAM_HTTP_409','TELEGRAM_HTTP_401','TELEGRAM_EXISTING_WEBHOOK','TELEGRAM_BOT_INVALID','TELEGRAM_PG_STATE_BUSY','TELEGRAM_PG_STATE_LOST','TELEGRAM_PRIVATE_START_REVIEW_REQUIRED'].includes(e?.message)?78:1);});
