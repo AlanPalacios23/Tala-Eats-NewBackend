@@ -53,3 +53,20 @@ test('shared Food + Menu profile requires complete reviewed isolated configurati
  assert.equal(inspectMenuDigitalConfig({...base,TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:FOOD_MENU_FLAGS.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL}).ready,false);
  assert.equal(inspectMenuDigitalConfig(base).ready,true);
 });
+
+ test('any isolated operator configuration selects the shared reviewed profile and fails closed',async()=>{
+ const {isFoodMenuProfile,requiresReviewedPrivateStart}=await import('../scripts/telegram-menu-digital-config.mjs');
+ const keys=['TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL','TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL','TALA_TELEGRAM_INDEPENDENT_OPERATOR_ENROLL_APPROVAL','TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY','TELEGRAM_INDEPENDENT_OPERATOR_KEY','TELEGRAM_INDEPENDENT_OPERATOR_MANIFEST_SHA256'];
+ for(const key of keys){
+  const value='a'.repeat(64),isolated={[key]:value};
+  assert.equal(isFoodMenuProfile(isolated),true,key);
+  assert.equal(requiresReviewedPrivateStart(isolated),true,key);
+  const report=inspectMenuDigitalConfig({...fixture(),...isolated});
+  assert.equal(report.profile,'food-menu-private-test',key);
+  assert.equal(report.ready,false,key);
+  assert.equal(report.commercialReady,false,key);
+  assert.ok(!JSON.stringify(report).includes(value),key);
+ }
+ assert.equal(isFoodMenuProfile(fixture()),false);
+ assert.equal(inspectMenuDigitalConfig(fixture()).ready,true);
+ });
