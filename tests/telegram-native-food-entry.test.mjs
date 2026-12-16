@@ -748,3 +748,42 @@ test('native Food status and receipt are private, mode-scoped and do not mutate 
  foreign=true;assert.match((await food.handle(update('Mi comprobante'),port,session)).text,/No pude verificar/);
  assert.deepEqual(session,before);
 });
+
+
+test('native delivery coupon uses signed net amount, invalidates changed code and recovers only one TEST order',async()=>{
+ const {quoteOrder}=await import('../src/modules/orders/pricing.ts');
+ const offer={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'DEMO',branchName:'Centro',priceMinor:'3500',version:1,tracked:true,stock:9};
+ const place={id:'44444444-4444-4444-8444-444444444444',version:1,label:'DEMO Centro'},cart={storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,quantity:2,expectedVariantVersion:1}]};
+ const version='distance-lab-native-v1',proof={fingerprint:'a'.repeat(64),signature:'b'.repeat(64),expires:Date.now()+240000};
+ const q=quoteOrder({lines:[{unitMinor:3500n,quantity:2}],fulfillment:'delivery',deliveryFeeMinor:3500n,driverBaseMinor:3500n,tipMinor:0n});
+ const coupon={ruleId:'66666666-6666-4666-8666-666666666666',revision:1,code:'LAB10',percentBps:1000,expiresOn:'2099-01-01',discountMinor:'700',originalTotalMinor:'10990',customerTotalMinor:'10290',platformNetMinor:'980',previewOnly:true};
+ const quote={source:'native_distance_lab_tariff',tariffVersion:version,tariff:{version,baseMinor:2000,perKmMinor:500,maxMeters:5000},pricing:{source:'synthetic_lab',tariffVersion:version,distanceMeters:3000,deliveryFeeMinor:'3500',driverBaseMinor:'3500'},testOnly:true,commercialReady:false,coverageChecked:true,orderCreated:false,stockReserved:false,paymentAuthorized:false,placeId:place.id,placeVersion:1,storeId:offer.storeId,branchId:offer.branchId,lines:[{variantId:offer.variantId,expectedVersion:1,unitMinor:offer.priceMinor,quantity:2,name:offer.name+' — '+offer.label}],quote:Object.fromEntries(Object.entries(q).map(([k,v])=>[k,String(v)])),review:proof};
+ let tamper=false,prepares=0,issues=0,pending=null;
+ const checked=(token,input)=>{assert.equal(token,'native-token');assert.deepEqual(input.cart,cart);assert.equal(input.couponCode,'LAB10');return {...quote,coupon:tamper?{...coupon,customerTotalMinor:'10289'}:coupon};};
+ const deliveryPreview={places:async()=>[place],quote:async(token,input)=>checked(token,input),confirm:async(token,input,r)=>{assert.deepEqual(r,proof);return {...checked(token,input),estimateConfirmed:true};}};
+ const config={...env,CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHAT_CHECKOUT_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_CHAT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_CHAT_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_PLAN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_PLAN_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_EVIDENCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_EVIDENCE_ONLY',TALA_NATIVE_FOOD_CUSTOM_DELIVERY_RESERVATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_CUSTOM_DELIVERY_RESERVATION_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_COUPON_CHAT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_CHAT_ONLY',TALA_NATIVE_DELIVERY_COUPON_REVIEW_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REVIEW_ONLY',TALA_HOSTED_NATIVE_DELIVERY_COUPON_ISSUANCE_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_ISSUANCE_ONLY',TALA_HOSTED_COUPON_CONTRACT_APPROVAL:'I_APPROVE_ISOLATED_HOSTED_COUPON_CONTRACT_ONLY'};
+ const registration={withCustomer:async(u,work)=>work('native-token')},port={discover:async()=>[]};
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'delivery',nativeFoodBasket:{catalogCart:[{...offer,quantity:2}]}};
+ const orderId='55555555-5555-4555-8555-555555555555',sessionId='cs_test_couponfixture123',expires=new Date(Date.now()+2000000).toISOString();
+ const deliveryCheckout={recover:async()=>pending,prepare:async(token,input)=>{assert.equal(token,'native-token');assert.deepEqual(input,{delivery:{placeId:place.id,placeVersion:1,cart,couponCode:'LAB10'},review:proof,expectedTotalMinor:'10290',confirmed:true});prepares++;return pending={orderId,totalMinor:'10290',status:'awaiting_payment',delivery:true,customDelivery:true,couponDelivery:true,checkoutExpiresAt:expires,testOnly:true,commercialReady:false,paymentConfirmed:false};},issue:async()=>{issues++;if(issues===1)throw Error('lost provider response');return {orderId,totalMinor:'10290',sessionId,url:'https://checkout.stripe.com/c/pay/'+sessionId,expiresAt:expires,paymentConfirmed:false,testOnly:true,commercialReady:false,providerSessionCreated:true};}};
+ assert.throws(()=>createNativeFoodEntry({env:{...config,TALA_HOSTED_NATIVE_DELIVERY_COUPON_ISSUANCE_APPROVAL:undefined},allowed,registration,deliveryPreview,deliveryCheckout}),/DELIVERY_COUPON_CHAT_DISABLED/);
+ const entry=createNativeFoodEntry({env:config,allowed,registration,deliveryPreview,deliveryCheckout});
+ assert.match((await entry.handle(update('Aplicar cupón LAB10'),port,session)).text,/Anoté el cupón LAB10/);
+ const list=await entry.handle(update('Mis domicilios'),port,session),cmd='cotizar domicilio 1 '+list.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];
+ tamper=true;assert.match((await entry.handle(update(cmd),port,session)).text,/No pude verificar/);
+ assert.equal(session.nativeFoodBasket.deliveryReview,undefined);tamper=false;
+ const reviewed=await entry.handle(update(cmd),port,session);assert.match(reviewed.text,/Descuento LAB10: -\$7\.00/);assert.match(reviewed.text,/\$102\.90/);
+ assert.equal(session.nativeFoodBasket.deliveryReview.totalMinor,'10290');
+ await entry.handle(update('Aplicar cupón LAB11'),port,session);assert.equal(session.nativeFoodBasket.deliveryReview,undefined);
+ assert.match((await entry.handle(update('Pagar'),port,session)).text,/Primero cotiza/);
+ await entry.handle(update('Quitar cupón'),port,session);assert.equal(session.nativeFoodBasket.couponCode,undefined);
+ await entry.handle(update('Aplicar cupón LAB10'),port,session);await entry.handle(update(cmd),port,session);
+ assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/Pagar/);
+ assert.match((await entry.handle(update('Pagar'),port,session)).text,/Puede existir/);
+ assert.equal(prepares,1);
+ const restored=cleanSession(session,true);assert.equal(restored.nativeFoodBasket.deliveryReview,undefined);assert.equal(restored.nativeFoodBasket.couponCode,'LAB10');
+ const recovered=await entry.handle(update('Recuperar pago'),port,restored);assert.match(recovered.text,/Recuperé tu pedido/);assert.match(recovered.text,/102\.90/);
+ assert.equal(prepares,1);assert.equal(issues,2);
+ const disabled=createNativeFoodEntry({env:{...config,TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_COUPON_CHAT_APPROVAL:undefined},allowed,registration,deliveryPreview,deliveryCheckout});
+ assert.match((await disabled.handle(update('Recuperar pago'),port,restored)).text,/No pude verificar/);assert.equal(issues,2);
+});
