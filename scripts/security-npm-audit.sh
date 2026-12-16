@@ -100,6 +100,24 @@ JS
   fi
   if [[ "$lock" != committed && "$result" == PASS ]]; then result=LOCK_REQUIRED; fi
   printf '%s\t%s\t%s\t%s\n' "$manifest" "$lock" "$high" "$result" >> "$out/inventory.tsv"
+  # Machine-readable handoff of audited public-registry lock metadata only.
+  # Never output audit bodies, environment, .npmrc, or raw resolution logs.
+  if [[ "$result" == LOCK_REQUIRED && "$lock" == missing && "$high" == 0 ]]; then
+    node --input-type=module - "$pkg/package-lock.json" "$dir/package-lock.json" <<'JS'
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+const data=fs.readFileSync(process.argv[2]),path=process.argv[3].replace(/^\.\//,'');
+const lock=JSON.parse(data);
+if(!/^(?:modules\/[a-z]+\/)?package-lock\.json$/.test(path)||lock.lockfileVersion!==3||!lock.packages)process.exit(1);
+for(const [name,p] of Object.entries(lock.packages)){
+  if(!name)continue;
+  const url=new URL(p.resolved);
+  if(url.origin!=='https://registry.npmjs.org'||url.username||url.password||url.search||url.hash||typeof p.integrity!=='string'||p.link)process.exit(1);
+}
+const base64=data.toString('base64'),parts=base64.match(/.{1,3000}/g),digest=crypto.createHash('sha256').update(data).digest('hex');
+for(let i=0;i<parts.length;i++)console.log('SEC04_LOCK_PART '+path+' '+digest+' '+(i+1)+'/'+parts.length+' '+parts[i]);
+JS
+  fi
 done < "$work/manifests"
 cat "$out/inventory.tsv"
 if [[ "$count" == 0 ]]; then exit 1; fi
