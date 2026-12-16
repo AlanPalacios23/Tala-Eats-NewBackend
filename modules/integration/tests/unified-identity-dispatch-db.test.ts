@@ -1336,15 +1336,15 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await assert.rejects(linkTelegramIndependentOperatorLab(tc,{...tm,sessionToken:dp.m1SessionToken}),/INDEPENDENT_OPERATOR_DENIED/);
   await assert.rejects(linkTelegramIndependentOperatorLab(tc,{...tm,branchId:uid()}),/MERCHANT_BRANCH_NOT_LINKED/);
   assert.equal((await linkTelegramIndependentOperatorLab(tc,tm)).linked,true);
-  assert.equal((await linkTelegramIndependentOperatorLab(tc,td)).linked,true);
+  await assert.rejects(readTelegramIndependentOperatorLab(tc,td),/LINK_DENIED/);
   assert.equal((await readTelegramIndependentOperatorLab(tc,tm)).mutationAuthorized,false);
-  assert.equal((await readTelegramIndependentOperatorLab(tc,td)).sessionIssued,false);
+  // Driver association is created through the explicit reviewed enrollment below.
   await assert.rejects(readTelegramIndependentOperatorLab(tc,{...td,initData:tm.initData}),/CURRENT_CONSENT_REQUIRED/);
   await assert.rejects(runTelegramIndependentFoodOperatorLab(tc,tm,{action:'queue'}),/OPERATOR_DISABLED/);
   process.env.TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL='I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY';
   const {createReviewedOperatorLoginPort}=await import(new URL('../adapters/telegram-independent-operator-runtime.mjs',import.meta.url).href);
-  const loginEnv={...process.env,TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL:'I_APPROVE_ISOLATED_EXISTING_OPERATOR_LOGIN_ONLY',TELEGRAM_INDEPENDENT_OPERATOR_KEY:tc.subjectKey.toString('hex'),TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY:randomBytes(32).toString('hex')};
-  const operatorLogin=await createReviewedOperatorLoginPort(loginEnv,tc,[{telegramId:String(merchantSubject),role:'merchant',m4UserId:owner.id,...scope},{telegramId:String(driverSubject),role:'driver',m4UserId:courier.id}]);
+  const loginEnv={...process.env,TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL:'I_APPROVE_ISOLATED_EXISTING_OPERATOR_LOGIN_ONLY',TALA_TELEGRAM_INDEPENDENT_OPERATOR_ENROLL_APPROVAL:'I_APPROVE_REVIEWED_EXISTING_OPERATOR_LINK_ONLY',TELEGRAM_INDEPENDENT_OPERATOR_KEY:tc.subjectKey.toString('hex'),TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY:randomBytes(32).toString('hex')};
+  const operatorLogin=await createReviewedOperatorLoginPort(loginEnv,tc,[{telegramId:String(merchantSubject),role:'merchant',m4UserId:owner.id,...scope},{telegramId:String(driverSubject),role:'driver',m4UserId:courier.id,enrollmentAllowed:true}]);
   try{
    const init=signed(merchantSubject),credentials={email:owner.email,password,totpCode:''};
    assert.equal(await operatorLogin.canLogin(init,'merchant'),true);
@@ -1358,7 +1358,14 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    assert.equal(await operatorLogin.authorize(init,'merchant'),false);
    await assert.rejects(operatorLogin.run(init,{initData:init,role:'merchant',action:'queue'}));
    const driverInit=signed(driverSubject);
-   await operatorLogin.login(driverInit,'driver',{email:courier.email,password,totpCode:''});
+   const driverCredentials={email:courier.email,password,totpCode:''};
+   assert.equal(await operatorLogin.canEnroll(init,'merchant'),false);
+   await assert.rejects(operatorLogin.login(init,'merchant',credentials,true),/OPERATOR_DENIED/);
+   assert.equal(await operatorLogin.canEnroll(driverInit,'driver'),true);
+   await assert.rejects(operatorLogin.login(driverInit,'driver',driverCredentials),/OPERATOR_DENIED/);
+   assert.equal(await operatorLogin.authorize(driverInit,'driver'),false);
+   await operatorLogin.login(driverInit,'driver',driverCredentials,true);
+   assert.equal((await readTelegramIndependentOperatorLab(tc,td)).sessionIssued,false);
    assert.equal(await operatorLogin.authorize(driverInit,'driver'),true);
    assert.equal((await operatorLogin.run(driverInit,{initData:driverInit,role:'driver',action:'presence'})).online,false);
   }finally{await operatorLogin.close();}

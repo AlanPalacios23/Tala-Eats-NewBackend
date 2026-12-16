@@ -1663,7 +1663,8 @@ test('independent operator login HTTP accepts only existing credentials and retu
   const credentials={role:'merchant',action:'login',email:'fixture@example.test',password:'synthetic',totpCode:''};
   assert.equal((await send('/telegram/api/view',{space:'merchant'})).body.independentLogin,true);
   assert.equal((await send('/telegram/api/operator',credentials,'https://wrong.example')).status,403);
-  assert.equal((await send('/telegram/api/operator',{...credentials,actorId:'forged'})).status,400);assert.equal(calls,0);
+  assert.equal((await send('/telegram/api/operator',{...credentials,actorId:'forged'})).status,400);
+  assert.equal((await send('/telegram/api/operator',{...credentials,action:'enroll'})).status,403);assert.equal(calls,0);
   const ok=await send('/telegram/api/operator',credentials);assert.equal(ok.status,200);assert.deepEqual(ok.body,{authenticated:true,testOnly:true,commercialReady:false});
   assert.equal((await send('/telegram/api/view',{space:'merchant'})).body.independentOperator,true);
   assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'logout'})).status,200);

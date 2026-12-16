@@ -53,20 +53,23 @@ export async function openReviewedFoodOperatorPort(env,config){
 /** Credential mode: the host reviews a non-secret roster, not session tokens.
  * M4 credentials authenticate only the existing identity. No new link or role. */
 export async function createReviewedOperatorLoginPort(env,config,data){
+ const enrollmentEnabled=env.TALA_TELEGRAM_INDEPENDENT_OPERATOR_ENROLL_APPROVAL==='I_APPROVE_REVIEWED_EXISTING_OPERATOR_LINK_ONLY';
+ if(env.TALA_TELEGRAM_INDEPENDENT_OPERATOR_ENROLL_APPROVAL&&!enrollmentEnabled)deny();
  const guard=()=>{if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||env.TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL!=='I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY'||env.TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL!=='I_APPROVE_ISOLATED_EXISTING_OPERATOR_LOGIN_ONLY'||!hex.test(env.TELEGRAM_INDEPENDENT_OPERATOR_KEY??'')||!hex.test(env.TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY??''))deny();};
  guard();
  if(!Array.isArray(data)||data.length<1||data.length>20)deny();
  const entries=new Map(),actors=new Set(),sessions=new Map(),attempts=new Map(),busy=new Set();
  for(const e of data){
   if(!e||typeof e!=='object'||!['merchant','driver'].includes(e.role)||typeof e.telegramId!=='string'||!config.allowed.has(e.telegramId)||entries.has(e.telegramId)||!uuid.test(e.m4UserId??'')||actors.has(e.m4UserId))deny();
-  const fields=['telegramId','role','m4UserId',...(e.role==='merchant'?['storeId','branchId']:[])];
+  const fields=['telegramId','role','m4UserId',...(e.role==='merchant'?['storeId','branchId']:[]),...(Object.hasOwn(e,'enrollmentAllowed')?['enrollmentAllowed']:[])];
+  if(Object.hasOwn(e,'enrollmentAllowed')&&(e.enrollmentAllowed!==true||!enrollmentEnabled))deny();
   if(Object.keys(e).length!==fields.length||Object.keys(e).some(k=>!fields.includes(k))||e.role==='merchant'&&(!uuid.test(e.storeId??'')||!uuid.test(e.branchId??'')))deny();
   entries.set(e.telegramId,Object.freeze({...e}));actors.add(e.m4UserId);
  }
  const subjectKey=Buffer.from(env.TELEGRAM_INDEPENDENT_OPERATOR_KEY,'hex'),c={...config,subjectKey},totpSecret=Buffer.from(env.TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY,'hex');
  const {loginLabUser,logoutLabSession,requireLabAccountRole}=await import('../../users/src/auth.ts');
  const {issueSession,tokenHash}=await import('../../../src/modules/orders/lab-auth.ts');
- const {readTelegramIndependentOperatorLab,runTelegramIndependentFoodOperatorLab}=await import('./telegram-operator-lab.ts');
+ const {readTelegramIndependentOperatorLab,runTelegramIndependentFoodOperatorLab,linkTelegramIndependentOperatorLab}=await import('./telegram-operator-lab.ts');
  const {requireTelegramRoleConsentLab}=await import('./telegram-account-onboarding-lab.ts');
  for(const [pool,name] of [[config.usersPool,'tala_users_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.integrationPool,'tala_integration_v2_test']]){
   const d=(await pool.query("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];if(d?.db!==name||d.local!==true)deny();
@@ -76,8 +79,10 @@ export async function createReviewedOperatorLoginPort(env,config,data){
  const proofFor=(initData,role)=>{const {key,entry,digest}=subject(initData,role),s=sessions.get(key);if(!s||s.digest!==digest||s.expires<=Date.now())deny();return {key,proof:{initData,role,sessionToken:s.sessionToken,m4SessionToken:s.m4SessionToken,...(role==='merchant'?{storeId:entry.storeId,branchId:entry.branchId}:{})}};};
  return Object.freeze({photoEnabled:Boolean(c.photoRoot&&env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL==='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY'&&env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL==='I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY'&&env.TALA_TELEGRAM_MEDIA_APPROVAL==='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'),
   async canLogin(initData,role){try{subject(initData,role);await requireTelegramRoleConsentLab(c,initData,role);return true;}catch{return false;}},
-  async login(initData,role,input){
+  async canEnroll(initData,role){try{const {entry}=subject(initData,role);if(!enrollmentEnabled||entry.enrollmentAllowed!==true)return false;await requireTelegramRoleConsentLab(c,initData,role);return true;}catch{return false;}},
+  async login(initData,role,input,enroll=false){
    const {key,entry,digest}=subject(initData,role);await requireTelegramRoleConsentLab(c,initData,role);
+   if(enroll!==false&&(enroll!==true||!enrollmentEnabled||entry.enrollmentAllowed!==true))deny();
    if(typeof input.email!=='string'||input.email.length>254||typeof input.password!=='string'||!input.password||Buffer.byteLength(input.password)>256||typeof input.totpCode!=='string'||!(/^(?:[0-9]{6})?$/.test(input.totpCode)))deny();
    const now=Date.now(),prior=attempts.get(key);if(busy.has(key))throw Error('TELEGRAM_OPERATOR_BUSY');
    const n=prior&&prior.until>now?prior.count:0;if(n>=5)throw Error('TELEGRAM_OPERATOR_RATE_LIMIT');attempts.set(key,{count:n+1,until:prior&&prior.until>now?prior.until:now+600000});
@@ -93,8 +98,10 @@ export async function createReviewedOperatorLoginPort(env,config,data){
     sessionToken=await issueSession(c.ordersPool,linked[0].account_id);
     await c.ordersPool.query("UPDATE tala_core_v2.sessions SET expires_at=LEAST(expires_at,clock_timestamp()+interval '5 minutes') WHERE token_hash=$1",[tokenHash(sessionToken)]);
     const proof={initData,role,sessionToken,m4SessionToken,...(role==='merchant'?{storeId:entry.storeId,branchId:entry.branchId}:{})};
-    // No enrollment: exact Telegram association, M4/M1 link, membership and branch must already exist.
-    await readTelegramIndependentOperatorLab(c,proof);
+    // Only explicit, host-reviewed enrollment can create the Telegram association.
+    // The existing adapter checks both domain sessions, consent, scope and revocation.
+    if(enroll)await linkTelegramIndependentOperatorLab(c,proof);
+    else await readTelegramIndependentOperatorLab(c,proof);
     const timer=setTimeout(()=>void revoke(key),300000);timer.unref?.();
     sessions.set(key,{sessionToken,m4SessionToken,digest,expires:Date.now()+300000,timer});attempts.delete(key);
     return {authenticated:true,testOnly:true,commercialReady:false};
