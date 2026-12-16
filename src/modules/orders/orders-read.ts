@@ -158,8 +158,9 @@ export async function readBuyerReceipt(
   if(row.pricing_policy_version===couponPolicy||snapshot.policyVersion===couponPolicy){
     const a=snapshot.couponApplication as Record<string,unknown>|undefined;
     if(row.pricing_policy_version!==couponPolicy||snapshot.policyVersion!==couponPolicy||
-      row.payment_method!=='stripe'||row.fulfillment!=='pickup'||row.currency!=='MXN'||
-      delivery!=='0'||tip!=='0'||!a||typeof a!=='object'||Array.isArray(a)||
+      row.payment_method!=='stripe'||!['pickup','delivery'].includes(row.fulfillment)||row.currency!=='MXN'||
+      (row.fulfillment==='pickup'&&(delivery!=='0'||tip!=='0'))||
+      (row.fulfillment==='delivery'&&(delivery==='0'||snapshot.fulfillment!=='delivery'||process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.TALA_NATIVE_DELIVERY_COUPON_OPERATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_OPERATION_ONLY'))||!a||typeof a!=='object'||Array.isArray(a)||
       !isMinor(a.discountMinor)||!isMinor(a.originalTotalMinor)||!isMinor(a.customerTotalMinor)||
       !Number.isSafeInteger(a.percentBps)||Number(a.percentBps)<100||Number(a.percentBps)>5000||
       a.originalTotalMinor!==String(original)||snapshot.originalTotalMinor!==String(original)||
