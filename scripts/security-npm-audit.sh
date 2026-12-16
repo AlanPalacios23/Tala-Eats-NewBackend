@@ -72,6 +72,13 @@ JS
     lock=drift
     fail=1
   fi
+  # Certify installability of exact committed lock; do not execute lifecycle hooks.
+  if [[ "$lock" == committed ]]; then
+    if ! (cd "$pkg" && npm ci --ignore-scripts --no-audit --no-fund > "$dest/install-ci.log" 2>&1); then
+      printf '%s\t%s\tunknown\tNPM_CI_FAILED\n' "$manifest" "$lock" >> "$out/inventory.tsv"
+      fail=1; continue
+    fi
+  fi
   # npm audit may return nonzero for findings; parse the structured response instead.
   (cd "$pkg" && npm audit --omit=dev --json > "$dest/audit-production.json" 2> "$dest/audit-production.stderr") || true
   (cd "$pkg" && npm audit --json > "$dest/audit-all.json" 2> "$dest/audit-all.stderr") || true
