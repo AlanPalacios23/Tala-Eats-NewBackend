@@ -1347,8 +1347,8 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal(driverBalance.availableMinor,'0');
   const photoFlags={TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL:'I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY',TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL:'I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY',TALA_TELEGRAM_MEDIA_APPROVAL:'I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'};
   const photoPrior=Object.fromEntries(Object.keys(photoFlags).map(k=>[k,process.env[k]]));
-  const {mkdtemp,rm,realpath}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path'),{crc32,deflateSync}=await import('node:zlib');
-  const photoRoot=await realpath(await mkdtemp(join(tmpdir(),'tala-independent-photo-')));
+  const {mkdtemp,rm,realpath}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join:joinPath}=await import('node:path'),{crc32,deflateSync}=await import('node:zlib');
+  const photoRoot=await realpath(await mkdtemp(joinPath(tmpdir(),'tala-independent-photo-')));
   try{
    Object.assign(process.env,photoFlags);
    const mediaConfig={...tc,photoRoot};
