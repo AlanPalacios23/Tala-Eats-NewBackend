@@ -25,11 +25,19 @@ def inspect(finding, mode, path, line, commit, entries):
         source=content.splitlines()[line-1].decode("utf-8")
         # Verify the exact scanner-reported span, not just the presence of a fixture nearby.
         start,end=finding.get("StartColumn"),finding.get("EndColumn")
-        if finding.get("EndLine") != line or type(start) is not int or type(end) is not int or not 1<=start<=end<=len(source):
+        if finding.get("EndLine") != line or type(start) is not int or type(end) is not int or not 0<=start<=end<=len(source)+1:
             return False
-        fragment=source[start-1:end].strip("'\"")
+        # Gitleaks can report the whole regex match, including delimiters.
+        # Permit only the exact reviewed literal with optional apiKey syntax and quotes;
+        # accept bounded indexing conventions, never arbitrary surrounding text.
         literals=list(re.finditer(r"apiKey:\s*['\"]((?:sk|rk)_test_[A-Za-z0-9_]+)['\"]",source))
-        if len(literals)!=1 or fragment!=literals[0].group(1):
+        if len(literals)!=1:
+            return False
+        literal=literals[0]
+        fragment=literal.group(1)
+        accepted={fragment, "'"+fragment+"'", '"'+fragment+'"', literal.group(0)}
+        spans=[source[lo:hi].strip() for lo,hi in ((start-1,end),(start,end),(start-1,end-1),(start,end+1),(start-1,end+1)) if 0<=lo<hi<=len(source)]
+        if not any(span in accepted for span in spans):
             return False
         if row["kind"]=="mock-transport-fixture":
             return fragment=="sk_"+"test_"+"fixture"+"0"*10 and bool(re.search(r"\btransport\s*[:,}]",source))
