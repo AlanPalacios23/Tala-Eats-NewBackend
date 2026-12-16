@@ -95,7 +95,19 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await linkControlledCustomerAccounts(config,{m4SessionToken:foreign.session,m1SessionToken:await issueSession(ordersPool,buyerId)});
   assert.equal((await tables.previewTable(foreign.session,table.qrToken)).sessionId,service.sessionId);
   const join={qrToken:table.qrToken,confirmedSessionId:service.sessionId,operationId:uid()};
-  assert.equal((await tables.joinSession(foreign.session,join)).joined,true);
+  const secureTables=createDineInExistingIdentityService({...config,qrKey:randomBytes(32),requireAdmissionCode:true});
+  const beforeAdmission=await integrationPool.query('SELECT 1 FROM tala_integration_v2.dine_in_participants WHERE session_id=$1',[service.sessionId]);
+  assert.equal(beforeAdmission.rowCount,0);
+  assert.equal((await secureTables.previewTable(foreign.session,table.qrToken)).requiresAdmissionCode,true);
+  await assert.rejects(secureTables.joinSession(foreign.session,join),denied('DINE_IN_ADMISSION_REQUIRED'));
+  await assert.rejects(secureTables.readAdmissionCode(foreign.session,{...scope,tableId:table.tableId,sessionId:service.sessionId}));
+  await assert.rejects(secureTables.readAdmissionCode(unverifiedOwnerSession,{...scope,tableId:table.tableId,sessionId:service.sessionId}));
+  const admission=await secureTables.readAdmissionCode(owner.session,{...scope,tableId:table.tableId,sessionId:service.sessionId});
+  const wrong=(admission.code[0]==='0'?'1':'0')+admission.code.slice(1);
+  await assert.rejects(secureTables.joinSession(foreign.session,{...join,admissionCode:wrong}),denied('DINE_IN_ADMISSION_REQUIRED'));
+  assert.equal((await integrationPool.query('SELECT 1 FROM tala_integration_v2.dine_in_participants WHERE session_id=$1',[service.sessionId])).rowCount,0);
+  const currentAdmission=await secureTables.readAdmissionCode(owner.session,{...scope,tableId:table.tableId,sessionId:service.sessionId});
+  assert.equal((await secureTables.joinSession(foreign.session,{...join,admissionCode:currentAdmission.code})).joined,true);
   assert.equal((await tables.joinSession(foreign.session,join)).joined,true);
   await assert.rejects(tables.joinSession(owner.session,join));
   const context=await tables.readCustomerSession(foreign.session,service.sessionId);
@@ -1294,7 +1306,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    const command=(body:Record<string,unknown>,requestOrigin=origin)=>fetch(origin+'/mesa/personal',{method:'POST',headers:{'Content-Type':'application/json',Origin:requestOrigin},body:JSON.stringify({sessionToken:owner.session,...scope,...body})});
    assert.equal((await command({action:'list'},'https://example.test')).status,404);
    assert.equal((await command({action:'list',sessionToken:guest.session})).status,403);
-   for(const action of ['list','pending-payments','inspect-payment','advance','refund-retry','refund-reviewed','register-table','rotate-qr','open','close']){
+   for(const action of ['list','pending-payments','inspect-payment','advance','refund-retry','refund-reviewed','register-table','rotate-qr','open','close','admission-code']){
     assert.equal((await command({action,sessionToken:unverifiedOwnerSession})).status,403,action);
    }
    const registered=await command({action:'register-table',label:'Mesa HTTP LAB '+uid().slice(0,8),capacity:12,operationId:uid()});
