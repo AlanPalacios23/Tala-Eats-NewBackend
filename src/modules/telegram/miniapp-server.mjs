@@ -69,7 +69,7 @@ export function createMiniAppServer({token,allowed,state,access,customerAccess,d
     if(!Object.hasOwn(fields,payload.action)||Object.keys(payload).some(k=>!['initData','role','action',...fields[payload.action]].includes(k)))return send(400,'{}');
     const permitted=payload.role==='merchant'?['queue','advance','finish','balance','photo-products','photo-upload']:['presence','deliveries','toggle','offers','heartbeat','accept-offer','decline-offer','delivery-advance','delivery-finish','location','balance','share-location','stop-location','delivery-route'];
     if(!(permitted.includes(payload.action)||(independentPath&&payload.role==='driver'&&payload.action==='incident'))||independentPath&&['balance','photo-products','photo-upload','location'].includes(payload.action))return send(403,'{"error":"ROLE_REQUIRED"}');
-    const result=await serialize(()=>{if(cleanOnboarding(state.get(user.id).onboarding)?.role!==payload.role)throw Error('TELEGRAM_ROLE_DENIED');return operator.run(payload.initData,payload);});
+    const result=await serialize(async()=>{if(cleanOnboarding(state.get(user.id).onboarding)?.role!==payload.role)throw Error('TELEGRAM_ROLE_DENIED');if(independentPath&&(!await operator.authorize(payload.initData,payload.role)||cleanOnboarding(state.get(user.id).onboarding)?.role!==payload.role))throw Error('TELEGRAM_ROLE_DENIED');return operator.run(payload.initData,payload);});
     send(200,JSON.stringify(result));await notice(user.id,payload.action,result);return;
    }
    if(demoPath){
