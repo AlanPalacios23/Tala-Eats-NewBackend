@@ -1319,6 +1319,11 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   await restarted.revoke(contactUpdate(contactA,19,{text:'Desvincular mi número'}));
   await restarted.revoke(contactUpdate(contactA,24,{text:'Desvincular mi número'}));
   await assert.rejects(restarted.withCustomer(contactUpdate(contactA,25,{text:'Mi cuenta'}),async()=>true),/TELEGRAM_NATIVE_CONTACT_REQUIRED/);
+  const afterRevocation=await foodEntry.handle(contactUpdate(contactA,47,{text:'TALA EATS Food'}),foodPort,sharedState);
+  assert.match(afterRevocation.text,/Primero acepta|No pude verificar|vincula tu cuenta/);
+  assert.equal(sharedState.nativeFoodMode,undefined);
+  assert.equal((await tableChat.handle(contactUpdate(contactA,48,{text:'/start '+nativeTable.qrToken}))).text.includes('registra tu cuenta'),true);
+
   assert.equal((await integrationPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_integration_v2.customer_link_revocations WHERE m4_user_id=$1',[aId])).rows[0]?.n,1);
   await assert.rejects(restarted.consume(ownContact),/TELEGRAM_CONTACT_RECOVERY_REQUIRED/);
   const signed=(id:number)=>{const d={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id})};const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(botToken).digest()).update('auth_date='+d.auth_date+'\nuser='+d.user).digest('hex');return new URLSearchParams({...d,hash}).toString();};
