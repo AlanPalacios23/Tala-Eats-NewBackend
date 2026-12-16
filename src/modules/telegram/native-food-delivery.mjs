@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {cleanCatalogCart,cleanCustomBasket,linkedPickupCart,validateMappedQuote} from './catalog-cart.mjs';
-import {cleanFoodCombinedLines} from './native-food-modifiers.mjs';
+import {cleanFoodCombinedLines,cleanNativeFoodCoupon} from './native-food-modifiers.mjs';
 import {validateModifierGroups,schemaDigest,applyModifierGroup,priceModifiers} from '../whatsapp/modifiers.ts';
 import {quoteOrder} from '../orders/pricing.ts';
 import {deliveryFeeLab} from '../whatsapp/delivery-quote.ts';
@@ -21,7 +21,8 @@ export const cleanNativeDeliveryTip=v=>typeof v==='string'&&/^[1-9][0-9]{0,4}$/.
 function cartDigest(basket){
  const plain=cleanCatalogCart(basket?.catalogCart??[]),custom=cleanCustomBasket(basket?.catalogCustomBasket??[]);
  if(!plain||!custom||!cleanFoodCombinedLines(plain,custom)?.length)return null;
- return createHash('sha256').update(JSON.stringify(cleanNativeDeliveryTip(basket?.deliveryTipMinor)?[plain,custom,cleanNativeDeliveryTip(basket.deliveryTipMinor)]:custom.length?[plain,custom]:plain)).digest('hex');
+ const coupon=cleanNativeFoodCoupon(basket?.couponCode),tip=cleanNativeDeliveryTip(basket?.deliveryTipMinor);
+ return createHash('sha256').update(JSON.stringify(coupon?{plain,custom,tip:tip??'0',coupon}:tip?[plain,custom,tip]:custom.length?[plain,custom]:plain)).digest('hex');
 }
 export function cleanNativeDeliveryReview(basket,now=Date.now()){
  const r=basket?.deliveryReview,proof=cleanProof(r?.proof),digest=cartDigest(basket);
@@ -49,7 +50,7 @@ export async function nativeFoodDeliveryReply(raw,basket,delivery,port){
   const cart=cleanFoodCombinedLines(basket?.catalogCart,custom);
   if(custom?.length&&(!port?.modifierPreview||typeof delivery.confirm!=='function'))return say('No pude verificar los productos personalizados a domicilio. No voy a omitir tus ingredientes ni calcular un total parcial.');
   if(!cart?.length)return say('Tu carrito está vacío. Busca un platillo y agrega productos al carrito.');
-  const input={placeId:p.id,placeVersion:p.version,cart:linkedPickupCart(cart),...(cleanNativeDeliveryTip(basket?.deliveryTipMinor)?{tipMinor:basket.deliveryTipMinor}:{}),...(custom.length?{choices:custom.map(l=>({variantId:l.variantId,schemaDigest:l.schemaDigest,selections:l.selections}))}:{})};
+  const input={placeId:p.id,placeVersion:p.version,cart:linkedPickupCart(cart),...(cleanNativeDeliveryTip(basket?.deliveryTipMinor)?{tipMinor:basket.deliveryTipMinor}:{}),...(cleanNativeFoodCoupon(basket?.couponCode)?{couponCode:basket.couponCode}:{}),...(custom.length?{choices:custom.map(l=>({variantId:l.variantId,schemaDigest:l.schemaDigest,selections:l.selections}))}:{})};
   const q=confirm?await delivery.confirm(input,prior.proof):await delivery.quote(input);
   if(!['native_fixed_lab_tariff','native_distance_lab_tariff'].includes(q?.source)||q.testOnly!==true||q.commercialReady!==false||q.coverageChecked!==true||q.orderCreated!==false||q.stockReserved!==false||q.paymentAuthorized!==false||q.placeId!==p.id||q.placeVersion!==p.version)throw Error('QUOTE_INVALID');
   const dynamic=q.source==='native_distance_lab_tariff';
@@ -82,12 +83,21 @@ export async function nativeFoodDeliveryReply(raw,basket,delivery,port){
   const expected=price(priced);
   validateMappedQuote({...q,quote:custom.length?q.baseQuote:q.quote,source:'real_m6_and_m1_read_contracts',m6StockReserved:false,paymentConfirmed:false},cart,base);
   for(const [k,v] of Object.entries(expected))if(q.quote[k]!==String(v))throw Error('QUOTE_INVALID');
+  const code=cleanNativeFoodCoupon(basket?.couponCode);
+  let discount=0n,total=expected.totalMinor;
+  if(code){
+   const a=q.coupon;
+   if(!dynamic||!a||a.code!==code||a.previewOnly!==true||!uuid.test(a.ruleId??'')||!Number.isSafeInteger(a.revision)||a.revision<1||!Number.isSafeInteger(a.percentBps)||a.percentBps<100||a.percentBps>5000||typeof delivery.confirm!=='function')throw Error('COUPON_INVALID');
+   discount=(expected.itemsMinor*BigInt(a.percentBps)+5000n)/10000n;
+   total=expected.totalMinor-discount;
+   if(discount<=0n||total<=0n||expected.platformGrossMinor<discount||a.discountMinor!==String(discount)||a.originalTotalMinor!==String(expected.totalMinor)||a.customerTotalMinor!==String(total)||a.platformNetMinor!==String(expected.platformGrossMinor-discount))throw Error('COUPON_INVALID');
+  }else if(q.coupon!==undefined)throw Error('COUPON_INVALID');
   if(typeof delivery.confirm==='function'){
    const proof=cleanProof(q.review),now=Date.now();
    if(!proof||proof.expires<=now||proof.expires>now+300000||!validVersion(q.tariffVersion))throw Error('REVIEW_INVALID');
-   if(confirm&&(q.estimateConfirmed!==true||JSON.stringify(proof)!==JSON.stringify(prior.proof)||prior.totalMinor!==String(expected.totalMinor)||prior.tariffVersion!==q.tariffVersion))throw Error('REVIEW_CHANGED');
-   basket.deliveryReview={digest:cartDigest(basket),placeId:p.id,placeVersion:p.version,tariffVersion:q.tariffVersion,totalMinor:String(expected.totalMinor),proof,status:confirm?'confirmed':'reviewed'};
-   return say('Envío de prueba a '+p.label+' · Cobertura verificada\n'+(custom.length?custom.map(l=>l.quantity+' × '+l.name+' ('+(l.labels.join(', ')||'Sin extras')+')').join('\n')+'\n':'')+'Productos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nEnvío LAB: '+money(expected.deliveryFeeMinor)+(expected.tipMinor? '\nPropina al repartidor: '+money(expected.tipMinor):'')+'\nImporte de prueba: '+money(expected.totalMinor)+' MXN. '+(confirm?'Cotización firmada confirmada.':'Cotización firmada vigente durante cinco minutos. Escribe «confirmar envío» para aprobar solo el importe.')+' '+tariffNote+' No hay pedido, reserva ni pago.');
+   if(confirm&&(q.estimateConfirmed!==true||JSON.stringify(proof)!==JSON.stringify(prior.proof)||prior.totalMinor!==String(total)||prior.tariffVersion!==q.tariffVersion))throw Error('REVIEW_CHANGED');
+   basket.deliveryReview={digest:cartDigest(basket),placeId:p.id,placeVersion:p.version,tariffVersion:q.tariffVersion,totalMinor:String(total),proof,status:confirm?'confirmed':'reviewed'};
+   return say('Envío de prueba a '+p.label+' · Cobertura verificada\n'+(custom.length?custom.map(l=>l.quantity+' × '+l.name+' ('+(l.labels.join(', ')||'Sin extras')+')').join('\n')+'\n':'')+'Productos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nEnvío LAB: '+money(expected.deliveryFeeMinor)+(expected.tipMinor? '\nPropina al repartidor: '+money(expected.tipMinor):'')+(discount?'\nDescuento '+code+': -'+money(discount):'')+'\nImporte de prueba: '+money(total)+' MXN. '+(confirm?'Cotización firmada confirmada.':'Cotización firmada vigente durante cinco minutos. Escribe «confirmar envío» para aprobar solo el importe.')+' '+tariffNote+' No hay pedido, reserva ni pago.');
   }
   return say('Envío de prueba a '+p.label+' · Cobertura verificada\nProductos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nEnvío LAB: '+money(expected.deliveryFeeMinor)+(expected.tipMinor? '\nPropina al repartidor: '+money(expected.tipMinor):'')+'\nImporte de prueba: '+money(expected.totalMinor)+' MXN. Tarifa fija de laboratorio; no es una tarifa comercial ni una estimación de distancia. No hay pedido, reserva ni pago.');
  }catch(e){
