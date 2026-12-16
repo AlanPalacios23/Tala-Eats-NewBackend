@@ -1888,6 +1888,21 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       const rows=(await terminalFinance.query('SELECT snapshot FROM tala_finance_v2.journals WHERE order_id=$1',[next.orderId])).rows;
       assert.equal(rows.length,1);assert.equal(rows[0].snapshot.totalMinor,'10290');assert.equal(rows[0].snapshot.driverPayableMinor,'3500');assert.equal(rows[0].snapshot.merchantPayableMinor,'5810');assert.equal(rows[0].snapshot.platformGrossMinor,'980');
       assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1 AND payment_id=$2',[next.orderId,next.paymentId])).rowCount,1);
+      const {requireCommittedNativeCustomDeliveryLab}=await import('../adapters/native-custom-delivery-evidence-lab.js');
+      const {verifyStripeDelivery}=await import('../adapters/stripe-test-dispatch-lab.js');
+      const operationFlags={TALA_NATIVE_DELIVERY_COUPON_OPERATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_OPERATION_ONLY',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'true'};
+      const operationPrior=Object.fromEntries(Object.keys(operationFlags).map(k=>[k,process.env[k]]));
+      try{
+       delete process.env.TALA_NATIVE_DELIVERY_COUPON_OPERATION_APPROVAL;
+       await assert.rejects(requireCommittedNativeCustomDeliveryLab(cfg,next.orderId,next.intentId),/BOUND_MISMATCH/);
+       Object.assign(process.env,operationFlags);
+       await requireCommittedNativeCustomDeliveryLab(cfg,next.orderId,next.intentId);
+       await verifyStripeDelivery(cfg,next.orderId,['received']);
+       await assert.rejects(verifyStripeDelivery(cfg,next.orderId,['ready']),/NOT_VERIFIED/);
+       await assert.rejects(requireCommittedNativeCustomDeliveryLab(cfg,pending.orderId,next.intentId),/BOUND_MISMATCH/);
+       assert.equal((await terminalFinance.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[next.orderId])).rowCount,1);
+      }finally{for(const [k,v] of Object.entries(operationPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+
       assert.deepEqual(await physical(f.config,offer),{m6:1,m1:1});
      }finally{await terminalFinance.end();for(const [k,v] of Object.entries(priorTerminal)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 
