@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "sourceRun": 49919345311,
+  "entries": [
+    {
+      "path": "scripts/test_security_secret_fixture_review.py",
+      "blob": "86ac004b38b3751af66271d234f0b608e70b8185",
+      "commit": "e1ecc7f4b5e86c148b0450019467591fbb4903cc",
+      "line": 30,
+      "start": 28,
+      "end": 61,
+      "kind": "test-source-generator",
+      "mode": "git"
+    },
+    {
+      "path": "scripts/test_security_secret_fixture_review.py",
+      "blob": "86ac004b38b3751af66271d234f0b608e70b8185",
+      "commit": "none",
+      "line": 30,
+      "start": 28,
+      "end": 61,
+      "kind": "test-source-generator",
+      "mode": "dir"
+    },
+    {
+      "path": "scripts/security_secret_fixture_review.py",
+      "blob": "67356d4e5ad739afb4d1ef507fe59d00a5e8b75f",
+      "commit": "d742c9e90f060a23b10206da0ef39c57bcece480",
+      "line": 95,
+      "start": 102,
+      "end": 134,
+      "kind": "documentation-predicate",
+      "mode": "git"
+    },
+    {
+      "path": "scripts/security_secret_fixture_review.py",
+      "blob": "67356d4e5ad739afb4d1ef507fe59d00a5e8b75f",
+      "commit": "none",
+      "line": 95,
+      "start": 102,
+      "end": 134,
+      "kind": "documentation-predicate",
+      "mode": "dir"
+    },
+    {
+      "path": "scripts/security_secret_fixture_review.py",
+      "blob": "67356d4e5ad739afb4d1ef507fe59d00a5e8b75f",
+      "commit": "d742c9e90f060a23b10206da0ef39c57bcece480",
+      "line": 95,
+      "start": 208,
+      "end": 240,
+      "kind": "documentation-predicate",
+      "mode": "git"
+    },
+    {
+      "path": "scripts/security_secret_fixture_review.py",
+      "blob": "67356d4e5ad739afb4d1ef507fe59d00a5e8b75f",
+      "commit": "none",
+      "line": 95,
+      "start": 208,
+      "end": 240,
+      "kind": "documentation-predicate",
+      "mode": "dir"
+    }
+  ]
+}
