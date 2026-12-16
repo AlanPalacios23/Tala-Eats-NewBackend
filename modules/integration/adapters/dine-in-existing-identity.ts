@@ -32,7 +32,7 @@ export function createDineInExistingIdentityService(config:CatalogLabConfig&{qrK
   guard();
   await Promise.all([local(config.integrationPool,'tala_integration_v2_test'),local(config.usersPool,'tala_users_v2_test'),local(config.ordersPool,'tala_core_v2_test'),local(config.restaurantsPool,'tala_restaurants_v2_test')]);
  }
- const tables=createDineInTableService({pool:config.integrationPool,qrKey:config.qrKey,requireAdmissionCode:config.requireAdmissionCode,auth:{
+ const tables=createDineInTableService({pool:config.integrationPool,qrKey:config.qrKey,requireAdmissionCode:config.requireAdmissionCode===true,auth:{
   async authorizeStaff(credential,scope){
    await boundary();
    const sessionToken=token(credential);
