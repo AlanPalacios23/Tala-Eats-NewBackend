@@ -154,3 +154,52 @@ export async function handleAdminView(req:IncomingMessage,res:ServerResponse,vie
   }
  }catch{respond(503,'text/plain','Datos no disponibles');}
 }
+
+
+/** Internal operations only. Existing browser dashboard stays read-only.
+ * Staff/owner identity comes from M4's MFA-verified session, never from a
+ * caller-supplied role. A delivered closure is an audit fact, not a refund. */
+type IncidentConfig=Pick<import('../adapters/stripe-test-checkout-lab.js').StripeTestLabConfig,'usersPool'|'usersPasswordPepper'|'ordersPool'|'integrationPool'|'restaurantsPool'|'paymentsPool'>;
+async function incidentAdmin(c:IncidentConfig,sessionToken:string){
+ if(!adminEnabled(process.env)||process.env.TALA_ADMIN_M4_APPROVAL!=='I_APPROVE_M4_PRIVILEGED_SESSION_ONLY'||process.env.TALA_NATIVE_DELIVERY_INCIDENT_ADMIN_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_INCIDENT_ADMIN_ONLY')throw Error('M11_INCIDENT_ADMIN_DISABLED');
+ for(const [pool,name] of [[c.usersPool,'tala_users_v2_test'],[c.ordersPool,'tala_core_v2_test']] as const){
+  const db=(await pool.query<{db:string;local:boolean}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(db?.db!==name||db.local!==true)throw Error('M11_ADMIN_DB_ONLY');
+ }
+ return requireLabAccountRole(c.usersPool,{sessionToken,secret:c.usersPasswordPepper,allowedRoles:['staff','owner']});
+}
+export async function readDeliveryIncidentsAdminLab(c:IncidentConfig,input:{sessionToken:string;orderId:string}){
+ const {validUuid}=await import('./events.js'),orderId=validUuid(input.orderId);
+ await incidentAdmin(c,input.sessionToken);
+ const rows=await c.ordersPool.query<{incident_id:string;reason:string;reported_at:string;closed:boolean}>(`
+ SELECT e.data->>'incidentId' AS incident_id,e.data->>'reason' AS reason,e.occurred_at::text AS reported_at,
+ EXISTS(SELECT 1 FROM tala_core_v2.order_events z WHERE z.order_id=e.order_id AND z.actor_role='admin' AND z.data->>'type'='native_delivery_incident_closed' AND z.data->>'incidentId'=e.data->>'incidentId') AS closed
+ FROM tala_core_v2.order_events e WHERE e.order_id=$1 AND e.actor_role='driver' AND e.data->>'type'='native_delivery_incident_reported'
+ ORDER BY e.id DESC LIMIT 100`,[orderId]);
+ return {orderId,incidents:rows.rows.map(x=>({incidentId:x.incident_id,reason:x.reason,reportedAt:x.reported_at,closed:x.closed})),testOnly:true as const,commercialReady:false as const};
+}
+export async function closeDeliveredIncidentAdminLab(c:IncidentConfig,input:{sessionToken:string;orderId:string;incidentId:string;expectedVersion:string}){
+ const {validUuid}=await import('./events.js'),orderId=validUuid(input.orderId),incidentId=validUuid(input.incidentId);
+ if(!/^[1-9][0-9]{0,18}$/.test(input.expectedVersion))throw Error('M11_INCIDENT_VERSION_INVALID');
+ const actor=await incidentAdmin(c,input.sessionToken);
+ const {verifyStripeDelivery}=await import('../adapters/stripe-test-dispatch-lab.js');
+ await verifyStripeDelivery(c,orderId,['delivered']);
+ const eventKey=createHash('sha256').update('native-delivery-incident-closed:v1|'+orderId+'|'+incidentId).digest('hex');
+ const db=await c.ordersPool.connect();
+ try{
+  await db.query('BEGIN');await db.query("SET LOCAL lock_timeout='3000ms'");await db.query("SET LOCAL statement_timeout='10000ms'");
+  const o=(await db.query<{status:string;version:string;payment_status:string;fulfillment:string;payment_method:string}>('SELECT status,version::text,payment_status,fulfillment,payment_method FROM tala_core_v2.orders WHERE id=$1 FOR UPDATE',[orderId])).rows[0];
+  if(!o||o.status!=='delivered'||o.payment_status!=='paid'||o.fulfillment!=='delivery'||o.payment_method!=='stripe')throw Error('M11_INCIDENT_TERMINAL_PROOF_REQUIRED');
+  const reported=await db.query("SELECT 1 FROM tala_core_v2.order_events e JOIN tala_core_v2.order_driver_assignments a ON a.order_id=e.order_id AND a.driver_id=e.actor_id WHERE e.order_id=$1 AND e.actor_role='driver' AND e.data->>'type'='native_delivery_incident_reported' AND e.data->>'incidentId'=$2",[orderId,incidentId]);
+  const handoff=await db.query("SELECT 1 FROM tala_core_v2.order_handoffs h JOIN tala_core_v2.order_events e ON e.order_id=h.order_id JOIN tala_core_v2.order_driver_assignments a ON a.order_id=e.order_id AND a.driver_id=e.actor_id WHERE h.order_id=$1 AND h.pin_consumed_at IS NOT NULL AND e.actor_role='driver' AND e.previous_status='on_the_way' AND e.new_status='delivered' AND e.data @> '{\"pinVerified\":true,\"paymentVerified\":true,\"paymentProvider\":\"stripe_test\",\"cashCollected\":false}'::jsonb",[orderId]);
+  if(reported.rowCount!==1||handoff.rowCount!==1)throw Error('M11_INCIDENT_TERMINAL_PROOF_REQUIRED');
+  const previous=(await db.query<{data:{incidentId:string;expectedVersion:string;outcome:string}}> ('SELECT data FROM tala_core_v2.order_events WHERE order_id=$1 AND event_key=$2 AND actor_role=\'admin\'',[orderId,eventKey])).rows[0];
+  if(previous){
+   if(previous.data.incidentId!==incidentId||previous.data.expectedVersion!==input.expectedVersion||previous.data.outcome!=='delivered_verified')throw Error('M11_INCIDENT_CLOSE_CONFLICT');
+   await db.query('COMMIT');return {orderId,incidentId,closed:true as const,replayed:true as const,testOnly:true as const,commercialReady:false as const};
+  }
+  if(o.version!==input.expectedVersion)throw Error('ORDER_VERSION_CONFLICT');
+  await db.query("INSERT INTO tala_core_v2.order_events(order_id,event_key,previous_status,new_status,actor_role,actor_id,data) VALUES($1,$2,'delivered','delivered','admin',$3,$4::jsonb)",[orderId,eventKey,actor.userId,JSON.stringify({type:'native_delivery_incident_closed',incidentId,expectedVersion:o.version,outcome:'delivered_verified',testOnly:true})]);
+  await db.query('COMMIT');return {orderId,incidentId,closed:true as const,replayed:false as const,testOnly:true as const,commercialReady:false as const};
+ }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
+}
