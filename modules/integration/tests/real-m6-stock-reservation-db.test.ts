@@ -80,8 +80,8 @@ function fixture(){
  ])};
 }
 type Setup=Awaited<ReturnType<typeof setup>>;
-async function setup(c:CatalogLabConfig,stock=4,foodName?:string,delivery=false){
- const actor={actorId:id()};
+async function setup(c:CatalogLabConfig,stock=4,foodName?:string,delivery=false,ownerId?:string){
+ const actor={actorId:ownerId??id()};
  const store=await createStore(c.restaurantsPool,actor,{
   operationId:id(),slug:'m11-holds-'+id().slice(0,16),
   name:foodName?'Restaurante DEMO '+foodName:'Mercado de pruebas LAB6',kind:foodName?'restaurant':'greengrocer'});
@@ -599,8 +599,8 @@ test('LAB6 atomic multi-variant hold: failure on second line rolls back first st
  }finally{await f.close();}
 });
 
-async function merchantM1(c:CatalogLabConfig,store:Setup){
- const actor=id(),email='lab7-merchant.'+id()+'@example.test';
+async function merchantM1(c:CatalogLabConfig,store:Setup,ownerEmail?:string){
+ const actor=id(),email=ownerEmail??('lab7-merchant.'+id()+'@example.test');
  await c.ordersPool.query(
   'INSERT INTO tala_core_v2.accounts(id,email,display_name,password_hash,role) '+
   "VALUES($1::uuid,$2,'M11 staff lab',$3,'merchant')",
@@ -4466,7 +4466,13 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  try{
   const {createNativeFoodPickupPreparationLab}=await import('../adapters/telegram-native-food-pickup-preparation-lab.js');
-  const s=await setup(f.config,4,'Tacos nativo DEMO '+id().slice(0,8)),buyer=await customer(f.config);
+  const ownerEmail='native-food-merchant-'+id()+'@example.test',ownerEmailSecret=randomBytes(32);
+  const owner=await registerCredentialedPendingUser(f.config.usersPool,{email:ownerEmail,displayName:'Native Food merchant LAB',password,secret:f.config.usersPasswordPepper,idempotencyKey:id()});
+  const ownerChallenge=await issueLabEmailChallenge(f.config.usersPool,{userId:owner.user.id,secret:ownerEmailSecret});
+  await verifyLabEmailChallenge(f.config.usersPool,{userId:owner.user.id,actorId:owner.user.id,token:ownerChallenge.token,secret:ownerEmailSecret,expectedVersion:1,idempotencyKey:id()});
+  await f.config.usersPool.query("UPDATE tala_users_v2.account_roles SET role='merchant' WHERE account_id=$1",[owner.user.id]);
+  const ownerLogin=await loginLabUser(f.config.usersPool,{email:ownerEmail,password,secret:f.config.usersPasswordPepper});
+  const s=await setup(f.config,4,'Tacos nativo DEMO '+id().slice(0,8),false,owner.user.id),buyer=await customer(f.config);
   const config={...f.config,paymentsPool,returnOrigin:'https://example.test'};
   const preparation=createNativeFoodPickupPreparationLab(config);
   const other=await customer(f.config);
@@ -4562,12 +4568,13 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
   assert.equal(await restarted.recover(buyer.sessionToken,pending.orderId),null);
   // Native hosted pickup uses the exact reconciled order, not the older
   // offline-payment fixture. Exercise merchant, PIN, owned receipt and M3.
-  const pickupOps={TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY',TALA_TELEGRAM_FINANCE_APPROVAL:'I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY',TALA_TELEGRAM_PICKUP_HELD_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_HELD_ONLY',TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY',TALA_HOSTED_NATIVE_PICKUP_HELD_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_PICKUP_HELD_ONLY'};
+  const pickupOps={TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL:'I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY',TALA_TELEGRAM_ACCOUNT_ONBOARDING_APPROVAL:'I_APPROVE_SYNTHETIC_EXISTING_ACCOUNT_ONBOARDING_ONLY',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:urls.integration,TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_IDENTITY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_IDENTITY_LINK_LAB',TALA_TELEGRAM_DIGITAL_HANDOFF_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_ONLY',TALA_TELEGRAM_FINANCE_APPROVAL:'I_APPROVE_SYNTHETIC_HELD_BALANCES_ONLY',TALA_TELEGRAM_PICKUP_HELD_APPROVAL:'I_APPROVE_SYNTHETIC_DIGITAL_PICKUP_HELD_ONLY',TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY',TALA_HOSTED_NATIVE_PICKUP_HELD_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_PICKUP_HELD_ONLY'};
   const pickupPrior=Object.fromEntries(Object.keys(pickupOps).map(k=>[k,process.env[k]]));
   Object.assign(process.env,pickupOps);
   const pickupFinance=new pg.Pool({connectionString:process.env.FINANCE_CI_URL,max:8});
+  let operatorState:{close:()=>Promise<void>;commit:(id:number,updateId:number,session:unknown)=>Promise<boolean>}|undefined;
   try{
-   const merchant=await merchantM1(f.config,s),foreign=await merchantM1(f.config,second);
+   const merchant=await merchantM1(f.config,s,ownerEmail),foreign=await merchantM1(f.config,second);
    const botId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,botToken=botId+':'+randomBytes(32).toString('base64url');
    const opConfig={...config,botToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','123456788']),financePool:pickupFinance};
    const proofFor=(n:number,sessionToken:string)=>{
@@ -4576,16 +4583,28 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
     return {initData:new URLSearchParams({...data,hash}).toString(),sessionToken};
    };
    const mp=proofFor(123456789,merchant.sessionToken),fp=proofFor(987654321,foreign.sessionToken),cp=proofFor(123456788,buyer.sessionToken);
-   await linkTelegramOperatorLab(opConfig,mp);await linkTelegramOperatorLab(opConfig,fp);await linkTelegramCustomerLab(opConfig,cp);
+   const {createMerchantIdentityBridgeLab}=await import('../adapters/merchant-identity-bridge-lab.js');
+   const {linkTelegramIndependentOperatorLab,runTelegramIndependentFoodOperatorLab}=await import('../adapters/telegram-operator-lab.js');
+   const scope={storeId:s.storeId,branchId:s.branchId};
+   await createMerchantIdentityBridgeLab(opConfig).link({...scope,m4SessionToken:ownerLogin.sessionToken,m1SessionToken:merchant.sessionToken});
+   const {openTelegramPostgresState}=await import(new URL('../adapters/telegram-pg-state.mjs',import.meta.url).href);
+   const {POLICY_VERSION}=await import(new URL('../../../src/modules/telegram/onboarding.mjs',import.meta.url).href);
+   operatorState=await openTelegramPostgresState(process.env,{botId,token:botToken,allowed:opConfig.allowed});
+   assert.ok(operatorState);
+   await operatorState.commit(123456789,1,{onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'},role:'merchant'});
+   const independent={...scope,...mp,role:'merchant' as const,m4SessionToken:ownerLogin.sessionToken};
+   await linkTelegramIndependentOperatorLab(opConfig,independent);
+   await linkTelegramOperatorLab(opConfig,fp);await linkTelegramCustomerLab(opConfig,cp);
    const authority={authenticated:true,canRecordHeldFinance:true};
    await assert.rejects(recordCompletedDigitalPickupHeldLab(opConfig,authority,pending.orderId),/PICKUP_HELD_PROOF_REQUIRED/);
-   const queue=await listTelegramOperatorOrdersLab(opConfig,mp,{details:true});
+   const queue=await runTelegramIndependentFoodOperatorLab(opConfig,independent,{action:'queue'});
+   assert.ok('orders' in queue);
    const own=queue.orders.find(o=>o.orderId===pending.orderId);assert.ok(own);
    assert.ok(!(await listTelegramOperatorOrdersLab(opConfig,fp)).orders.some(o=>o.orderId===pending.orderId));
    let version=own.version;
    await assert.rejects(advanceTelegramMerchantLab(opConfig,{...fp,orderId:pending.orderId,target:'confirmed',expectedVersion:version,commandKey:id()}));
    for(const target of ['confirmed','preparing','ready'] as const){
-    const result=await advanceTelegramMerchantLab(opConfig,{...mp,orderId:pending.orderId,target,expectedVersion:version,commandKey:id()});version=result.version;assert.equal(result.status,target);
+    const result=await runTelegramIndependentFoodOperatorLab(opConfig,independent,{action:'advance',orderId:pending.orderId,target,expectedVersion:version,operationId:id()});assert.ok('version' in result&&'status' in result);version=result.version;assert.equal(result.status,target);
    }
    const {issueNativeFoodHandoffPinLab}=await import('../adapters/telegram-native-food-order-read-lab.js');
    const handoffFlag=process.env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL;
@@ -4600,8 +4619,7 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
      return issued;
     }finally{if(handoffFlag===undefined)delete process.env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL;else process.env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL=handoffFlag;}
    })();
-   const command={...mp,orderId:pending.orderId,expectedVersion:version,commandKey:id(),pin:pin.pin};
-   const done=await finishTelegramDigitalPickupLab(opConfig,command);assert.equal(done.status,'delivered');
+   const done=await runTelegramIndependentFoodOperatorLab(opConfig,independent,{action:'finish',orderId:pending.orderId,expectedVersion:version,operationId:id(),pin:pin.pin});assert.ok('status' in done);assert.equal(done.status,'delivered');
    const {readNativeFoodOrderLab}=await import('../adapters/telegram-native-food-order-read-lab.js');
    const receipt=await readNativeFoodOrderLab(config,buyer.sessionToken,'pickup',pending.orderId.slice(0,8));
    assert.equal(receipt?.status,'delivered');assert.equal(receipt?.paymentStatus,'paid');assert.equal(receipt?.totalMinor,'3745');
@@ -4637,7 +4655,7 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
    assert.equal(journal.lines.filter(l=>l.side==='debit').reduce((n,l)=>n+BigInt(l.amountMinor),0n),3745n);
    assert.equal(journal.lines.filter(l=>l.side==='credit').reduce((n,l)=>n+BigInt(l.amountMinor),0n),3745n);
    assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
-  }finally{for(const [k,v] of Object.entries(pickupPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await pickupFinance.end();}
+  }finally{await operatorState?.close();for(const [k,v] of Object.entries(pickupPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await pickupFinance.end();}
   const secondPending=await preparation.prepare(buyer.sessionToken,{...secondInput,review:{...secondInput.review,expires:Date.now()+240000}});
   assert.deepEqual(await restarted.recover(buyer.sessionToken),secondPending);
   const expId='cs_test_Tala'+randomBytes(12).toString('hex'),expBase={...response,id:expId,client_reference_id:secondPending.orderId,metadata:{order_id:secondPending.orderId,m8_payment_id:secondPending.paymentId},expires_at:Math.floor(Date.parse(secondPending.checkoutExpiresAt)/1000),url:'https://checkout.stripe.com/c/pay/'+expId};
