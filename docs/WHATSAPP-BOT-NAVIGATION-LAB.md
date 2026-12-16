@@ -1,0 +1,5 @@
+# WhatsApp bot — navigation base
+
+WhatsApp only; no Telegram. Optional botNavigationEnabled in existing M12 worker. Three spaces (customer, merchant, driver), native reply buttons, persistent pseudonymous selection with 30-minute TTL, explicit switch. Selection is NOT identity verification. Customer menu delegates to current M12/M13/M14 catalog, cart and delivery quote; merchant and driver screens intentionally deny private reads and writes until M4/M9-authorized adapters are integrated. No actual enrollment, payment, delivery or external message. No new backend or PM2 process. Existing tests retain their previous behavior with flag off.
+
+Offline preview: node --experimental-strip-types scripts/whatsapp-bot-preview.mjs (type button ID or text, salir to exit). Tests: node --experimental-strip-types --test tests/whatsapp-bot-navigation.test.mjs. DB migration 011 only in disposable test DB. Full M12 test suite still required. Meta token not needed to build or preview; live webhook and transport remain disabled. Do not disclose token in chat or public GitHub.

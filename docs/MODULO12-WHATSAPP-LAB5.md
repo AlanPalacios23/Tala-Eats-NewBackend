@@ -1,0 +1,9 @@
+# M12 LAB5 — cart quantities and Meta catalog staging
+
+One proposed TALA EATS catalog, products separated by restaurant / branch / variant using deterministic retailer_id. No new app or backend. Existing M6 read port is the price/availability authority, not Meta. Host must supply an approved asset resolver; it must verify restaurant consent, ownership, image readiness and public URL availability before actual integration. No automatic asset publication or real catalog ID is assumed.
+
+The Graph contract uses POST /{catalog_id}/products with integer MXN centavos, allow_upsert, visibility=staging and approved HTTPS URLs restricted to the configured origin. References: https://developers.facebook.com/docs/marketing-api/reference/product-item/ and https://developers.facebook.com/docs/whatsapp/guides/commerce-guides/share-products-with-customers/. Version remains configurable; verify the app-specific Graph version before deployment.
+
+Durable desired-state queue detects payload changes, preserves retailer IDs, suppresses unchanged items, stages previously synced items out of stock when eligibility is removed, uses exclusive claims and quarantines ambiguous or interrupted sends. Transport is injected and simulated only; no real Graph request, read-back reconciliation or remote catalog association yet. A blocked uncertain item requires a future explicit reconciliation path; do not silently retry or publish. The host must call stageCatalogItem for approved items and existing items when stock, availability, approval or price changes; automatic change detection/scheduling remains future work.
+
+Cart now supports explicit quantity changes on a current line, validates current M6 price/version/stock, and uses V4 preview. No stock reservation, native WhatsApp product-order ingestion, modifier support, delivery or payment yet. Test via --test-m12 or full QA in Kali, still pending.

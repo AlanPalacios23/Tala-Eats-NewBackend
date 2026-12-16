@@ -1,0 +1,77 @@
+{
+  "version": "7.3",
+  "screens": [
+    {
+      "id": "CUSTOMIZE",
+      "title": "Personaliza tu comida",
+      "terminal": true,
+      "success": true,
+      "data": {
+        "product": {
+          "type": "string",
+          "__example__": "Tacos al pastor"
+        },
+        "group": {
+          "type": "string",
+          "__example__": "Extras"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "queso",
+              "title": "Queso (+$10.00)"
+            }
+          ]
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextHeading",
+            "text": "${data.product}"
+          },
+          {
+            "type": "TextBody",
+            "text": "${data.group}"
+          },
+          {
+            "type": "Form",
+            "name": "customize",
+            "children": [
+              {
+                "type": "CheckboxGroup",
+                "name": "options",
+                "label": "Selecciona tus opciones",
+                "data-source": "${data.options}",
+                "required": false
+              },
+              {
+                "type": "Footer",
+                "label": "Guardar opciones",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "options": "${form.options}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

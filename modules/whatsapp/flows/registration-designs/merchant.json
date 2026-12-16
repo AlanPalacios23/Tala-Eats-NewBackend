@@ -1,0 +1,80 @@
+{
+  "version": "7.3",
+  "screens": [
+    {
+      "id": "REGISTER_MERCHANT",
+      "title": "Afiliar mi negocio",
+      "terminal": true,
+      "success": true,
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Diseño de formulario pendiente de conexión con identidad y privacidad. No ingresar datos reales en demostraciones."
+          },
+          {
+            "type": "Form",
+            "name": "registration",
+            "children": [
+              {
+                "type": "TextInput",
+                "name": "contact_name",
+                "label": "Nombre del responsable",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "business_name",
+                "label": "Nombre comercial",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "email",
+                "label": "Correo electrónico",
+                "input-type": "email",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "city",
+                "label": "Ciudad",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "CheckboxGroup",
+                "name": "consent",
+                "label": "Consentimiento",
+                "required": true,
+                "data-source": [
+                  {
+                    "id": "accept",
+                    "title": "He leído el aviso de privacidad"
+                  }
+                ]
+              },
+              {
+                "type": "Footer",
+                "label": "Continuar",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "contact_name": "${form.contact_name}",
+                    "business_name": "${form.business_name}",
+                    "email": "${form.email}",
+                    "city": "${form.city}",
+                    "consent": "${form.consent}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

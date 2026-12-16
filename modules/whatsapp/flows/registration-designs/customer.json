@@ -1,0 +1,72 @@
+{
+  "version": "7.3",
+  "screens": [
+    {
+      "id": "REGISTER_CUSTOMER",
+      "title": "Crea tu cuenta",
+      "terminal": true,
+      "success": true,
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Diseño de formulario pendiente de conexión con identidad y privacidad. No ingresar datos reales en demostraciones."
+          },
+          {
+            "type": "Form",
+            "name": "registration",
+            "children": [
+              {
+                "type": "TextInput",
+                "name": "first_name",
+                "label": "Nombre(s)",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "last_name",
+                "label": "Apellidos",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "TextInput",
+                "name": "email",
+                "label": "Correo electrónico",
+                "input-type": "email",
+                "required": false
+              },
+              {
+                "type": "CheckboxGroup",
+                "name": "consent",
+                "label": "Consentimiento",
+                "required": true,
+                "data-source": [
+                  {
+                    "id": "accept",
+                    "title": "He leído el aviso de privacidad"
+                  }
+                ]
+              },
+              {
+                "type": "Footer",
+                "label": "Continuar",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "first_name": "${form.first_name}",
+                    "last_name": "${form.last_name}",
+                    "email": "${form.email}",
+                    "consent": "${form.consent}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

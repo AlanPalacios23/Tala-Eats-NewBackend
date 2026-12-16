@@ -1,0 +1,9 @@
+# M12 LAB9 — personalization and Flows base closure
+
+New commands: separar CODIGO N creates an independent line preserving original options; quantity and stock checks aggregate all lines for a variant (10 units max), note CODIGO TEXTO (Spanish: nota) accepts up to 120 characters of kitchen instructions; nota CODIGO ninguna removes them. Notes are pseudonymous cart data, not guaranteed allergy handling, and must not contain addresses, payment or sensitive data. No free text price authority. Cart review includes notes, options and current prices, and modifications invalidate prior review. Canonical hashing avoids JSONB key-order mismatches.
+
+Two draft Flow templates: customize-food and review-cart, both navigate/complete, signed nfm_reply webhook, no dynamic data endpoint. Review uses a distinct one-use 192-bit token with five minute expiry and sender/quote binding. Longer summaries fall back to text so the content is not silently truncated. Only pickup is priced; delivery interest returns an explicit not-yet-quoted message, without collecting address. No reservation, payment or order.
+
+Internal merchant modifier adapter verifies real M4 merchant session and exact M6 owner/manager membership plus branch/variant scope. It is a point-in-time authorization across isolated DBs; production requires M6-owned atomic write/audit and merchant UI. No public routes or live access added. Existing M1–M11 pins unchanged.
+
+QA added for split, aggregate stock, notes, review token cross-sender/replay/invalidation, canonical digest and merchant denial. Tests written, not executed. Positive merchant-role flow, remote Meta JSON validation, publication, transport, delivery routing/address handling, extra inventory and commercial gates remain pending. Run --test-m12 in disposable PG18 and full RC5 after M6/V4 certification. Existing PM2 untouched.

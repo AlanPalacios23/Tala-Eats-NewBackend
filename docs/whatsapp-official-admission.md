@@ -1,0 +1,7 @@
+# WhatsApp official admission (no commerce)
+
+Use the current checkout and separate test configuration. Do not replace the test credentials or enable public operations. Run deploy/kali-whatsapp-admin.sh --check, then --official-plan after Meta verifies the new SIM. The command only reads Graph, matches the exact Mexican number and excludes the existing test phone ID. If permissions prevent discovery, grant the existing system user access to the official WABA in Meta and supply the WABA ID. A verified number and subscription are not evidence of a production runtime.
+
+Draft planning: --test-draft-plan inventories the current WABA; --test-draft-apply HASH creates only missing candidates and journals writes. Registration drafts explicitly prohibit real data; backend admission remains blocked. Never publish them until identity, privacy, signed Flow payloads and test fixtures are certified. Template copy is local review only; no submission, no template sends. Catalogue data must come from the existing M6 adapter, not the demo fixtures.
+
+Remaining production gates: dedicated persistent M12 storage with migrations and retention, secure identity mapping, official phone registration and webhook subscription confirmation, public abuse controls, per-account isolation, LLM evaluation, Stripe test certification and explicit release authorization. The test bot remains the only runnable bot and expires after four hours. No new service is started by this admin script.

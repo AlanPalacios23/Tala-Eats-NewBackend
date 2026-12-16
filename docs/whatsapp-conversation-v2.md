@@ -1,0 +1,7 @@
+# Conversation v2 — test number only
+
+Groq GPT-OSS 20B receives current synthetic choices, cart item quantities, selected navigation space and topic. No raw transcript, names of people, phone identifiers, notes, product references, or secrets are passed. Snapshot tied to last message hash; stale suggestions discarded. Only approved read commands, a bounded cart proposal tied to a displayed ordinal, or approved social response styles are supported. A proposed quantity requires the existing single-use confirmation button and authoritative catalog checks. Model failure falls back to existing deterministic behavior; no financial operations.
+
+This stage deliberately uses reviewed conversational phrases, not unrestricted model-generated factual text. Next: grounded response generation with verifiable fact slots, preference handling, evaluation with real Groq on fictional scenarios, and privacy/retention review before public admission. No real data may be used in this pilot.
+
+Acceptance scenarios: hunger → demo choices; tacos → selected results; 'dos' → context-aware proposal only when model infers a unique displayed item; ambiguous selection → clarification; confirmation → draft cart; 'muéstrame mi carrito' → authoritative total; registration in any space → existing consent flow. Verify model timeout, malformed JSON, invalid index, stale state, cross-role restrictions, and no writes without confirmation. No production or Meta publication authorization.

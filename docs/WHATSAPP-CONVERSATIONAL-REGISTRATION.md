@@ -1,0 +1,7 @@
+# Conversational UX and registration admission
+
+Single bot, no compulsory role menu for ordinary food search. M13 deterministic routing; numbered results, one-time digest-bound opaque button confirmation, cart and review. Legacy commands remain internal/backwards compatible. Native product images/catalog and Meta Flows require remote assets and are not enabled by default. Modifier UI and complex natural-language changes still need work.
+
+Registration: guest explores; after confirming draft, invite customer registration. Restaurant or driver may express intent directly. Pilot stores only explicit pseudonymous interest, not PII or permissions. Three static design JSON files under flows/registration-designs are deliberately outside M15's deployable manifest (unvalidated by Meta, no real submission handler). Existing M4 requires verified email and one role per account; adapt its identity lifecycle and role memberships before enabling real phone-first registration, address book, privilege verification, consent versioning and deletion. Financial/document identity verification through secure provider, never chat. No claims of account creation, actual affiliations or approvals until authorized integration is implemented. No production data or live payments.
+
+Focused tests added to existing Kali launch gate. All runtime and DB tests remain to be executed. No remote resources or server modified.

@@ -1,0 +1,45 @@
+name: Core v2 RC3 - Preproduction Gate (NO-GO by design)
+on:
+  push:
+    branches:
+      - 'release/core-v2-rc3-canonical-preprod'
+      - 'codex/menu-digital'
+  pull_request:
+  workflow_dispatch:
+# Keep only the current candidate per PR and workflow. Superseded runs
+# cannot certify the current commit; all four full suites still execute.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+jobs:
+  gate-no-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CORE_V2_WRITES_ENABLED: 'false'
+      CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED: 'false'
+      CORE_V2_INTEGRATION_PAYOUTS_ENABLED: 'false'
+      CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify source pins (M1-M10 provenance)
+        run: node modules/integration/scripts/verify-snapshots.mjs
+      - name: Validate RC3 release guard regression
+        run: |
+          node --test tests/release-gates.test.mjs
+          if [ -f tests/core-v2-unified.test.mjs ]; then node --test tests/core-v2-unified.test.mjs tests/crece-certification.test.mjs; fi
+      - name: Assert RC3 is not eligible for live deployment
+        run: |
+          set -Eeuo pipefail
+          node scripts/verify-core-v2-preprod.mjs
+          test "$CORE_V2_WRITES_ENABLED" = false
+          test "$CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED" = false
+          test "$CORE_V2_INTEGRATION_PAYOUTS_ENABLED" = false
+          test "$CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED" = false
+          echo 'CORE_V2_RC3_PREPROD_NO_GO_ENFORCED'
