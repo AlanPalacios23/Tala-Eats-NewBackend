@@ -191,7 +191,7 @@ export async function loginLabUser(pool:Pool,{
       return {error:'USERS_INVALID_CREDENTIALS' as const};
     }
     let mfaVerified=false;
-    if(row.totp_enabled||['staff','owner'].includes(row.role)){
+    if(operatorScope!==undefined||row.totp_enabled||['staff','owner'].includes(row.role)){
       if(!row.totp_enabled||!totpSecret||!row.secret_iv_hex||
         !row.secret_cipher_hex||!row.secret_tag_hex||
         row.totp_failed_attempts>=5)
@@ -592,6 +592,22 @@ export async function requireLabAccountRole(pool:Pool,{
   if(!allowedRoles.includes(claim.role))
     throw new UsersError('USERS_ROLE_DENIED');
   return claim;
+}
+
+/** Reviewed operator port: require a current, MFA-verified session and active enrollment. */
+export async function requireLabOperatorMfa(pool:Pool,{sessionToken,secret,role}:{sessionToken:string,secret:Buffer,role:'merchant'|'courier'}){
+  if(role!=='merchant'&&role!=='courier')throw new UsersError('USERS_ROLE_DENIED');
+  const pepper=validSecret(secret),digest=tokenHash(validToken(sessionToken),pepper);
+  return tx(pool,async c=>{
+    const r=await c.query<{id:string}>(`SELECT a.id FROM tala_users_v2.sessions s
+      JOIN tala_users_v2.accounts a ON a.id=s.account_id
+      JOIN tala_users_v2.account_roles roles ON roles.account_id=a.id
+      JOIN tala_users_v2.user_totp t ON t.account_id=a.id
+      WHERE s.token_digest=$1 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+        AND s.mfa_verified AND t.enabled_at IS NOT NULL AND a.status='active' AND roles.role::text=$2`,[digest,role]);
+    if(r.rowCount!==1)throw new UsersError('USERS_MFA_REQUIRED');
+    return Object.freeze({userId:r.rows[0]!.id,role});
+  },true);
 }
 
 /**
