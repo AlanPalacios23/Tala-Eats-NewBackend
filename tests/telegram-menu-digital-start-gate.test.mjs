@@ -32,7 +32,7 @@ test('runtime rechecks reviewed profile before network and treats denied restart
  const directory=await mkdtemp(join(tmpdir(),'tala-start-review-'));
  try{
   assert.equal(await verifyReviewedRuntimeStart({env:{},directory}),null);
-  for(const flag of ['TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL','TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL','TALA_TELEGRAM_NATIVE_FOOD_APPROVAL','TALA_HOSTED_NATIVE_DELIVERY_LINK_APPROVAL']){
+  for(const flag of ['TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL','TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL','TALA_TELEGRAM_NATIVE_FOOD_APPROVAL','TALA_HOSTED_NATIVE_DELIVERY_LINK_APPROVAL','TELEGRAM_INDEPENDENT_OPERATOR_KEY','TELEGRAM_INDEPENDENT_OPERATOR_MANIFEST_SHA256','TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY','TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL','TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL','TALA_TELEGRAM_INDEPENDENT_OPERATOR_ENROLL_APPROVAL']){
    const env={[flag]:'requested'};
    assert.equal(requiresReviewedPrivateStart(env),true);
    await assert.rejects(verifyReviewedRuntimeStart({env,directory}),/TELEGRAM_PRIVATE_START_REVIEW_REQUIRED/);
