@@ -57,31 +57,32 @@
       "domain": "locations",
       "source": "feat/core-v2-ubicaciones-foundation",
       "path": "modules/locations",
-      "tree": "e5a25f39e4ca08f67b644d32e1746bdc8f0da1f8"
+      "tree": "34bf269e34cf17c574258f3606231c36852c297d",
+      "note": " SEC-04 audited lock added; previous tree e5a25f39e4ca08f67b644d32e1746bdc8f0da1f8, lock blob 5d8619ce54b6d73681eb9adec5817d3cd1af3542."
     },
     {
       "id": "M8",
       "domain": "payments",
       "source": "feat/core-v2-unified",
       "path": "modules/payments",
-      "tree": "b6f20b75a5719d65665d0a8f8e7aa4d0372e8c29",
-      "note": "Explicit TEST-only durable inbox replay of signed PI evidence at authenticated ingress time; original freshness gate and M8 transaction/facts preserved. Prior tree b1e800307926fdf8455dada0b160b851084944f0."
+      "tree": "4270c194b5e39d9365678cc92c7755ad1393a675",
+      "note": "Explicit TEST-only durable inbox replay of signed PI evidence at authenticated ingress time; original freshness gate and M8 transaction/facts preserved. Prior tree b1e800307926fdf8455dada0b160b851084944f0. SEC-04 audited lock added; previous tree b6f20b75a5719d65665d0a8f8e7aa4d0372e8c29, lock blob 642bbeb005e5e96098580f14cd371b4d1695bdc2."
     },
     {
       "id": "M9",
       "domain": "security",
       "source": "feat/core-v2-unified",
       "path": "modules/security",
-      "tree": "37d3f0aca90a4575d0cfc08c06ea3bf0f53d9039",
-      "note": "Crece action scopes and tests, preserve RC5 gate transaction retry."
+      "tree": "2600947f55d6bd70780f73dbd1b5ea76dc710673",
+      "note": "Crece action scopes and tests, preserve RC5 gate transaction retry. SEC-04 audited lock added; previous tree 37d3f0aca90a4575d0cfc08c06ea3bf0f53d9039, lock blob 2bc1a35c058487f210d1340e0af3a0dff25a8b98."
     },
     {
       "id": "M10",
       "domain": "analytics",
       "source": "release/core-v2-rc5-pm2-single-stage",
       "path": "modules/analytics",
-      "tree": "090e095b01c4449a17233924e3584c1d6b26839e",
-      "note": "RC5 shared bounded rollback-confirmed contention retries for analytics ingestion and reconciliation; regression verifies no double counting under forced day lock timeout."
+      "tree": "3527920003617a09e47c5e542f94bc1669de4afd",
+      "note": "RC5 shared bounded rollback-confirmed contention retries for analytics ingestion and reconciliation; regression verifies no double counting under forced day lock timeout. SEC-04 audited lock added; previous tree 090e095b01c4449a17233924e3584c1d6b26839e, lock blob ffd2fc3ad73745fc1cf472b9d01893a4e72007db."
     }
   ],
   "restrictions": {
