@@ -808,3 +808,15 @@ test('native Food handoff PIN is explicit, private, mode scoped and never persis
   deny=true;assert.doesNotMatch((await food.handle(update('Mi PIN 55555555'),port,session)).text,/12345678/);deny=false;
  }
 });
+
+test('RC1 Food rejects malformed and unauthorized private envelopes without invoking identity or catalog',async()=>{
+ let proofs=0,reads=0;
+ const entry=createNativeFoodEntry({env,allowed,registration:{withCustomer:async(u,work)=>{proofs++;return work('internal');}}});
+ const port={discover:async()=>{reads++;return [];}};
+ const session={role:'customer',nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[]}};
+ const before=structuredClone(session);
+ const invalid=[null,{},update('food',{chat:{type:'group',id:17}}),update('food',{chat:{type:'private',id:18}}),update('food',{from:{id:18,is_bot:false}}),update('food',{from:{id:17,is_bot:true}}),update('food',{from:{id:17}}),update('food',{contact:{user_id:17}}),update('food'+String.fromCharCode(0)),update('food'+String.fromCharCode(10)),update('food'+' '.repeat(501)),update({text:'food'})];
+ for(const u of invalid){assert.equal(await entry.handle(u,port,session),null);assert.deepEqual(session,before);}
+ assert.equal(proofs,0);assert.equal(reads,0);
+ await entry.handle(update('food'),port,session);assert.equal(proofs,1);assert.equal(reads,1);
+});
