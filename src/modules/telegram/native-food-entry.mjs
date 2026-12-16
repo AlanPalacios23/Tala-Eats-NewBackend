@@ -92,7 +92,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
    // Recover before any reservation, including after process/session restart.
    let pending=await deliveryCheckout.recover(token);
    const recovered=Boolean(pending);
-   let expectedTotal,customPurchase=false;
+   let expectedTotal,customPurchase=false,couponPurchase=false;
    if(!pending){
     if(recoverOnly)return {text:'No encontré un pago a domicilio pendiente recuperable en tu cuenta de prueba. Revisa tu carrito.',reply_markup:keyboard};
     const review=cleanNativeDeliveryReview(working);
@@ -102,10 +102,10 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
     if(!custom||!combined?.length||!review.tariffVersion.startsWith('distance-lab-')||(custom.length&&!customDeliveryEnabled))return {text:'Esta compra de prueba requiere una tarifa por distancia LAB y personalizaciones habilitadas. Conservé tu carrito.',reply_markup:keyboard};
     const coupon=cleanNativeFoodCoupon(working.couponCode);
     if(coupon&&!deliveryCouponsEnabled)throw Error('TELEGRAM_NATIVE_DELIVERY_COUPON_CHAT_DISABLED');
-    expectedTotal=review.totalMinor;customPurchase=custom.length>0||Boolean(coupon);
+    expectedTotal=review.totalMinor;customPurchase=custom.length>0||Boolean(coupon);couponPurchase=Boolean(coupon);
     pending=await deliveryCheckout.prepare(token,{delivery:{placeId:review.placeId,placeVersion:review.placeVersion,cart:linkedPickupCart(combined),...(custom.length?{choices:custom.map(l=>({variantId:l.variantId,schemaDigest:l.schemaDigest,selections:l.selections}))}:{}),...(coupon?{couponCode:coupon}:{}),...(tipEnabled&&cleanNativeDeliveryTip(working.deliveryTipMinor)?{tipMinor:working.deliveryTipMinor}:{})},review:review.proof,expectedTotalMinor:expectedTotal,confirmed:true});
    }
-   if(!pending||pending.delivery!==true||pending.status!=='awaiting_payment'||pending.paymentConfirmed!==false||pending.testOnly!==true||pending.commercialReady!==false||typeof pending.orderId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(pending.orderId)||typeof pending.totalMinor!=='string'||!/^[1-9][0-9]{0,8}$/.test(pending.totalMinor)||(!recovered&&(pending.totalMinor!==expectedTotal||Boolean(pending.customDelivery)!==customPurchase))||(pending.customDelivery!==undefined&&pending.customDelivery!==true)||(pending.customDelivery===true&&!customDeliveryEnabled)||!Number.isFinite(Date.parse(pending.checkoutExpiresAt))||Date.parse(pending.checkoutExpiresAt)<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_PENDING_MISMATCH');
+   if(!pending||pending.delivery!==true||pending.status!=='awaiting_payment'||pending.paymentConfirmed!==false||pending.testOnly!==true||pending.commercialReady!==false||typeof pending.orderId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(pending.orderId)||typeof pending.totalMinor!=='string'||!/^[1-9][0-9]{0,8}$/.test(pending.totalMinor)||(!recovered&&(pending.totalMinor!==expectedTotal||Boolean(pending.customDelivery)!==customPurchase))||(pending.customDelivery!==undefined&&pending.customDelivery!==true)||(pending.customDelivery===true&&!customDeliveryEnabled)||(pending.couponDelivery!==undefined&&pending.couponDelivery!==true)||(pending.couponDelivery===true&&(!deliveryCouponsEnabled||pending.customDelivery!==true))||(!recovered&&Boolean(pending.couponDelivery)!==couponPurchase)||!Number.isFinite(Date.parse(pending.checkoutExpiresAt))||Date.parse(pending.checkoutExpiresAt)<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_PENDING_MISMATCH');
    const link=await deliveryCheckout.issue(token,pending.orderId);
    const url=new URL(link?.url);
    if(url.origin!=='https://checkout.stripe.com'||url.username||url.password||link.orderId!==pending.orderId||link.totalMinor!==pending.totalMinor||link.paymentConfirmed!==false||link.testOnly!==true||link.commercialReady!==false||link.providerSessionCreated!==true||!/^cs_test_[A-Za-z0-9_]{8,256}$/.test(link.sessionId??'')||!url.pathname.split('/').includes(link.sessionId)||link.expiresAt!==pending.checkoutExpiresAt||Date.parse(link.expiresAt)<=Date.now())throw Error('TELEGRAM_NATIVE_DELIVERY_LINK_INVALID');
