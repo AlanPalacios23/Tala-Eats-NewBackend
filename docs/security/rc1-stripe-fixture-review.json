@@ -8,7 +8,10 @@
       "path": "modules/integration/tests/hosted-window-lab.test.ts",
       "line": 26,
       "blob": "925ccc0b047de2664b7599f0fdb612142f2e29ce",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 49,
+      "endColumn": 74,
+      "endLine": 26
     },
     {
       "mode": "dir",
@@ -16,7 +19,10 @@
       "path": "modules/integration/tests/hosted-window-lab.test.ts",
       "line": 52,
       "blob": "925ccc0b047de2664b7599f0fdb612142f2e29ce",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 49,
+      "endColumn": 74,
+      "endLine": 52
     },
     {
       "mode": "dir",
@@ -24,7 +30,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1914,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 53,
+      "endColumn": 78,
+      "endLine": 1914
     },
     {
       "mode": "dir",
@@ -32,7 +41,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1932,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 53,
+      "endColumn": 78,
+      "endLine": 1932
     },
     {
       "mode": "dir",
@@ -40,7 +52,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2053,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 59,
+      "endColumn": 84,
+      "endLine": 2053
     },
     {
       "mode": "dir",
@@ -48,7 +63,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2066,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 59,
+      "endColumn": 84,
+      "endLine": 2066
     },
     {
       "mode": "dir",
@@ -56,7 +74,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2103,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 60,
+      "endColumn": 85,
+      "endLine": 2103
     },
     {
       "mode": "dir",
@@ -64,7 +85,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2106,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 66,
+      "endColumn": 91,
+      "endLine": 2106
     },
     {
       "mode": "dir",
@@ -72,7 +96,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2178,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 51,
+      "endColumn": 76,
+      "endLine": 2178
     },
     {
       "mode": "dir",
@@ -80,7 +107,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2228,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 52,
+      "endColumn": 77,
+      "endLine": 2228
     },
     {
       "mode": "dir",
@@ -88,7 +118,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2659,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 65,
+      "endColumn": 90,
+      "endLine": 2659
     },
     {
       "mode": "dir",
@@ -96,7 +129,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2723,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 60,
+      "endColumn": 85,
+      "endLine": 2723
     },
     {
       "mode": "dir",
@@ -104,7 +140,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2826,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 49,
+      "endColumn": 74,
+      "endLine": 2826
     },
     {
       "mode": "dir",
@@ -112,7 +151,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2860,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 52,
+      "endColumn": 77,
+      "endLine": 2860
     },
     {
       "mode": "dir",
@@ -120,7 +162,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 3916,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 52,
+      "endColumn": 77,
+      "endLine": 3916
     },
     {
       "mode": "dir",
@@ -128,7 +173,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 4195,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 52,
+      "endColumn": 77,
+      "endLine": 4195
     },
     {
       "mode": "dir",
@@ -136,7 +184,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 4604,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 49,
+      "endColumn": 74,
+      "endLine": 4604
     },
     {
       "mode": "dir",
@@ -144,7 +195,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 4745,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 52,
+      "endColumn": 77,
+      "endLine": 4745
     },
     {
       "mode": "dir",
@@ -152,7 +206,10 @@
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 4773,
       "blob": "39408b51acef74ba536fe754d0a8719016905323",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 54,
+      "endColumn": 79,
+      "endLine": 4773
     },
     {
       "mode": "dir",
@@ -160,7 +217,10 @@
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 346,
       "blob": "2c75e20a99ad3358662c1b88af874cff74993585",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 49,
+      "endColumn": 74,
+      "endLine": 346
     },
     {
       "mode": "dir",
@@ -168,7 +228,10 @@
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 435,
       "blob": "2c75e20a99ad3358662c1b88af874cff74993585",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 53,
+      "endColumn": 78,
+      "endLine": 435
     },
     {
       "mode": "dir",
@@ -176,7 +239,10 @@
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 532,
       "blob": "2c75e20a99ad3358662c1b88af874cff74993585",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 53,
+      "endColumn": 78,
+      "endLine": 532
     },
     {
       "mode": "dir",
@@ -184,7 +250,10 @@
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 631,
       "blob": "2c75e20a99ad3358662c1b88af874cff74993585",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 59,
+      "endColumn": 84,
+      "endLine": 631
     },
     {
       "mode": "dir",
@@ -192,7 +261,10 @@
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 694,
       "blob": "2c75e20a99ad3358662c1b88af874cff74993585",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 63,
+      "endColumn": 88,
+      "endLine": 694
     },
     {
       "mode": "dir",
@@ -200,7 +272,10 @@
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 704,
       "blob": "2c75e20a99ad3358662c1b88af874cff74993585",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 66,
+      "endColumn": 91,
+      "endLine": 704
     },
     {
       "mode": "dir",
@@ -208,7 +283,10 @@
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 1228,
       "blob": "2c75e20a99ad3358662c1b88af874cff74993585",
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 61,
+      "endColumn": 86,
+      "endLine": 1228
     },
     {
       "mode": "dir",
@@ -216,210 +294,301 @@
       "path": "modules/payments/tests/stripe-test-client.test.ts",
       "line": 21,
       "blob": "6cd0d457275ab1ee609e5131cecc1af3e7117456",
-      "kind": "rejected-restricted-fixture"
+      "kind": "rejected-restricted-fixture",
+      "startColumn": 42,
+      "endColumn": 65,
+      "endLine": 21
     },
     {
       "mode": "git",
       "commit": "03d1f0aab20a629aea4656d718a888bb9e29c34c",
       "path": "modules/integration/tests/hosted-window-lab.test.ts",
       "line": 26,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 49,
+      "endColumn": 74,
+      "endLine": 26
     },
     {
       "mode": "git",
       "commit": "10eb40e0bc08f9d14f3f0ce4bb20bf914e646f77",
       "path": "modules/integration/tests/hosted-window-lab.test.ts",
       "line": 52,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 49,
+      "endColumn": 74,
+      "endLine": 52
     },
     {
       "mode": "git",
       "commit": "3626bf9ca55422764c092a5382ade8ede0e81ea5",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1288,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 49,
+      "endColumn": 74,
+      "endLine": 1288
     },
     {
       "mode": "git",
       "commit": "17e4dce665ae97a60cef3fb0e1df6f11ee28c324",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1322,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 52,
+      "endColumn": 77,
+      "endLine": 1322
     },
     {
       "mode": "git",
       "commit": "0ac9adda79e58f3b1f73767c8170aa0edcf5e59c",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1567,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 51,
+      "endColumn": 76,
+      "endLine": 1567
     },
     {
       "mode": "git",
       "commit": "c1c7c58a496c2c8855d800cdc81dde8a63db1d18",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1577,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 52,
+      "endColumn": 77,
+      "endLine": 1577
     },
     {
       "mode": "git",
       "commit": "c1c7c58a496c2c8855d800cdc81dde8a63db1d18",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1602,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 60,
+      "endColumn": 85,
+      "endLine": 1602
     },
     {
       "mode": "git",
       "commit": "3f94c52122ce59e8142fdd359ba7fe8b47e9eff5",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1762,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 65,
+      "endColumn": 90,
+      "endLine": 1762
     },
     {
       "mode": "git",
       "commit": "ae36829a7e7c70a03d49eaee82f46930018f4331",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1851,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 53,
+      "endColumn": 78,
+      "endLine": 1851
     },
     {
       "mode": "git",
       "commit": "3e6665956af8dca2a06dcd1831d50cc78456698a",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1856,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 53,
+      "endColumn": 78,
+      "endLine": 1856
     },
     {
       "mode": "git",
       "commit": "6702ec5afd2911f430b844fb1c609109b6ff2c8a",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1972,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 59,
+      "endColumn": 84,
+      "endLine": 1972
     },
     {
       "mode": "git",
       "commit": "6702ec5afd2911f430b844fb1c609109b6ff2c8a",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 1985,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 59,
+      "endColumn": 84,
+      "endLine": 1985
     },
     {
       "mode": "git",
       "commit": "d11f86205b7061fab4a9451fb009ef36b697d8c5",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2014,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 60,
+      "endColumn": 85,
+      "endLine": 2014
     },
     {
       "mode": "git",
       "commit": "d11f86205b7061fab4a9451fb009ef36b697d8c5",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2017,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 66,
+      "endColumn": 91,
+      "endLine": 2017
     },
     {
       "mode": "git",
       "commit": "67fa63c45448abd206b4a6a1ce0454c41569ec01",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2449,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 52,
+      "endColumn": 77,
+      "endLine": 2449
     },
     {
       "mode": "git",
       "commit": "091fd024fa6c102372533782295fd681310d1026",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2623,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 52,
+      "endColumn": 77,
+      "endLine": 2623
     },
     {
       "mode": "git",
       "commit": "d8f95566de79c9c756e90e02be53ad62cb5d461d",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2649,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 52,
+      "endColumn": 77,
+      "endLine": 2649
     },
     {
       "mode": "git",
       "commit": "fe20a8fd7b5b6b5f9a57329b6c4204e89539c074",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2835,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 49,
+      "endColumn": 74,
+      "endLine": 2835
     },
     {
       "mode": "git",
       "commit": "c92f4dbfcdfde53ff9811435d459bdbf05ccdd21",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2876,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 52,
+      "endColumn": 77,
+      "endLine": 2876
     },
     {
       "mode": "git",
       "commit": "42a3000973482bb0968ef0cac8d138477cd983f4",
       "path": "modules/integration/tests/real-m6-stock-reservation-db.test.ts",
       "line": 2908,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 54,
+      "endColumn": 79,
+      "endLine": 2908
     },
     {
       "mode": "git",
       "commit": "ef08d291c2473449cecde9ab284f4318e767ec91",
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 286,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 49,
+      "endColumn": 74,
+      "endLine": 286
     },
     {
       "mode": "git",
       "commit": "7bbca10f2ff99d75758b971351d38563fab649a6",
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 365,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 53,
+      "endColumn": 78,
+      "endLine": 365
     },
     {
       "mode": "git",
       "commit": "2106eb499eb3ae0bdc273125823634f210001871",
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 366,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 53,
+      "endColumn": 78,
+      "endLine": 366
     },
     {
       "mode": "git",
       "commit": "9bba7f1b1ae296cdec668fae9ca99bd7d39de46d",
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 434,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 53,
+      "endColumn": 78,
+      "endLine": 434
     },
     {
       "mode": "git",
       "commit": "48889e4d180e0db4aa517c36aae350068e9dab92",
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 604,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 59,
+      "endColumn": 84,
+      "endLine": 604
     },
     {
       "mode": "git",
       "commit": "f769c5d1500d7d3452ed690b716756e3cf6321fa",
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 612,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 63,
+      "endColumn": 88,
+      "endLine": 612
     },
     {
       "mode": "git",
       "commit": "f769c5d1500d7d3452ed690b716756e3cf6321fa",
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 622,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 66,
+      "endColumn": 91,
+      "endLine": 622
     },
     {
       "mode": "git",
       "commit": "c0ccd71ca2d5e38bee3e675ce7f1236626d5ca16",
       "path": "modules/integration/tests/unified-identity-dispatch-db.test.ts",
       "line": 946,
-      "kind": "mock-transport-fixture"
+      "kind": "mock-transport-fixture",
+      "startColumn": 61,
+      "endColumn": 86,
+      "endLine": 946
     },
     {
       "mode": "git",
       "commit": "08ae76c825170601aea5ce2cabc28daf52abb7ec",
       "path": "modules/payments/tests/stripe-test-client.test.ts",
       "line": 21,
-      "kind": "rejected-restricted-fixture"
+      "kind": "rejected-restricted-fixture",
+      "startColumn": 42,
+      "endColumn": 65,
+      "endLine": 21
     }
-  ]
+  ],
+  "coordinateRun": 49903149787
 }
