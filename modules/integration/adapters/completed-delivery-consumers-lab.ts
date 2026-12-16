@@ -7,6 +7,7 @@ import type {Pool} from 'pg';
 import {IntegrationError,validUuid,type IntegrationEvent} from '../src/events.js';
 import {publishEvent,deliverOnce} from '../src/bridge.js';
 import {requireApprovedV4Snapshot} from '../src/policy-v3.js';
+import {COUPON_ORDER_POLICY,requireCouponOrderSnapshot} from '../src/crece-coupon-order-policy.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
 import {inspectM6StockHold} from '../m6-extension/reservations.js';
 import {readCashMerchantRemittance,readDriverCashRetention} from '../../../src/modules/orders/cash-remittance.js';
@@ -66,11 +67,14 @@ async function proof(config:ProofConfig,orderId:string,method:DeliveryMethod='ca
  const hold=await inspectM6StockHold(config.restaurantsPool,intent.rows[0]!.intent_id);
  if(hold?.state!=='confirmed'||hold.orderId!==row.id)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');
  }
- const snapshot=requireApprovedV4Snapshot(row.price_snapshot,'delivery',row.total_minor);
+ const raw=row.price_snapshot as Record<string,unknown>;
+ const coupon=raw?.policyVersion===COUPON_ORDER_POLICY?requireCouponOrderSnapshot(raw,row.total_minor,'delivery'):null;
+ if(coupon&&method!=='stripe')throw new IntegrationError('M11_STRIPE_PROOF_REQUIRED');
+ const snapshot=coupon?{...coupon.base,policyVersion:COUPON_ORDER_POLICY,totalMinor:coupon.application.customerTotalMinor,platformGrossMinor:coupon.application.platformNetMinor,originalTotalMinor:coupon.application.originalTotalMinor,discountMinor:coupon.application.discountMinor,couponPercentBps:String(coupon.application.percentBps)}:requireApprovedV4Snapshot(row.price_snapshot,'delivery',row.total_minor);
  await assertStoredM1OrderLines(config.ordersPool,row.id,row.price_snapshot);
  const event:IntegrationEvent={schemaVersion:1,eventId:m1OutboxEventUuid(row.event_key),source:'logistics',
   kind:'logistics.delivery_completed',merchantId:row.restaurant_id,orderId:row.id,occurredAt:row.occurred_at};
- return {row,snapshot,event};
+ return {row,snapshot,event,coupon};
 }
 async function verifyEvent(config:Config,event:IntegrationEvent,method:DeliveryMethod,paymentsPool?:Pool){
  const p=await proof(config,event.orderId,method,paymentsPool);
@@ -122,11 +126,18 @@ async function connectCompletedDelivery(config:Config,host:Authority,orderId:str
  if(host?.authenticated!==true||host.canRelayM1Outbox!==true||host.canRecordHeldFinance!==true)throw new IntegrationError('M11_DELIVERY_HOST_FORBIDDEN');
  await Promise.all([db(config.integrationPool,'tala_integration_v2_test'),db(config.financePool,'tala_finance_v2_test'),
   db(config.notificationPool,'tala_notifications_v2_test'),db(config.analyticsPool,'tala_analytics_v2_test')]);
- const {row,snapshot,event}=await proof(config,orderId,method,paymentsPool);
+ const {row,snapshot,event,coupon}=await proof(config,orderId,method,paymentsPool);
  const adapters=deliveryConsumers(config,method,paymentsPool);
  const receipt=await publishEvent(config.integrationPool,{trustedHost:true,source:'logistics'},event);
+ // Coupon settlement already created this immutable allocation at verified payment.
+ // Check exact journal before attributing courier earnings; never create a second allocation.
+ const consumed=coupon?(await config.integrationPool.query<{journal_id:string}>('SELECT journal_id FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1 AND order_id=$2',[coupon.application.holdId,row.id])).rows[0]:null;
+ if(coupon){
+  if(!consumed||(await config.financePool.query("SELECT 1 FROM tala_finance_v2.journals j WHERE j.id=$1 AND j.order_id=$2 AND j.restaurant_id=$3 AND j.kind='allocation_held' AND j.snapshot=$4::jsonb AND NOT EXISTS(SELECT 1 FROM tala_finance_v2.held_reversals r WHERE r.original_journal_id=j.id)",[consumed.journal_id,row.id,row.restaurant_id,JSON.stringify(snapshot)])).rowCount!==1)throw new IntegrationError('M11_CRECE_COUPON_JOURNAL_MISMATCH');
+ }
  const ledger=await recordLabHeldAllocation(config.financePool,{orderId:row.id,restaurantId:row.restaurant_id,
-  snapshot,commandKey:'m11-delivery-held-'+row.id});
+  snapshot,commandKey:(coupon?'m11-coupon-held-':'m11-delivery-held-')+row.id});
+ if(coupon&&ledger.journalId!==consumed?.journal_id)throw new IntegrationError('M11_CRECE_COUPON_JOURNAL_MISMATCH');
  const claim=await assignLabDriverHeldClaim(config.financePool,{orderId:row.id,driverId:row.driver_id,commandKey:'m11-delivery-driver-'+row.id});
  const notification=await deliverOnce(config.integrationPool,'notifications',adapters.notifications,event.eventId);
  const analytics=await deliverOnce(config.integrationPool,'analytics',adapters.analytics,event.eventId);
