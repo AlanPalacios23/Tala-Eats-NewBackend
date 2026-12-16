@@ -48,10 +48,11 @@ export async function recordCouponConsumptionLab(c:PoolClient,financePool:Pool,i
 /** Preflight and final compensation for the existing M11 full-refund fence.
  * Only held allocations are reversible; a consumed coupon is never erased.
  * Its capacity is restored after a verified full refund and M3 reversal. */
-export async function checkCouponRefundLab(c:PoolClient,financePool:Pool,i:Intent,row:Order,p:M8ReadPayment,allowReversed=false){
+export async function checkCouponRefundLab(c:PoolClient,financePool:Pool,i:Intent,row:Order,p:M8ReadPayment,allowReversed=false,fulfillment:'pickup'|'delivery'='pickup'){
  couponSettlementGuard();
+ if(fulfillment==='delivery'){deliveryCouponSettlementGuard();if(process.env.TALA_NATIVE_DELIVERY_COUPON_REFUND_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REFUND_ONLY')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');}
  if(process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL!=='I_APPROVE_SYNTHETIC_FULL_COUPON_REFUND_ONLY')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');
- const q=await checkCouponApplicationLab(c,i,row);
+ const q=await checkCouponApplicationLab(c,i,row,fulfillment);
  const db=(await financePool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
  if(db?.name!=='tala_finance_v2_test'||db.local!==true)throw Error('M11_CRECE_COUPON_FINANCE_DB_ONLY');
  const consumed=(await c.query<{order_id:string;payment_id:string;journal_id:string;event_id:string}>('SELECT order_id,payment_id,journal_id,event_id FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[q.application.holdId])).rows[0];
@@ -62,8 +63,8 @@ export async function checkCouponRefundLab(c:PoolClient,financePool:Pool,i:Inten
  if(posted.rowCount)throw Error('M11_CRECE_COUPON_REFUND_MANUAL_REVIEW');
  return {application:q.application,journalId:consumed.journal_id};
 }
-export async function compensateCouponRefundLab(c:PoolClient,financePool:Pool,i:Intent,row:Order,p:M8ReadPayment,refundId:string){
- const q=await checkCouponRefundLab(c,financePool,i,row,p,true);
+export async function compensateCouponRefundLab(c:PoolClient,financePool:Pool,i:Intent,row:Order,p:M8ReadPayment,refundId:string,fulfillment:'pickup'|'delivery'='pickup'){
+ const q=await checkCouponRefundLab(c,financePool,i,row,p,true,fulfillment);
  if(!p.refunds.some(x=>x.id===refundId&&x.state==='succeeded'&&x.amountCents===p.amountCents)||p.stripeTestFacts.filter(x=>x.type==='ProviderRefundConfirmed.v1'&&x.source==='stripe_test'&&x.currency==='MXN'&&x.refundId===refundId&&x.amountCents===p.amountCents).length!==1)throw Error('M11_STRIPE_FULL_REFUND_PROOF_REQUIRED');
  const reversed=await reverseLabHeldAllocation(financePool,{orderId:row.id,commandKey:'m11-coupon-refund-'+refundId});
  const audit=await auditInternalLedger(financePool,{orderIds:[row.id],limit:1});

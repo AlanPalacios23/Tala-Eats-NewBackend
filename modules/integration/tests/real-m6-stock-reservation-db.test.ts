@@ -1999,6 +1999,57 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[boundCoupon.hold_id])).rowCount,0);
       assert.equal((await terminalFinance.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[unpaid.orderId])).rowCount,0);
       assert.ok((await native.quote(buyer.sessionToken,expiryDelivery)).review);
+      // Reuse the restored last-use coupon on a new two-unit purchase, then
+      // exercise the existing fenced refund and signed webhook against it.
+      const refundFlags={TALA_NATIVE_DELIVERY_COUPON_OPERATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_OPERATION_ONLY',TALA_NATIVE_DELIVERY_COUPON_REFUND_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REFUND_ONLY',TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL:'I_APPROVE_SYNTHETIC_FULL_COUPON_REFUND_ONLY',TALA_HOSTED_NATIVE_FOOD_REFUND_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_FULL_REFUND_ONLY'};
+      const refundPrior=Object.fromEntries(Object.keys(refundFlags).map(k=>[k,process.env[k]]));
+      try{
+       Object.assign(process.env,refundFlags);
+       const refundDelivery={...expiryDelivery,cart:{...expiryOffer.cart,lines:expiryOffer.cart.lines.map(l=>({...l,quantity:2}))}};
+       const refundQuote=await native.quote(buyer.sessionToken,refundDelivery);
+       const refundable=await reserveHostedNativeFoodDeliveryLab(cfg,host,{sessionToken:buyer.sessionToken,delivery:refundDelivery,review:refundQuote.review,expectedTotalMinor:'10290',confirmed:true});
+       const refundWindow=await persistOwnedHostedWindowLab(issuedCfg,{sessionToken:buyer.sessionToken,orderId:refundable.orderId,paymentId:refundable.paymentId,fulfillment:'delivery'});
+       const refundCs='cs_test_'+randomBytes(12).toString('hex'),refundPi='pi_'+randomBytes(12).toString('hex'),refundMeta={order_id:refundable.orderId,m8_payment_id:refundable.paymentId};
+       const refundOpen={...open,id:refundCs,client_reference_id:refundable.orderId,metadata:refundMeta,expires_at:Math.floor(Date.parse(refundWindow.expiresAt)/1000),url:'https://checkout.stripe.com/c/pay/'+refundCs};
+       const refundIssuer=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async()=>Response.json(refundOpen)});
+       await issueNativeDeliveryHostedLinkLab(issuedCfg,refundIssuer,issueHost,{sessionToken:buyer.sessionToken,orderId:refundable.orderId,webhookSecret:secret});
+       const refundRemote={...refundOpen,status:'complete',payment_status:'paid',payment_intent:refundPi};
+       const refundHostedClient=createHostedTestClient({apiKey:'sk_test_fixture0000000000',transport:async()=>Response.json(refundRemote)});
+       const paidRequest={intentId:refundable.intentId,secret,fulfillment:'delivery' as const,sessionEvent:sign('checkout.session.completed',refundRemote),intentEvent:sign('payment_intent.succeeded',{id:refundPi,object:'payment_intent',livemode:false,status:'succeeded',currency:'mxn',amount:10290,amount_received:10290,metadata:refundMeta})};
+       await reconcileHostedPaidLab(terminalCfg,refundHostedClient,authority,paidRequest);
+       const refundCfg={...cfg,couponFinance:terminalFinance};
+       const {requestFullStripeTestCancellation}=await import('../adapters/stripe-test-checkout-lab.js');
+       const {receiveNativeFoodRefundIfScopedLab}=await import('../adapters/telegram-native-food-refund-lab.js');
+       const refundHost={authenticated:true,canRequestFullStripeTestCancellation:true,canReconcileStripeTest:true};
+       let refundPosts=0;
+       const refundClient=await createM8StripeTestClient({apiKey:'sk_test_TALA_OFFLINE_REFUND_ONLY',transport:async(url,opts)=>{
+        assert.equal(String(url),'https://api.stripe.com/v1/refunds');assert.equal(opts?.method,'POST');refundPosts++;
+        const params=new URLSearchParams(String(opts?.body)),refundId=params.get('metadata[m8_refund_id]')!;
+        assert.equal(params.get('payment_intent'),refundPi);assert.equal(params.get('amount'),'10290');
+        return Response.json({id:'re_TalaOffline'+refundId.replace(/-/g,''),object:'refund',livemode:false,amount:10290,currency:'mxn',status:'pending',payment_intent:refundPi,metadata:{m8_refund_id:refundId}});
+       }});
+       delete process.env.TALA_NATIVE_DELIVERY_COUPON_REFUND_APPROVAL;
+       await assert.rejects(requestFullStripeTestCancellation(refundCfg,refundClient,refundHost,refundable.intentId),/COUPON_REFUND_DISABLED/);
+       Object.assign(process.env,refundFlags);
+       await assert.rejects(requestFullStripeTestCancellation(refundCfg,refundClient,refundHost,next.intentId),/CANCELLATION_NOT_ALLOWED|MANUAL_REVIEW/);
+       assert.equal(refundPosts,0);
+       const requested=await requestFullStripeTestCancellation(refundCfg,refundClient,refundHost,refundable.intentId);
+       assert.equal(refundPosts,1);
+       const refundObj={id:requested.stripeRefundId,object:'refund',livemode:false,amount:10290,currency:'mxn',status:'succeeded',payment_intent:refundPi,metadata:{m8_refund_id:requested.refundId}};
+       const refundEvent=sign('refund.updated',refundObj),wrongAmount=sign('refund.updated',{...refundObj,amount:10289});
+       await assert.rejects(receiveNativeFoodRefundIfScopedLab(refundCfg,refundHost,secret,wrongAmount.raw,wrongAmount.signature),/REFUND_SCOPE/);
+       assert.deepEqual(await physical(f.config,expiryOffer),{m6:1,m1:1});
+       assert.equal((await receiveNativeFoodRefundIfScopedLab(refundCfg,refundHost,secret,refundEvent.raw,refundEvent.signature))?.handled,true);
+       assert.equal((await receiveNativeFoodRefundIfScopedLab(refundCfg,refundHost,secret,refundEvent.raw,refundEvent.signature))?.handled,true);
+       assert.equal(refundPosts,1);
+       assert.deepEqual(await physical(f.config,expiryOffer),{m6:3,m1:3});
+       assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND status='cancelled' AND payment_status='refunded'",[refundable.orderId])).rowCount,1);
+       const reversal=await terminalFinance.query("SELECT 1 FROM tala_finance_v2.held_reversals r JOIN tala_finance_v2.journals j ON j.id=r.original_journal_id WHERE j.order_id=$1",[refundable.orderId]);
+       assert.equal(reversal.rowCount,1);
+       assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases r JOIN tala_integration_v2.crece_coupon_lab_consumptions z USING(hold_id) WHERE z.order_id=$1 AND r.operation_id=$2',[refundable.orderId,requested.refundId])).rowCount,1);
+       assert.ok((await native.quote(buyer.sessionToken,refundDelivery)).review);
+      }finally{for(const [k,v] of Object.entries(refundPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+
      }finally{await terminalFinance.end();for(const [k,v] of Object.entries(priorTerminal)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 
     }finally{for(const [k,v] of Object.entries(localCouponPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
