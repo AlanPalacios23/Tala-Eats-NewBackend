@@ -1890,7 +1890,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
       assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1 AND payment_id=$2',[next.orderId,next.paymentId])).rowCount,1);
       const {requireCommittedNativeCustomDeliveryLab}=await import('../adapters/native-custom-delivery-evidence-lab.js');
       const {verifyStripeDelivery}=await import('../adapters/stripe-test-dispatch-lab.js');
-      const operationFlags={TALA_NATIVE_DELIVERY_COUPON_OPERATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_OPERATION_ONLY',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'true'};
+      const operationFlags={TALA_TELEGRAM_OPERATOR_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_OPERATOR_LAB',TALA_TELEGRAM_DIGITAL_DELIVERY_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_DIGITAL_DELIVERY_ONLY',TALA_NATIVE_DELIVERY_COUPON_OPERATION_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_OPERATION_ONLY',CORE_V2_DISPATCH_STRIPE_TEST_ENABLED:'true'};
       const operationPrior=Object.fromEntries(Object.keys(operationFlags).map(k=>[k,process.env[k]]));
       try{
        delete process.env.TALA_NATIVE_DELIVERY_COUPON_OPERATION_APPROVAL;
@@ -1900,6 +1900,56 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        await verifyStripeDelivery(cfg,next.orderId,['received']);
        await assert.rejects(verifyStripeDelivery(cfg,next.orderId,['ready']),/NOT_VERIFIED/);
        await assert.rejects(requireCommittedNativeCustomDeliveryLab(cfg,pending.orderId,next.intentId),/BOUND_MISMATCH/);
+       // The same discounted Hosted order must complete through existing operator ports.
+       const merchant=await merchantM1(f.config,offer),foreign=await merchantM1(f.config,s);
+       const driver=(await cfg.ordersPool.query<{id:string}>("INSERT INTO tala_core_v2.accounts(email,display_name,password_hash,role) VALUES($1,'Coupon Driver TEST',$2,'driver') RETURNING id",['coupon-driver-'+id()+'@example.test',await hashPassword(password)])).rows[0]!.id;
+       await cfg.ordersPool.query("INSERT INTO tala_core_v2.driver_profiles(account_id,approved,is_online,dispatch_heartbeat_at) VALUES($1,true,true,clock_timestamp())",[driver]);
+       const opBotId=Number(BigInt('0x'+randomBytes(5).toString('hex')))+100000,opBotToken=opBotId+':'+randomBytes(32).toString('base64url');
+       const opConfig={...cfg,botToken:opBotToken,subjectKey:randomBytes(32),allowed:new Set(['123456789','987654321','123456788'])};
+       const proofFor=(n:number,sessionToken:string)=>{
+        const data={auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:n})};
+        const hash=createHmac('sha256',createHmac('sha256','WebAppData').update(opBotToken).digest()).update('auth_date='+data.auth_date+'\nuser='+data.user).digest('hex');
+        return {initData:new URLSearchParams({...data,hash}).toString(),sessionToken};
+       };
+       const mp=proofFor(123456789,merchant.sessionToken),dp=proofFor(987654321,await issueSession(cfg.ordersPool,driver)),fp=proofFor(123456788,foreign.sessionToken);
+       await linkTelegramOperatorLab(opConfig,mp);await linkTelegramOperatorLab(opConfig,dp);await linkTelegramOperatorLab(opConfig,fp);
+       let version=(await cfg.ordersPool.query<{version:string}>('SELECT version::text FROM tala_core_v2.orders WHERE id=$1',[next.orderId])).rows[0]!.version;
+       await assert.rejects(advanceTelegramMerchantLab(opConfig,{...fp,orderId:next.orderId,target:'confirmed',expectedVersion:version,commandKey:id()}));
+       for(const target of ['confirmed','preparing','ready'] as const){
+        const result=await advanceTelegramMerchantLab(opConfig,{...mp,orderId:next.orderId,target,expectedVersion:version,commandKey:id()});
+        assert.equal(result.status,target);version=result.version;
+       }
+       await dispatchVerifiedStripeTestOrder(cfg,{authenticated:true,canDispatchStripeTest:true},next.orderId,[driver]);
+       const offers=await listTelegramDigitalOffersLab(opConfig,dp);
+       const offered=offers.offers.find(o=>o.orderId===next.orderId);assert.ok(offered);
+       const assigned=await respondTelegramDigitalOfferLab(opConfig,{...dp,offerId:offered.offerId,accept:true});
+       assert.ok('version' in assigned&&assigned.version&&assigned.status==='assigned');
+       const pickup=await advanceTelegramDigitalDeliveryLab(opConfig,{...dp,orderId:next.orderId,expectedVersion:String(assigned.version),commandKey:id(),target:'picked_up'});
+       const transit=await advanceTelegramDigitalDeliveryLab(opConfig,{...dp,orderId:next.orderId,expectedVersion:pickup.version,commandKey:id(),target:'on_the_way'});
+       await assert.rejects(issueLinkedStripeTestDeliveryPin(cfg,{sessionToken:other.sessionToken,orderId:next.orderId}),isError('M11_CUSTOMER_DELIVERY_NOT_FOUND'));
+       const pin=await issueLinkedStripeTestDeliveryPin(cfg,{sessionToken:buyer.sessionToken,orderId:next.orderId});
+       const command={...dp,orderId:next.orderId,expectedVersion:transit.version,commandKey:id(),pin:pin.pin};
+       await assert.rejects(finishTelegramDigitalDeliveryLab(opConfig,{...command,commandKey:id(),pin:pin.pin==='10000000'?'10000001':'10000000'}),(e:unknown)=>e instanceof OrderServiceError&&e.code==='PIN_INVALID');
+       const delivered=await finishTelegramDigitalDeliveryLab(opConfig,command);
+       assert.equal(delivered.status,'delivered');assert.equal(delivered.cashCollected,false);
+       const receipt=await readTelegramBuyerReceiptLab(config,{...cp,orderId:next.orderId});
+       assert.equal(receipt.paymentStatus,'paid');assert.equal(receipt.fulfillment,'delivery');
+       await assert.rejects(readTelegramBuyerReceiptLab(config,{...op,orderId:next.orderId}));
+       const notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL,max:4}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL,max:4});
+       try{
+        const keys={orders:{stripe01:randomBytes(32)},logistics:{stripe01:randomBytes(32)},payments:{stripe01:randomBytes(32)}} satisfies IssuerKeys;
+        const downstream={...cfg,financePool:terminalFinance,notificationPool,analyticsPool,kid:'stripe01',keys};
+        const authority={authenticated:true,canRelayM1Outbox:true,canRecordHeldFinance:true};
+        const posted=await connectCompletedStripeTestDelivery(downstream,authority,next.orderId);
+        assert.equal(posted.journalReplayed,true);assert.equal(posted.withdrawable,false);
+        const replay=await connectCompletedStripeTestDelivery(downstream,authority,next.orderId);
+        assert.equal(replay.journalId,posted.journalId);assert.equal(replay.driverClaimId,posted.driverClaimId);assert.equal(replay.driverClaimReplayed,true);
+        const audit=await auditCompletedDeliveryFinance(downstream,{authenticated:true,canAuditHeldFinance:true},[next.orderId]);
+        assert.equal(audit.matched,1);assert.equal(audit.needsReview,0);assert.equal(audit.merchantHeldMinor,'5810');assert.equal(audit.driverHeldMinor,'3500');assert.equal(audit.platformHeldMinor,'980');
+        const consumers=await pool.query<{consumer:string;state:string}>("SELECT consumer,state FROM tala_integration_v2.deliveries WHERE event_id=$1 AND consumer IN ('analytics','notifications') ORDER BY consumer",[posted.eventId]);
+        assert.deepEqual(consumers.rows,[{consumer:'analytics',state:'delivered'},{consumer:'notifications',state:'delivered'}]);
+       }finally{await Promise.all([notificationPool.end(),analyticsPool.end()]);}
+
        assert.equal((await terminalFinance.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[next.orderId])).rowCount,1);
       }finally{for(const [k,v] of Object.entries(operationPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 
