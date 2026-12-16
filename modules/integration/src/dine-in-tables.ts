@@ -3,7 +3,7 @@
  * identities and current M6 branch permissions; never accept chat-provided actor IDs.
  * No synthetic data, external sends, order or monetary writes.
  */
-import {createHash,createHmac,randomUUID} from 'node:crypto';
+import {createHash,createHmac,randomUUID,timingSafeEqual} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {validUuid,IntegrationError} from './events.js';
 type Scope={storeId:string;branchId:string};
@@ -65,7 +65,14 @@ async function qrTable(c:PoolClient,digest:string,lock:boolean){
 async function activeSession(c:PoolClient,tableId:string){
  return (await c.query<SessionRow>('SELECT id,capacity,version FROM tala_integration_v2.dine_in_sessions WHERE table_id=$1 AND closed_at IS NULL',[tableId])).rows[0];
 }
-export function createDineInTableService(config:{pool:Pool;qrKey:Buffer;auth:AuthPorts}){
+// Independent staff-distributed proof, bound to exact visit and table version.
+const admissionWindowMs=300_000;
+function visitCode(key:Buffer,table:TableRow,session:SessionRow,now:number){
+ const window=Math.floor(now/admissionWindowMs);
+ const code=createHmac('sha256',key).update(JSON.stringify(['dine-in-admission:v1',table.id,table.version,session.id,window])).digest('hex').slice(0,16);
+ return {code,expiresAt:new Date((window+1)*admissionWindowMs).toISOString()};
+}
+export function createDineInTableService(config:{pool:Pool;qrKey:Buffer;auth:AuthPorts;requireAdmissionCode?:boolean}){
  if(!Buffer.isBuffer(config.qrKey)||config.qrKey.length!==32||typeof config.auth?.authorizeStaff!=='function'||typeof config.auth?.authenticateCustomer!=='function')return fail('DINE_IN_CONFIG_INVALID');
  const {pool,auth}=config,key=Buffer.from(config.qrKey);
  return Object.freeze({
@@ -113,16 +120,26 @@ export function createDineInTableService(config:{pool:Pool;qrKey:Buffer;auth:Aut
    return {sessionId,tableId:id,capacity:table.capacity};
   }));
  },
+ async readAdmissionCode(credential:unknown,input:Scope&{tableId:string;sessionId:string}){
+  if(config.requireAdmissionCode!==true)return fail('DINE_IN_ADMISSION_DISABLED');
+  const s=scope(input),id=validUuid(input.tableId),sessionId=validUuid(input.sessionId);
+  validUuid((await auth.authorizeStaff(credential,s)).actorId);
+  return tx(pool,async c=>{
+   const table=await staffTable(c,s,id),session=await activeSession(c,id);
+   if(!session||session.id!==sessionId)return fail('DINE_IN_SESSION_CHANGED');
+   return visitCode(key,table,session,Date.now());
+  });
+ },
  // QR is only a locator, never proof of physical presence or role.
  async previewTable(credential:unknown,token:string){
   validUuid((await auth.authenticateCustomer(credential)).customerId);
   const digest=dineInQrDigest(token);
   return tx(pool,async c=>{
    const table=await qrTable(c,digest,false),session=await activeSession(c,table.id);
-   return {...projection(table),sessionId:session?.id??null,sessionCapacity:session?.capacity??null};
+   return {...projection(table),sessionId:session?.id??null,sessionCapacity:session?.capacity??null,...(config.requireAdmissionCode===true?{requiresAdmissionCode:true as const}:{})};
   },true);
  },
- async joinSession(credential:unknown,input:{qrToken:string;confirmedSessionId:string;operationId:string}){
+ async joinSession(credential:unknown,input:{qrToken:string;confirmedSessionId:string;operationId:string;admissionCode?:string}){
   const actor=validUuid((await auth.authenticateCustomer(credential)).customerId);
   const digest=dineInQrDigest(input.qrToken),sessionId=validUuid(input.confirmedSessionId),op=validUuid(input.operationId);
   return tx(pool,async c=>{
@@ -131,6 +148,10 @@ export function createDineInTableService(config:{pool:Pool;qrKey:Buffer;auth:Aut
    // Serializes all joins and session changes for this table across processes.
    const table=await qrTable(c,digest,true),session=await activeSession(c,table.id);
    if(!session||session.id!==sessionId)return fail('DINE_IN_SESSION_CHANGED');
+   if(config.requireAdmissionCode===true){
+    const presented=input.admissionCode;
+    if(typeof presented!=='string'||!(/^[a-f0-9]{16}$/.test(presented))||!timingSafeEqual(Buffer.from(presented,'hex'),Buffer.from(visitCode(key,table,session,Date.now()).code,'hex')))return fail('DINE_IN_ADMISSION_REQUIRED');
+   }
    return once(c,actor,op,['join-session',table.id,sessionId,digest],async()=>{
     const prior=await c.query('SELECT 1 FROM tala_integration_v2.dine_in_participants WHERE session_id=$1 AND customer_id=$2',[sessionId,actor]);
     if(!prior.rowCount){
