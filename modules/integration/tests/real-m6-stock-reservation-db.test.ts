@@ -2413,13 +2413,12 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        })();
        const command={...dp,orderId:purchase.orderId,expectedVersion:transit.version,commandKey:id(),pin:pin.pin};
        await assert.rejects(finishTelegramDigitalDeliveryLab(opConfig,{...command,commandKey:id(),pin:pin.pin==='10000000'?'10000001':'10000000'}),(e:unknown)=>e instanceof OrderServiceError&&e.code==='PIN_INVALID');
-       const delivered=await finishTelegramDigitalDeliveryLab(opConfig,command);
-       assert.equal(delivered.status,'delivered');assert.equal(delivered.cashCollected,false);
+       let delivered:Awaited<ReturnType<typeof finishTelegramDigitalDeliveryLab>>|undefined;
        const adminFlags={CORE_V2_INTEGRATION_WRITES_ENABLED:'false',TALA_ADMIN_VIEW_APPROVAL:'I_APPROVE_LOCAL_READ_ONLY_ADMIN_LAB',TALA_ADMIN_M4_APPROVAL:'I_APPROVE_M4_PRIVILEGED_SESSION_ONLY',TALA_NATIVE_DELIVERY_INCIDENT_ADMIN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_INCIDENT_ADMIN_ONLY'};
        const adminPrior=Object.fromEntries(Object.keys(adminFlags).map(k=>[k,process.env[k]]));
        try{
         Object.assign(process.env,adminFlags);
-        const {readDeliveryIncidentsAdminLab,closeDeliveredIncidentAdminLab,createM4AdminBrowserLogin}=await import('../src/admin-view-lab.js');
+        const {readDeliveryIncidentsAdminLab,closeDeliveredIncidentAdminLab,createM4AdminBrowserLogin,reviewOpenDeliveryIncidentAdminLab,listOpenDeliveryIncidentsAdminLab}=await import('../src/admin-view-lab.js');
         const {beginLabTotpEnrollment,confirmLabTotpEnrollment}=await import('../../users/src/auth.js');
         const {totpCode}=await import('../../users/src/totp.js');
         const email='incident-admin-'+id()+'@example.test',secret=cfg.usersPasswordPepper,emailSecret=randomBytes(32),totpSecret=randomBytes(32);
@@ -2433,6 +2432,17 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         await cfg.usersPool.query("UPDATE tala_users_v2.account_roles SET role='staff' WHERE account_id=$1",[userId]);
         const access=createM4AdminBrowserLogin(cfg.usersPool,secret,totpSecret);
         const sessionToken=await access.browserLogin.login({email,password,totpCode:totpCode(enrollment.secretBase32,frame+1)});
+        const review={sessionToken,orderId:purchase.orderId,incidentId:incident.commandKey,expectedVersion:transit.version,decision:'custody_review' as const};
+        await assert.rejects(reviewOpenDeliveryIncidentAdminLab(cfg,{...review,sessionToken:base.sessionToken}));
+        await assert.rejects(reviewOpenDeliveryIncidentAdminLab(cfg,{...review,incidentId:id()}),/REVIEW_SCOPE/);
+        const reviews=await Promise.all([reviewOpenDeliveryIncidentAdminLab(cfg,review),reviewOpenDeliveryIncidentAdminLab(cfg,review)]);
+        assert.equal(reviews.filter(x=>!x.replayed).length,1);
+        const listed=(await listOpenDeliveryIncidentsAdminLab(cfg,sessionToken)).incidents.find(x=>x.incidentId===incident.commandKey);
+        assert.equal(listed?.reviewDecision,'custody_review');assert.equal(listed?.status,'on_the_way');
+        assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND status='on_the_way' AND payment_status='paid' AND version=$2",[purchase.orderId,transit.version])).rowCount,1);
+        await assert.rejects(closeDeliveredIncidentAdminLab(cfg,review));
+        delivered=await finishTelegramDigitalDeliveryLab(opConfig,command);
+        assert.equal(delivered.status,'delivered');assert.equal(delivered.cashCollected,false);
         const read={sessionToken,orderId:purchase.orderId},close={...read,incidentId:incident.commandKey,expectedVersion:delivered.version};
         await assert.rejects(readDeliveryIncidentsAdminLab(cfg,{...read,sessionToken:buyer.sessionToken}));
         await assert.rejects(closeDeliveredIncidentAdminLab(cfg,{...close,sessionToken:base.sessionToken}));
@@ -2447,6 +2457,7 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         assert.equal((await cfg.ordersPool.query("SELECT 1 FROM tala_core_v2.orders WHERE id=$1 AND status='delivered' AND payment_status='paid' AND version=$2",[purchase.orderId,delivered.version])).rowCount,1);
         await access.browserLogin.logout(sessionToken);await assert.rejects(closeDeliveredIncidentAdminLab(cfg,close));
        }finally{for(const [k,v] of Object.entries(adminPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+       assert.ok(delivered);
        try{
         process.env.TALA_NATIVE_DELIVERY_INCIDENT_APPROVAL='I_APPROVE_ISOLATED_NATIVE_DELIVERY_INCIDENT_REPORT_ONLY';
         await assert.rejects(reportTelegramDigitalDeliveryIncidentLab(opConfig,{...incident,commandKey:id(),expectedVersion:delivered.version}),/INCIDENT_STATE/);

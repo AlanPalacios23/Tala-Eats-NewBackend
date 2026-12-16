@@ -2,7 +2,7 @@
 import pg from 'pg';
 import {DATABASES,checkIntegrationAdmission,type DbKey} from '../src/admission.js';
 import {createIntegrationLabHttpServer} from '../src/http-lab.js';
-import {adminEnabled,createM4AdminBrowserLogin,readAdminSnapshotLab,listOpenDeliveryIncidentsAdminLab,closeDeliveredIncidentAdminLab} from '../src/admin-view-lab.js';
+import {adminEnabled,createM4AdminBrowserLogin,readAdminSnapshotLab,listOpenDeliveryIncidentsAdminLab,closeDeliveredIncidentAdminLab,reviewOpenDeliveryIncidentAdminLab} from '../src/admin-view-lab.js';
 async function main(){
  const env=process.env;if(!adminEnabled(env))throw Error('M11_ADMIN_DISABLED');
  const base=new URL(env.TALA_LAB_PG_BASE??'');
@@ -18,7 +18,7 @@ async function main(){
  const incidentEnabled=env.TALA_NATIVE_DELIVERY_INCIDENT_ADMIN_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_DELIVERY_INCIDENT_ADMIN_ONLY';
  const extraPools=incidentEnabled?{restaurantsPool:new pg.Pool({connectionString:urls.restaurants,max:2,connectionTimeoutMillis:3000,query_timeout:5000}),paymentsPool:new pg.Pool({connectionString:urls.payments,max:2,connectionTimeoutMillis:3000,query_timeout:5000})}:null;
  const incidentConfig=extraPools?{...extraPools,ordersPool,integrationPool,usersPool,usersPasswordPepper:Buffer.from(pepper,'hex')}:null;
- const server=createIntegrationLabHttpServer({env,dbUrls:urls,admin:{...access,read:()=>readAdminSnapshotLab({ordersPool,integrationPool}),...(incidentConfig?{incidents:{list:token=>listOpenDeliveryIncidentsAdminLab(incidentConfig,token),close:input=>closeDeliveredIncidentAdminLab(incidentConfig,input)}}:{})}});
+ const server=createIntegrationLabHttpServer({env,dbUrls:urls,admin:{...access,read:()=>readAdminSnapshotLab({ordersPool,integrationPool}),...(incidentConfig?{incidents:{list:token=>listOpenDeliveryIncidentsAdminLab(incidentConfig,token),close:input=>closeDeliveredIncidentAdminLab(incidentConfig,input),review:input=>reviewOpenDeliveryIncidentAdminLab(incidentConfig,input)}}:{})}});
  try{
   await readAdminSnapshotLab({ordersPool,integrationPool});
   await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
