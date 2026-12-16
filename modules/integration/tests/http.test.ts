@@ -90,3 +90,25 @@ test('admin browser login has local origin, bounded form, HttpOnly cookie and lo
   assert.equal((await fetch(base+'/admin-lab/snapshot',{headers:{Cookie:cookie}})).status,401);
  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('incident admin requires current cookie, explicit approval, same origin and exact closure fields',async()=>{
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_ADMIN_VIEW_APPROVAL:'I_APPROVE_LOCAL_READ_ONLY_ADMIN_LAB',TALA_NATIVE_DELIVERY_INCIDENT_ADMIN_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_INCIDENT_ADMIN_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ const token='b'.repeat(43),orderId='11111111-1111-4111-8111-111111111111',incidentId='22222222-2222-4222-8222-222222222222';
+ let calls=0,active=true;
+ const server=createIntegrationLabHttpServer({env:flags,dbUrls:urls(),admin:{authenticateHost:async req=>active&&req.headers.cookie==='tala_admin_lab='+token?{canReadAdmin:true}:null,read:async()=>{throw Error('not tested')},browserLogin:{login:async()=>token,logout:async()=>{active=false}},incidents:{list:async()=>({incidents:[{orderId,incidentId,reason:'other',reportedAt:new Date().toISOString(),status:'delivered',version:'5'}],testOnly:true,commercialReady:false}),close:async input=>{calls++;assert.equal(input.sessionToken,token);return {orderId,incidentId,closed:true,replayed:false,testOnly:true,commercialReady:false};}}}});
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const base='http://127.0.0.1:'+(server.address() as AddressInfo).port,headers={Cookie:'tala_admin_lab='+token,Origin:base,'Content-Type':'application/json'},payload={orderId,incidentId,expectedVersion:'5'};
+ try{
+  assert.equal((await fetch(base+'/admin-lab/incidents')).status,401);
+  assert.equal((await fetch(base+'/admin-lab/incidents',{headers})).status,200);
+  assert.match(await (await fetch(base+'/admin-lab/',{headers})).text(),/Incidencias de entrega/);
+  const send=(body:object,h=headers)=>fetch(base+'/admin-lab/incidents/close',{method:'POST',headers:h,body:JSON.stringify(body)});
+  assert.equal((await send(payload,{...headers,Origin:'https://other.example'})).status,403);
+  assert.equal((await send({...payload,refund:true})).status,400);
+  assert.equal(calls,0);assert.equal((await send(payload)).status,200);assert.equal(calls,1);
+  active=false;assert.equal((await send(payload)).status,401);assert.equal(calls,1);
+  delete process.env.TALA_NATIVE_DELIVERY_INCIDENT_ADMIN_APPROVAL;assert.equal((await fetch(base+'/admin-lab/incidents',{headers})).status,404);
+ }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});

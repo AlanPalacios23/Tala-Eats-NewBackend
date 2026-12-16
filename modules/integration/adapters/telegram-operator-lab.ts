@@ -486,7 +486,7 @@ export async function runTelegramIndependentFoodOperatorLab(c:IndependentConfig&
   if(input.action==='presence')return {...await readTelegramDriverPresenceLab(c,proof),digitalDeliveryEnabled:telegramDigitalDeliveryEnabled(),balanceEnabled};
   if(input.action==='toggle')return changeTelegramDriverPresenceLab(c,{...proof,online:input.online,expectedVersion:input.expectedVersion,commandKey:validUuid(input.operationId)});
   if(input.action==='heartbeat')return telegramDriverHeartbeatLab(c,proof);
-  if(input.action==='deliveries')return {...await listTelegramOperatorOrdersLab(c,proof,{nativeScope}),digitalDeliveryEnabled:telegramDigitalDeliveryEnabled(),trackingShareEnabled:telegramTrackingShareEnabled()};
+  if(input.action==='deliveries')return {...await listTelegramOperatorOrdersLab(c,proof,{nativeScope}),digitalDeliveryEnabled:telegramDigitalDeliveryEnabled(),trackingShareEnabled:telegramTrackingShareEnabled(),incidentEnabled:process.env.TALA_NATIVE_DELIVERY_INCIDENT_APPROVAL==='I_APPROVE_ISOLATED_NATIVE_DELIVERY_INCIDENT_REPORT_ONLY'};
   if(input.action==='offers'){
    const result=await listTelegramDigitalOffersLab(c,proof),offers=[];
    for(const offer of result.offers)if(await nativeFoodOrderInScope(c,offer.orderId,nativeScope))offers.push(offer);
