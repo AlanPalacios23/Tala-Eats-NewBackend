@@ -7,8 +7,6 @@ export const tableChatIntent=text=>{
  if(qr)return {kind:'scan',qr:qr[1]};
  const confirm=text.match(/^Confirmar mesa ([a-f0-9]{8})$/);
  if(confirm)return {kind:'confirm',code:confirm[1]};
- const admission=text.match(/^C[oó]digo de mesa ([a-fA-F0-9]{16})$/i);
- if(admission)return {kind:'admission',code:admission[1].toLowerCase()};
  if(normalizeCustomerText(text)==='cancelar ingreso a mesa')return {kind:'cancel'};
  return null;
 };
@@ -26,17 +24,15 @@ export function createNativeTableChat({tables,registration,allowed,clock=Date.no
      pending.delete(id);
      const t=await tables.previewTable(token,action.qr);
      if(!t.sessionId)return {text:'Esta mesa todavía no tiene una visita abierta. Pide al personal que la habilite.'};
-     if(t.requiresAdmissionCode===true){
-      pending.set(id,{qr:action.qr,sessionId:t.sessionId,requiresAdmissionCode:true,operationId:randomUUID(),expires:clock()+120000});
-      return {text:'Encontré la mesa '+t.label+'. Pide al personal el código temporal y escribe Código de mesa seguido del código.',reply_markup:{keyboard:[[{text:'Cancelar ingreso a mesa'}]],resize_keyboard:true,one_time_keyboard:true}};
-     }
      const code=randomBytes(4).toString('hex');
-     pending.set(id,{qr:action.qr,sessionId:t.sessionId,code,operationId:randomUUID(),expires:clock()+120000});
+     // Reviewed runtime supplies an opaque actor/visit-bound proof; never render it in chat.
+     if((t.admissionProof!==undefined)!==(t.admissionOperationId!==undefined))throw Error('DINE_IN_ADMISSION_REQUIRED');
+     pending.set(id,{qr:action.qr,sessionId:t.sessionId,code,operationId:t.admissionOperationId??randomUUID(),admissionProof:t.admissionProof,expires:clock()+120000});
      return {text:'Encontré la mesa '+t.label+'. Confirma que quieres unirte a esta visita. El QR no acredita por sí mismo presencia física.',reply_markup:{keyboard:[[{text:'Confirmar mesa '+code}],[{text:'Cancelar ingreso a mesa'}]],resize_keyboard:true,one_time_keyboard:true}};
     }
     const p=pending.get(id);
-    if(!p||p.expires<=clock()||(p.requiresAdmissionCode?action.kind!=='admission':action.kind!=='confirm'||p.code!==action.code))return {text:'Esa confirmación caducó. Escanea nuevamente el QR de tu mesa.'};
-    const joined=await tables.joinSession(token,{qrToken:p.qr,confirmedSessionId:p.sessionId,operationId:p.operationId,...(p.requiresAdmissionCode?{admissionCode:action.code}:{})});
+    if(!p||p.expires<=clock()||(action.kind!=='confirm'||p.code!==action.code))return {text:'Esa confirmación caducó. Escanea nuevamente el QR de tu mesa.'};
+    const joined=await tables.joinSession(token,{qrToken:p.qr,confirmedSessionId:p.sessionId,operationId:p.operationId,...(p.admissionProof!==undefined?{admissionProof:p.admissionProof}:{})});
     if(joined.joined!==true)throw Error('DINE_IN_SESSION_CHANGED');
     pending.delete(id);
     return {text:'¡Listo! Ya estás en tu mesa. ¿Qué se te antoja?',reply_markup:{keyboard:[[{text:'Ver menú'}],[{text:'Mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
