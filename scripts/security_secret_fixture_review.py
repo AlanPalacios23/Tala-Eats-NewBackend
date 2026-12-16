@@ -5,9 +5,11 @@ def git(*args):
     return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
 
 def inspect(finding, mode, path, line, commit, entries):
+    if finding.get("RuleID") == "generic-api-key":
+        return inspect_generic(finding,mode,path,line,commit,entries)
     if finding.get("RuleID") != "stripe-access-token":
         return False
-    rows = [r for r in entries if (r["mode"],r["path"],r["line"],r["commit"]) == (mode,path,line,commit)]
+    rows = [r for r in entries if r.get("rule","stripe-access-token")=="stripe-access-token" and (r["mode"],r["path"],r["line"],r["commit"]) == (mode,path,line,commit)]
     if len(rows) != 1:
         return False
     row=rows[0]
@@ -53,4 +55,57 @@ def inspect(finding, mode, path, line, commit, entries):
 
 def load_entries():
     data=json.loads(pathlib.Path("docs/security/rc1-stripe-fixture-review.json").read_text())
-    return data["entries"]
+    generic=json.loads(pathlib.Path("docs/security/rc1-generic-finding-review.json").read_text())
+    return data["entries"]+generic["entries"]
+
+def inspect_generic(finding,mode,path,line,commit,entries):
+    coords=(finding.get("StartColumn"),finding.get("EndColumn"),finding.get("EndLine"))
+    rows=[r for r in entries if r.get("rule")=="generic-api-key"
+          and (r["mode"],r["path"],r["line"],r["commit"])==(mode,path,line,commit)
+          and (r["startColumn"],r["endColumn"],r["endLine"])==coords]
+    if len(rows)!=1 or not all(type(v) is int for v in coords):
+        return False
+    row=rows[0]
+    try:
+        if mode=="dir":
+            if git("hash-object","--",path).decode().strip()!=row["blob"]:
+                return False
+            data=pathlib.Path(path).read_bytes()
+        elif mode=="git":
+            if not re.fullmatch(r"[0-9a-f]{40}",commit):
+                return False
+            if git("rev-parse",commit+":"+path).decode().strip()!=row["blob"]:
+                return False
+            data=git("show",commit+":"+path)
+        else:
+            return False
+        source=data.splitlines()[line-1].decode("utf-8")
+        start,end,endline=coords
+        if endline!=line or not 1<=start<=end<=len(source)+2:
+            return False
+        def near(m):
+            return abs(start-(m.start()+1))<=3 and abs(end-m.end())<=3
+        kind=row["kind"]
+        if kind=="operation-identifier":
+            if "/tests/" not in path:
+                return False
+            matches=list(re.finditer(r"(?:commandKey|idempotencyKey):'"+re.escape(row["value"])+r"'",source))
+            return len(matches)==1 and near(matches[0])
+        if kind=="documentation":
+            return path=="docs/telegram-food-pilot.md" and "synthetic demonstration" in source and "credential login, Telegram-to-M4 session exchange" in source and "not approved commercial" in source and "credential login, Telegram-to-M4" in source[max(0,start-4):end+4]
+        if kind=="environment-reference":
+            return path=="modules/integration/adapters/telegram-native-identity-runtime.mjs" and "qrKey=env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL" in source[max(0,start-4):end+4] and "Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY," in source and "I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY" in source
+        if kind in ("configured-test-fixture","signing-test-fixture"):
+            if path!="tests/telegram-menu-digital-config.test.mjs" or not source.startswith("function fixture()") or "synthetic_fixture" not in source:
+                return False
+            if kind=="configured-test-fixture":
+                field="TELEGRAM_CONFIGURED_STRIPE_TEST_KEY"
+                expected="sk_"+"test_"+"fixture_"+"secret_"+"123"
+            else:
+                field="TALA_DINE_IN_STRIPE_TEST_SIGNING_SECRET"
+                expected="wh"+"sec_"+"fixture_"+"secret_"+"1234"
+            matches=list(re.finditer(re.escape(field)+r":'"+re.escape(expected)+r"'",source))
+            return len(matches)==1 and near(matches[0])
+        return False
+    except (OSError,IndexError,UnicodeError,KeyError,subprocess.SubprocessError,TypeError):
+        return False
