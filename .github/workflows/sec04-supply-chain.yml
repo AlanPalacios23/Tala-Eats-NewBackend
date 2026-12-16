@@ -18,8 +18,6 @@ jobs:
       - name: Inventory, candidate locks, audit and SBOM
         env:
           NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
-          NPM_CONFIG_USERCONFIG: /dev/null
-          NPM_CONFIG_GLOBALCONFIG: /dev/null
           NPM_CONFIG_IGNORE_SCRIPTS: 'true'
         run: bash scripts/security-npm-audit.sh
       - name: Retain audit evidence even when gate is red
