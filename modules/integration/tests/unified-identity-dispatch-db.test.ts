@@ -921,6 +921,41 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.match((await tableChat.handle(contactUpdate(contactB,41,{text:confirmText}))).text,/caducó/);
   const joinedFromChat=await tableChat.handle(contactUpdate(contactA,42,{text:confirmText}));
   assert.match(joinedFromChat.text,/Ya estás/);
+  // One native registration, one M4 identity, one M1 buyer. Use the real
+  // Food entry and table QR entry with fresh internal sessions, not new users.
+  const {createNativeFoodEntry,NATIVE_FOOD_APPROVAL}=await import(new URL('../../../src/modules/telegram/native-food-entry.mjs',import.meta.url).href);
+  const {createWhatsAppFoodCatalogLab}=await import('../adapters/whatsapp-food-catalog-lab.js');
+  const {resolveLinkedBuyer}=await import('../adapters/catalog-checkout-lab.js');
+  const foodPort=createWhatsAppFoodCatalogLab(restaurantsPool);
+  const identityBefore=(await integrationPool.query<{m1_customer_id:string}>('SELECT m1_customer_id FROM tala_integration_v2.customer_identity_links WHERE m4_user_id=$1',[aId])).rows[0]!;
+  const foodTokens:string[]=[];
+  const sharedRegistration={withCustomer:(update:unknown,work:(token:string)=>Promise<unknown>)=>restarted.withCustomer(update,async(token:string)=>{
+   foodTokens.push(token);
+   assert.equal((await readAuthenticatedProfile(usersPool,{sessionToken:token,secret:pepper})).id,aId);
+   const db=await integrationPool.connect();
+   try{assert.equal(await resolveLinkedBuyer(config,token,db),identityBefore.m1_customer_id);}finally{db.release();}
+   return work(token);
+  })};
+  const foodEnv={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:NATIVE_FOOD_APPROVAL};
+  const foodEntry=createNativeFoodEntry({env:foodEnv,registration:sharedRegistration,allowed});
+  const sharedState:Record<string,unknown>={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'}};
+  const foodReply=await foodEntry.handle(contactUpdate(contactA,44,{text:'TALA EATS Food'}),foodPort,sharedState);
+  assert.equal(sharedState.nativeFoodMode,'pickup');assert.ok(foodTokens.length===1);
+  assert.doesNotMatch(JSON.stringify(foodReply),/Registrar mi cuenta|internal-token/);
+  const returnReply=await foodEntry.handle(contactUpdate(contactA,45,{text:'Volver al menú de mesa'}),foodPort,sharedState);
+  assert.match(returnReply.text,/Volviste al servicio en mesa/);
+  assert.equal(sharedState.nativeFoodMode,undefined);
+  const reentered=await restarted.withCustomer(contactUpdate(contactA,46,{text:'Ver menú'}),async(token:string)=>{
+   assert.equal((await readAuthenticatedProfile(usersPool,{sessionToken:token,secret:pepper})).id,aId);
+   return tables.readCustomerSession(token,nativeVisit.sessionId);
+  });
+  assert.equal(reentered.sessionId,nativeVisit.sessionId);
+  for(const token of foodTokens)await assert.rejects(readAuthenticatedProfile(usersPool,{sessionToken:token,secret:pepper}),/USERS_SESSION_INVALID/);
+  assert.equal((await usersPool.query('SELECT 1 FROM tala_users_v2.accounts WHERE telegram_registration_id=$1 AND id=$1',[aId])).rowCount,1);
+  assert.equal((await ordersPool.query('SELECT 1 FROM tala_core_v2.telegram_demo_customer_projections WHERE m4_user_id=$1 AND account_id=$2',[aId,identityBefore.m1_customer_id])).rowCount,1);
+  assert.equal((await integrationPool.query('SELECT 1 FROM tala_integration_v2.customer_identity_links WHERE m4_user_id=$1 AND m1_customer_id=$2',[aId,identityBefore.m1_customer_id])).rowCount,1);
+  assert.equal((await integrationPool.query('SELECT 1 FROM tala_integration_v2.telegram_contact_bindings WHERE bot_id=$1 AND registration_id=$2',[botId,aId])).rowCount,1);
+
   const nativeProfile=await restarted.withCustomer(contactUpdate(contactA,22,{text:'Mi cuenta'}),async(token:string)=>{
    internalToken=token;
    const profile=await readAuthenticatedProfile(usersPool,{sessionToken:token,secret:pepper});
