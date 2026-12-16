@@ -12,3 +12,12 @@ test('manual private start requires exact SHA, reviewed configuration and eight 
  }
  assert.throws(()=>assessStartEvidence(fixture(),{...options,evidenceHashes:{...evidenceHashes,restore:'0'.repeat(64)}}),/DENIED/);
 });
+
+test('Food and Menu cannot reuse a menu-only reviewed start approval',()=>{
+ const combined={...options,profile:'food-menu-private-test'};
+ assert.throws(()=>assessStartEvidence(fixture(),combined),/DENIED/);
+ const record={...fixture(),profile:'food-menu-private-test',approval:'I_APPROVE_REVIEWED_PRIVATE_FOOD_MENU_START_ONLY'};
+ assert.equal(assessStartEvidence(record,combined).status,'PRIVATE_START_EVIDENCE_REVIEWED');
+ assert.throws(()=>assessStartEvidence(record,options),/DENIED/);
+ assert.throws(()=>assessStartEvidence({...record,approval:fixture().approval},combined),/DENIED/);
+});
