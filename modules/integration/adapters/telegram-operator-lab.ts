@@ -111,6 +111,16 @@ export async function linkTelegramIndependentOperatorLab(c:IndependentConfig,p:I
  return readTelegramIndependentOperatorLab(c,p);
 }
 type MerchantConfig=Config&{restaurantsPool:Pool;paymentsPool:Pool};
+type NativeFoodScope={storeId?:string;branchId?:string};
+async function nativeFoodOrderInScope(c:MerchantConfig,orderId:string,scope:NativeFoodScope){
+ const row=await c.integrationPool.query(`SELECT 1 FROM tala_integration_v2.stripe_test_checkout_intents i
+ JOIN tala_integration_v2.hosted_checkout_sessions s USING(intent_id)
+ WHERE i.m1_order_id=$1 AND i.state='verified'
+ AND i.idempotency_key ~ '^(native-food-pickup-|native-food-delivery-|custom-review-)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+ AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b WHERE b.intent_id=i.intent_id)
+ AND ($2::uuid IS NULL OR (i.store_id=$2 AND i.branch_id=$3))`,[validUuid(orderId),scope.storeId??null,scope.branchId??null]);
+ return row.rowCount===1;
+}
 export async function requireVerifiedOrder(c:Pick<MerchantConfig,'ordersPool'|'restaurantsPool'|'paymentsPool'|'integrationPool'>,orderId:string){
  await Promise.all([check(c.restaurantsPool,'tala_restaurants_v2_test'),check(c.paymentsPool,'tala_payments_v2_test')]);
  const o=(await c.ordersPool.query<{buyer_id:string;restaurant_id:string;total_minor:string;payment_status:string;payment_method:string}>('SELECT buyer_id,restaurant_id,total_minor::text,payment_status,payment_method FROM tala_core_v2.orders WHERE id=$1::uuid',[orderId])).rows[0];
@@ -161,11 +171,12 @@ export async function changeTelegramDriverPresenceLab(c:Config,p:Proof&{online:b
 
 /** Bounded operator queue. Never reveals unpaid orders, customer details,
  * exact address or coordinates. Each row must pass canonical M6/M8 evidence. */
-export async function listTelegramOperatorOrdersLab(c:MerchantConfig,p:Proof,{details=false}={}){
+export async function listTelegramOperatorOrdersLab(c:MerchantConfig,p:Proof,{details=false,nativeScope}:{details?:boolean;nativeScope?:NativeFoodScope}={}){
  const s=await association(c,p,'read');
  const rows=await c.ordersPool.query<{id:string}>(`SELECT o.id
  FROM tala_core_v2.orders o
  WHERE o.payment_method='stripe' AND o.payment_status='paid'
+ AND (NOT $3::boolean OR o.fulfillment IN ('pickup','delivery'))
  AND (
   ($2::text='merchant' AND o.status IN ('received','confirmed','preparing','ready') AND EXISTS(
    SELECT 1 FROM tala_core_v2.restaurant_memberships m
@@ -175,9 +186,11 @@ export async function listTelegramOperatorOrdersLab(c:MerchantConfig,p:Proof,{de
    JOIN tala_core_v2.driver_profiles p ON p.account_id=d.driver_id
    JOIN tala_core_v2.accounts a ON a.id=d.driver_id
    WHERE d.order_id=o.id AND d.driver_id=$1::uuid AND p.approved AND a.is_active AND a.role='driver'))
- ) ORDER BY o.created_at DESC,o.id LIMIT 10`,[s.id,s.role]);
+ ) ORDER BY o.created_at DESC,o.id LIMIT $4`,[s.id,s.role,Boolean(nativeScope),nativeScope?51:10]);
  const orders=[];
  for(const row of rows.rows){
+  if(nativeScope&&!(await nativeFoodOrderInScope(c,row.id,nativeScope)))continue;
+  if(orders.length===10)break;
   const timeline=await readOrderTimeline(c.ordersPool,s.id,s.role,row.id);
   await requireVerifiedOrder(c,row.id);
   if(s.role==='merchant'&&!['received','confirmed','preparing','ready'].includes(timeline.status)||s.role==='driver'&&!['assigned','picked_up','on_the_way'].includes(timeline.status))continue;
@@ -406,4 +419,66 @@ export async function telegramMerchantPhotoLab(c:Config&{restaurantsPool:Pool;ph
  const bytes=Buffer.from(input.pngBase64,'base64');if(bytes.toString('base64')!==input.pngBase64)throw Error('TELEGRAM_MERCHANT_PHOTO_DENIED');
  const upload=await createTelegramCatalogPhotoUploadLab(c.restaurantsPool,c.photoRoot);
  return upload({actorId:s.id},{storeId,productId,contentType:'image/png',bytes,makePrimary:true});
+}
+
+/** Internal operation port. Both current domain sessions must be supplied
+ * by a trusted host; never auto-link or issue sessions from a chat role. */
+type IndependentAction=
+ |{action:'queue'|'presence'|'deliveries'|'offers'|'heartbeat'}
+ |{action:'advance';orderId:string;expectedVersion:string;operationId:string;target:'confirmed'|'preparing'|'ready'}
+ |{action:'finish'|'delivery-finish';orderId:string;expectedVersion:string;operationId:string;pin:string}
+ |{action:'toggle';online:boolean;expectedVersion:string;operationId:string}
+ |{action:'accept-offer'|'decline-offer';offerId:string}
+ |{action:'delivery-advance';orderId:string;expectedVersion:string;operationId:string;target:'picked_up'|'on_the_way'}
+ |{action:'delivery-route'|'stop-location';orderId:string}
+ |{action:'share-location';orderId:string;latitude:number;longitude:number;accuracyMeters:number;sequence:string;observedAt:string;consent:true}
+ |{action:'incident';orderId:string;expectedVersion:string;operationId:string;reason:'customer_unreachable'|'unsafe_destination'|'vehicle_issue'|'damaged_order'|'other'};
+export async function runTelegramIndependentFoodOperatorLab(c:IndependentConfig&MerchantConfig&{trackingRoute?:TrackingRouteOptions},p:IndependentProof,input:IndependentAction){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||process.env.TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL!=='I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY')throw Error('TELEGRAM_INDEPENDENT_FOOD_OPERATOR_DISABLED');
+ const scope=await readTelegramIndependentOperatorLab(c,p);
+ const nativeScope:NativeFoodScope=p.role==='merchant'?{storeId:p.storeId,branchId:p.branchId}:{};
+ const proof={initData:p.initData,sessionToken:p.sessionToken};
+ const requireOrder=async(orderId:string)=>{
+  if(!(await nativeFoodOrderInScope(c,orderId,nativeScope)))throw Error('TELEGRAM_INDEPENDENT_FOOD_ORDER_SCOPE');
+ };
+ if(scope.role==='merchant'){
+  if(input.action==='queue')return listTelegramOperatorOrdersLab(c,proof,{details:true,nativeScope});
+  if(input.action==='advance'||input.action==='finish'){
+   await requireOrder(input.orderId);
+   const cmd={...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,commandKey:validUuid(input.operationId)};
+   if(input.action==='advance')return advanceTelegramMerchantLab(c,{...cmd,target:input.target});
+   return finishTelegramDigitalPickupLab(c,{...cmd,pin:input.pin});
+  }
+ }else{
+  if(input.action==='presence')return {...await readTelegramDriverPresenceLab(c,proof),digitalDeliveryEnabled:telegramDigitalDeliveryEnabled()};
+  if(input.action==='toggle')return changeTelegramDriverPresenceLab(c,{...proof,online:input.online,expectedVersion:input.expectedVersion,commandKey:validUuid(input.operationId)});
+  if(input.action==='heartbeat')return telegramDriverHeartbeatLab(c,proof);
+  if(input.action==='deliveries')return {...await listTelegramOperatorOrdersLab(c,proof,{nativeScope}),digitalDeliveryEnabled:telegramDigitalDeliveryEnabled(),trackingShareEnabled:telegramTrackingShareEnabled()};
+  if(input.action==='offers'){
+   const result=await listTelegramDigitalOffersLab(c,proof),offers=[];
+   for(const offer of result.offers)if(await nativeFoodOrderInScope(c,offer.orderId,nativeScope))offers.push(offer);
+   return {...result,offers};
+  }
+  if(input.action==='accept-offer'||input.action==='decline-offer'){
+   const offerId=validUuid(input.offerId);
+   const row=(await c.ordersPool.query<{order_id:string}>('SELECT order_id FROM tala_core_v2.dispatch_offers WHERE id=$1',[offerId])).rows[0];
+   if(!row)throw Error('TELEGRAM_INDEPENDENT_FOOD_ORDER_SCOPE');
+   await requireOrder(row.order_id);
+   return respondTelegramDigitalOfferLab(c,{...proof,offerId,accept:input.action==='accept-offer'});
+  }
+  if(input.action==='delivery-advance'||input.action==='delivery-finish'||input.action==='incident'){
+   await requireOrder(input.orderId);
+   const cmd={...proof,orderId:input.orderId,expectedVersion:input.expectedVersion,commandKey:validUuid(input.operationId)};
+   if(input.action==='delivery-advance')return advanceTelegramDigitalDeliveryLab(c,{...cmd,target:input.target});
+   if(input.action==='delivery-finish')return finishTelegramDigitalDeliveryLab(c,{...cmd,pin:input.pin});
+   if(input.action==='incident')return reportTelegramDigitalDeliveryIncidentLab(c,{...cmd,reason:input.reason});
+  }
+  if(input.action==='delivery-route'||input.action==='stop-location'||input.action==='share-location'){
+   await requireOrder(input.orderId);
+   if(input.action==='delivery-route')return readTelegramDriverRouteLab(c,{...proof,orderId:input.orderId});
+   if(input.action==='stop-location')return stopTelegramDeliveryLocationLab(c,{...proof,orderId:input.orderId});
+   if(input.action==='share-location')return shareTelegramDeliveryLocationLab(c,{...proof,...input});
+  }
+ }
+ throw Error('TELEGRAM_INDEPENDENT_FOOD_ACTION_DENIED');
 }
