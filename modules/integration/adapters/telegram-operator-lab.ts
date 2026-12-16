@@ -426,7 +426,8 @@ export async function telegramMerchantPhotoLab(c:Config&{restaurantsPool:Pool;ph
 /** Internal operation port. Both current domain sessions must be supplied
  * by a trusted host; never auto-link or issue sessions from a chat role. */
 type IndependentAction=
- |{action:'queue'|'presence'|'deliveries'|'offers'|'heartbeat'|'balance'|'photo-products'}
+ |{action:'queue'|'presence'|'deliveries'|'offers'|'heartbeat'|'balance'}
+ |{action:'photo-products'}
  |{action:'photo-upload';storeId:string;productId:string;pngBase64:string}
  |{action:'advance';orderId:string;expectedVersion:string;operationId:string;target:'confirmed'|'preparing'|'ready'}
  |{action:'finish'|'delivery-finish';orderId:string;expectedVersion:string;operationId:string;pin:string}
