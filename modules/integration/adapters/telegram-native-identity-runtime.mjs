@@ -302,7 +302,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
     if(env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY'||env.TALA_DINE_IN_TABLES_APPROVAL!=='I_APPROVE_ISOLATED_DINE_IN_TABLES_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_DINE_IN_QR_KEY??''))throw Error('TELEGRAM_DINE_IN_QR_DISABLED');
     const {createDineInExistingIdentityService}=await import('./dine-in-existing-identity.ts');
     const {createNativeTableChat}=await import('../../../src/modules/telegram/native-table-chat.mjs');
-    const tables=createDineInExistingIdentityService({...menuConfig,qrKey:Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex')});
+    const tables=createDineInExistingIdentityService({...menuConfig,qrKey:Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex'),requireAdmissionCode:true});
     tableChat=createNativeTableChat({tables,registration,allowed});
    }
    menu={hostedTest:Boolean(checkout),matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text)||configuredReviewIntent(update?.message?.text))),async handle(update,session,assistant){
