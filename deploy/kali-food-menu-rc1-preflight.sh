@@ -27,8 +27,25 @@ env -i HOME="$HOME" PATH="$PATH" node --input-type=module -e 'import {createRequ
 printf 'RC1_SOURCE=%s\nRC1_LOCKS=10_PRESENT_TRACKED\n' "$SHA"
 env -i HOME="$HOME" PATH="$PATH" node scripts/telegram-kali-deployment-plan.mjs --manifest "$SHA" || deny MANIFEST_FAILED
 rc=0
-env -i HOME="$HOME" PATH="$PATH" node --env-file="$CFG" scripts/telegram-kali-deployment-plan.mjs --inspect-menu-digital "$SHA" || rc=$?
+report="$(env -i HOME="$HOME" PATH="$PATH" node --env-file="$CFG" scripts/telegram-kali-deployment-plan.mjs --inspect-menu-digital "$SHA" 2>/dev/null)" || rc=$?
 [[ "$rc" == 1 ]] || deny INSPECT_UNEXPECTED_EXIT
-# The planner deliberately exits 1 because migration/restore/identity evidence is separate.
-printf 'RC1_PREFLIGHT=INVENTORY_ONLY_REVIEW_REQUIRED\nCOMMERCIAL_READY=false\n'
+# Exit 1 alone is not proof that a planner completed; require its exact report contract.
+state="$(printf '%s' "$report" | env -i HOME="$HOME" PATH="$PATH" node --input-type=module -e '
+import fs from "node:fs";
+const r=JSON.parse(fs.readFileSync(0,"utf8"));
+if(r.source!==process.argv[1]||r.commercialReady!==false||r.executed!==false)process.exit(2);
+if(r.status==="TARGET_DENIED"){console.log("TARGET_DENIED");process.exit(0);}
+if(r.profile!=="food-menu-private-test") {console.log("WRONG_PROFILE");process.exit(0);}
+const expected=["core","restaurants","users","payments","finance","locations","notifications","security","analytics","integration"].map(x=>"tala_"+x+"_v2_test");
+if(!Array.isArray(r.databases)||r.databases.length!==10||new Set(r.databases.map(d=>d.db)).size!==10||!expected.every(x=>r.databases.some(d=>d.db===x)))process.exit(2);
+if(!["BLOCKED","INVENTORY_PRESENT_HISTORY_UNVERIFIED"].includes(r.status))process.exit(2);
+console.log(r.status);
+' "$SHA" 2>/dev/null)" || deny INVALID_INSPECT_REPORT
+case "$state" in
+ TARGET_DENIED|WRONG_PROFILE) deny "$state";;
+ BLOCKED|INVENTORY_PRESENT_HISTORY_UNVERIFIED) ;;
+ *) deny INVALID_INSPECT_STATUS;;
+esac
+printf '%s\n' "$report"
+printf 'RC1_PREFLIGHT=INVENTORY_ONLY_REVIEW_REQUIRED\nRC1_PLANNER_STATUS=%s\nCOMMERCIAL_READY=false\n' "$state"
 exit 1
