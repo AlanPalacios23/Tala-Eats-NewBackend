@@ -4652,6 +4652,8 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
    const journals=(await pickupFinance.query<{snapshot:{totalMinor:string;merchantPayableMinor:string;platformGrossMinor:string};lines:{side:string;amountMinor:string}[]}>('SELECT snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1',[pending.orderId])).rows;
    assert.equal(journals.length,1);const journal=journals[0]!;
    assert.equal(journal.snapshot.totalMinor,'3745');assert.equal(journal.snapshot.merchantPayableMinor,'2905');assert.equal(journal.snapshot.platformGrossMinor,'840');
+   const balance=await runTelegramIndependentFoodOperatorLab(opConfig,independent,{action:'balance'});
+   assert.ok('pendingMinor' in balance&&'stores' in balance&&'withdrawable' in balance);assert.equal(balance.pendingMinor,'2905');assert.equal(balance.stores?.length,1);assert.equal(balance.withdrawable,false);
    assert.equal(journal.lines.filter(l=>l.side==='debit').reduce((n,l)=>n+BigInt(l.amountMinor),0n),3745n);
    assert.equal(journal.lines.filter(l=>l.side==='credit').reduce((n,l)=>n+BigInt(l.amountMinor),0n),3745n);
    assert.deepEqual(await physical(f.config,s),{m6:3,m1:3});
