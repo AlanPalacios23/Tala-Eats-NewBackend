@@ -232,7 +232,7 @@ export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('p
  * proof rather than re-price ingredients. Legacy/plain orders are unchanged.
  * Called after the caller has verified payment and inventory/role scope. */
 export async function requireCommittedNativeCustomDeliveryLab(c:Pick<Config,'integrationPool'|'ordersPool'|'restaurantsPool'>,orderId:string,intentId:string){
- const i=(await c.integrationPool.query<{intent_id:string;idempotency_key:string;m4_customer_id:string;m1_buyer_id:string;store_id:string;branch_id:string;request_hash:string}>( "SELECT intent_id,idempotency_key,m4_customer_id,m1_buyer_id,store_id,branch_id,request_hash FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1 AND m1_order_id=$2 AND state='verified'",[validUuid(intentId),validUuid(orderId)])).rows[0];
+ const i=(await c.integrationPool.query<{intent_id:string;idempotency_key:string;m4_customer_id:string;m1_buyer_id:string;store_id:string;branch_id:string;request_hash:string;m8_payment_id:string|null}>( "SELECT intent_id,idempotency_key,m4_customer_id,m1_buyer_id,store_id,branch_id,request_hash,m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1 AND m1_order_id=$2 AND state='verified'",[validUuid(intentId),validUuid(orderId)])).rows[0];
  if(!i)throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
  if(!i.idempotency_key.startsWith('native-food-delivery-'))return;
  const o=(await c.ordersPool.query<{id:string;buyer_id:string;restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>;delivery_address:string|null}>("SELECT id,buyer_id,restaurant_id,total_minor::text,price_snapshot,delivery_address FROM tala_core_v2.orders WHERE id=$1 AND fulfillment='delivery' AND idempotency_key=$2",[orderId,i.idempotency_key])).rows[0];
@@ -248,5 +248,12 @@ export async function requireCommittedNativeCustomDeliveryLab(c:Pick<Config,'int
   const original=await c.restaurantsPool.query("SELECT 1 FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=$1 AND order_id=$2 AND event_type='inventory.confirmed'",[intentId,orderId]);
   if(original.rowCount!==1)throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
  }
- await verifyBoundNativeCustomDeliveryLab(c.integrationPool,c.restaurantsPool,i,o,hold);
+ const coupon=o.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
+ if(coupon){
+  if(process.env.TALA_NATIVE_DELIVERY_COUPON_OPERATION_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_OPERATION_ONLY'||!i.m8_payment_id||hold.state!=='confirmed'||hold.orderId!==orderId)throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
+  const q=requireCouponOrderSnapshot(o.price_snapshot,o.total_minor,'delivery');
+  const consumption=await c.integrationPool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_consumptions z WHERE z.hold_id=$1 AND z.order_id=$2 AND z.payment_id=$3 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases x WHERE x.hold_id=z.hold_id)',[q.application.holdId,orderId,i.m8_payment_id]);
+  if(consumption.rowCount!==1)throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
+ }
+ await verifyBoundNativeCustomDeliveryLab(c.integrationPool,c.restaurantsPool,i,o,hold,coupon?'paid':false);
 }
