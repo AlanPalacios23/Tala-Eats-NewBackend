@@ -1359,9 +1359,12 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    await assert.rejects(operatorLogin.login(init,'merchant',{...credentials,email:foreign.email}),/OPERATOR_DENIED/);
    await assert.rejects(operatorLogin.login(init,'merchant',{...credentials,email:foreign.email,password:'Wrong-synthetic-password'}),/OPERATOR_DENIED/);
    assert.deepEqual(await foreignAuth(),foreignBefore);
+   const m4ShortSessions=async()=> (await usersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_users_v2.sessions WHERE account_id=$1 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND expires_at-created_at=interval '5 minutes'",[owner.id])).rows[0]?.n;
+   const m4Before=await m4ShortSessions();
    const m1SessionsBefore=(await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.sessions WHERE account_id=$1',[merchantId])).rows[0]?.n;
    assert.deepEqual(await operatorLogin.login(init,'merchant',credentials),{authenticated:true,testOnly:true,commercialReady:false});
    assert.equal(await operatorLogin.authorize(init,'merchant'),true);
+   assert.equal(await m4ShortSessions(),(m4Before??0)+1);
    assert.equal(await operatorLogin.authorize(init,'driver'),false);
    const reordered=new URLSearchParams([...new URLSearchParams(init)].reverse()).toString();
    assert.notEqual(reordered,init);assert.equal(await operatorLogin.authorize(reordered,'merchant'),false);
@@ -1371,6 +1374,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.sessions WHERE account_id=$1 AND expires_at>clock_timestamp() AND expires_at<=clock_timestamp()+interval '5 minutes'",[merchantId])).rows[0]?.n,1);
    assert.deepEqual((await operatorLogin.run(init,{initData:init,role:'merchant',action:'queue'})).orders,[]);
    assert.deepEqual(await operatorLogin.logout(init,'merchant'),{authenticated:false,testOnly:true,commercialReady:false});
+   assert.equal(await m4ShortSessions(),m4Before);
    assert.equal(await operatorLogin.authorize(init,'merchant'),false);
    assert.equal((await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.sessions WHERE account_id=$1',[merchantId])).rows[0]?.n,m1SessionsBefore);
    await assert.rejects(operatorLogin.run(init,{initData:init,role:'merchant',action:'queue'}));

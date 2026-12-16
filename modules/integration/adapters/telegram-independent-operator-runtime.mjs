@@ -73,7 +73,7 @@ export async function createReviewedOperatorLoginPort(env,config,data){
   const d=(await pool.query("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];if(d?.db!==name||d.local!==true)deny();
  }
  const subject=(initData,role)=>{guard();const user=verifyInitData(initData,{token:c.botToken,allowed:c.allowed}),key=String(user.id),entry=entries.get(key);if(!entry||entry.role!==role)deny();return {key,entry,digest:createHash('sha256').update(initData).digest('hex')};};
- const revoke=async(key)=>{const s=sessions.get(key);sessions.delete(key);if(!s)return;clearTimeout(s.timer);await Promise.allSettled([c.ordersPool.query('DELETE FROM tala_core_v2.sessions WHERE token_hash=$1',[tokenHash(s.sessionToken)]),logoutLabSession(c.usersPool,{sessionToken:s.m4SessionToken,secret:c.usersPasswordPepper})]);};
+ const revoke=async(key)=>{const s=sessions.get(key);sessions.delete(key);if(!s)return;clearTimeout(s.timer);const results=await Promise.allSettled([c.ordersPool.query('DELETE FROM tala_core_v2.sessions WHERE token_hash=$1',[tokenHash(s.sessionToken)]),logoutLabSession(c.usersPool,{sessionToken:s.m4SessionToken,secret:c.usersPasswordPepper})]);if(results.some(r=>r.status==='rejected')){console.error('TELEGRAM_OPERATOR_SESSION_REVOCATION_FAILED');deny();}};
  const proofFor=(initData,role)=>{const {key,entry,digest}=subject(initData,role),s=sessions.get(key);if(!s||s.digest!==digest||s.expires<=Date.now())deny();return {key,proof:{initData,role,sessionToken:s.sessionToken,m4SessionToken:s.m4SessionToken,...(role==='merchant'?{storeId:entry.storeId,branchId:entry.branchId}:{})}};};
  return Object.freeze({photoEnabled:Boolean(c.photoRoot&&env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL==='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY'&&env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL==='I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY'&&env.TALA_TELEGRAM_MEDIA_APPROVAL==='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'),
   async canLogin(initData,role){try{subject(initData,role);await requireTelegramRoleConsentLab(c,initData,role);return true;}catch{return false;}},
@@ -91,7 +91,7 @@ export async function createReviewedOperatorLoginPort(env,config,data){
     const expected=await c.usersPool.query('SELECT email_normalized FROM tala_users_v2.accounts WHERE id=$1 AND status=\'active\'',[entry.m4UserId]);
     if(expected.rowCount!==1||canonicalEmail(input.email)!==expected.rows[0].email_normalized)deny();
     await revoke(key);
-    const login=await loginLabUser(c.usersPool,{email:expected.rows[0].email_normalized,password:input.password,totpCode:input.totpCode,totpSecret,secret:c.usersPasswordPepper});m4SessionToken=login.sessionToken;
+    const login=await loginLabUser(c.usersPool,{email:expected.rows[0].email_normalized,password:input.password,totpCode:input.totpCode,totpSecret,secret:c.usersPasswordPepper,operatorScope:{accountId:entry.m4UserId,role:role==='merchant'?'merchant':'courier'}});m4SessionToken=login.sessionToken;
     const actor=await requireLabAccountRole(c.usersPool,{sessionToken:m4SessionToken,secret:c.usersPasswordPepper,allowedRoles:[role==='merchant'?'merchant':'courier']});
     if(actor.userId!==entry.m4UserId)deny();
     const sql=role==='merchant'?"SELECT l.m1_merchant_id AS account_id FROM tala_integration_v2.merchant_identity_links l WHERE l.m4_user_id=$1 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.merchant_identity_revocations r WHERE r.m4_user_id=l.m4_user_id)":"SELECT l.m1_driver_id AS account_id FROM tala_integration_v2.driver_identity_links l WHERE l.m4_user_id=$1 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.driver_identity_revocations r WHERE r.m4_user_id=l.m4_user_id)";
@@ -105,7 +105,7 @@ export async function createReviewedOperatorLoginPort(env,config,data){
     // The existing adapter checks both domain sessions, consent, scope and revocation.
     if(enroll)await linkTelegramIndependentOperatorLab(c,proof);
     else await readTelegramIndependentOperatorLab(c,proof);
-    const timer=setTimeout(()=>void revoke(key),300000);timer.unref?.();
+    const timer=setTimeout(()=>void revoke(key).catch(()=>{}),300000);timer.unref?.();
     sessions.set(key,{sessionToken,m4SessionToken,digest,expires:Date.now()+300000,timer});attempts.delete(key);
     return {authenticated:true,testOnly:true,commercialReady:false};
    }catch{if(sessionToken)await c.ordersPool.query('DELETE FROM tala_core_v2.sessions WHERE token_hash=$1',[tokenHash(sessionToken)]).catch(()=>{});if(m4SessionToken)await logoutLabSession(c.usersPool,{sessionToken:m4SessionToken,secret:c.usersPasswordPepper}).catch(()=>{});deny();}finally{busy.delete(key);}

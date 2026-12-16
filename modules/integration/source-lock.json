@@ -33,7 +33,8 @@
       "domain": "users",
       "source": "feat/core-v2-usuarios-foundation",
       "path": "modules/users",
-      "tree": "f34c12b8d3460f690d4a8556e7952666faca2604"
+      "tree": "68bd8213efa0d9b33d18fa1caacce75c44847f1a",
+      "note": "SEC-02 reviewed operator-scoped M4 auth: bind exact account and role under the auth transaction; atomic five-minute expiry, preserve default 12h contract. Previous tree f34c12b8d3460f690d4a8556e7952666faca2604; only src/auth.ts blob 99001e08047235fd007f1f7c74da6a493a34d03e changed. CI required."
     },
     {
       "id": "M5",
