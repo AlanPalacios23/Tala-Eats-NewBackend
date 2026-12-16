@@ -1934,6 +1934,8 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        assert.equal(delivered.status,'delivered');assert.equal(delivered.cashCollected,false);
        const receipt=await readTelegramBuyerReceiptLab(config,{...cp,orderId:next.orderId});
        assert.equal(receipt.paymentStatus,'paid');assert.equal(receipt.fulfillment,'delivery');
+       assert.equal(receipt.status,'delivered');assert.equal(receipt.itemsMinor,'7000');assert.equal(receipt.serviceFeeMinor,'490');assert.equal(receipt.deliveryFeeMinor,'3500');assert.equal(receipt.discountMinor,'700');assert.equal(receipt.totalMinor,'10290');
+       assert.doesNotMatch(JSON.stringify(receipt),/merchantCommissionMinor|merchantPayableMinor|driverPayableMinor|platformGrossMinor|couponApplication|holdId/);
        await assert.rejects(readTelegramBuyerReceiptLab(config,{...op,orderId:next.orderId}));
        const notificationPool=new pg.Pool({connectionString:process.env.NOTIFICATIONS_CI_URL,max:4}),analyticsPool=new pg.Pool({connectionString:process.env.ANALYTICS_CI_URL,max:4});
        try{
