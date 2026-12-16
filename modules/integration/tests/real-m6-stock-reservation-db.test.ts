@@ -4604,7 +4604,7 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
    let version=own.version;
    await assert.rejects(advanceTelegramMerchantLab(opConfig,{...fp,orderId:pending.orderId,target:'confirmed',expectedVersion:version,commandKey:id()}));
    for(const target of ['confirmed','preparing','ready'] as const){
-    const result=await runTelegramIndependentFoodOperatorLab(opConfig,independent,{action:'advance',orderId:pending.orderId,target,expectedVersion:version,operationId:id()});assert.ok('version' in result&&'status' in result);version=result.version;assert.equal(result.status,target);
+    const result=await runTelegramIndependentFoodOperatorLab(opConfig,independent,{action:'advance',orderId:pending.orderId,target,expectedVersion:version,operationId:id()});assert.ok('version' in result&&typeof result.version==='string'&&'status' in result);version=result.version;assert.equal(result.status,target);
    }
    const {issueNativeFoodHandoffPinLab}=await import('../adapters/telegram-native-food-order-read-lab.js');
    const handoffFlag=process.env.TALA_TELEGRAM_NATIVE_FOOD_HANDOFF_APPROVAL;
