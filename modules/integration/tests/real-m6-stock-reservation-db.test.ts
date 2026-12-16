@@ -2565,6 +2565,10 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         assert.equal(audit.merchantHeldMinor,'3320');assert.equal(audit.driverHeldMinor,'4500');assert.equal(audit.platformHeldMinor,'960');
         assert.equal(audit.availableMinor,'0');assert.equal(audit.withdrawalsAuthorized,false);
         assert.equal(audit.entries[0]?.stripeChargeState,'unposted');
+        const {auditCompletedNativeHostedFoodLab}=await import('../adapters/native-food-hosted-audit-lab.js');
+        const proof=await auditCompletedNativeHostedFoodLab(downstream,purchase.orderId.slice(0,8));
+        assert.equal(proof.status,'HOSTED_FOOD_INTERNAL_AUDIT_PASS');assert.equal(proof.totalMinor,'8780');assert.equal(proof.driverMinor,'4500');assert.equal(proof.remoteStripeTestCertified,false);
+        await assert.rejects(auditCompletedNativeHostedFoodLab(downstream,'bad'),/AUDIT_DENIED/);
         assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
        }finally{await Promise.all([financePool.end(),notificationPool.end(),analyticsPool.end()]);}
       }finally{for(const [k,v] of Object.entries(operationalPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
@@ -4663,6 +4667,8 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
    const journals=(await pickupFinance.query<{snapshot:{totalMinor:string;merchantPayableMinor:string;platformGrossMinor:string};lines:{side:string;amountMinor:string}[]}>('SELECT snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1',[pending.orderId])).rows;
    assert.equal(journals.length,1);const journal=journals[0]!;
    assert.equal(journal.snapshot.totalMinor,'3745');assert.equal(journal.snapshot.merchantPayableMinor,'2905');assert.equal(journal.snapshot.platformGrossMinor,'840');
+   const {auditCompletedNativeHostedFoodLab}=await import('../adapters/native-food-hosted-audit-lab.js');
+   const audited=await auditCompletedNativeHostedFoodLab(opConfig,pending.orderId.slice(0,8));assert.equal(audited.status,'HOSTED_FOOD_INTERNAL_AUDIT_PASS');assert.equal(audited.driverMinor,'0');assert.equal(audited.totalMinor,'3745');
    const balance=await runTelegramIndependentFoodOperatorLab(opConfig,independent,{action:'balance'});
    assert.ok('pendingMinor' in balance&&'stores' in balance&&'withdrawable' in balance);assert.equal(balance.pendingMinor,'2905');assert.equal(balance.stores?.length,1);assert.equal(balance.withdrawable,false);
    assert.equal(journal.lines.filter(l=>l.side==='debit').reduce((n,l)=>n+BigInt(l.amountMinor),0n),3745n);
