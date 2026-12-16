@@ -851,8 +851,8 @@ export async function reconcileFullStripeTestCancellation(config:StripeTestLabCo
   lock=i.m1_buyer_id+'|'+i.idempotency_key;
   await c.query('SELECT pg_advisory_lock(hashtextextended($1,7651))',[lock]);
   const p=await readM8TestPayment(config.paymentsPool,{actorId:i.m4_customer_id,canReadPayments:true,canReadAllPayments:true},i.m8_payment_id);
-  const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:'pickup'|'delivery'|'dine_in';total_minor:string;price_snapshot:Record<string,unknown>;version:string}>(
-   'SELECT id,restaurant_id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot,version::text FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
+  const o=(await config.ordersPool.query<{id:string;restaurant_id:string;buyer_id:string;status:string;payment_status:string;payment_method:string;fulfillment:'pickup'|'delivery'|'dine_in';total_minor:string;price_snapshot:Record<string,unknown>;version:string;delivery_address:string|null}>(
+   'SELECT id,restaurant_id,buyer_id,status,payment_status,payment_method,fulfillment,total_minor::text,price_snapshot,version::text,delivery_address FROM tala_core_v2.orders WHERE id=$1',[i.m1_order_id])).rows[0];
   if(!o||o.buyer_id!==i.m1_buyer_id||o.payment_method!=='stripe'||p.provider!=='stripe_test'||p.state!=='succeeded'||
      p.orderRef!==o.id||p.customerRef!==i.m4_customer_id||p.currency!=='MXN'||String(p.amountCents)!==o.total_minor)
    throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
@@ -865,19 +865,25 @@ export async function reconcileFullStripeTestCancellation(config:StripeTestLabCo
   if(!((o.status==='received'&&o.payment_status==='paid')||(o.status==='cancelled'&&o.payment_status==='refunded')))
    throw new IntegrationError('M11_STRIPE_REFUND_MANUAL_REVIEW');
   const coupon=o.price_snapshot.policyVersion===COUPON_ORDER_POLICY;
-  if(coupon){if(!config.couponFinance||o.fulfillment!=='pickup')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');await checkCouponRefundLab(c,config.couponFinance,i,o,p,o.status==='cancelled');}
+  if(coupon){if(!config.couponFinance||o.fulfillment==='dine_in')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');await checkCouponRefundLab(c,config.couponFinance,i,o,p,o.status==='cancelled',o.fulfillment);}
   else if(o.fulfillment==='dine_in'){
    await tableFinancialProof(config,c,i,o);
   }else requireApprovedV4Snapshot(o.price_snapshot,o.fulfillment,o.total_minor);
   await assertStoredM1OrderLines(config.ordersPool,o.id,o.price_snapshot);
-  if(o.fulfillment==='delivery')await requireCommittedNativeCustomDeliveryLab(config,o.id,id);
+  if(o.fulfillment==='delivery'){
+   if(coupon){
+    const hold=await inspectM6StockHold(config.restaurantsPool,id);
+    if(!hold||!i.idempotency_key.startsWith('native-food-delivery-'))throw Error('M11_CRECE_COUPON_REFUND_DISABLED');
+    await verifyBoundNativeCustomDeliveryLab(c,config.restaurantsPool,i,o,hold,'refund',refund.id);
+   }else await requireCommittedNativeCustomDeliveryLab(config,o.id,id);
+  }
   const confirmation=await config.restaurantsPool.query<{order_id:string}>("SELECT order_id FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=$1 AND event_type='inventory.confirmed'",[id]);
   if(confirmation.rows.length!==1||confirmation.rows[0]?.order_id!==o.id)throw new IntegrationError('M11_CONFIRMED_HOLD_REQUIRED');
   const version=BigInt(o.version)-(o.status==='cancelled'?1n:0n);
   const result=await cancelFullyRefundedStripeTestOrder(config.ordersPool,{orderId:o.id,actorId:o.buyer_id,commandKey:'refund-'+refund.id,expectedVersion:version},
    {paymentId:p.id,refundId:refund.id,amountCents:p.amountCents});
   const stock=await releaseCancelledStripeTestHold(config.restaurantsPool,config.ordersPool,id,o.id);
-  const couponCompensation=coupon&&config.couponFinance?await compensateCouponRefundLab(c,config.couponFinance,i,o,p,refund.id):undefined;
+  const couponCompensation=coupon&&config.couponFinance&&o.fulfillment!=='dine_in'?await compensateCouponRefundLab(c,config.couponFinance,i,o,p,refund.id,o.fulfillment):undefined;
   return {orderId:o.id,refundId:refund.id,...(couponCompensation?{couponCompensation}:{}),status:result.status,version:String(result.version),replayed:result.replayed,
    paymentStatus:'refunded' as const,m6Restored:true as const,m6Replayed:stock.replayed,
    commercialReady:false as const,livePayment:false as const};
@@ -915,7 +921,7 @@ export async function requestFullStripeTestCancellation(config:StripeTestLabConf
      p.customerRef!==i.m4_customer_id||p.orderRef!==i.m1_order_id||String(p.amountCents)!==o.total_minor||
      !p.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.refundId===null&&x.amountCents===p.amountCents))
    throw new IntegrationError('M11_STRIPE_PAYMENT_ORDER_MISMATCH');
-  if(o.price_snapshot.policyVersion===COUPON_ORDER_POLICY){if(!config.couponFinance||o.fulfillment!=='pickup')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');await checkCouponRefundLab(c,config.couponFinance,i,o,p);}
+  if(o.price_snapshot.policyVersion===COUPON_ORDER_POLICY){if(!config.couponFinance||o.fulfillment==='dine_in')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');await checkCouponRefundLab(c,config.couponFinance,i,o,p,false,o.fulfillment);}
   else if(o.fulfillment==='dine_in'){
    await tableFinancialProof(config,c,i,o);
   }else requireApprovedV4Snapshot(o.price_snapshot,o.fulfillment,o.total_minor);
