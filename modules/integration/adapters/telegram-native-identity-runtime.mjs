@@ -169,17 +169,18 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
      const {reserveHostedNativeFoodDeliveryLab}=await import('./stripe-test-checkout-lab.ts');
      const {recoverOwnedNativeDeliveryLab}=await import('./owned-checkout-plan-lab.ts');
      const {issueNativeDeliveryHostedLinkLab}=await import('./telegram-hosted-session-lab.ts');
-     const cfg={...deliveryConfig,...planConfig};
+     const cfg={...deliveryConfig,...planConfig,financePool};
      const host={authenticated:true,canReserveNativeDelivery:true,canCreateHostedTest:true,canReconcileHostedTest:true};
      deliveryCheckout={
       recover:sessionToken=>recoverOwnedNativeDeliveryLab(cfg,sessionToken,true),
       prepare:async(sessionToken,input)=>{
-       if(input.delivery.choices?.length&&!customDeliveryRequested)throw Error('TELEGRAM_NATIVE_CUSTOM_DELIVERY_CHAT_DISABLED');
+       if((input.delivery.choices?.length||input.delivery.couponCode)&&!customDeliveryRequested)throw Error('TELEGRAM_NATIVE_CUSTOM_DELIVERY_CHAT_DISABLED');
+       if(input.delivery.couponCode&&env.TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_COUPON_CHAT_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_CHAT_ONLY')throw Error('TELEGRAM_NATIVE_DELIVERY_COUPON_CHAT_DISABLED');
        const reserved=await reserveHostedNativeFoodDeliveryLab(cfg,host,{...input,sessionToken});
        if(reserved.orderStatus!=='awaiting_payment'||reserved.providerSessionCreated!==false||reserved.paymentConfirmed!==false||reserved.totalMinor!==input.expectedTotalMinor)throw Error('TELEGRAM_NATIVE_DELIVERY_PENDING_MISMATCH');
        await persistOwnedHostedWindowLab(cfg,{sessionToken,orderId:reserved.orderId,paymentId:reserved.paymentId,fulfillment:'delivery'});
        const pending=await recoverOwnedNativeDeliveryLab(cfg,sessionToken);
-       if(!pending||pending.intentId!==reserved.intentId||pending.orderId!==reserved.orderId||pending.paymentId!==reserved.paymentId||pending.totalMinor!==reserved.totalMinor||Boolean(pending.customDelivery)!==Boolean(input.delivery.choices?.length))throw Error('TELEGRAM_NATIVE_DELIVERY_PENDING_MISMATCH');
+       if(!pending||pending.intentId!==reserved.intentId||pending.orderId!==reserved.orderId||pending.paymentId!==reserved.paymentId||pending.totalMinor!==reserved.totalMinor||Boolean(pending.customDelivery)!==Boolean(input.delivery.choices?.length||input.delivery.couponCode)||Boolean(pending.couponDelivery)!==Boolean(input.delivery.couponCode))throw Error('TELEGRAM_NATIVE_DELIVERY_PENDING_MISMATCH');
        return pending;
       },
       issue:(sessionToken,orderId)=>issueNativeDeliveryHostedLinkLab(cfg,client,host,{sessionToken,orderId,webhookSecret:env.TALA_DINE_IN_STRIPE_TEST_SIGNING_SECRET})
