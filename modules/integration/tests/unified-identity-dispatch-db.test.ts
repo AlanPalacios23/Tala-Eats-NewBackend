@@ -1347,14 +1347,23 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.equal(driverBalance.availableMinor,'0');
   const photoFlags={TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL:'I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY',TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL:'I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY',TALA_TELEGRAM_MEDIA_APPROVAL:'I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'};
   const photoPrior=Object.fromEntries(Object.keys(photoFlags).map(k=>[k,process.env[k]]));
+  const {mkdtemp,rm,realpath}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join:joinPath}=await import('node:path'),{crc32,deflateSync}=await import('node:zlib');
+  const photoRoot=await realpath(await mkdtemp(joinPath(tmpdir(),'tala-independent-photo-')));
   try{
    Object.assign(process.env,photoFlags);
-   const mediaConfig={...tc,photoRoot:'/not-used-for-listing'};
+   const mediaConfig={...tc,photoRoot};
    const photos=await runTelegramIndependentFoodOperatorLab(mediaConfig,tm,{action:'photo-products'});
    assert.ok('products' in photos);assert.ok(photos.products.some(x=>x.productId===product.id&&x.storeId===store.id));
    await assert.rejects(runTelegramIndependentFoodOperatorLab(mediaConfig,tm,{action:'photo-upload',storeId:uid(),productId:product.id,pngBase64:'AAAA'}),/PHOTO_DENIED/);
    await assert.rejects(runTelegramIndependentFoodOperatorLab(mediaConfig,td,{action:'photo-products'}),/ACTION_DENIED/);
-  }finally{for(const [k,v] of Object.entries(photoPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+   const chunk=(type:string,data:Buffer)=>{const h=Buffer.alloc(8);h.writeUInt32BE(data.length);h.write(type,4);const crc=Buffer.alloc(4);crc.writeUInt32BE(crc32(Buffer.concat([h.subarray(4),data])));return Buffer.concat([h,data,crc]);};
+   const header=Buffer.alloc(13);header.writeUInt32BE(1);header.writeUInt32BE(1,4);header[8]=8;header[9]=2;
+   const png=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),chunk('IDAT',deflateSync(Buffer.from([0,255,0,0]))),chunk('IEND',Buffer.alloc(0))]);
+   const upload={action:'photo-upload' as const,storeId:store.id,productId:product.id,pngBase64:png.toString('base64')};
+   const first=await runTelegramIndependentFoodOperatorLab(mediaConfig,tm,upload),again=await runTelegramIndependentFoodOperatorLab(mediaConfig,tm,upload);
+   assert.ok('photoId' in first&&'photoId' in again);assert.equal(first.photoId,again.photoId);assert.equal(first.status,'ready');assert.equal(again.replayed,true);
+   const after=await runTelegramIndependentFoodOperatorLab(mediaConfig,tm,{action:'photo-products'});assert.ok('products' in after);assert.equal(after.products.find(x=>x.productId===product.id)?.hasPhoto,true);
+  }finally{await rm(photoRoot,{recursive:true,force:true});for(const [k,v] of Object.entries(photoPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
   const queue=await runTelegramIndependentFoodOperatorLab(tc,tm,{action:'queue'});
   assert.ok('orders' in queue);assert.deepEqual(queue.orders,[]);
   await assert.rejects(runTelegramIndependentFoodOperatorLab(tc,tm,{action:'presence'}),/ACTION_DENIED/);
