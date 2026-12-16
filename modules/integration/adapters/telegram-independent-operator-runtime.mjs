@@ -9,7 +9,9 @@ const deny=()=>{throw Error('TELEGRAM_INDEPENDENT_OPERATOR_DENIED');};
 const hex=/^[a-f0-9]{64}$/,uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export async function openReviewedFoodOperatorPort(env,config){
  if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||env.TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL!=='I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY'||!hex.test(env.TELEGRAM_INDEPENDENT_OPERATOR_KEY??'')||!hex.test(env.TELEGRAM_INDEPENDENT_OPERATOR_MANIFEST_SHA256??''))deny();
- const directory=join(homedir(),'.config','tala-telegram'),file=join(directory,'food-operator-sessions.json'),uid=process.getuid?.();
+ const credentialMode=Boolean(env.TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL);
+ if(credentialMode&&(env.TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL!=='I_APPROVE_ISOLATED_EXISTING_OPERATOR_LOGIN_ONLY'||!hex.test(env.TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY??'')))deny();
+ const directory=join(homedir(),'.config','tala-telegram'),file=join(directory,credentialMode?'food-operator-roster.json':'food-operator-sessions.json'),uid=process.getuid?.();
  if(!uid)deny();
  const dir=await lstat(directory);if(!dir.isDirectory()||dir.isSymbolicLink()||dir.uid!==uid||(dir.mode&511)!==448||await realpath(directory)!==directory)deny();
  const fd=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
@@ -21,6 +23,7 @@ export async function openReviewedFoodOperatorPort(env,config){
   data=JSON.parse(bytes.toString('utf8'));
  }finally{await fd.close();}
  if(!Array.isArray(data)||data.length<1||data.length>20)deny();
+ if(credentialMode)return createReviewedOperatorLoginPort(env,config,data);
  const entries=new Map(),tokens=new Set(),now=Date.now();
  for(const e of data){
   if(!e||typeof e!=='object'||!['merchant','driver'].includes(e.role)||typeof e.telegramId!=='string'||!config.allowed.has(e.telegramId)||entries.has(e.telegramId)||!hex.test(e.sessionToken??'')||!/^[A-Za-z0-9_-]{43}$/.test(e.m4SessionToken??'')||!Number.isSafeInteger(e.expiresAt)||e.expiresAt<=now||e.expiresAt>now+43200000||tokens.has(e.sessionToken)||tokens.has(e.m4SessionToken))deny();
@@ -45,4 +48,61 @@ export async function openReviewedFoodOperatorPort(env,config){
   input.operationId=digest.slice(0,8)+'-'+digest.slice(8,12)+'-4'+digest.slice(13,16)+'-8'+digest.slice(17,20)+'-'+digest.slice(20,32);
   return runTelegramIndependentFoodOperatorLab(c,proof,input);
  }});
+}
+
+/** Credential mode: the host reviews a non-secret roster, not session tokens.
+ * M4 credentials authenticate only the existing identity. No new link or role. */
+export async function createReviewedOperatorLoginPort(env,config,data){
+ const guard=()=>{if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||env.TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL!=='I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY'||env.TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL!=='I_APPROVE_ISOLATED_EXISTING_OPERATOR_LOGIN_ONLY'||!hex.test(env.TELEGRAM_INDEPENDENT_OPERATOR_KEY??'')||!hex.test(env.TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY??''))deny();};
+ guard();
+ if(!Array.isArray(data)||data.length<1||data.length>20)deny();
+ const entries=new Map(),actors=new Set(),sessions=new Map(),attempts=new Map(),busy=new Set();
+ for(const e of data){
+  if(!e||typeof e!=='object'||!['merchant','driver'].includes(e.role)||typeof e.telegramId!=='string'||!config.allowed.has(e.telegramId)||entries.has(e.telegramId)||!uuid.test(e.m4UserId??'')||actors.has(e.m4UserId))deny();
+  const fields=['telegramId','role','m4UserId',...(e.role==='merchant'?['storeId','branchId']:[])];
+  if(Object.keys(e).length!==fields.length||Object.keys(e).some(k=>!fields.includes(k))||e.role==='merchant'&&(!uuid.test(e.storeId??'')||!uuid.test(e.branchId??'')))deny();
+  entries.set(e.telegramId,Object.freeze({...e}));actors.add(e.m4UserId);
+ }
+ const subjectKey=Buffer.from(env.TELEGRAM_INDEPENDENT_OPERATOR_KEY,'hex'),c={...config,subjectKey},totpSecret=Buffer.from(env.TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY,'hex');
+ const {loginLabUser,logoutLabSession,requireLabAccountRole}=await import('../../users/src/auth.ts');
+ const {issueSession,tokenHash}=await import('../../../src/modules/orders/lab-auth.ts');
+ const {readTelegramIndependentOperatorLab,runTelegramIndependentFoodOperatorLab}=await import('./telegram-operator-lab.ts');
+ const {requireTelegramRoleConsentLab}=await import('./telegram-account-onboarding-lab.ts');
+ for(const [pool,name] of [[config.usersPool,'tala_users_v2_test'],[config.ordersPool,'tala_core_v2_test'],[config.integrationPool,'tala_integration_v2_test']]){
+  const d=(await pool.query("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];if(d?.db!==name||d.local!==true)deny();
+ }
+ const subject=(initData,role)=>{guard();const user=verifyInitData(initData,{token:c.botToken,allowed:c.allowed}),key=String(user.id),entry=entries.get(key);if(!entry||entry.role!==role)deny();return {key,entry,digest:createHash('sha256').update(initData).digest('hex')};};
+ const revoke=async(key)=>{const s=sessions.get(key);sessions.delete(key);if(!s)return;clearTimeout(s.timer);await Promise.allSettled([c.ordersPool.query('DELETE FROM tala_core_v2.sessions WHERE token_hash=$1',[tokenHash(s.sessionToken)]),logoutLabSession(c.usersPool,{sessionToken:s.m4SessionToken,secret:c.usersPasswordPepper})]);};
+ const proofFor=(initData,role)=>{const {key,entry,digest}=subject(initData,role),s=sessions.get(key);if(!s||s.digest!==digest||s.expires<=Date.now())deny();return {key,proof:{initData,role,sessionToken:s.sessionToken,m4SessionToken:s.m4SessionToken,...(role==='merchant'?{storeId:entry.storeId,branchId:entry.branchId}:{})}};};
+ return Object.freeze({photoEnabled:Boolean(c.photoRoot&&env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL==='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY'&&env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL==='I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY'&&env.TALA_TELEGRAM_MEDIA_APPROVAL==='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'),
+  async canLogin(initData,role){try{subject(initData,role);await requireTelegramRoleConsentLab(c,initData,role);return true;}catch{return false;}},
+  async login(initData,role,input){
+   const {key,entry,digest}=subject(initData,role);await requireTelegramRoleConsentLab(c,initData,role);
+   if(typeof input.email!=='string'||input.email.length>254||typeof input.password!=='string'||!input.password||Buffer.byteLength(input.password)>256||typeof input.totpCode!=='string'||!(/^(?:[0-9]{6})?$/.test(input.totpCode)))deny();
+   const now=Date.now(),prior=attempts.get(key);if(busy.has(key))throw Error('TELEGRAM_OPERATOR_BUSY');
+   const n=prior&&prior.until>now?prior.count:0;if(n>=5)throw Error('TELEGRAM_OPERATOR_RATE_LIMIT');attempts.set(key,{count:n+1,until:prior&&prior.until>now?prior.until:now+600000});
+   busy.add(key);let m4SessionToken,sessionToken;
+   try{
+    await revoke(key);
+    const login=await loginLabUser(c.usersPool,{email:input.email,password:input.password,totpCode:input.totpCode,totpSecret,secret:c.usersPasswordPepper});m4SessionToken=login.sessionToken;
+    const actor=await requireLabAccountRole(c.usersPool,{sessionToken:m4SessionToken,secret:c.usersPasswordPepper,allowedRoles:[role==='merchant'?'merchant':'courier']});
+    if(actor.userId!==entry.m4UserId)deny();
+    const sql=role==='merchant'?"SELECT l.m1_merchant_id AS account_id FROM tala_integration_v2.merchant_identity_links l WHERE l.m4_user_id=$1 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.merchant_identity_revocations r WHERE r.m4_user_id=l.m4_user_id)":"SELECT l.m1_driver_id AS account_id FROM tala_integration_v2.driver_identity_links l WHERE l.m4_user_id=$1 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.driver_identity_revocations r WHERE r.m4_user_id=l.m4_user_id)";
+    const linked=(await c.integrationPool.query(sql,[actor.userId])).rows;if(linked.length!==1||!uuid.test(linked[0].account_id))deny();
+    // Only derive a short-lived M1 session for the existing, non-revoked domain link.
+    sessionToken=await issueSession(c.ordersPool,linked[0].account_id);
+    await c.ordersPool.query("UPDATE tala_core_v2.sessions SET expires_at=LEAST(expires_at,clock_timestamp()+interval '5 minutes') WHERE token_hash=$1",[tokenHash(sessionToken)]);
+    const proof={initData,role,sessionToken,m4SessionToken,...(role==='merchant'?{storeId:entry.storeId,branchId:entry.branchId}:{})};
+    // No enrollment: exact Telegram association, M4/M1 link, membership and branch must already exist.
+    await readTelegramIndependentOperatorLab(c,proof);
+    const timer=setTimeout(()=>void revoke(key),300000);timer.unref?.();
+    sessions.set(key,{sessionToken,m4SessionToken,digest,expires:Date.now()+300000,timer});attempts.delete(key);
+    return {authenticated:true,testOnly:true,commercialReady:false};
+   }catch{if(sessionToken)await c.ordersPool.query('DELETE FROM tala_core_v2.sessions WHERE token_hash=$1',[tokenHash(sessionToken)]).catch(()=>{});if(m4SessionToken)await logoutLabSession(c.usersPool,{sessionToken:m4SessionToken,secret:c.usersPasswordPepper}).catch(()=>{});deny();}finally{busy.delete(key);}
+  },
+  async logout(initData,role){const {key}=subject(initData,role);await revoke(key);return {authenticated:false,testOnly:true,commercialReady:false};},
+  async authorize(initData,role){try{const {proof}=proofFor(initData,role);await readTelegramIndependentOperatorLab(c,proof);return true;}catch{return false;}},
+  async run(initData,payload){const {key,proof}=proofFor(initData,payload.role);const {initData:ignored,role,deliveryTarget,...input}=payload;if(input.action==='delivery-advance')input.target=deliveryTarget;const digest=createHmac('sha256',subjectKey).update(JSON.stringify([key,role,Object.entries(input).sort(([a],[b])=>a.localeCompare(b))])).digest('hex');input.operationId=digest.slice(0,8)+'-'+digest.slice(8,12)+'-4'+digest.slice(13,16)+'-8'+digest.slice(17,20)+'-'+digest.slice(20,32);return runTelegramIndependentFoodOperatorLab(c,proof,input);},
+  async close(){await Promise.allSettled([...sessions.keys()].map(revoke));}
+ });
 }

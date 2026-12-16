@@ -1647,3 +1647,26 @@ test('independent operator HTTP reuses role-scoped UI without accepting session 
   assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'queue'})).status,403);assert.equal(calls,2);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('independent operator login HTTP accepts only existing credentials and returns no sessions',async()=>{
+ const {request}=await import('node:http'),token='synthetic-token',id=123456789,origin='https://telegram.example.test';
+ const s={onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'}};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL:'I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY'};
+ const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let active=false,calls=0;
+ const port={authorize:async()=>active,canLogin:async()=>true,login:async(_proof,role,input)=>{calls++;assert.equal(role,'merchant');assert.equal(input.password,'synthetic');active=true;return {authenticated:true,testOnly:true,commercialReady:false}},logout:async()=>{active=false;return {authenticated:false,testOnly:true,commercialReady:false}},run:async()=>({orders:[]})};
+ const server=createMiniAppServer({token,allowed,state:{get:()=>s},independentOperator:{port,origin}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const send=(path,payload,site=origin)=>new Promise((resolve,reject)=>{const body=JSON.stringify({initData:signedMiniData(token,id),...payload});const req=request('http://127.0.0.1:'+server.address().port+path,{method:'POST',headers:{Host:'telegram.example.test',Origin:site,'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},res=>{const chunks=[];res.on('data',v=>chunks.push(v));res.on('end',()=>resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(chunks).toString())}));});req.on('error',reject);req.end(body);});
+  const credentials={role:'merchant',action:'login',email:'fixture@example.test',password:'synthetic',totpCode:''};
+  assert.equal((await send('/telegram/api/view',{space:'merchant'})).body.independentLogin,true);
+  assert.equal((await send('/telegram/api/operator',credentials,'https://wrong.example')).status,403);
+  assert.equal((await send('/telegram/api/operator',{...credentials,actorId:'forged'})).status,400);assert.equal(calls,0);
+  const ok=await send('/telegram/api/operator',credentials);assert.equal(ok.status,200);assert.deepEqual(ok.body,{authenticated:true,testOnly:true,commercialReady:false});
+  assert.equal((await send('/telegram/api/view',{space:'merchant'})).body.independentOperator,true);
+  assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'logout'})).status,200);
+  assert.equal((await send('/telegram/api/operator',{role:'merchant',action:'queue'})).status,403);
+ }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});

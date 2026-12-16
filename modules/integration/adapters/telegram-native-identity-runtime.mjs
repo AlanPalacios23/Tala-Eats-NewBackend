@@ -50,8 +50,8 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
  nativeDeliveryMaintenanceRequested(env,env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY'&&env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_CONFIGURED_CHECKOUT_ONLY');
  const deliveryRecoveryEnabled=nativeDeliveryRecoveryRequested(env,env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY'&&env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_CONFIGURED_CHECKOUT_ONLY');
  const pools=[];
- let settlement=null;
- const close=async()=>{await settlement?.close();await Promise.allSettled(pools.map(p=>p.end()));};
+ let settlement=null,operator;
+ const close=async()=>{await operator?.close?.();await settlement?.close();await Promise.allSettled(pools.map(p=>p.end()));};
  async function connect(raw,name){
   const u=new URL(raw??'');
   if(u.protocol!=='postgresql:'||u.hostname!=='127.0.0.1'||u.port!=='15465'||u.pathname!=='/'+name||u.username!=='tala_telegram_lab'||!u.password||u.search||u.hash)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');
@@ -141,7 +141,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    nativeFoodNoticesRequested(env,orderReadRequested&&(pickupRequested||deliveryRequested));
   }
   if(orderReadRequested&&(env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_FOOD_ORDER_READ_ONLY'||(!pickupRequested&&!deliveryRequested)||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
-  let menu=null,tableChat=null,pickupCheckout,deliveryCheckout,orderRead,handoffPin,operator;
+  let menu=null,tableChat=null,pickupCheckout,deliveryCheckout,orderRead,handoffPin;
   if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL){
    if(env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY')throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
    const {createTelegramDineInMenuLab}=await import('./telegram-dine-in-menu-lab.ts');
