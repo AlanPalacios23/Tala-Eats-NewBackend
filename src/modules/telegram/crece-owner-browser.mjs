@@ -182,6 +182,33 @@ function mountCreceOwner({root,tg}){
   }catch{if(panel.isConnected){recoveryKey=null;detail.replaceChildren();feedback.textContent='No pudimos verificar el inventario de sucursal.';}}
   finally{busy=false;refresh.disabled=false;}
  }
+ async function publicCatalogPreview(afterProductId=null){
+  if(busy||!panel.isConnected)return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando vista del catálogo…';
+  try{
+   const data=await call('public-catalog-preview',{afterProductId});
+   if(!panel.isConnected)return;
+   if(!data||typeof data.name!=='string'||typeof data.description!=='string'||data.currency!=='MXN'||data.publicPublished!==false||data.shareUrl!==null||data.availabilityConfirmed!==false||data.commercialReady!==false||data.financialWrites!==false||typeof data.sourceMayBeTruncated!=='boolean'||!Array.isArray(data.products)||data.products.length>10)throw Error('CRECE_UNAVAILABLE');
+   detail.append(node('h3',data.name),node('p',data.description),node('p','Vista previa privada del catálogo para clientes. No publicada. Precios informativos; no confirma disponibilidad, pedidos ni cobros.'));
+   if(data.sourceMayBeTruncated)detail.append(node('p','La fuente alcanzó su límite; la vista puede estar incompleta.'));
+   if(!data.products.length)detail.append(node('p','No hay productos activos en esta página.'));
+   const money=new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'});
+   for(const p of data.products){
+    if(!p||typeof p.name!=='string'||typeof p.description!=='string'||typeof p.category!=='string'||typeof p.variantsTruncated!=='boolean'||!Array.isArray(p.variants)||p.variants.length<1||p.variants.length>20)throw Error('CRECE_UNAVAILABLE');
+    const card=node('article');card.append(node('h3',p.name),node('p',p.category),node('p',p.description));
+    for(const v of p.variants){
+     if(!v||typeof v.name!=='string'||typeof v.priceMinor!=='string'||!/^[0-9]{1,12}$/.test(v.priceMinor))throw Error('CRECE_UNAVAILABLE');
+     card.append(node('p',v.name+' · '+money.format(Number(v.priceMinor)/100)));
+    }
+    if(p.variantsTruncated)card.append(node('p','Se muestran hasta 20 variantes.'));
+    detail.append(card);
+   }
+   if(typeof data.nextCursor==='string'&&/^[0-9a-f-]{36}$/i.test(data.nextCursor))detail.append(button('Siguiente página',()=>publicCatalogPreview(data.nextCursor)));
+   if(afterProductId)detail.append(button('Primera página',()=>publicCatalogPreview()));
+   detail.append(button('Volver al perfil',profile));feedback.textContent='Vista previa verificada.';
+  }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar la vista previa.';}}
+  finally{busy=false;refresh.disabled=false;}
+ }
  async function profile(){
   if(busy||!panel.isConnected)return;
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando perfil…';
@@ -200,7 +227,7 @@ function mountCreceOwner({root,tg}){
      return saveProfile({expectedVersion:data.version,name:nextName,description:nextDescription});
     }));
    }else detail.append(node('h3',data.name),node('p',data.description));
-   detail.append(button('Volver a mis solicitudes',load));feedback.textContent='Perfil verificado.';
+   detail.append(button('Vista previa para clientes',()=>publicCatalogPreview()),button('Volver a mis solicitudes',load));feedback.textContent='Perfil verificado.';
   }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar el perfil.';}}
   finally{busy=false;refresh.disabled=false;}
  }
