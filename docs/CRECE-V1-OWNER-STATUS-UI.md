@@ -1,0 +1,5 @@
+# C1.11 — Owner status panel
+
+Baseline: PR200–208 54/54 CI SUCCESS. PR209 original SEC-04 found environment reference names and moved existing QR reference; exact source hashes, blobs and scanner coordinates reviewed without scanner suppression. Corrected parent CI pending.
+
+The existing authenticated merchant workspace mounts the Crece status panel only when the server advertises the reviewed owner capability. Read-only requests use signed Telegram proof and existing private endpoint. Displays verified affiliation status, marketing preference and seven assisted benefit request states; clears stale data on error. No client-provided actor/store/session, no mutation or automatic approval, no persistent credentials. Regression exercises verified display and denied refresh with a synthetic browser harness. Actual Telegram device, M9 host provisioning and CI remain pending. Submission UI must display authoritative versioned agreement before collecting explicit acceptance; administrator review and owner response/remediation remain pending. No deployment or commercial activation.
