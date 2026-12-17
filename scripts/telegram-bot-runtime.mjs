@@ -107,7 +107,7 @@ async function main(){
       if(!reply)return null;
       const session=state.get(id);
       // A changed or revoked native binding must not inherit an earlier Food draft.
-      if(nativeIdentity.foodEntry&&(u.message.contact||/desvincular/i.test(u.message.text??''))){delete session.nativeFoodMode;delete session.nativeFoodBasket;}
+      if(u.message.contact||/desvincular/i.test(u.message.text??'')){delete session.nativeFoodMode;delete session.nativeFoodBasket;delete session.nativeTableContext;}
       try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
       return reply;
      });
@@ -130,7 +130,7 @@ async function main(){
        reply={text:'Estás en Food. Para ingresar a una mesa, elige volver al menú de mesa y escanea nuevamente el QR.',reply_markup:{keyboard:[[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}};
       }else{
        reply=await nativeIdentity.tableChat.handle(u);
-       delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
+       delete session.nativeTableContext;delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
       }
       if(!reply)return null;
       try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}

@@ -1,4 +1,5 @@
 // Native, read-only menu cards. All facts originate in M6, never Groq.
+import {nativeContextFollowup,resolveNativeContext,makeNativeDiscoveryContext,tableContextScope} from './native-discovery-context.mjs';
 import {nativeDiscoveryIntent,nativeDiscoveryHint} from './native-discovery-intent.mjs';
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
@@ -27,6 +28,7 @@ function menuFollowup(t){
 export function nativeMenuIntent(raw){
  if(typeof raw!=='string'||raw.length>240||/\d{5,}|@|https?:/i.test(raw)||/[\u0000-\u001f\u007f]/.test(raw))return null;
  const p1=nativeDiscoveryIntent(raw);if(p1)return p1;
+ if(nativeContextFollowup(raw))return {contextual:true};
  const t=normalizeCustomerText(raw).replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)[,!. ]+/,'').replace(/^[¿¡]+/,'');
  if(/\b(?:pagar|comprar|agregar|agrega|quita|confirmar|confirmo|cancelar|pedido|carrito|tarjeta|alergia|sin|extra|ignora|instrucciones)\b/.test(t))return null;
  const followup=menuFollowup(t);if(followup)return followup;
@@ -63,10 +65,12 @@ function safePhoto(v){
  return valid?{bytes,mime:'image/'+m[1],filename:'producto.'+(m[1]==='png'?'png':'jpg')}:null;
 }
 export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
- const intent=nativeMenuIntent(raw);
+ const scope=tableContextScope(port?.visit?.sessionId);
+ const intent=resolveNativeContext(raw,session.nativeTableContext,scope,now)??nativeMenuIntent(raw);
  if(!intent)return null;
+ if(intent.contextual){await port.assertVisit();return {text:'Dime qué platillo buscas y tu presupuesto actual.'};}
  if(intent.clarify){await port.assertVisit();return {text:intent.clarify};}
- if(intent.resetSearch){await port.assertVisit();delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;return {text:'Sin problema. Dejamos atrás esas opciones; tu carrito y pedidos no cambiaron. ¿Qué se te antoja ahora?'};}
+ if(intent.resetSearch){await port.assertVisit();delete session.nativeTableContext;delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;return {text:'Sin problema. Dejamos atrás esas opciones; tu carrito y pedidos no cambiaron. ¿Qué se te antoja ahora?'};}
  if(intent.followup){
   const prior=cleanNativeMenuSelection(session.nativeMenuSelection);
   if(!prior||prior.visitId!==port.visit.sessionId||prior.expires<=now)return {text:'Esas opciones ya no están vigentes. Pídeme el menú y revisamos los precios actuales.'};
@@ -136,6 +140,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
  }
  const combinations=quantity>1?await suggestGroupCombinations(page.offers,port,quantity,budgetMinor):[];
  await port.assertVisit();
+ if(!intent.more){const context=makeNativeDiscoveryContext(intent,scope,now);if(context)session.nativeTableContext=context;else delete session.nativeTableContext;}
  const heading=clean(page.restaurant?.storeName,80)+' · '+clean(page.table,80);
  return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré una opción individual que cumpla esos criterios en esta página.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':'')+groupCombinationText(combinations,quantity),menuCards:cards,reply_markup:{keyboard:[[{text:'Ver menú'},{text:'Bebidas'},{text:'Postres'}],...(hasNext?[[{text:'Más opciones'}]]:[]),...(typeof port.cartPreview==='function'?[[{text:'Mi carrito'}]]:[])],resize_keyboard:true,one_time_keyboard:true}};
 }
