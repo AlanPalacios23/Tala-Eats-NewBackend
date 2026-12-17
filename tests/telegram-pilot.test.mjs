@@ -2215,3 +2215,40 @@ test('Crece closure editor converts local times, retries exact command and cance
  await find('Cancelar cierre',card()).onclick();assert.ok(closures[0].cancelledAt);
  editable=false;await find('Volver a sucursales').onclick();await find('Consultar cierres excepcionales',card()).onclick();assert.equal(find('Programar cierre'),undefined);
 });
+
+
+test('Crece private profile editor requires confirmation and never offers publication',async()=>{
+ const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  setAttribute(){}
+ }
+ const requests=[];let confirmed=false,editable=true,name='Restaurante de prueba',description='Original',version=1;
+ const fetch=async(path,options)=>{
+  assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);requests.push(p);let result;
+  if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
+  else if(p.action==='list-assistance')result=[];
+  else if(p.action==='owner-profile')result={name,description,slug:'restaurante-prueba',kind:'restaurant',status:'draft',version,editable,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false};
+  else if(p.action==='owner-profile-save'){
+   assert.deepEqual(p.body,{expectedVersion:1,name:'Restaurante actualizado',description:'Nueva descripción'});name=p.body.name;description=p.body.description;version++;
+   result={version,testOnly:true,commercialReady:false,publicPublished:false};
+  }else throw Error('unexpected');
+  return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
+ };
+ const window={},root=new Element('main');
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout,confirm:()=>confirmed});
+ window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const detail=root.children[0].children[2],find=label=>detail.children.find(x=>x.textContent===label);
+ await find('Mi perfil comercial').onclick();
+ const input=detail.children.find(x=>x.tag==='input'),area=detail.children.find(x=>x.tag==='textarea');
+ input.value='Restaurante actualizado';area.value='Nueva descripción';
+ await find('Guardar perfil').onclick();assert.equal(requests.filter(x=>x.action==='owner-profile-save').length,0);
+ confirmed=true;await find('Guardar perfil').onclick();assert.equal(version,2);
+ assert.equal(detail.children.find(x=>x.tag==='input').value,name);assert.equal(find('Publicar perfil'),undefined);
+ editable=false;await find('Volver a mis solicitudes').onclick();await find('Mi perfil comercial').onclick();
+ assert.equal(find('Guardar perfil'),undefined);assert.ok(find(name));
+});
