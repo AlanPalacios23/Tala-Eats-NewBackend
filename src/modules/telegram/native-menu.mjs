@@ -1,4 +1,5 @@
 // Native, read-only menu cards. All facts originate in M6, never Groq.
+import {nativeEconomicIntent} from './native-economic-recommendations.mjs';
 import {nativeMemoryIntent,nativeMemoryReply} from './native-memory-privacy.mjs';
 import {nativeTasteIntent,nativeTastePlan} from './native-taste-preference.mjs';
 import {nativeContextFollowup,resolveNativeContext,makeNativeDiscoveryContext,tableContextScope} from './native-discovery-context.mjs';
@@ -31,6 +32,7 @@ export function nativeMenuIntent(raw){
  if(typeof raw!=='string'||raw.length>240||/\d{5,}|@|https?:/i.test(raw)||/[\u0000-\u001f\u007f]/.test(raw))return null;
  if(nativeMemoryIntent(raw))return {memory:true};
  if(nativeTasteIntent(raw))return {taste:true};
+ const economic=nativeEconomicIntent(raw);if(economic)return economic;
  const p1=nativeDiscoveryIntent(raw);if(p1)return p1;
  if(nativeContextFollowup(raw))return {contextual:true};
  const t=normalizeCustomerText(raw).replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)[,!. ]+/,'').replace(/^[¿¡]+/,'');
@@ -130,7 +132,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   if(allowedHints.has(hint))query=hint;
  }
  delete session.nativeMenuPage;
- const page=await port.page(query,offset,budgetMinor!==null?'price':'category');
+ const page=await port.page(query,offset,intent.p3Economic||budgetMinor!==null?'price':'category');
  if(!page||!Array.isArray(page.offers)||!page.restaurant)throw Error('TELEGRAM_NATIVE_MENU_INVALID');
  const cards=[],choices=[];
  delete session.nativeMenuSelection;delete session.nativeCartEdit;
@@ -160,7 +162,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
  const combinations=quantity>1?await suggestGroupCombinations(page.offers,port,quantity,budgetMinor):[];
  await port.assertVisit();
  if(!intent.more){const context=makeNativeDiscoveryContext({...intent,query},scope,now);if(context&&session.nativeMemoryDisabled!==true)session.nativeTableContext=context;else delete session.nativeTableContext;}
- const heading=clean(page.restaurant?.storeName,80)+' · '+clean(page.table,80);
+ const heading=clean(page.restaurant?.storeName,80)+' · '+clean(page.table,80)+(intent.p3Economic?'\nOpciones económicas de la página consultada, no de todo el catálogo.':'');
  return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré una opción individual que cumpla esos criterios en esta página.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':'')+groupCombinationText(combinations,quantity),menuCards:cards,reply_markup:{keyboard:[[{text:'Ver menú'},{text:'Bebidas'},{text:'Postres'}],...(hasNext?[[{text:'Más opciones'}]]:[]),...(typeof port.cartPreview==='function'?[[{text:'Mi carrito'}]]:[])],resize_keyboard:true,one_time_keyboard:true}};
 }
 export async function sendNativeMenuReply({api,photoSender,chatId,reply}){

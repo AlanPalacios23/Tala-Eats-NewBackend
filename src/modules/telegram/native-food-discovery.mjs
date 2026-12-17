@@ -1,4 +1,5 @@
 // P1 native Food discovery, reusing M6 and existing visual choices. No cart writes.
+import {nativeEconomicIntent,readEconomicFoodOffers} from './native-economic-recommendations.mjs';
 import {resolveNativeContext,nativeInitialFoodContextIntent,makeNativeDiscoveryContext} from './native-discovery-context.mjs';
 import {nativeDiscoveryIntent,nativeDiscoveryHint} from './native-discovery-intent.mjs';
 import {cleanOffer,cleanCatalogCart,cleanCatalogChoices,rememberCatalogOffers,catalogChoiceKey} from './catalog-cart.mjs';
@@ -36,7 +37,7 @@ async function quoteVisible(intent,working,port,mode){
 
 export async function nativeFoodDiscoveryReply(raw,working,port,mode,assistant,remember=true){
  if(!remember)delete working.discoveryContext;
- const intent=resolveNativeContext(raw,working.discoveryContext,mode)??nativeDiscoveryIntent(raw)??nativeInitialFoodContextIntent(raw);if(!intent)return null;
+ const intent=nativeEconomicIntent(raw)??resolveNativeContext(raw,working.discoveryContext,mode)??nativeDiscoveryIntent(raw)??nativeInitialFoodContextIntent(raw);if(!intent)return null;
  if(intent.clarify)return {text:intent.clarify};
  if(intent.resetSearch){delete working.discoveryContext;delete working.catalogChoices;return {text:'Sin problema. Dejamos atrás esas opciones; tu carrito y pedidos no cambiaron. ¿Qué se te antoja ahora?'};}
  if(intent.followup)return quoteVisible(intent,working,port,mode);
@@ -46,11 +47,11 @@ export async function nativeFoodDiscoveryReply(raw,working,port,mode,assistant,r
  // Remember the effective allowlisted category, not merely the empty recommendation intent.
  const context=makeNativeDiscoveryContext({...intent,query:query??''},mode);
  if(context&&remember)working.discoveryContext=context;else delete working.discoveryContext;
- if(!query){delete working.catalogChoices;return {text:(intent.profile==='breakfast'?'¡Busquemos un desayuno! ':intent.profile==='dinner'?'¡Busquemos algo para cenar! ':intent.profile==='economical'?'Busquemos opciones de buen precio. ':'¡Vamos a encontrar algo rico! ')+(intent.budgetMinor!==null?'Buscas '+intent.quantity+' unidad(es) con un presupuesto de '+money(intent.budgetMinor)+' MXN. ':'')+'¿Se te antojan tacos, hamburguesas, pizza o algo diferente?'};}
+ if(!query&&!intent.p3Economic){delete working.catalogChoices;return {text:(intent.profile==='breakfast'?'¡Busquemos un desayuno! ':intent.profile==='dinner'?'¡Busquemos algo para cenar! ':intent.profile==='economical'?'Busquemos opciones de buen precio. ':'¡Vamos a encontrar algo rico! ')+(intent.budgetMinor!==null?'Buscas '+intent.quantity+' unidad(es) con un presupuesto de '+money(intent.budgetMinor)+' MXN. ':'')+'¿Se te antojan tacos, hamburguesas, pizza o algo diferente?'};}
  const cart=cleanCatalogCart(working.catalogCart??[])??[];
  delete working.catalogChoices;
  let rows;
- try{rows=await port.search(query);if(!Array.isArray(rows))throw Error('CATALOG_INVALID');}
+ try{rows=intent.p3Economic?await readEconomicFoodOffers(port,working,intent):await port.search(query);if(!Array.isArray(rows))throw Error('CATALOG_INVALID');}
  catch{return {text:'No pude consultar el catálogo en este momento. No voy a inventar precios.'};}
  const valid=rows.map(cleanOffer).filter(o=>o&&(!cart.length||o.storeId===cart[0].storeId&&o.branchId===cart[0].branchId)&&(!o.tracked||o.stock>=intent.quantity));
  const ranked=valid.map(o=>({o,total:quoteOrder({lines:[{unitMinor:BigInt(o.priceMinor),quantity:intent.quantity}],fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}).totalMinor})).filter(x=>intent.budgetMinor===null||x.total<=BigInt(intent.budgetMinor)).sort((a,b)=>a.total<b.total?-1:a.total>b.total?1:0);
@@ -59,5 +60,5 @@ export async function nativeFoodDiscoveryReply(raw,working,port,mode,assistant,r
  const key=catalogChoiceKey(working.catalogChoices);
  const answer={text:offers.map((o,i)=>(i+1)+'. '+o.name+' · '+money(o.priceMinor)+' MXN por unidad').join('\n'),reply_markup:{inline_keyboard:offers.map((o,i)=>[{text:'Elegir '+(i+1),callback_data:'catalog:pick:'+(i+1)+':'+key+':'+intent.quantity}])}};
  const visual=await visualFoodChoices(answer,working,port);
- return {...visual,text:visual.text+(visual===answer?'\nDime «agrega '+intent.quantity+' opción 1» o el número que prefieras.':'')+'\n'+(intent.budgetMinor!==null?'Presupuesto: '+money(intent.budgetMinor)+' MXN. ':'')+'Filtro estimado para '+intent.quantity+' unidad(es), con servicio, sin incluir otros productos del carrito'+(mode==='delivery'?' ni envío o propina; el total a domicilio se verifica al cotizar.':'. El total se verifica al revisar el carrito.')+' No agregué productos.'};
+ return {...visual,text:(intent.p3Economic?'Comparé opciones de tacos, hamburguesas, pizza y quesadillas del catálogo consultado; no es una búsqueda de todo el mercado.\n':'')+visual.text+(visual===answer?'\nDime «agrega '+intent.quantity+' opción 1» o el número que prefieras.':'')+'\n'+(intent.budgetMinor!==null?'Presupuesto: '+money(intent.budgetMinor)+' MXN. ':'')+'Filtro estimado para '+intent.quantity+' unidad(es), con servicio, sin incluir otros productos del carrito'+(mode==='delivery'?' ni envío o propina; el total a domicilio se verifica al cotizar.':'. El total se verifica al revisar el carrito.')+' No agregué productos.'};
 }
