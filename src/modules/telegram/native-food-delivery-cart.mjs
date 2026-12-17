@@ -1,6 +1,7 @@
 // Native delivery draft: reuse catalog mutations, not pickup quote/confirmation.
 import {normalizeCustomerText,foodOrderIntent} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
+import {visualFoodChoices} from './native-food-visual-catalog.mjs';
 import {catalogCartReply,cleanCatalogCart,cleanCustomBasket} from './catalog-cart.mjs';
 import {cleanFoodCombinedLines,nativeFoodModifierReply} from './native-food-modifiers.mjs';
 const say=text=>({text});
@@ -32,12 +33,13 @@ export async function nativeDeliveryCartReply(raw,basket,port){
  const working={role:'customer',catalogCart:plain,catalogChoices:basket.catalogChoices};
  // No preview supplied: no pickup review can be issued by this path.
  const guarded={read:ref=>port.read(ref),search:q=>port.search(q),modifierPreview:port.modifierPreview??{describe:async()=>{throw Error('TELEGRAM_FOOD_MODIFIER_VERIFICATION_REQUIRED');}}};
- const answer=mutation?await catalogCartReply(raw,working,guarded):await catalogReply(t==='ver menu'||t==='ver catalogo'?'ver restaurantes':raw,working,{discover:()=>port.discover(),search:q=>port.search(q)});
+ let answer=mutation?await catalogCartReply(raw,working,guarded):await catalogReply(t==='ver menu'||t==='ver catalogo'?'ver restaurantes':raw,working,{discover:()=>port.discover(),search:q=>port.search(q)});
  if(!answer)return null;
+ answer=await visualFoodChoices(answer,working,port);
  // Conservatively invalidate approval on every recognized search or edit.
  delete basket.deliveryReview;
  if(!cleanFoodCombinedLines(working.catalogCart,custom))return say('No modifiqué el carrito: todos los productos deben pertenecer a una sola sucursal y cada variante debe ser única.');
  basket.catalogCart=working.catalogCart;
  if(working.catalogChoices)basket.catalogChoices=working.catalogChoices;else delete basket.catalogChoices;
- return say(answer.text.replace('Por ahora no hay restaurantes disponibles para recoger en el catálogo de prueba.','Por ahora no hay restaurantes en el catálogo de prueba.').replace('Elige un botón o dime','Dime')+'\nLa disponibilidad de entrega y el importe total se verifican al cotizar tu domicilio. No hay pedido ni pago.');
+ return {...(answer.menuCards?{menuCards:answer.menuCards}:{}),text:answer.text.replace('Por ahora no hay restaurantes disponibles para recoger en el catálogo de prueba.','Por ahora no hay restaurantes en el catálogo de prueba.').replace('Elige un botón o dime','Dime')+'\nLa disponibilidad de entrega y el importe total se verifican al cotizar tu domicilio. No hay pedido ni pago.'};
 }
