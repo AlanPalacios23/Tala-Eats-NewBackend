@@ -1,5 +1,5 @@
 """Exact synthetic-fixture adjudication, no scanner suppression or credential output."""
-import json, pathlib, re, subprocess
+import hashlib, json, pathlib, re, subprocess
 
 def git(*args):
     return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
@@ -93,6 +93,13 @@ def inspect_generic(finding,mode,path,line,commit,entries):
             return len(matches)==1 and near(matches[0])
         if kind=="documentation":
             return path=="docs/telegram-food-pilot.md" and "synthetic demonstration" in source and "credential login, Telegram-to-M4 session exchange" in source and "not approved commercial" in source and "credential login, Telegram-to-M4" in source[max(0,start-4):end+4]
+        if kind=="crece-m9-env-reference":
+            # Exact reviewed source line contains environment variable references only.
+            expected={
+                "modules/integration/adapters/telegram-native-identity-runtime.mjs":"728d45ce51ef5975f36b860be3b778414176837a0d7ae1f4a00bc3c22e499e26",
+                "docs/CRECE-V1-TELEGRAM-INTEGRATION.md":"b3657644e84a2dc1305016ca1558ca4b394362e7362fff28c20e12af86d209fa"
+            }
+            return hashlib.sha256(source.encode("utf-8")).hexdigest()==expected.get(path)
         if kind=="environment-reference":
             return path=="modules/integration/adapters/telegram-native-identity-runtime.mjs" and "qrKey=env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL" in source[max(0,start-4):end+4] and "Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY," in source and "I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY" in source
         if kind in ("configured-test-fixture","signing-test-fixture"):
