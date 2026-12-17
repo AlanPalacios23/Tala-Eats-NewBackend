@@ -945,6 +945,24 @@ export function createCreceEnrollmentLab(config:Config){
    const result=await adjustStock(config.restaurantsPool,{actorId:scope.actor},{storeId:scope.storeId,variantId:scope.variantId,operationId:validUuid(input.operationId),delta:input.delta,reason:input.reason});
    return {...result,testOnly:true as const,commercialReady:false as const};
   },
+  previewOwnerPublicCatalog:async(input:{sessionToken:string;storeId:string;afterProductId?:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   await Promise.all([correctDb(config.usersPool,'tala_users_v2_test'),correctDb(config.restaurantsPool,'tala_restaurants_v2_test')]);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.draft.read',storeId);
+   const catalog=await readCatalog(config.restaurantsPool,{actorId:actor},storeId);
+   const variants=catalog.variants.filter(v=>v.is_active);
+   const products=catalog.products.filter(p=>p.archived_at===null&&p.is_active&&variants.some(v=>v.product_id===p.id)).sort((a,b)=>a.id.localeCompare(b.id));
+   const cursor=input.afterProductId===undefined?null:validUuid(input.afterProductId);
+   if(cursor&&!products.some(p=>p.id===cursor))throw new IntegrationError('M11_CRECE_CATALOG_CURSOR_INVALID');
+   const remaining=products.filter(p=>cursor===null||p.id.localeCompare(cursor)>0),page=remaining.slice(0,10);
+   return {name:owned.store.display_name,description:owned.store.description,currency:'MXN' as const,products:page.map(p=>{
+    const rows=variants.filter(v=>v.product_id===p.id).sort((a,b)=>a.id.localeCompare(b.id));
+    return {name:p.name,description:p.description,category:p.category,variants:rows.slice(0,20).map(v=>({name:v.label,priceMinor:String(v.price_cents)})),variantsTruncated:rows.length>20};
+   }),nextCursor:remaining.length>10?page.at(-1)!.id:null,sourceMayBeTruncated:catalog.products.length===500||catalog.variants.length===2000,availabilityConfirmed:false as const,publicPublished:false as const,shareUrl:null,commercialReady:false as const,financialWrites:false as const};
+  },
   readOwnerProfile:async(input:{sessionToken:string;storeId:string})=>{
    configCheck(config);
    const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);

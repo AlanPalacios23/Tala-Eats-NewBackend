@@ -775,6 +775,17 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    const finalCatalog=await approvedBridge.catalogDetails('approved-owner',{afterProductId:null});
    const finalShared=finalCatalog.products.find(p=>p.productId===product.id)?.variants.find(v=>v.variantId===shared.id);
    assert.equal(finalShared?.priceMinor,'4900');assert.equal(finalShared?.sharedStock,6);
+   const preview=await approvedBridge.publicCatalogPreview('approved-owner',{afterProductId:null});
+   assert.equal(preview.name,profileCommand.name);assert.equal(preview.currency,'MXN');
+   assert.equal(preview.publicPublished,false);assert.equal(preview.shareUrl,null);assert.equal(preview.availabilityConfirmed,false);
+   const visible=preview.products.find(p=>p.name==='Certificación de catálogo');
+   assert.ok(visible);assert.ok(visible.variants.some(v=>v.name==='Compartida'&&v.priceMinor==='4900'));
+   assert.ok(visible.variants.every(v=>Object.keys(v).sort().join(',')==='name,priceMinor'));
+   assert.ok(!Object.hasOwn(visible,'productId'));
+   await assert.rejects(approvedBridge.publicCatalogPreview('foreign-owner',{afterProductId:null}),isErr('M11_CRECE_OWNER_REQUIRED'));
+   await assert.rejects(approvedBridge.publicCatalogPreview('approved-owner',{afterProductId:uid()}),isErr('M11_CRECE_CATALOG_CURSOR_INVALID'));
+   await assert.rejects(approvedBridge.publicCatalogPreview('approved-owner',{afterProductId:null,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+
    await assert.rejects(approvedBridge.catalogPrice('foreign-owner',{variantId:shared.id,expectedVersion:3,priceCents:5100}),isErr('M11_CRECE_OWNER_REQUIRED'));
    await assert.rejects(approvedBridge.adjustBranchStock('approved-owner',{...localCommand,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
   }finally{for(const [k,v] of Object.entries(previousCertEnv)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}

@@ -1859,7 +1859,8 @@ test('Crece owner HTTP is private, consent scoped, and rejects forged authority'
    ['branch-closure-create',{branchId:resourceId,operationId:op,startsAt:'2030-01-15T16:00:00.000Z',endsAt:'2030-01-15T18:00:00.000Z',reason:'maintenance'}],
    ['branch-closure-cancel',{branchId:resourceId,closureId:resourceId}],
    ['owner-profile',{}],
-   ['owner-profile-save',{expectedVersion:1,name:'Perfil de prueba',description:''}]
+   ['owner-profile-save',{expectedVersion:1,name:'Perfil de prueba',description:''}],
+   ['public-catalog-preview',{afterProductId:null}]
   ];
   for(const [action,body] of contracts){
    const before=calls;
@@ -1873,7 +1874,7 @@ test('Crece owner HTTP is private, consent scoped, and rejects forged authority'
    }
    assert.equal(calls,before+1,action+' exact dispatch only');
   }
-  const acceptedCalls=calls;assert.equal(acceptedCalls,22);
+  const acceptedCalls=calls;assert.equal(acceptedCalls,23);
   revokeAtExecution=true;assert.equal((await send(p,input)).status,403);
   assert.equal(calls,acceptedCalls);revokeAtExecution=false;authorized=true;
   process.env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL='disabled';
@@ -2279,6 +2280,7 @@ test('Crece private profile editor requires confirmation and never offers public
   if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
   else if(p.action==='list-assistance')result=[];
   else if(p.action==='owner-profile')result={name,description,slug:'restaurante-prueba',kind:'restaurant',status:'draft',version,editable,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false};
+  else if(p.action==='public-catalog-preview')result={name,description,currency:'MXN',products:[{name:'Tacos',description:'Orden',category:'Comida',variants:[{name:'Individual',priceMinor:'4900'}],variantsTruncated:false}],nextCursor:null,sourceMayBeTruncated:false,availabilityConfirmed:false,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false};
   else if(p.action==='owner-profile-save'){
    assert.deepEqual(p.body,{expectedVersion:1,name:'Restaurante actualizado',description:'Nueva descripción'});name=p.body.name;description=p.body.description;version++;
    result={version,testOnly:true,commercialReady:false,publicPublished:false};
@@ -2298,4 +2300,6 @@ test('Crece private profile editor requires confirmation and never offers public
  assert.equal(detail.children.find(x=>x.tag==='input').value,name);assert.equal(find('Publicar perfil'),undefined);
  editable=false;await find('Volver a mis solicitudes').onclick();await find('Mi perfil comercial').onclick();
  assert.equal(find('Guardar perfil'),undefined);assert.ok(find(name));
+ await find('Vista previa para clientes').onclick();assert.ok(find(name));assert.equal(find('Publicar perfil'),undefined);
+ assert.ok(detail.children.find(x=>x.tag==='article').children.some(x=>x.textContent.includes('49.00')));
 });
