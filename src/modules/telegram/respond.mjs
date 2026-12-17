@@ -1,5 +1,5 @@
 // Single conversational entrypoint for runtime and acceptance tests.
-import {creceProgramReply} from './crece-program.mjs';
+import {creceProgramReply,creceWelcome} from './crece-program.mjs';
 import {serviceTopic} from '../whatsapp/service-guidance.ts';
 import {connectedConversation} from './connected-conversation.mjs';
 import {visualCatalogReply,cartViewButton} from './catalog-view.mjs';
@@ -53,7 +53,7 @@ export async function respondToPilot(text,session,{port,assistant,mini,onboardin
   const answer=route(text,session);
   // A role here is only a synthetic navigation preference, never an operator grant.
   if(nav&&onboarding?.chatVerified===true&&session.onboarding){session.onboarding={...session.onboarding,role:nav};onboarding.access.revoke(onboarding.subject);}
-  const response=nav==='customer'&&port?{text:'¡Perfecto! Busca un platillo o consulta tu carrito. Si quieres comprar, abre tu cuenta y confirma el pedido.'}:demoPurchaseEnabled&&nav==='merchant'?{text:'Tu restaurante de prueba está conectado. Abre el panel para aceptar y preparar pedidos pagados.'}:demoPurchaseEnabled&&nav==='driver'?{text:'Tu perfil de repartidor está conectado. Abre el panel para cambiar tu disponibilidad. Las entregas a domicilio todavía no están habilitadas.'}:answer;
+  const response=nav==='customer'&&port?{text:'¡Perfecto! Busca un platillo o consulta tu carrito. Si quieres comprar, abre tu cuenta y confirma el pedido.'}:nav==='merchant'&&onboarding?.chatVerified===true&&session.onboarding?.role==='merchant'&&!session.journey?{text:creceWelcome()}:demoPurchaseEnabled&&nav==='merchant'?{text:'Tu restaurante de prueba está conectado. Abre el panel para aceptar y preparar pedidos pagados.'}:demoPurchaseEnabled&&nav==='driver'?{text:'Tu perfil de repartidor está conectado. Abre el panel para cambiar tu disponibilidad. Las entregas a domicilio todavía no están habilitadas.'}:answer;
   if(nav&&onboarding?.chatVerified===true){const markup=nav==='customer'&&visualCatalogEnabled&&mini?customerHome():miniAppButton(mini,nav);if(markup)return {...response,reply_markup:markup};}
   return response;
  }
