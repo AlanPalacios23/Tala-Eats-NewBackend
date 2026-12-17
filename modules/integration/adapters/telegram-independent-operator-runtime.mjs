@@ -119,6 +119,8 @@ export async function createReviewedOperatorLoginPort(env,config,data){
     case 'branch-closures':return bridge.branchClosures(initData,payload);
     case 'branch-closure-create':return bridge.createBranchClosure(initData,payload);
     case 'branch-closure-cancel':return bridge.cancelBranchClosure(initData,payload);
+    case 'owner-profile':return bridge.profile(initData,payload);
+    case 'owner-profile-save':return bridge.saveProfile(initData,payload);
     default:return deny();
    }
   };
