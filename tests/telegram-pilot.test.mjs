@@ -1783,3 +1783,28 @@ test('C1.4 restaurant prospect learns Food and Menú Inteligente, then asks abou
  assert.equal(creceProgramReply('Menú Inteligente',{role:'customer',onboarding:{role:'customer'}}),null);
  assert.match((await say('Mis beneficios')).text,/Programa de 27 beneficios/);
 });
+
+
+test('C1.5 merchant explores all three services conversationally before explicit affiliation guidance',async()=>{
+ const session={},access=createDemoAccessRegistry(),onboarding={access,subject:17,chatVerified:true};
+ const say=text=>respondToPilot(text,session,{onboarding});
+ await say('Hola tengo un restaurante');await say('Acepto la demostración');await say('Tengo un restaurante');
+ const before=structuredClone(session);
+ const menu=await say('Cuéntame más de TALA EATS Menú Inteligente');
+ assert.match(menu.text,/^🍽️ TALA EATS Menú Inteligente/);assert.match(menu.text,/comandas/);
+ const food=await say('¿Y qué es TAKA EATS Food?');
+ assert.match(food.text,/^🛵 TALA EATS Food/);assert.match(food.text,/recoger y entregas a domicilio/);assert.match(food.text,/PIN/);
+ const crece=await say('¿Y qué es TAKA EATS Crece?');
+ assert.match(crece.text,/^📈 TALA EATS Crece/);assert.match(crece.text,/27 beneficios/);assert.match(crece.text,/cinco áreas/);
+ for(const reply of [menu,food,crece]){
+  assert.match(reply.text,/no están habilitados/);assert.match(reply.text,/afiliar tu restaurante/);assert.doesNotMatch(reply.text,/\bpiloto\b/);
+ }
+ assert.match((await say('¿Qué otros servicios ofrecen?')).text,/tres servicios/);
+ assert.match((await say('Mis beneficios')).text,/Programa de 27 beneficios/);
+ assert.deepEqual(session,before);
+ const affiliate=await say('Quiero afiliarme');
+ assert.match(affiliate.text,/verificar al propietario/);assert.match(affiliate.text,/no se ha enviado ninguna solicitud/);
+ assert.deepEqual(session,before);
+ for(const text of ['Food y paga','Quiero conocer Food y confirma pedido','Cuéntame más de Crece @usuario','No quiero Food'])assert.equal(creceProgramReply(text,session),null);
+ for(const role of ['customer','driver'])for(const text of ['Food','Menú Inteligente','Crece'])assert.equal(creceProgramReply(text,{role,onboarding:{role}}),null);
+});
