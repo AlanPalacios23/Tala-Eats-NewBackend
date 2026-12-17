@@ -1,4 +1,5 @@
 // Single-worker private pilot storage. No raw messages, names, phone numbers or credentials.
+import {cleanNativeDiscoveryContext} from './native-discovery-context.mjs';
 import {cleanRecommendationPreference} from './recommendations.mjs';
 import {cleanOnboarding} from './onboarding.mjs';
 import {cleanNativeFoodMode,cleanNativeFoodBasket} from './native-food-entry.mjs';
@@ -27,6 +28,7 @@ export function cleanSession(s,restore=false){
   if(mode)out.nativeFoodMode=mode;
   const basket=cleanNativeFoodBasket(s.nativeFoodBasket,restore||!mode,mode==='delivery');if(basket)out.nativeFoodBasket=basket;
  }
+ if(consent?.role==='customer'&&s.role==='customer'&&!mode&&typeof s.nativeTableContext?.scope==='string'&&s.nativeTableContext.scope.startsWith('table:')){const context=cleanNativeDiscoveryContext(s.nativeTableContext,s.nativeTableContext.scope);if(context)out.nativeTableContext=context;}
  const menu=cleanNativeMenuPage(s.nativeMenuPage);if(consent?.role==='customer'&&menu)out.nativeMenuPage=menu;
  const selection=cleanNativeMenuSelection(s.nativeMenuSelection);if(consent?.role==='customer'&&selection)out.nativeMenuSelection=selection;
  const edit=cleanNativeCartEdit(s.nativeCartEdit);if(consent?.role==='customer'&&edit)out.nativeCartEdit=edit;
