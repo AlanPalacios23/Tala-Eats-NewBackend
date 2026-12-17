@@ -2,6 +2,7 @@
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
+import {cleanNativeDiscoveryContext} from './native-discovery-context.mjs';
 import {nativeFoodDiscoveryReply} from './native-food-discovery.mjs';
 import {visualFoodChoices} from './native-food-visual-catalog.mjs';
 import {catalogCartReply,cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket,linkedPickupCart} from './catalog-cart.mjs';
@@ -25,6 +26,7 @@ export function cleanNativeFoodBasket(value,restore=false,delivery=false){
  const cart=cleanCatalogCart(value.catalogCart??[]);if(!cart)return null;
  const custom=cleanCustomBasket(value.catalogCustomBasket??[]);if(!custom||!cleanFoodCombinedLines(cart,custom))return null;
  const out={catalogCart:cart,...(custom.length?{catalogCustomBasket:custom}:{})};
+ const context=cleanNativeDiscoveryContext(value.discoveryContext,delivery?'delivery':'pickup');if(context)out.discoveryContext=context;
  if(delivery){const tip=cleanNativeDeliveryTip(value.deliveryTipMinor);if(tip)out.deliveryTipMinor=tip;const coupon=cleanNativeFoodCoupon(value.couponCode);if(coupon&&cart.length+custom.length)out.couponCode=coupon;}
  if(!restore&&delivery){
   const choices=cleanCatalogChoices(value.catalogChoices);if(choices)out.catalogChoices=choices;
@@ -183,7 +185,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
       if((current==='pickup'||current==='delivery'&&deliveryPreview)&&typeof port.search==='function'){
        const discoveryBasket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
        const discovery=await nativeFoodDiscoveryReply(update.message.text,discoveryBasket,port,current,assistant);
-       if(discovery)return {next:current,basket:cleanNativeFoodBasket(discoveryBasket,false,current==='delivery'),reply:{...discovery,reply_markup:current==='delivery'?{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}:keyboard}};
+       if(discovery)return {next:current,p2Discovery:true,basket:cleanNativeFoodBasket(discoveryBasket,false,current==='delivery'),reply:{...discovery,reply_markup:current==='delivery'?{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}:keyboard}};
       }
       if(current==='delivery'&&deliveryPreview){
        const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,true)??{catalogCart:[]};
@@ -290,11 +292,14 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
      return {next:'pickup',basket,reply:{text:reply?.text?'TALA EATS Food · Recogida de prueba\n'+reply.text+(pickupCheckout?'\nElige un platillo y revisa tu carrito para comprar en modo TEST.':'\nLa compra todavía no está habilitada desde este acceso.'):'El directorio de prueba no está disponible.',reply_markup:keyboard}};
     });
     // Apply the preference only after the native proof transaction succeeds.
+    const previousMode=session.nativeFoodMode,previousChoices=JSON.stringify(session.nativeFoodBasket?.catalogChoices??null);
     if(result.next){
      if(result.next!==session.nativeFoodMode||mode==='delivery-entry'){const saved=cleanNativeFoodBasket(session.nativeFoodBasket,true);if(saved)session.nativeFoodBasket=saved;}
      session.nativeFoodMode=result.next;
     }else{delete session.nativeFoodMode;const saved=cleanNativeFoodBasket(session.nativeFoodBasket,true);if(saved)session.nativeFoodBasket=saved;}
     if(result.basket)session.nativeFoodBasket=result.basket;
+    if(result.next)delete session.nativeTableContext;
+    if(session.nativeFoodBasket&&(result.next!==previousMode||mode==='delivery-entry'||mode==='pickup-discovery'||!result.p2Discovery&&previousChoices!==JSON.stringify(session.nativeFoodBasket.catalogChoices??null)))delete session.nativeFoodBasket.discoveryContext;
     return result.reply;
    }catch(e){
     if(['TELEGRAM_CURRENT_CONSENT_REQUIRED','TELEGRAM_NATIVE_CONTACT_REQUIRED','TELEGRAM_NATIVE_ACCOUNT_REQUIRED'].includes(e?.message))return {text:'Primero acepta las condiciones del piloto y vincula tu cuenta de prueba de Telegram.',reply_markup:{keyboard:[[{text:'Registrar mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
