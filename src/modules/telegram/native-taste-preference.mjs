@@ -1,4 +1,5 @@
 // P2.2: explicit opt-in gastronomic category, no inferred or sensitive preferences.
+import {personalizedTasteIntent} from './native-personalized-recommendations.mjs';
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {nativeDiscoveryQuery} from './native-discovery-intent.mjs';
 export const NATIVE_TASTE_TTL=7*24*60*60*1000;
@@ -9,6 +10,7 @@ export function cleanNativeTastePreference(value,now=Date.now()){
 }
 export function nativeTasteIntent(raw){
  if(typeof raw!=='string'||raw.length>180||/[\u0000-\u001f\u007f]|@|https?:/i.test(raw))return null;
+ const personalized=personalizedTasteIntent(raw);if(personalized)return personalized;
  const t=normalizeCustomerText(raw);
  const save=t.match(/^(?:recuerda que me gusta(?:n)?|guarda como mi comida favorita|guarda mi preferencia por) (?:los |las |el |la )?(.+)$/);
  if(save){const query=nativeDiscoveryQuery(save[1]);return query?{kind:'save',query}:null;}
