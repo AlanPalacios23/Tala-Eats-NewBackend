@@ -14,6 +14,7 @@ import {normalizeCreceDraft,type CreceFutureId} from './crece-future-contracts.j
 import type {Pool,PoolClient} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {readStore} from '../../restaurants/src/stores.js';
+import {readCatalog} from '../../restaurants/src/catalog.js';
 import {authorizeSecurityAction,type SecurityConfig} from
  '../../security/src/gate.js';
 import {signHostGrant,type HostGrant,type SecurityAction} from
@@ -905,6 +906,25 @@ export function createCreceEnrollmentLab(config:Config){
    if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
    await grant(config,actor,'crece.draft.read',storeId);
    return previewCreceScheduledPickupLab(config,input);
+  },
+  readOwnerCatalog:async(input:{sessionToken:string;storeId:string;afterProductId?:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.draft.read',storeId);
+   const catalog=await readCatalog(config.restaurantsPool,{actorId:actor},storeId);
+   // The canonical M6 read is capped at 500 products and 2000 variants.
+   // Do not claim completeness when either cap is reached.
+   const products=catalog.products.filter(p=>p.archived_at===null).sort((a,b)=>a.id.localeCompare(b.id));
+   const cursor=input.afterProductId===undefined?null:validUuid(input.afterProductId);
+   if(cursor&&!products.some(p=>p.id===cursor))throw new IntegrationError('M11_CRECE_CATALOG_CURSOR_INVALID');
+   const remaining=products.filter(p=>cursor===null||p.id.localeCompare(cursor)>0);
+   const page=remaining.slice(0,10);
+   return {products:page.map(p=>{
+    const variants=catalog.variants.filter(v=>v.product_id===p.id).sort((a,b)=>a.id.localeCompare(b.id));
+    return {productId:p.id,name:p.name,category:p.category,active:p.is_active,variants:variants.slice(0,20).map(v=>({name:v.label,priceMinor:String(v.price_cents),active:v.is_active,stockMode:v.track_stock?(v.branch_stock_enabled?'branch':'shared'):'untracked',sharedStock:v.track_stock&&!v.branch_stock_enabled?v.stock_quantity:null})),variantsTruncated:variants.length>20};
+   }),nextCursor:remaining.length>10?page.at(-1)!.id:null,sourceMayBeTruncated:catalog.products.length===500||catalog.variants.length===2000,commercialReady:false as const,financialWrites:false as const};
   },
   readBranchOverview:async(input:{sessionToken:string;storeId:string;limit?:number;afterBranchId?:string})=>{
    configCheck(config);
