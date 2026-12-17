@@ -39,6 +39,30 @@ function mountCreceOwner({root,tg}){
   await load();
   if(panel.isConnected&&feedback.textContent==='Información verificada.')feedback.textContent=confirmed?message:'No se pudo confirmar la respuesta. Revisa el estado actualizado antes de intentar nuevamente.';
  }
+ async function branches(afterBranchId=null){
+  if(busy||!panel.isConnected)return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando disponibilidad y catálogo…';
+  try{
+   const data=await call('branch-overview',{afterBranchId});
+   if(!panel.isConnected)return;
+   if(!data||data.commercialReady!==false||data.financialWrites!==false||data.capacityConfirmed!==false||data.sharedStockIsNotAdditive!==true||!Array.isArray(data.branches)||data.branches.length>15)throw Error('CRECE_UNAVAILABLE');
+   detail.append(node('h3','Disponibilidad de mi restaurante'),node('p','Consulta de prueba. Los horarios no garantizan capacidad de preparación ni aceptación de pedidos.'));
+   const reasons={STORE_NOT_READY:'Restaurante no disponible',BRANCH_PAUSED:'Sucursal pausada',EXCEPTIONAL_CLOSURE:'Cierre excepcional',OUTSIDE_HOURS:'Fuera de horario',OPEN:'Dentro de horario'};
+   const counts={enabledVariants:'Variantes habilitadas',disabledVariants:'Variantes deshabilitadas',physicalInStock:'Variantes con stock local',physicalSoldOut:'Variantes agotadas localmente',physicalLowStock:'Variantes con stock local bajo',sharedTracked:'Variantes con stock compartido',sharedSoldOut:'Variantes compartidas agotadas',untracked:'Variantes sin control de stock'};
+   if(!data.branches.length)detail.append(node('p','No hay sucursales en esta página.'));
+   for(const row of data.branches){
+    if(!row||typeof row.name!=='string'||typeof row.city!=='string'||!Object.hasOwn(reasons,row.reason)||typeof row.open!=='boolean'||typeof row.pickupAvailable!=='boolean'||typeof row.deliveryAvailable!=='boolean'||!row.catalog||!Object.keys(counts).every(k=>Number.isSafeInteger(row.catalog[k])&&row.catalog[k]>=0))throw Error('CRECE_UNAVAILABLE');
+    const card=node('article');card.append(node('h3',row.name+' · '+row.city),node('p',reasons[row.reason]),node('p','Recogida: '+(row.pickupAvailable?'Disponible por horario':'No disponible')+' · Entrega: '+(row.deliveryAvailable?'Disponible por horario':'No disponible')));
+    for(const [key,label] of Object.entries(counts))card.append(node('p',label+': '+row.catalog[key]));
+    detail.append(card);
+   }
+   detail.append(node('p','El stock compartido no debe sumarse entre sucursales.'));
+   if(typeof data.nextCursor==='string'&&/^[0-9a-f-]{36}$/i.test(data.nextCursor))detail.append(button('Siguiente página',()=>branches(data.nextCursor)));
+   if(afterBranchId)detail.append(button('Primera página',()=>branches()));
+   detail.append(button('Volver a mis solicitudes',load));feedback.textContent='Disponibilidad verificada.';
+  }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar la disponibilidad. Actualiza tu afiliación.';}}
+  finally{busy=false;refresh.disabled=false;}
+ }
  async function timeline(item){
   if(busy||!panel.isConnected)return;
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando historial…';
@@ -93,6 +117,7 @@ function mountCreceOwner({root,tg}){
     detail.append(button(next?'Autorizar comunicaciones comerciales':'Retirar autorización comercial',()=>mutate('marketing-preference','marketing:'+next,{marketingOptIn:next},'Preferencia registrada.')));
    }
    if(status.status==='approved'){
+    detail.append(button('Consultar menú, stock y horarios',()=>branches()));
     const requested=new Set(list.map(item=>item.benefitId));
     for(const [benefitId,label] of Object.entries(benefits)){
      if(requested.has(benefitId)){pending.delete('benefit:'+benefitId);continue;}

@@ -53,6 +53,13 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    if(!exact(payload,['requestId','operationId','decision','note'])||typeof payload.requestId!=='string'||typeof payload.operationId!=='string'||(payload.decision!=='accepted'&&payload.decision!=='disputed')||typeof payload.note!=='string'||payload.note.trim().length>500||(payload.decision==='disputed'&&payload.note.trim().length<8))return denied();
    return gate.respondToRemediation({...await owner(initData),requestId:validUuid(payload.requestId),operationId:validUuid(payload.operationId),decision:payload.decision,note:payload.note.trim()});
   },
+  async branchOverview(initData:unknown,payload:unknown){
+   if(!exact(payload,['afterBranchId'])||(payload.afterBranchId!==null&&typeof payload.afterBranchId!=='string'))return denied();
+   const scope=await owner(initData);
+   // Verify the same current owner (not merely a store manager) before this read.
+   await gate.readMyStatus(scope);
+   return gate.readBranchOverview({...scope,limit:15,...(payload.afterBranchId===null?{}:{afterBranchId:validUuid(payload.afterBranchId)})});
+  },
   async listAssistance(initData:unknown,payload:unknown){
    if(!exact(payload,[]))return denied();
    return gate.listMyAssistance(await owner(initData));

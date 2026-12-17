@@ -1966,3 +1966,38 @@ test('Crece owner reviews timeline evidence and explicitly accepts or disputes',
  assert.equal(remediation.decision,'accepted');
  assert.deepEqual(requests.filter(x=>x.action.startsWith('respond-')).map(x=>x.action),['respond-assistance','respond-remediation']);
 });
+
+
+test('Crece digital branch overview shows authoritative stock counts and clears on denial',async()=>{
+ const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  setAttribute(){}
+ }
+ const root=new Element('main'),window={},requests=[];let denied=false;
+ const fetch=async(path,options)=>{
+  assert.equal(path,'/telegram/api/crece-owner');
+  const p=JSON.parse(options.body);requests.push(p);
+  const result=p.action==='status'?{status:'approved',founderSeatGranted:true,marketingOptIn:false}:p.action==='list-assistance'?[]:
+   {commercialReady:false,financialWrites:false,capacityConfirmed:false,sharedStockIsNotAdditive:true,nextCursor:null,branches:[{name:'Centro',city:'Tala',reason:'OPEN',open:true,pickupAvailable:true,deliveryAvailable:false,catalog:{enabledVariants:2,disabledVariants:0,physicalInStock:1,physicalSoldOut:0,physicalLowStock:1,sharedTracked:1,sharedSoldOut:0,untracked:0}}]};
+  return {ok:!(denied&&p.action==='branch-overview'),json:async()=>({testOnly:true,commercialReady:false,result})};
+ };
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout});
+ window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const panel=root.children[0],detail=panel.children[2];
+ const find=label=>detail.children.find(x=>x.textContent===label);
+ await find('Consultar menú, stock y horarios').onclick();
+ assert.deepEqual(requests.at(-1).body,{afterBranchId:null});
+ assert.ok(find('Disponibilidad de mi restaurante'));
+ const card=detail.children.find(x=>x.tag==='article');
+ assert.ok(card.children.some(x=>x.textContent==='Variantes con stock local bajo: 1'));
+ assert.ok(find('El stock compartido no debe sumarse entre sucursales.'));
+ await find('Volver a mis solicitudes').onclick();denied=true;
+ await find('Consultar menú, stock y horarios').onclick();
+ assert.equal(detail.children.length,0);
+ assert.match(panel.children[1].textContent,/No pudimos verificar/);
+});
