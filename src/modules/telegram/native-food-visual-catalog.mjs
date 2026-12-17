@@ -31,5 +31,5 @@ export async function visualFoodChoices(answer,session,port,now=Date.now()){
   return {text:'No pude verificar las opciones vigentes. Busca el platillo nuevamente; no agregué productos.'};
  }
  session.catalogChoices={offers:visible,expires:choices.expires};
- return {text:'¡Mira estas opciones del catálogo! '+(quantity>1?'Busqué '+quantity+' unidades. ':'')+'Dime «quiero '+quantity+' de la opción 1» (o el número que prefieras). Los precios se verifican nuevamente al elegir. No agregué productos.',menuCards};
+ return {text:'¡Mira estas opciones del catálogo! '+(quantity>1?'Busqué '+quantity+' unidades. ':'')+'Dime «agrega '+quantity+' opción 1» (o el número que prefieras). Los precios se verifican nuevamente al elegir. No agregué productos.',menuCards};
 }
