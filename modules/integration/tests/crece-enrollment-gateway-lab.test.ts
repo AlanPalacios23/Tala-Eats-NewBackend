@@ -949,6 +949,29 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
    assert.equal((await ownerBridge.respondRemediation('owner',{...acceptanceBody,note:''})).decision,'accepted');
    await assert.rejects(ownerBridge.respondRemediation('stranger',{...acceptanceBody,note:''}),isErr('M11_CRECE_OWNER_REQUIRED'));
    assert.equal((await client.call('respondToRemediation',owner.session,acceptance)).replayed,true);
+   // Browser administrative adapter uses actual M4 cookie and existing M9 gateway.
+   const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_WRITES_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_ADMIN_VIEW_APPROVAL:'I_APPROVE_LOCAL_READ_ONLY_ADMIN_LAB',TALA_ADMIN_M4_APPROVAL:'I_APPROVE_M4_PRIVILEGED_SESSION_ONLY',TALA_CRECE_ADMIN_APPROVAL:'I_APPROVE_ISOLATED_CRECE_ADMIN_ONLY'};
+   const previous=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));
+   Object.assign(process.env,flags);
+   const {createM4AdminBrowserLogin}=await import('../src/admin-view-lab.js');
+   const adminView={...createM4AdminBrowserLogin(usersPool,pepper,totpSecret),read:async()=>({orders:{},checkout:{},asOf:new Date().toISOString(),testOnly:true as const,commercialReady:false as const})};
+   const adminHttp=createIntegrationLabHttpServer({env:flags,dbUrls,admin:adminView,crece:gate});
+   await new Promise<void>(resolve=>adminHttp.listen(0,'127.0.0.1',resolve));
+   try{
+    const origin='http://127.0.0.1:'+(adminHttp.address() as AddressInfo).port;
+    const send=(path:string,body:unknown,session:string,site=origin)=>fetch(origin+'/admin-lab/crece/'+path,{method:'POST',headers:{'content-type':'application/json',origin:site,cookie:'tala_admin_lab='+session},body:JSON.stringify(body)});
+    assert.equal((await send('assistance',{},owner.session)).status,401);
+    assert.equal((await send('assistance',{},admin.session,'http://foreign.invalid')).status,403);
+    assert.equal((await send('assistance',{sessionToken:admin.session},admin.session)).status,400);
+    const inbox=await send('assistance',{limit:1},admin.session);assert.equal(inbox.status,200);
+    const envelope=await inbox.json();assert.equal(envelope.commercialReady,false);assert.equal(envelope.result.requests.length,1);
+    const replay=await send('assistance-remediation',correction,admin.session);assert.equal(replay.status,200);assert.equal((await replay.json()).result.replayed,true);
+    process.env.TALA_CRECE_ADMIN_APPROVAL='disabled';
+    assert.equal((await send('assistance',{},admin.session)).status,404);
+   }finally{
+    await new Promise<void>((resolve,reject)=>adminHttp.close(error=>error?reject(error):resolve()));
+    for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+   }
    const final=await client.call('readMyAssistanceTimeline',owner.session,{storeId,requestId:support.requestId});
    assert.equal(final.ownerResponse?.decision,'disputed');assert.equal(final.remediation?.decision,'accepted');
    assert.equal((await client.call('listMyAssistance',owner.session,{storeId})).find(x=>x.benefitId==='soporte')?.remediationState,'accepted');
