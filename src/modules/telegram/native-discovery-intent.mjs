@@ -1,6 +1,7 @@
 // P1: bounded Spanish discovery grammar. Not an order, payment or identity intent.
 import {normalizeCustomerText} from './customer-intents.mjs';
 const aliases={taco:'tacos',tacos:'tacos','tacos al pastor':'tacos al pastor','tacos de asada':'tacos de asada','tacos de birria':'tacos de birria',hamburguesa:'hamburguesa',hamburguesas:'hamburguesa',hamburgesa:'hamburguesa',hamburgesas:'hamburguesa',pizza:'pizza',pizzas:'pizza',quesadilla:'quesadilla',quesadillas:'quesadilla',torta:'torta',tortas:'torta',pozole:'pozole',pollo:'pollo',burrito:'burrito',burritos:'burrito',ensalada:'ensalada',ensaladas:'ensalada',enchiladas:'enchiladas',tamales:'tamales',sushi:'sushi',birria:'birria',bebidas:'bebidas',postres:'postres',entradas:'entradas'};
+export const nativeDiscoveryQuery=v=>typeof v==='string'&&Object.hasOwn(aliases,v)?aliases[v]:null;
 const food=Object.keys(aliases).sort((a,b)=>b.length-a.length).join('|');
 const counts={un:1,una:1,uno:1,dos:2,tres:3,cuatro:4,cinco:5,seis:6,siete:7,ocho:8,nueve:9,diez:10};
 const count='un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|[1-9][0-9]{0,2}';
