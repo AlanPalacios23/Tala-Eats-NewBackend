@@ -1837,12 +1837,49 @@ test('Crece owner HTTP is private, consent scoped, and rejects forged authority'
   role='driver';assert.equal((await send(p,input)).status,403);role='merchant';
   assert.deepEqual((await send(p,input)).body,{result:{action:'status',body:{}},testOnly:true,commercialReady:false});
   assert.equal(calls,1);
+  const resourceId='11111111-1111-4111-8111-111111111111',op='22222222-2222-4222-8222-222222222222';
+  const contracts=[
+   ['submit',{operationId:op,termsAccepted:true,agreementVersion:'crece-founder-pilot-2026-11-v1',marketingOptIn:false}],
+   ['request-assistance',{operationId:op,benefitId:'soporte'}],
+   ['list-assistance',{}],
+   ['marketing-preference',{operationId:op,marketingOptIn:false}],
+   ['assistance-timeline',{requestId:resourceId}],
+   ['respond-assistance',{requestId:resourceId,operationId:op,decision:'accepted',note:''}],
+   ['respond-remediation',{requestId:resourceId,operationId:op,decision:'accepted',note:''}],
+   ['branch-overview',{afterBranchId:null}],
+   ['catalog-details',{afterProductId:null}],
+   ['catalog-price',{variantId:resourceId,expectedVersion:1,priceCents:5000}],
+   ['catalog-stock',{variantId:resourceId,operationId:op,delta:1,reason:'restock'}],
+   ['branch-stock',{branchId:resourceId,afterVariantId:null}],
+   ['branch-stock-adjust',{branchId:resourceId,variantId:resourceId,operationId:op,delta:1,reason:'restock'}],
+   ['branch-schedule',{branchId:resourceId}],
+   ['branch-schedule-save',{branchId:resourceId,expectedVersion:1,days:Array.from({length:7},(_,weekday)=>({weekday,closed:true}))}],
+   ['branch-active',{branchId:resourceId,expectedVersion:1,active:false}],
+   ['branch-closures',{branchId:resourceId}],
+   ['branch-closure-create',{branchId:resourceId,operationId:op,startsAt:'2030-01-15T16:00:00.000Z',endsAt:'2030-01-15T18:00:00.000Z',reason:'maintenance'}],
+   ['branch-closure-cancel',{branchId:resourceId,closureId:resourceId}],
+   ['owner-profile',{}],
+   ['owner-profile-save',{expectedVersion:1,name:'Perfil de prueba',description:''}]
+  ];
+  for(const [action,body] of contracts){
+   const before=calls;
+   assert.deepEqual((await send(p,{action,body})).body,{result:{action,body},testOnly:true,commercialReady:false},action);
+   for(const key of Object.keys(body)){
+    const missing={...body};delete missing[key];
+    assert.equal((await send(p,{action,body:missing})).status,400,action+' missing '+key);
+   }
+   for(const key of ['storeId','actorId','sessionToken','commercialReady']){
+    assert.equal((await send(p,{action,body:{...body,[key]:'forged'}})).status,400,action+' extra '+key);
+   }
+   assert.equal(calls,before+1,action+' exact dispatch only');
+  }
+  const acceptedCalls=calls;assert.equal(acceptedCalls,22);
   revokeAtExecution=true;assert.equal((await send(p,input)).status,403);
-  assert.equal(calls,1);revokeAtExecution=false;authorized=true;
+  assert.equal(calls,acceptedCalls);revokeAtExecution=false;authorized=true;
   process.env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL='disabled';
   assert.equal((await send(p,input)).status,404);
   assert.equal((await send('/telegram/api/view',{space:'merchant'})).body.creceOwner,undefined);
-  assert.equal(calls,1);
+  assert.equal(calls,acceptedCalls);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
 
