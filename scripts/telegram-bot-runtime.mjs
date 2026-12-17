@@ -147,7 +147,7 @@ async function main(){
      if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
      const answer=await serialize(async()=>{
       const session=state.get(id);
-      const reply=await nativeIdentity.foodEntry.handle(u,catalog.port,session);
+      const reply=await nativeIdentity.foodEntry.handle(u,catalog.port,session,assistant);
       if(!reply)return null;
       try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
       return reply;
