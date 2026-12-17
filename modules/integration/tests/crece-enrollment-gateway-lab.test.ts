@@ -740,6 +740,9 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    await assert.rejects(approvedBridge.createBranchClosure('approved-owner',{...closureCommand,operationId:uid()}));
    const centerClosures=await approvedBridge.branchClosures('approved-owner',{branchId:center.id});
    assert.equal(centerClosures.editable,true);
+   assert.match(centerClosures.recoveryScope??'',/^[a-f0-9]{64}$/);
+   assert.equal((await approvedBridge.branchClosures('approved-owner',{branchId:center.id})).recoveryScope,centerClosures.recoveryScope);
+   assert.notEqual((await approvedBridge.branchClosures('approved-owner',{branchId:north.id})).recoveryScope,centerClosures.recoveryScope);
    assert.deepEqual(centerClosures.closures,[{closureId:closure.id,startsAt,endsAt,reason:'maintenance',cancelledAt:null}]);
    assert.equal((await approvedBridge.branchClosures('approved-owner',{branchId:north.id})).closures.length,0);
    assert.equal((await approvedBridge.cancelBranchClosure('approved-owner',{branchId:north.id,closureId:closure.id})).cancelled,false);
