@@ -1808,3 +1808,40 @@ test('C1.5 merchant explores all three services conversationally before explicit
  for(const text of ['Food y paga','Quiero conocer Food y confirma pedido','Cuéntame más de Crece @usuario','No quiero Food'])assert.equal(creceProgramReply(text,session),null);
  for(const role of ['customer','driver'])for(const text of ['Food','Menú Inteligente','Crece'])assert.equal(creceProgramReply(text,{role,onboarding:{role}}),null);
 });
+
+
+test('Crece owner HTTP is private, consent scoped, and rejects forged authority',async()=>{
+ const {request}=await import('node:http'),token='synthetic-token',id=123456789,origin='https://telegram.example.test';
+ const allowed=new Set([String(id)]),s={onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'}};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL:'I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY',TALA_TELEGRAM_CRECE_OWNER_APPROVAL:'I_APPROVE_ISOLATED_TELEGRAM_CRECE_OWNER_ONLY'};
+ const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ let calls=0,authorized=true,role='merchant',revokeAtExecution=false;
+ const port={authorize:async(_proof,r)=>authorized&&r==='merchant',run:async()=>({}),runCreceOwner:async(_proof,action,body)=>{calls++;return {action,body};}};
+ const server=createMiniAppServer({token,allowed,state:{get:()=>({...s,onboarding:{...s.onboarding,role}})},serialize:async fn=>{if(revokeAtExecution)authorized=false;return fn();},independentOperator:{port,origin}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const send=(path,payload,site=origin,host='telegram.example.test')=>new Promise((resolve,reject)=>{
+   const body=JSON.stringify({initData:signedMiniData(token,id),...payload});
+   const req=request('http://127.0.0.1:'+server.address().port+path,{method:'POST',headers:{Host:host,Origin:site,'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},res=>{const chunks=[];res.on('data',v=>chunks.push(v));res.on('end',()=>resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(chunks).toString())}));res.on('error',reject);});req.on('error',reject);req.end(body);
+  });
+  const p='/telegram/api/crece-owner',input={action:'status',body:{}};
+  assert.equal((await send('/telegram/api/view',{space:'merchant'})).body.creceOwner,true);
+  assert.equal((await send(p,input,'https://wrong.example')).status,403);
+  assert.equal((await send(p,input,origin,'wrong.example')).status,403);
+  assert.equal((await send(p+'?x=1',input)).status,403);
+  assert.equal((await send(p,{...input,initData:'forged'})).status,401);
+  assert.equal((await send(p,{...input,actorId:'forged'})).status,400);
+  assert.equal((await send(p,{...input,body:{storeId:'forged'}})).status,400);
+  assert.equal((await send(p,{action:'submit',body:{operationId:'op'}})).status,400);
+  assert.equal((await send(p,{action:'admin-approve',body:{}})).status,400);
+  role='driver';assert.equal((await send(p,input)).status,403);role='merchant';
+  assert.deepEqual((await send(p,input)).body,{result:{action:'status',body:{}},testOnly:true,commercialReady:false});
+  assert.equal(calls,1);
+  revokeAtExecution=true;assert.equal((await send(p,input)).status,403);
+  assert.equal(calls,1);revokeAtExecution=false;authorized=true;
+  process.env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL='disabled';
+  assert.equal((await send(p,input)).status,404);
+  assert.equal((await send('/telegram/api/view',{space:'merchant'})).body.creceOwner,undefined);
+  assert.equal(calls,1);
+ }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
