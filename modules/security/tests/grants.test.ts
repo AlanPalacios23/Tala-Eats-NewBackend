@@ -43,7 +43,13 @@ test('M9 LAB rejects hostile schema, expiry, unknown scope and improperly issued
  err(()=>signHostGrant({...g,audience:'other' as HostGrant['audience']},
    'rot01',keyring),'M9_GRANT_INVALID');
  err(()=>signHostGrant(g,'rot01',{rot01:randomBytes(8)}),'M9_KEY_INVALID');
- assert.equal(Object.keys(ACTIONS).length,31);
+ assert.equal(Object.keys(ACTIONS).length,33);
+ assert.deepEqual(ACTIONS['merchant.catalog.price.write'],{limit:20,stepUp:false});
+ assert.deepEqual(ACTIONS['merchant.catalog.stock.write'],{limit:30,stepUp:false});
+ for(const action of ['merchant.catalog.price.write','merchant.catalog.stock.write'] as const){
+  const scoped=sample({action});
+  assert.deepEqual(verifyHostGrant(signHostGrant(scoped,'rot01',keyring),keyring),scoped);
+ }
  assert.deepEqual(ACTIONS['merchant.orders.read'],{limit:90,stepUp:false});
  assert.deepEqual(ACTIONS['merchant.orders.kitchen.advance'],{limit:60,stepUp:false});
  assert.deepEqual(ACTIONS['driver.logistics.read'],{limit:60,stepUp:false});
