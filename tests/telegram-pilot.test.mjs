@@ -1732,3 +1732,29 @@ test('C1.1 merchant Crece catalog uses all 27 canonical benefits without activat
  for(const role of ['customer','driver'])assert.equal(creceProgramReply('Mis beneficios',{role,onboarding:{role}}),null);
  assert.equal(creceProgramReply('Mis beneficios',{role:'merchant'}),null);
 });
+
+
+test('C1.2 restaurant prospect receives Crece welcome before consent and natural follow-up after consent',async()=>{
+ const session={},access=createDemoAccessRegistry(),onboarding={access,subject:17,chatVerified:true};
+ const say=text=>respondToPilot(text,session,{onboarding});
+ const first=await say('Hola, tengo un restaurante');
+ assert.match(first.text,/Bienvenido a TALA EATS/);assert.match(first.text,/27 beneficios/);assert.match(first.text,/17%/);assert.match(first.text,/piloto privado/);assert.match(first.text,/privacidad/);
+ assert.equal(first.reply_markup.inline_keyboard[1][0].callback_data,'onboard:accept:v2');
+ assert.deepEqual(session,{});assert.equal(access.has(17),false);
+ assert.match((await say('Mis beneficios')).text,/piloto privado/);assert.deepEqual(session,{});
+ await say('Acepto la demostración');assert.equal(session.onboarding.version,POLICY_VERSION);assert.equal(session.onboarding.role,undefined);
+ const merchant=await say('Hola, tengo un restaurante');assert.match(merchant.text,/27 beneficios/);assert.equal(session.role,'merchant');assert.equal(session.onboarding.role,'merchant');
+ const before=structuredClone(session);
+ assert.match((await say('Mis beneficios')).text,/Programa de 27 beneficios/);
+ const info=await say('¿Cómo me afilio?');assert.match(info.text,/verificar al propietario/);assert.match(info.text,/no se ha enviado ninguna solicitud/);
+ assert.deepEqual(session,before);
+ assert.match((await say('Hola, tengo un restaurante')).text,/27 beneficios/);
+ await say('Retirar aceptación');assert.deepEqual(session,{});assert.equal(access.has(17),false);
+});
+test('C1.2 prospect welcome does not intercept unrelated customer or mixed purchase intent',async()=>{
+ for(const raw of ['Hola','Quiero pedir comida','Hola tengo un restaurante y paga mi pedido','No tengo un restaurante','Hola tengo un restaurante https://example.test']){
+  const session={},onboarding={access:createDemoAccessRegistry(),subject:17,chatVerified:true};
+  const reply=await respondToPilot(raw,session,{onboarding});
+  assert.doesNotMatch(reply.text,/27 beneficios/,raw);assert.deepEqual(session,{});
+ }
+});
