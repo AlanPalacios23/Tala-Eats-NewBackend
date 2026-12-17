@@ -9,7 +9,7 @@ async function quoteVisible(intent,working,port,mode){
  const choices=cleanCatalogChoices(working.catalogChoices),qty=intent.quantity??1;
  if(qty>10)return {text:'Para Food puedo consultar hasta 10 unidades por producto. ¿Qué cantidad quieres revisar?'};
  if(!choices||choices.expires<=Date.now()||typeof port.read!=='function')return {text:'Las opciones anteriores ya no están vigentes. Busquemos de nuevo para consultar precios actuales.'};
- const selected=intent.followup==='price'?[choices.offers[intent.index-1]]:choices.offers;
+ const selected=intent.followup==='price'||intent.followup==='details'?[choices.offers[intent.index-1]]:choices.offers;
  const valid=[];
  for(const expected of selected){
   if(!expected)continue;
@@ -21,6 +21,13 @@ async function quoteVisible(intent,working,port,mode){
  if(choices.expires<=Date.now()||!valid.length)return {text:'Cambió el precio o la disponibilidad, o no pude verificar esa opción. Busquemos de nuevo.'};
  // Do not describe an unverified comparison as the cheapest.
  if(intent.followup==='cheapest'&&valid.length!==selected.length)return {text:'No pude verificar todas las opciones anteriores. Actualicemos la búsqueda antes de comparar precios.'};
+ if(intent.followup==='details'){
+  const o=valid[0];
+  let p;try{p=typeof port.present==='function'?await port.present(o):null;}catch{}
+  if(choices.expires<=Date.now()||!p)return {text:'No pude verificar la ficha actual. Busquemos de nuevo para consultar sus detalles.'};
+  const description=typeof p.description==='string'?p.description.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,240):'';
+  return {text:o.name+' — '+o.label+' de '+o.storeName+'. '+(description?'Descripción del restaurante: '+description+'. ':'No tengo una descripción verificada. ')+'No puedo garantizar ingredientes ni ausencia de alérgenos; consulta al restaurante. No agregué nada.'};
+ }
  valid.sort((a,b)=>Number(a.priceMinor)-Number(b.priceMinor));
  const o=valid[0],total=quoteOrder({lines:[{unitMinor:BigInt(o.priceMinor),quantity:qty}],fulfillment:'pickup',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n}).totalMinor;
  return {text:(intent.followup==='cheapest'?'La opción de menor precio entre las fichas vigentes es ':'Para esa cantidad: ')+o.name+' — '+o.label+' de '+o.storeName+'. '+qty+' unidad(es): '+money(total)+' MXN con servicio incluido'+(mode==='delivery'?', sin envío ni propina; el total a domicilio se verifica al cotizar.':'.')+' No incluye otros productos del carrito. No agregué nada.'};
@@ -29,6 +36,7 @@ async function quoteVisible(intent,working,port,mode){
 export async function nativeFoodDiscoveryReply(raw,working,port,mode,assistant){
  const intent=nativeDiscoveryIntent(raw);if(!intent)return null;
  if(intent.clarify)return {text:intent.clarify};
+ if(intent.resetSearch){delete working.catalogChoices;return {text:'Sin problema. Dejamos atrás esas opciones; tu carrito y pedidos no cambiaron. ¿Qué se te antoja ahora?'};}
  if(intent.followup)return quoteVisible(intent,working,port,mode);
  if(typeof port.search!=='function')return {text:'El catálogo no está disponible. Podemos intentarlo de nuevo.'};
  if(intent.quantity>10)return {text:'Para Food puedo consultar hasta 10 unidades por producto. ¿Buscamos una cantidad menor?'};
