@@ -3,6 +3,7 @@ import {nativePromotionIntent,nativePromotionReply} from './native-promotion-gui
 import {nativeCombinationIntent} from './native-food-combinations.mjs';
 import {nativeEconomicIntent} from './native-economic-recommendations.mjs';
 import {nativeMemoryIntent,nativeMemoryReply} from './native-memory-privacy.mjs';
+import {personalizedTasteSearch} from './native-personalized-recommendations.mjs';
 import {nativeTasteIntent,nativeTastePlan} from './native-taste-preference.mjs';
 import {nativeContextFollowup,resolveNativeContext,makeNativeDiscoveryContext,tableContextScope} from './native-discovery-context.mjs';
 import {nativeDiscoveryIntent,nativeDiscoveryHint} from './native-discovery-intent.mjs';
@@ -85,13 +86,14 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   await port.assertVisit();
   if(session.nativeMemoryDisabled===true&&taste.kind==='save')return {text:'Tu memoria conversacional está desactivada. Si quieres guardar un gusto, primero di «Activa mi memoria».'};
   const plan=nativeTastePlan(taste,session.nativeMemoryDisabled===true?null:session.nativeTastePreference,now);
-  if(plan.reply){
+  const personalized=taste.kind==='search'?personalizedTasteSearch(taste,plan,session.nativeTableContext,scope,session.nativeMemoryDisabled!==true,now):plan;
+  if(personalized.reply){
    if(Object.hasOwn(plan,'update')){if(plan.update)session.nativeTastePreference=plan.update;else delete session.nativeTastePreference;}
    if(taste.kind==='forget'){delete session.nativeTableContext;delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;}
-   return plan.reply;
+   return personalized.reply;
   }
-  const reply=await nativeMenuReply('muestrame '+plan.query,session,port,null,now);
-  return {...reply,text:'Según tu preferencia guardada por '+plan.query+':\n'+reply.text};
+  const reply=await nativeMenuReply(personalized.raw,session,port,null,now);
+  return {...reply,text:personalized.prefix+'\n'+reply.text};
  }
  const intent=resolveNativeContext(raw,session.nativeMemoryDisabled===true?null:session.nativeTableContext,scope,now)??nativeMenuIntent(raw);
  if(!intent)return null;
