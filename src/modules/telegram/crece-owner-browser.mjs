@@ -3,7 +3,7 @@ function mountCreceOwner({root,tg}){
  const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
  const panel=node('article');panel.className='panel crece-owner';
  const feedback=node('p','Consulta tu afiliación y tus solicitudes.');feedback.setAttribute('role','status');feedback.setAttribute('aria-live','polite');
- const detail=node('div');let busy=false;const pending=new Map(),pendingClosures=new Map();let recoveryKey=null;
+ const detail=node('div');let busy=false;const pending=new Map();let recoveryKey=null,closureKey=null;
  const labels={not_requested:'Sin solicitud',interested:'En revisión',approved:'Afiliación aprobada en prueba',declined:'Solicitud no aprobada'};
  const benefits={alta:'Alta y configuración',fotos:'Fotografías',kit:'Kit comercial',destacado:'Visibilidad destacada',redes:'Redes sociales',comisiones:'Asesoría de comisiones',soporte:'Soporte'};
  const states={requested:'Solicitado',in_progress:'En proceso',reported_completed:'Reportado como completado',declined:'No aprobado'};
@@ -216,9 +216,19 @@ function mountCreceOwner({root,tg}){
   await profile();
   if(feedback.textContent==='Perfil verificado.')feedback.textContent=confirmed?'Perfil guardado en prueba.':'Respuesta no confirmada. Revisa el perfil actualizado antes de volver a editar.';
  }
+ function readClosurePending(key,branchId){
+  if(!key||!globalThis.localStorage||typeof globalThis.navigator?.locks?.request!=='function')throw Error('CRECE_RECOVERY_UNAVAILABLE');
+  const raw=globalThis.localStorage.getItem(key);
+  if(raw===null)return null;
+  if(typeof raw!=='string'||raw.length>768)throw Error('CRECE_RECOVERY_INVALID');
+  const v=JSON.parse(raw),uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const iso=x=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x;
+  if(!v||Array.isArray(v)||Object.keys(v).length!==5||!['branchId','operationId','startsAt','endsAt','reason'].every(k=>Object.hasOwn(v,k))||v.branchId!==branchId||typeof v.operationId!=='string'||!uuid.test(v.operationId)||!iso(v.startsAt)||!iso(v.endsAt)||Date.parse(v.endsAt)<=Date.parse(v.startsAt)||Date.parse(v.endsAt)-Date.parse(v.startsAt)>31*86400000||!['holiday','maintenance','emergency','other'].includes(v.reason))throw Error('CRECE_RECOVERY_INVALID');
+  return v;
+ }
  async function closureEditor(row){
   if(busy||!panel.isConnected)return;
-  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando cierres excepcionales…';
+  busy=true;refresh.disabled=true;closureKey=null;detail.replaceChildren();feedback.textContent='Consultando cierres excepcionales…';
   const branchId=row.branchId,labels={holiday:'Día festivo',maintenance:'Mantenimiento',emergency:'Emergencia',other:'Otro'};
   const local=new Intl.DateTimeFormat('es-MX',{timeZone:'America/Mexico_City',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
   const iso=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
@@ -242,22 +252,28 @@ function mountCreceOwner({root,tg}){
    detail.append(node('h3','Cierres excepcionales · '+row.name),node('p','Hora local de Ciudad de México. Un cierre bloquea disponibilidad durante el intervalo; no cancela pedidos existentes.'));
    if(data.sourceMayBeTruncated)detail.append(node('p','Se muestran hasta 100 cierres; el historial puede estar incompleto.'));
    if(!data.closures.length)detail.append(node('p','No hay cierres registrados.'));
-   const outstanding=pendingClosures.get(branchId);
+   let outstanding=null,available=false;
+   if(data.editable===true&&typeof data.recoveryScope==='string'&&/^[a-f0-9]{64}$/.test(data.recoveryScope)){
+    const key='tala-crece-closure-v1:'+data.recoveryScope;
+    try{outstanding=readClosurePending(key,branchId);closureKey=key;available=true;}catch{}
+   }
+   const key=closureKey;
+   if(data.editable===true&&!available)detail.append(node('p','La recuperación segura no está disponible. Los cambios de cierres están deshabilitados.'));
    for(const item of data.closures){
     if(!item||typeof item.closureId!=='string'||!/^[0-9a-f-]{36}$/i.test(item.closureId)||!iso(item.startsAt)||!iso(item.endsAt)||Date.parse(item.endsAt)<=Date.parse(item.startsAt)||!Object.hasOwn(labels,item.reason)||(item.cancelledAt!==null&&!iso(item.cancelledAt)))throw Error('CRECE_UNAVAILABLE');
     const card=node('article');card.append(node('h3',labels[item.reason]),node('p',local.format(new Date(item.startsAt))+' — '+local.format(new Date(item.endsAt))),node('p',item.cancelledAt?'Cancelado':Date.parse(item.endsAt)<=Date.now()?'Finalizado':'Programado o vigente'));
-    if(data.editable===true&&!outstanding&&item.cancelledAt===null&&Date.parse(item.endsAt)>Date.now())card.append(button('Cancelar cierre',()=>saveClosure('branch-closure-cancel',{branchId,closureId:item.closureId},row)));
+    if(data.editable===true&&available&&!outstanding&&item.cancelledAt===null&&Date.parse(item.endsAt)>Date.now())card.append(button('Cancelar cierre',()=>saveClosure('branch-closure-cancel',{branchId,closureId:item.closureId},row,key)));
     detail.append(card);
    }
-   if(data.editable===true){
-    if(outstanding)detail.append(node('p','Hay una creación sin confirmar. Reintenta exactamente la misma operación antes de registrar otra.'),button('Reintentar cierre pendiente',()=>saveClosure('branch-closure-create',outstanding,row)));
+   if(data.editable===true&&available){
+    if(outstanding)detail.append(node('p','Hay una creación sin confirmar. Reintenta exactamente la misma operación antes de registrar otra.'),button('Reintentar cierre pendiente',()=>saveClosure('branch-closure-create',outstanding,row,key)));
     else{
      const start=node('input'),end=node('input'),reason=node('select');start.type=end.type='datetime-local';start.setAttribute('aria-label','Inicio del cierre, hora de Ciudad de México');end.setAttribute('aria-label','Fin del cierre, hora de Ciudad de México');reason.setAttribute('aria-label','Motivo del cierre');
      for(const [value,label] of Object.entries(labels)){const option=node('option',label);option.value=value;reason.append(option);}
      detail.append(node('h3','Programar un cierre'),node('p','Inicio'),start,node('p','Fin'),end,reason,button('Programar cierre',()=>{
       let startsAt,endsAt;
       try{startsAt=fromLocal(String(start.value??''));endsAt=fromLocal(String(end.value??''));if(Date.parse(endsAt)<=Math.max(Date.parse(startsAt),Date.now())||Date.parse(endsAt)-Date.parse(startsAt)>31*86400000||!Object.hasOwn(labels,reason.value))throw Error('DATE');}catch{feedback.textContent='Revisa el intervalo y el motivo; máximo 31 días, con fin futuro.';return;}
-      return saveClosure('branch-closure-create',{branchId,startsAt,endsAt,reason:reason.value},row);
+      return saveClosure('branch-closure-create',{branchId,startsAt,endsAt,reason:reason.value},row,key);
      }));
     }
    }
@@ -265,21 +281,31 @@ function mountCreceOwner({root,tg}){
   }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar los cierres.';}}
   finally{busy=false;refresh.disabled=false;}
  }
- async function saveClosure(action,body,row){
-  if(busy||!panel.isConnected)return;
+ async function saveClosure(action,body,row,key){
+  if(busy||!panel.isConnected||!key||closureKey!==key)return;
   if(!globalThis.confirm(action==='branch-closure-create'?'¿Confirmas programar este cierre excepcional?':'¿Confirmas cancelar este cierre?'))return;
-  if(action==='branch-closure-create'){
-   if(!pendingClosures.has(body.branchId)){
-    if(body.operationId||typeof globalThis.crypto?.randomUUID!=='function')return;
-    pendingClosures.set(body.branchId,{...body,operationId:globalThis.crypto.randomUUID()});
-   }
-   body=pendingClosures.get(body.branchId);
-  }
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Guardando cierre…';let confirmed=false;
   try{
-   const result=await call(action,body);
-   confirmed=result?.testOnly===true&&result?.commercialReady===false&&result.branchId===body.branchId&&result.existingOrdersCancelled===false&&(action==='branch-closure-create'?typeof result.id==='string'&&typeof result.replayed==='boolean':result.id===body.closureId&&result.cancelled===true);
-   if(confirmed&&action==='branch-closure-create')pendingClosures.delete(body.branchId);
+   await globalThis.navigator.locks.request(key,{ifAvailable:true},async lock=>{
+    if(!lock||!panel.isConnected||closureKey!==key)return;
+    const prior=readClosurePending(key,row.branchId);
+    let command=body;
+    if(action==='branch-closure-create'){
+     if(prior){
+      if(!['branchId','operationId','startsAt','endsAt','reason'].every(k=>body[k]===prior[k]))return;
+      command=prior;
+     }else{
+      if(body.operationId||typeof globalThis.crypto?.randomUUID!=='function')return;
+      command={...body,operationId:globalThis.crypto.randomUUID()};
+      const encoded=JSON.stringify(command);
+      globalThis.localStorage.setItem(key,encoded);
+      if(globalThis.localStorage.getItem(key)!==encoded)throw Error('CRECE_RECOVERY_UNAVAILABLE');
+     }
+    }else if(prior)return;
+    const result=await call(action,command);
+    confirmed=result?.testOnly===true&&result?.commercialReady===false&&result.branchId===command.branchId&&result.existingOrdersCancelled===false&&(action==='branch-closure-create'?typeof result.id==='string'&&typeof result.replayed==='boolean':result.id===command.closureId&&result.cancelled===true);
+    if(confirmed&&action==='branch-closure-create')globalThis.localStorage.removeItem(key);
+   });
   }catch{}finally{busy=false;refresh.disabled=false;}
   if(!panel.isConnected)return;
   await closureEditor(row);
@@ -352,6 +378,7 @@ function mountCreceOwner({root,tg}){
  }
  async function branches(afterBranchId=null){
   if(busy||!panel.isConnected)return;
+  closureKey=null;
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando disponibilidad y catálogo…';
   try{
    const data=await call('branch-overview',{afterBranchId});
