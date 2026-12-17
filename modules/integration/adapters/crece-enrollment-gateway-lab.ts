@@ -15,6 +15,7 @@ import type {Pool,PoolClient} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {readStore} from '../../restaurants/src/stores.js';
 import {readCatalog,setVariantPrice,adjustStock} from '../../restaurants/src/catalog.js';
+import {readBranchStock,adjustBranchStock} from '../../restaurants/src/branch-stock.js';
 import {authorizeSecurityAction,type SecurityConfig} from
  '../../security/src/gate.js';
 import {signHostGrant,type HostGrant,type SecurityAction} from
@@ -927,6 +928,34 @@ export function createCreceEnrollmentLab(config:Config){
   adjustOwnerCatalogStock:async(input:{sessionToken:string;storeId:string;variantId:string;operationId:string;delta:number;reason:'restock'|'correction'|'waste'})=>{
    const scope=await catalogWriteOwner(config,input,'merchant.catalog.stock.write');
    const result=await adjustStock(config.restaurantsPool,{actorId:scope.actor},{storeId:scope.storeId,variantId:scope.variantId,operationId:validUuid(input.operationId),delta:input.delta,reason:input.reason});
+   return {...result,testOnly:true as const,commercialReady:false as const};
+  },
+  readOwnerBranchStock:async(input:{sessionToken:string;storeId:string;branchId:string;afterVariantId?:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),branchId=validUuid(input.branchId);
+   const actor=await authenticated(config,input.sessionToken,['merchant']);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.draft.read',branchId);
+   const balance=await readBranchStock(config.restaurantsPool,{actorId:actor},{storeId,branchId});
+   const catalog=await readCatalog(config.restaurantsPool,{actorId:actor},storeId);
+   const variants=new Map(catalog.variants.map(v=>[v.id,v]));
+   const products=new Map(catalog.products.filter(p=>p.archived_at===null).map(p=>[p.id,p]));
+   const rows=[...balance.balances].sort((a,b)=>a.variant_id.localeCompare(b.variant_id));
+   const cursor=input.afterVariantId===undefined?null:validUuid(input.afterVariantId);
+   if(cursor&&!rows.some(v=>v.variant_id===cursor))throw new IntegrationError('M11_CRECE_BRANCH_STOCK_CURSOR_INVALID');
+   const remaining=rows.filter(v=>cursor===null||v.variant_id.localeCompare(cursor)>0),page=remaining.slice(0,20);
+   return {branchId,balances:page.map(row=>{
+    const variant=variants.get(row.variant_id),product=variant&&products.get(variant.product_id);
+    return {variantId:row.variant_id,quantity:row.quantity,version:row.version,productName:product?.name??null,variantName:variant?.label??null,active:product?.is_active===true&&variant?.is_active===true};
+   }),nextCursor:remaining.length>20?page.at(-1)!.variant_id:null,sourceMayBeTruncated:balance.balances.length===500||catalog.products.length===500||catalog.variants.length===2000,sharedStockIncluded:false as const,commercialReady:false as const,financialWrites:false as const};
+  },
+  adjustOwnerBranchStock:async(input:{sessionToken:string;storeId:string;branchId:string;variantId:string;operationId:string;delta:number;reason:'restock'|'correction'|'waste'})=>{
+   const branchId=validUuid(input.branchId);
+   const scope=await catalogWriteOwner(config,input,'merchant.catalog.stock.write');
+   // Same variant-scoped stock permission; M6 checks the exact store, branch
+   // and inventory mode within its transaction and binds them to the receipt.
+   const result=await adjustBranchStock(config.restaurantsPool,{actorId:scope.actor},{storeId:scope.storeId,branchId,variantId:scope.variantId,operationId:validUuid(input.operationId),delta:input.delta,reason:input.reason});
    return {...result,testOnly:true as const,commercialReady:false as const};
   },
   readOwnerCatalog:async(input:{sessionToken:string;storeId:string;afterProductId?:string})=>{
