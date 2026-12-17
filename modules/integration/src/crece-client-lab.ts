@@ -18,7 +18,7 @@ const PATHS={
  listAdminAssistance:'assistance/admin/list',reviewAssistance:'assistance/admin/review',
  remediateAssistance:'assistance/admin/remediate',respondToRemediation:'assistance/remediation/respond',
  respondToAssistance:'assistance/respond',previewCombo:'advanced/combo',
- previewScheduledPickup:'advanced/scheduled',readBranchOverview:'advanced/branches',readOwnerCatalog:'catalog/owner',setOwnerCatalogPrice:'catalog/price',adjustOwnerCatalogStock:'catalog/stock',readOwnerBranchStock:'catalog/branch-stock',readOwnerBranchSchedule:'catalog/branch-schedule',setOwnerBranchSchedule:'catalog/branch-schedule/set',setOwnerBranchActive:'catalog/branch-active',adjustOwnerBranchStock:'catalog/branch-stock/adjust',previewQuality:'advanced/quality',
+ previewScheduledPickup:'advanced/scheduled',readBranchOverview:'advanced/branches',readOwnerCatalog:'catalog/owner',setOwnerCatalogPrice:'catalog/price',adjustOwnerCatalogStock:'catalog/stock',readOwnerBranchStock:'catalog/branch-stock',readOwnerBranchSchedule:'catalog/branch-schedule',setOwnerBranchSchedule:'catalog/branch-schedule/set',setOwnerBranchActive:'catalog/branch-active',readOwnerBranchClosures:'catalog/branch-closures',createOwnerBranchClosure:'catalog/branch-closures/create',cancelOwnerBranchClosure:'catalog/branch-closures/cancel',adjustOwnerBranchStock:'catalog/branch-stock/adjust',previewQuality:'advanced/quality',
  readCouponRules:'advanced/coupons',readCampaigns:'advanced/campaigns',readMyLoyalty:'advanced/loyalty',
  submitCorporate:'corporate/submit',offerCorporate:'corporate/offer',respondCorporate:'corporate/respond',readCorporate:'corporate/read',
  advanceLinkedMerchantKitchenOrder:'merchant/orders/kitchen',
