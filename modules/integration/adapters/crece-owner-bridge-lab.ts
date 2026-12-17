@@ -53,10 +53,24 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    if(!exact(payload,['requestId','operationId','decision','note'])||typeof payload.requestId!=='string'||typeof payload.operationId!=='string'||(payload.decision!=='accepted'&&payload.decision!=='disputed')||typeof payload.note!=='string'||payload.note.trim().length>500||(payload.decision==='disputed'&&payload.note.trim().length<8))return denied();
    return gate.respondToRemediation({...await owner(initData),requestId:validUuid(payload.requestId),operationId:validUuid(payload.operationId),decision:payload.decision,note:payload.note.trim()});
   },
+  async catalogPrice(initData:unknown,payload:unknown){
+   if(env.TALA_CRECE_CATALOG_WRITE_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'||!exact(payload,['variantId','expectedVersion','priceCents'])||typeof payload.variantId!=='string'||typeof payload.expectedVersion!=='number'||!Number.isSafeInteger(payload.expectedVersion)||payload.expectedVersion<1||typeof payload.priceCents!=='number'||!Number.isSafeInteger(payload.priceCents)||payload.priceCents<1||payload.priceCents>100000000)return denied();
+   const scope=await owner(initData);
+   if((await gate.readMyStatus(scope)).status!=='approved')return denied();
+   return gate.setOwnerCatalogPrice({...scope,variantId:validUuid(payload.variantId),expectedVersion:payload.expectedVersion,priceCents:payload.priceCents});
+  },
+  async catalogStock(initData:unknown,payload:unknown){
+   if(env.TALA_CRECE_CATALOG_WRITE_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'||!exact(payload,['variantId','operationId','delta','reason'])||typeof payload.variantId!=='string'||typeof payload.operationId!=='string'||typeof payload.delta!=='number'||!Number.isSafeInteger(payload.delta)||payload.delta===0||Math.abs(payload.delta)>1000000||(payload.reason!=='restock'&&payload.reason!=='correction'&&payload.reason!=='waste'))return denied();
+   const scope=await owner(initData);
+   if((await gate.readMyStatus(scope)).status!=='approved')return denied();
+   return gate.adjustOwnerCatalogStock({...scope,variantId:validUuid(payload.variantId),operationId:validUuid(payload.operationId),delta:payload.delta,reason:payload.reason});
+  },
   async catalogDetails(initData:unknown,payload:unknown){
    if(!exact(payload,['afterProductId'])||(payload.afterProductId!==null&&typeof payload.afterProductId!=='string'))return denied();
    const scope=await owner(initData);
-   return gate.readOwnerCatalog({...scope,...(payload.afterProductId===null?{}:{afterProductId:validUuid(payload.afterProductId)})});
+   const result=await gate.readOwnerCatalog({...scope,...(payload.afterProductId===null?{}:{afterProductId:validUuid(payload.afterProductId)})});
+   const editable=env.TALA_CRECE_CATALOG_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'&&(await gate.readMyStatus(scope)).status==='approved';
+   return {...result,editable};
   },
   async branchOverview(initData:unknown,payload:unknown){
    if(!exact(payload,['afterBranchId'])||(payload.afterBranchId!==null&&typeof payload.afterBranchId!=='string'))return denied();

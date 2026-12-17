@@ -947,7 +947,7 @@ export function createCreceEnrollmentLab(config:Config){
     const variants=catalog.variants.filter(v=>v.product_id===p.id).sort((a,b)=>a.id.localeCompare(b.id));
     return {productId:p.id,name:p.name,category:p.category,active:p.is_active,variants:variants.slice(0,20).map(v=>{
      if(!('branch_stock_enabled' in v)||typeof v.branch_stock_enabled!=='boolean')throw new IntegrationError('M11_CRECE_CATALOG_SOURCE_INVALID');
-     return {name:v.label,priceMinor:String(v.price_cents),active:v.is_active,stockMode:v.track_stock?(v.branch_stock_enabled?'branch':'shared'):'untracked',sharedStock:v.track_stock&&!v.branch_stock_enabled?v.stock_quantity:null};
+     return {...(process.env.TALA_CRECE_CATALOG_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'?{variantId:v.id,version:v.version}:{}),name:v.label,priceMinor:String(v.price_cents),active:v.is_active,stockMode:v.track_stock?(v.branch_stock_enabled?'branch':'shared'):'untracked',sharedStock:v.track_stock&&!v.branch_stock_enabled?v.stock_quantity:null};
     }),variantsTruncated:variants.length>20};
    }),nextCursor:remaining.length>10?page.at(-1)!.id:null,sourceMayBeTruncated:catalog.products.length===500||catalog.variants.length===2000,commercialReady:false as const,financialWrites:false as const};
   },
