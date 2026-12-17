@@ -1,0 +1,665 @@
+{
+  "schemaVersion": 1,
+  "baseline": {
+    "head": "c35077e686bbb5f0f8ad8ded2e5013f4d848366c",
+    "pr": 230,
+    "workflowRuns": {
+      "m11": 50183966772,
+      "telegram": 50183966730,
+      "orders": 50183966714,
+      "rc3": 50183966809,
+      "secretScan": 50183966811,
+      "supplyChain": 50183966657
+    },
+    "m11Job": 154763811685,
+    "workflowControls": {
+      "pass": 186,
+      "total": 186
+    },
+    "integrationTests": {
+      "pass": 137,
+      "total": 137
+    }
+  },
+  "environment": "isolated-lab",
+  "commercialActivation": false,
+  "commercialApproval": null,
+  "benefits": [
+    {
+      "number": 1,
+      "id": "alta",
+      "name": "Alta y configuración gratis",
+      "kind": "assisted",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Alta de propietario real, convenio aprobado, tienda creada sin cuota; entrega aceptada por comercio.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation"
+        }
+      ],
+      "nextAcceptance": "Convenio aprobado; alta de restaurante piloto, sin cuota, aceptación del propietario.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 2,
+      "id": "fotos",
+      "name": "Fotografías",
+      "kind": "assisted",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Autorización de imagen, archivo real persistido y accesible, entrega aceptada; no solo hash.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "5I.2 M6 primary photo presentation rechecks live metadata, digest and retirement"
+        }
+      ],
+      "nextAcceptance": "Sesión fotográfica autorizada, archivo real entregado y aceptado.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 3,
+      "id": "perfil",
+      "name": "Perfil público",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G4",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Catálogo y detalle reales del mismo comercio, publicación aprobada y retiro de publicación comprobado.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "Crece private profile editor requires confirmation and never offers publication"
+        }
+      ],
+      "nextAcceptance": "Publicación y revocación del catálogo real; verificación como cliente sin autoridad de propietario.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 4,
+      "id": "qr",
+      "name": "Código QR",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "QR escaneado en Android/iOS abre catálogo autorizado; se invalida al despublicar.",
+      "labCoverage": "pendiente",
+      "labEvidence": [],
+      "nextAcceptance": "Implementar y escanear QR comercial (no QR de mesa), resolución del catálogo y revocación en iOS/Android.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 5,
+      "id": "kit",
+      "name": "Kit de lanzamiento",
+      "kind": "assisted",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Material final de marca entregado y aceptado; QR y menú coinciden con comercio.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "Crece owner reviews timeline evidence and explicitly accepts or disputes"
+        }
+      ],
+      "nextAcceptance": "Entregar kit real, verificar branding, QR y menú correctos, aceptación.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 6,
+      "id": "destacado",
+      "name": "Visibilidad Fundadores",
+      "kind": "assisted",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Cupo máximo diez, aprobación, ranking real con identificación publicitaria y caducidad.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "P4.1 caps approved sponsored cards at six, labels product photos and keeps organic separate"
+        }
+      ],
+      "nextAcceptance": "Vincular cupo fundador, ranking etiquetado y caducidad; verificar visibilidad real.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 7,
+      "id": "redes",
+      "name": "Difusión en redes",
+      "kind": "assisted",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Consentimiento vigente, publicación real y enlace verificable, revocación y aceptación.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "M5 LAB2: suppressed marketing event cannot reappear after opt-in, even under concurrency"
+        }
+      ],
+      "nextAcceptance": "Consentimiento vigente, publicación real autorizada y revocación.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 8,
+      "id": "whatsapp",
+      "name": "Compartir WhatsApp",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Mensaje abre URL comercial verificada en dispositivo; no envía datos sin acción.",
+      "labCoverage": "pendiente",
+      "labEvidence": [],
+      "nextAcceptance": "Compartir enlace manualmente desde dispositivo; no reactivar WhatsApp como canal de pedidos.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 9,
+      "id": "instagram",
+      "name": "Enlace Instagram",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Enlace copiado abre tienda publicada en navegador móvil y se revalida.",
+      "labCoverage": "pendiente",
+      "labEvidence": [],
+      "nextAcceptance": "Copiar enlace válido, abrir en navegador móvil y verificar revocación.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 10,
+      "id": "cupones",
+      "name": "Cupones y descuentos",
+      "kind": "advanced",
+      "requiredGates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Checkout real Stripe TEST, descuento financiado por Tala Eats, comercio conserva neto, reserva atómica, reembolso y conciliación.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "Crece coupon LAB: persistent pinned rules, atomic concurrent holds, retry and release"
+        }
+      ],
+      "nextAcceptance": "Checkout Stripe TEST real con subsidio, neto del comercio, reembolso y conciliación.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 11,
+      "id": "temporadas",
+      "name": "Campañas estacionales",
+      "kind": "advanced",
+      "requiredGates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "ADMIN aprueba fondo, fechas y límites; checkout vincula subsidio, concurrencia y reversión verificadas.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "marketing LAB central budget serializes cross-campaign requests, preserves simulated spend and releases holds"
+        }
+      ],
+      "nextAcceptance": "Aprobar presupuesto y fechas, vincular campaña a checkout y revertir subsidio.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 12,
+      "id": "pedidos",
+      "name": "Gestión de pedidos",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Pedido completo desde cliente, aceptación, preparación, entrega PIN y conciliación real TEST.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "Telegram acceptance: natural conversation to verified prepaid pickup, receipt and financial balance"
+        }
+      ],
+      "nextAcceptance": "Pedido pickup y delivery en Kali con Stripe TEST real, PIN, cocina y conciliación.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 13,
+      "id": "menu",
+      "name": "Menú, precios y stock",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G4",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Cambio autorizado visible en clientes; stock y precio congelados en checkout, sin sobreventa.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "Crece owner catalog requires explicit confirmation and preserves stock operation on lost response"
+        }
+      ],
+      "nextAcceptance": "Cambiar producto/precio/stock y comprobar cliente, congelación y concurrencia de checkout.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 14,
+      "id": "horarios",
+      "name": "Disponibilidad temporal",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G4",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Abrir/cerrar y horarios por sucursal impiden checkout fuera de disponibilidad.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "M11 LAB5 refuses branch closures, drifted stocks and unbound cross-merchant variants"
+        }
+      ],
+      "nextAcceptance": "Abrir/cerrar sucursal desde dispositivo y demostrar bloqueo checkout y reapertura.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 15,
+      "id": "cocina",
+      "name": "Estados de cocina",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G4",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Transiciones autorizadas, actualizaciones de apps, reintentos y despacho sin duplicados.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "no jumping from received to ready"
+        }
+      ],
+      "nextAcceptance": "Operación real en Telegram, transición y avisos con reintento sin doble despacho.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 16,
+      "id": "programados",
+      "name": "Pedidos programados",
+      "kind": "advanced",
+      "requiredGates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Reserva real de capacidad/stock, pago, liberación, cancelación, ejecución programada y entrega.",
+      "labCoverage": "pendiente",
+      "labEvidence": [],
+      "nextAcceptance": "Verificar o completar reserva capacidad/stock, pago, cancelación, liberación y ejecución futura.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 17,
+      "id": "combos",
+      "name": "Combos y paquetes",
+      "kind": "advanced",
+      "requiredGates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Reserva de todas variantes, precio original, subsidio empresa, pago y reembolso íntegros.",
+      "labCoverage": "pendiente",
+      "labEvidence": [],
+      "nextAcceptance": "Verificar o completar reserva de variantes, subsidio, checkout y reembolso de paquete.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 18,
+      "id": "sucursales",
+      "name": "Múltiples sucursales",
+      "kind": "advanced",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G4",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Permisos por sucursal, catálogo y stock independientes, pedido y logística en sucursal correcta.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "Crece RC20 authenticated branch dashboard isolates store staff and physical vs shared stock"
+        }
+      ],
+      "nextAcceptance": "Pedido y logística desde sucursal correcta, permisos, inventario y conciliación.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 19,
+      "id": "reportes",
+      "name": "Reportes históricos",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Totales por periodo y comercio coinciden con pedidos y fuente analítica reconciliada.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "M10 LAB signed event cycle creates correct daily analytics and zero personal data"
+        }
+      ],
+      "nextAcceptance": "Reporte propietario por periodo reconciliado con pedidos reales TEST.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 20,
+      "id": "csv",
+      "name": "Exportación CSV",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Exportación completa del alcance anunciado, paginación consistente, sin PII, prueba en móvil.",
+      "labCoverage": "pendiente",
+      "labEvidence": [],
+      "nextAcceptance": "Exportación completa y privada, protección contra fórmulas y PII, apertura móvil y totales.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 21,
+      "id": "wallet",
+      "name": "Wallet de consulta",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G2",
+        "G3",
+        "G5",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Saldos del ledger conciliados con Stripe TEST, sin retiros ficticios ni datos ajenos.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "M3 financial-only PostgreSQL: journal, wallet, replay and audit"
+        }
+      ],
+      "nextAcceptance": "Saldo del propietario reconciliado con Stripe TEST y sin retiros.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 22,
+      "id": "comisiones",
+      "name": "Asesoría de comisiones",
+      "kind": "assisted",
+      "requiredGates": [
+        "G1",
+        "G2",
+        "G3",
+        "G5",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Cotización contractual 17/7 y propina íntegra, subsidios empresa, recibo real y aceptación.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "Release pricing caps 7% at $25 and M3 balances the new ledger"
+        }
+      ],
+      "nextAcceptance": "Convenio 17%/7% tope 25 MXN, propina íntegra, comprobante y aceptación.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 23,
+      "id": "soporte",
+      "name": "Soporte local",
+      "kind": "assisted",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Caso real atendido, responsable y SLA, disputa resuelta y aceptación registrada.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "Crece owner reviews timeline evidence and explicitly accepts or disputes"
+        }
+      ],
+      "nextAcceptance": "Caso atendido por operador, SLA, resolución y aceptación real.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 24,
+      "id": "consejos",
+      "name": "Consejos comerciales",
+      "kind": "existing",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Recomendaciones derivadas de datos reconciliados del comercio, sin promesas inventadas.",
+      "labCoverage": "pendiente",
+      "labEvidence": [],
+      "nextAcceptance": "Recomendaciones reproducibles derivadas de reportes conciliados.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 25,
+      "id": "fidelidad",
+      "name": "Fidelización",
+      "kind": "advanced",
+      "requiredGates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Compra entregada/pagada origina puntos, reembolso revierte, canje financiado por Tala Eats y conciliado.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "Crece loyalty synthetic ledger: consent, accrual cap, FIFO, concurrent consumption, expiry"
+        }
+      ],
+      "nextAcceptance": "Compra entregada y pagada, puntos, canje financiado y reversión por reembolso.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 26,
+      "id": "empresas",
+      "name": "Pedidos empresariales",
+      "kind": "advanced",
+      "requiredGates": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "Cotización aceptada, reserva real, checkout, factura aplicable, entrega y conciliación.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "RC21 corporate pickup inquiry and quote: real M4 buyer, M6 owner, immutable decision and no order"
+        }
+      ],
+      "nextAcceptance": "Cotización aceptada, reserva, checkout, entrega, factura aplicable y conciliación.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    },
+    {
+      "number": 27,
+      "id": "calidad",
+      "name": "Reconocimientos de calidad",
+      "kind": "advanced",
+      "requiredGates": [
+        "G1",
+        "G3",
+        "G6",
+        "G7",
+        "G8",
+        "G9"
+      ],
+      "acceptance": "M10 completo y puntualidad verificable, atribución de cancelaciones, aprobación y retiro del distintivo.",
+      "labCoverage": "parcial",
+      "labEvidence": [
+        {
+          "jobId": 154763811685,
+          "test": "RC22 quality reads signed immutable M10 evidence; no badge without timing or sufficient sample"
+        }
+      ],
+      "nextAcceptance": "Muestra real suficiente, aprobación, distintivo publicado y retiro verificable.",
+      "commercialStatus": "blocked",
+      "commercialEvidence": []
+    }
+  ]
+}
