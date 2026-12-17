@@ -4,9 +4,9 @@ Baseline: PR169 SHA 953a3a4a439f2789bbcbc50f9732cc398e33b36d, 6/6 SUCCESS verifi
 | Priority | Objective | Status |
 | --- | --- | --- |
 | P1 | Advanced bounded intent understanding, ambiguity handling, Groq integration | P1 LAB 30/30 PASS; remote Groq and Telegram acceptance pending |
-| P2 | Session context, preferences and privacy controls | P2.1–P2.3 6/6 each; P2.4 corrected 5/6 observed; P2.5 PostgreSQL acceptance implemented, CI pending |
-| P3 | Personalized recommendations, combinations and budget | P2 LAB 30/30 PASS; P3.1–P3.2 6/6 each; P3.3–P3.4 5/6 each; P3.5 implemented, CI pending |
-| P4 | Premium visual directory and sponsored restaurants | Planned |
+| P2 | Session context, preferences and privacy controls | P2 LAB 30/30 PASS; remote device acceptance pending |
+| P3 | Personalized recommendations, combinations and budget | P3 LAB 29/30 PASS; final M11 pending |
+| P4 | Premium visual directory and sponsored restaurants | P4.1 implemented in draft; CI pending |
 | P5 | Natural tone, reduced repetition, typing and guidance | Planned |
 | P6 | Conversation and adversarial acceptance suite, real Telegram tests | Planned |
 
@@ -55,3 +55,12 @@ PR180 and PR181 6/6, M11 49959652359 and 49961388982 SUCCESS; PR182 cbee6467 5/6
 
 ## P3.5 — Integrated recommendation acceptance
 PR180–181 each 6/6 SUCCESS; PR182 cbee6467 and PR183 4e83ad16 each 5/6 at review (M11 49963142162 and 49963798529 in progress). P3.5 adds a composed native Food conversation using the actual disposable PostgreSQL state adapter, two authorized synthetic customers and synthetic M6/M1/coupon contract fixtures: economic comparison, canonical combination preview, read-only coupon calculation, explicit preference, current-food override, restart, scope separation, opt-out and duplicate update rejection. Uses real pricing code; catalog and payment ports are not live. Adds a table journey exercising actual native menu/combination/price logic with synthetic visit-scoped ports, unavailable promotion consultation and privacy boundaries. Neither journey authorizes payment or writes orders; Food basket preservation checked after each turn. No production code, schema, provider, financial or deployment changes. Both new tests implemented, not yet run; P3 LAB closure requires 30/30 and explicit passing test evidence. P3.3 limitations remain: no verified active-promotion listing, known-code plain pickup consultation only; delivery/custom checkout retains existing paths; table consultation unavailable. No commercial GO, P4–P6 or merge/deploy until respective gates.
+
+## Consolidated certification ledger — P1 through P4
+P1 PR170–174 30/30 PASS; final SHA 94551d968261e61a91e0f165ae264eccbe11246b, M11 49949928971. P2 PR175–179 30/30 PASS; final SHA 937f9c8df5228efabab06e34637d3e43ae54edfd, M11 49958492019. P3 PR180–184 29/30 observed: PR180–182 each 6/6, PR183 6/6 and PR184 5/6. P3 candidate SHA 38a750e5e69edc3a5e3286224914e39008a40ee9. Total P1–P3 89/90 CI controls, not commercial readiness. Historical entries below/above reflect their original review snapshots. P1 provides bounded Spanish intent and synthetic Groq hints, P2 scoped expiring memory and explicit opt-in taste/privacy controls, P3 verified budget comparisons, same-branch combinations, known-code coupon consultation and scoped personalization. No active-promotion listing, final delivery pricing or table coupon preview added by P3. Actual remote Groq/Kali/device/Stripe TEST acceptance still required. No live charges, payouts, merge or deployment authorized here.
+
+## P4 — Premium visual catalog plan
+P4.1 approved sponsored directory and real media; P4.2 explicit restaurant menu navigation with fresh scoped selectors; P4.3 richer product cards, text fallback and safe selection; P4.4 optional visual grid using existing Mini App with chat remaining sufficient; P4.5 integrated acceptance, device layout checks and closure. Native Telegram cannot guarantee a two-column grid or tap-photo-to-open-menu; photo opens media, no fake link. No new application or paid sponsorship sale.
+
+## P4.1 — Approved sponsored directory
+Native authenticated Food entry now reuses directoryPage(0), existing approved sponsorship and canonical menu/presentation ports. Up to six current sponsored placements, no filler, each labeled Patrocinado, separate organic list. At most three offers checked for representative verified product photo per sponsored placement; caption identifies product, not restaurant facade/logo. Accept bounded local PNG/JPEG data from existing presentation adapter, otherwise text card. Re-read directory after media lookup and match fresh placement order/identity; expired/revoked sponsor cannot retain label. Delivery filters deliveryAvailable and explicitly defers coverage; pickup fallback retains previous discovery when directory capability absent. No purchase or sponsorship write, no persisted image bytes, no new schema. Five regression tests added, not yet executed. P4.2–P4.5 remain. P4 draft allowed by operator while P3 final gate is pending; no claim of P3 closure unless 30/30 above. No merge/deploy.
