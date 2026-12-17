@@ -1,6 +1,7 @@
 // Explicit Food context, native customer proof, read-only M6 discovery.
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
+import {nativeSponsoredDirectoryReply} from './native-sponsored-directory.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {nativePromotionIntent,nativePromotionReply} from './native-promotion-guidance.mjs';
 import {nativeMemoryIntent,nativeMemoryReply} from './native-memory-privacy.mjs';
@@ -172,6 +173,10 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
      if(mode==='delivery-entry')return {next:'delivery',reply:{text:'Estás en TALA EATS Food. La entrega a domicilio todavía no está habilitada en este piloto. Puedes consultar restaurantes para recoger; no se creó ningún pedido.',reply_markup:keyboard}};
      if(mode==='food-context'){
       const current=cleanNativeFoodMode(session.nativeFoodMode);
+      if(current==='delivery'&&/^(?:restaurantes|ver restaurantes|catalogo|ver catalogo)$/.test(normalizeCustomerText(update.message.text))&&deliveryPreview){
+       const directory=await nativeSponsoredDirectoryReply(port,current);
+       if(directory)return {next:current,reply:directory};
+      }
       const promotion=nativePromotionIntent(update.message.text);
       if(promotion){
        const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
@@ -313,9 +318,9 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
       return {next:current,reply:{text:pickupCheckout&&current==='pickup'?'Estás en Food. Busca un platillo, revisa tu carrito o escribe «Recuperar pago» si tienes un pedido pendiente.':'Estás en Food. El pago y las entregas aún no están habilitados aquí. Puedes consultar restaurantes para recoger o volver al menú de mesa.',reply_markup:keyboard}};
      }
      // Read-only directory contract; no callbacks or cart state.
-     const reply=await catalogReply('ver restaurantes',{}, {discover:()=>port.discover()});
+     const reply=await nativeSponsoredDirectoryReply(port,'pickup')??await catalogReply('ver restaurantes',{}, {discover:()=>port.discover()});
      const basket=cleanNativeFoodBasket(session.nativeFoodBasket,true);
-     return {next:'pickup',basket,reply:{text:reply?.text?'TALA EATS Food · Recogida de prueba\n'+reply.text+(pickupCheckout?'\nElige un platillo y revisa tu carrito para comprar en modo TEST.':'\nLa compra todavía no está habilitada desde este acceso.'):'El directorio de prueba no está disponible.',reply_markup:keyboard}};
+     return {next:'pickup',basket,reply:{text:reply?.text?'TALA EATS Food · Recogida de prueba\n'+reply.text+(pickupCheckout?'\nElige un platillo y revisa tu carrito para comprar en modo TEST.':'\nLa compra todavía no está habilitada desde este acceso.'):'El directorio de prueba no está disponible.',...(reply?.menuCards?{menuCards:reply.menuCards}:{}),reply_markup:keyboard}};
     });
     if(result.memoryAction)return nativeMemoryReply(result.memoryAction,session,session.nativeFoodMode);
     // Apply the preference only after the native proof transaction succeeds.
