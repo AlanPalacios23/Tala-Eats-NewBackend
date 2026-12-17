@@ -86,6 +86,25 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    if((await gate.readMyStatus(scope)).status!=='approved')return denied();
    return gate.adjustOwnerBranchStock({...scope,branchId:validUuid(payload.branchId),variantId:validUuid(payload.variantId),operationId:validUuid(payload.operationId),delta:payload.delta,reason:payload.reason});
   },
+  async branchSchedule(initData:unknown,payload:unknown){
+   if(!exact(payload,['branchId'])||typeof payload.branchId!=='string')return denied();
+   const scope=await owner(initData);
+   const result=await gate.readOwnerBranchSchedule({...scope,branchId:validUuid(payload.branchId)});
+   const editable=env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY'&&(await gate.readMyStatus(scope)).status==='approved';
+   return {...result,editable};
+  },
+  async saveBranchSchedule(initData:unknown,payload:unknown){
+   if(env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY'||!exact(payload,['branchId','expectedVersion','days'])||typeof payload.branchId!=='string'||typeof payload.expectedVersion!=='number'||!Number.isSafeInteger(payload.expectedVersion)||payload.expectedVersion<1||!Array.isArray(payload.days)||payload.days.length!==7)return denied();
+   const scope=await owner(initData);
+   if((await gate.readMyStatus(scope)).status!=='approved')return denied();
+   return gate.setOwnerBranchSchedule({...scope,branchId:validUuid(payload.branchId),expectedVersion:payload.expectedVersion,days:payload.days});
+  },
+  async changeBranchActive(initData:unknown,payload:unknown){
+   if(env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY'||!exact(payload,['branchId','expectedVersion','active'])||typeof payload.branchId!=='string'||typeof payload.expectedVersion!=='number'||!Number.isSafeInteger(payload.expectedVersion)||payload.expectedVersion<1||typeof payload.active!=='boolean')return denied();
+   const scope=await owner(initData);
+   if((await gate.readMyStatus(scope)).status!=='approved')return denied();
+   return gate.setOwnerBranchActive({...scope,branchId:validUuid(payload.branchId),expectedVersion:payload.expectedVersion,active:payload.active});
+  },
   async branchOverview(initData:unknown,payload:unknown){
    if(!exact(payload,['afterBranchId'])||(payload.afterBranchId!==null&&typeof payload.afterBranchId!=='string'))return denied();
    const scope=await owner(initData);
