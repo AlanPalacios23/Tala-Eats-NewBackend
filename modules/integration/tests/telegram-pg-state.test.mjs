@@ -287,3 +287,48 @@ test('P4.5 PostgreSQL native directory to visual menu to chat selection, restart
   assert.ok(proofs>=8);
  }finally{await state.close();}
 });
+
+
+test('P5.5 PostgreSQL dialogue recovery, restart, privacy and cart isolation',{skip:!url,timeout:30000},async()=>{
+ const env={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:url,TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:NATIVE_FOOD_APPROVAL};
+ const cfg={botId:randomInt(1000000,2000000000),token:'synthetic-dialogue-acceptance-fixture',allowed:new Set(['17','18'])};
+ const onboarding={version:POLICY_MANIFEST.version,acceptedAt:Date.now(),role:'customer'};
+ const a={storeId:'00000000-0000-4000-8000-000000000001',branchId:'00000000-0000-4000-8000-000000000002',variantId:'00000000-0000-4000-8000-000000000003',name:'Tacos',label:'Orden',storeName:'Restaurante LAB',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:10};
+ const cart=[{...a,quantity:1}];
+ let reads=0,active=true;
+ const entry=createNativeFoodEntry({env,allowed:cfg.allowed,registration:{withCustomer:async(u,work)=>{if(!active)throw Error('TELEGRAM_NATIVE_ACCOUNT_REQUIRED');return work('internal');}}});
+ const port={discover:async()=>[],search:async()=>{reads++;return [a];},read:async()=>a,present:async()=>({description:'Ficha LAB'})};
+ let state=await openTelegramPostgresState(env,cfg);
+ const turn=async(id,n,text)=>{
+  const s=state.get(id),r=await entry.handle({update_id:n,message:{text,chat:{type:'private',id},from:{id,is_bot:false}}},port,s);
+  assert.ok(r?.text);assert.equal(await state.commit(id,n,s),true);return r;
+ };
+ try{
+  await state.commit(17,1,{role:'customer',onboarding,nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:cart}});
+  await state.commit(18,2,{role:'customer',onboarding,nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[]}});
+  assert.match((await turn(17,3,'Hola')).text,/¡Hola!/);
+  const found=await turn(17,4,'Ando con antojo de tacos para dos personas con 300 pesos');
+  assert.equal(found.menuCards.length,1);assert.equal(reads,1);
+  const ctx=structuredClone(state.get(17).nativeFoodBasket.discoveryContext);
+  assert.match((await turn(17,5,'No entendí')).text,/\$300\.00/);
+  assert.match((await turn(17,6,'Gracias')).text,/Con gusto/);
+  assert.deepEqual(state.get(17).nativeFoodBasket.discoveryContext,ctx);assert.equal(reads,1);
+  await state.close();state=await openTelegramPostgresState(env,cfg);
+  assert.deepEqual(state.get(17).nativeFoodBasket.discoveryContext,ctx);
+  const resumed=await turn(17,7,'¿En qué nos quedamos?');assert.match(resumed.text,/tacos para 2 unidad\(es\)/);assert.equal(reads,1);
+  const other=await turn(18,8,'¿En qué nos quedamos?');assert.match(other.text,/No tengo una búsqueda vigente/);assert.doesNotMatch(other.text,/300\.00/);
+  const refreshed=await turn(17,9,'Vuelve a buscar');assert.equal(refreshed.menuCards.length,1);assert.equal(reads,2);
+  const stale=state.get(17);
+  await turn(17,10,'Desactiva mi memoria');
+  assert.equal(await state.commit(17,9,stale),false);
+  await state.close();state=await openTelegramPostgresState(env,cfg);
+  assert.equal(state.get(17).nativeMemoryDisabled,true);
+  assert.equal(state.get(17).nativeFoodBasket.discoveryContext,undefined);
+  const disabled=await turn(17,11,'No entendí');assert.doesNotMatch(disabled.text,/tacos|300\.00/);
+  active=false;
+  const denied=await turn(17,12,'¿En qué nos quedamos?');assert.match(denied.text,/vincula tu cuenta/);assert.doesNotMatch(denied.text,/300\.00/);
+  assert.equal(reads,2);
+  assert.deepEqual(state.get(17).nativeFoodBasket.catalogCart,cart);
+  assert.deepEqual(state.get(18).nativeFoodBasket.catalogCart,[]);
+ }finally{await state.close();}
+});
