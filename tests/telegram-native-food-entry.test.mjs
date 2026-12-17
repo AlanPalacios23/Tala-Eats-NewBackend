@@ -973,3 +973,20 @@ test('P6.3 unavailable authoritative recovery never starts another checkout or c
  assert.equal(recoveries,5);assert.equal(prepares,0);assert.equal(issues,0);
  assert.deepEqual(session.nativeFoodBasket.catalogCart,[]);
 });
+
+
+import {PRIVATE_CASES,reviewPrivateEvidence} from '../src/modules/telegram/private-acceptance-evidence.mjs';
+test('P6.4 private acceptance ledger cannot convert synthetic or incomplete results to GO',()=>{
+ const sha='a'.repeat(40),base={source:sha,environment:'private-test',livePayments:false,payouts:false,cases:PRIVATE_CASES.map(id=>({id,status:'NOT_RUN',evidenceDigest:null}))};
+ const incomplete=reviewPrivateEvidence(base,sha);
+ assert.equal(incomplete.reviewReady,false);assert.equal(incomplete.recordedPassCases,0);assert.equal(incomplete.blocked.length,15);
+ const complete={...base,cases:base.cases.map(c=>({...c,status:'PASS',evidenceDigest:'b'.repeat(64)}))};
+ const report=reviewPrivateEvidence(complete,sha);
+ assert.equal(report.reviewReady,true);assert.equal(report.status,'EVIDENCE_REVIEW_REQUIRED');assert.equal(report.verifiedCases,0);assert.equal(report.commercialReady,false);
+ for(const invalid of [{...complete,livePayments:true},{...complete,payouts:true},{...complete,source:'c'.repeat(40)},{...complete,environment:'production'},{...complete,cases:complete.cases.slice(1)},{...complete,cases:complete.cases.map((c,i)=>i===0?{...c,evidenceDigest:'0'.repeat(64)}:c)},{...complete,cases:complete.cases.map((c,i)=>i===0?complete.cases[1]:c)},{...complete,rawToken:'not permitted'}]){
+  assert.equal(reviewPrivateEvidence(invalid,sha).status,'INVALID_EVIDENCE');
+ }
+ const failed={...complete,cases:complete.cases.map((c,i)=>i===0?{...c,status:'FAIL'}:c)};
+ assert.equal(reviewPrivateEvidence(failed,sha).reviewReady,false);
+ assert.equal(reviewPrivateEvidence(failed,sha).commercialReady,false);
+});
