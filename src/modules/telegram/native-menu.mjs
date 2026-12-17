@@ -65,7 +65,7 @@ function safePhoto(v){
  return valid?{bytes,mime:'image/'+m[1],filename:'producto.'+(m[1]==='png'?'png':'jpg')}:null;
 }
 export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
- const scope=tableContextScope(port.visit.sessionId);
+ const scope=tableContextScope(port?.visit?.sessionId);
  const intent=resolveNativeContext(raw,session.nativeTableContext,scope,now)??nativeMenuIntent(raw);
  if(!intent)return null;
  if(intent.contextual){await port.assertVisit();return {text:'Dime qué platillo buscas y tu presupuesto actual.'};}
