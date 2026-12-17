@@ -1,6 +1,7 @@
 // Explicit Food context, native customer proof, read-only M6 discovery.
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
+import {nativePickupGuidance} from './native-catalog-dialogue.mjs';
 import {nativeSocialIntent,nativeSocialReply} from './native-social-dialogue.mjs';
 import {nativeGridView} from './native-visual-grid.mjs';
 import {nativeRestaurantIntent,nativeRestaurantMenuReply} from './native-restaurant-navigation.mjs';
@@ -329,7 +330,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
          }
          const text=answer.text.replace(' Si estás de acuerdo, puedes decir «sí, confirmo».','');
          const guidance=reviewed?.status==='reviewed'&&reviewed.expires>Date.now()&&text.includes('Cotización M6/M1 conciliada')?(pickupCheckout?'\nPuedes decir «sí, confirmo» y después «Pagar» para abrir Checkout TEST.':'\nPuedes decir «sí, confirmo» para aprobar únicamente esta cotización. El pago aún no está habilitado.'):'';
-         return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:text+guidance+'\n\nPuedes elegir por número, pedir una cantidad o escribir «Mi carrito». No hay reserva ni pago.',...(answer.menuCards?{menuCards:answer.menuCards}:{}),reply_markup:keyboard}};
+         return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:nativePickupGuidance(answer,text,guidance),...(answer.menuCards?{menuCards:answer.menuCards}:{}),reply_markup:keyboard}};
         }
        }
       }
