@@ -2,6 +2,7 @@
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
+import {nativeFoodDiscoveryReply} from './native-food-discovery.mjs';
 import {visualFoodChoices} from './native-food-visual-catalog.mjs';
 import {catalogCartReply,cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket,linkedPickupCart} from './catalog-cart.mjs';
 import {nativeFoodModifierReply,nativeFoodCombinedCartReply,cleanFoodCombinedLines,cleanNativeFoodCustomReview,cleanNativeFoodCoupon} from './native-food-modifiers.mjs';
@@ -155,7 +156,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
  }
  return {
   matches:(update,session)=>Boolean(intent(update,session)),
-  async handle(update,port,session={}){
+  async handle(update,port,session={},assistant){
    const mode=intent(update,session);if(!mode)return null;
    if(typeof port?.discover!=='function')throw Error('TELEGRAM_NATIVE_FOOD_CATALOG_REQUIRED');
    try{
@@ -178,6 +179,11 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
         if(result.testOnly!==true||result.commercialReady!==false||result.fulfillment!==current||!/^[0-9]{8}$/.test(result.pin??'')||!result.orderId?.startsWith(pinIntent[1])||result.expiresInSeconds!==600)throw Error('FOOD_PIN_INVALID');
         return safe('PIN de '+(current==='pickup'?'recogida':'entrega')+' de prueba: '+result.pin+'\nVálido por 10 minutos. Compártelo únicamente al recibir tu pedido.');
        }catch{return safe('No pude generar el PIN. Verifica que tu pedido esté pagado y listo para '+(current==='pickup'?'recoger.':'entregarse.'));}
+      }
+      if((current==='pickup'||current==='delivery'&&deliveryPreview)&&typeof port.search==='function'){
+       const discoveryBasket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
+       const discovery=await nativeFoodDiscoveryReply(update.message.text,discoveryBasket,port,current,assistant);
+       if(discovery)return {next:current,basket:cleanNativeFoodBasket(discoveryBasket,false,current==='delivery'),reply:{...discovery,reply_markup:current==='delivery'?{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}:keyboard}};
       }
       if(current==='delivery'&&deliveryPreview){
        const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,true)??{catalogCart:[]};

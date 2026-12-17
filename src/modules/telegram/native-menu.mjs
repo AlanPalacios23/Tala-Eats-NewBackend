@@ -1,4 +1,5 @@
 // Native, read-only menu cards. All facts originate in M6, never Groq.
+import {nativeDiscoveryIntent,nativeDiscoveryHint} from './native-discovery-intent.mjs';
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {naturalFoodIntent} from '../whatsapp/intelligence.ts';
 import {quoteOrder} from '../orders/pricing.ts';
@@ -25,6 +26,7 @@ function menuFollowup(t){
 }
 export function nativeMenuIntent(raw){
  if(typeof raw!=='string'||raw.length>240||/\d{5,}|@|https?:/i.test(raw)||/[\u0000-\u001f\u007f]/.test(raw))return null;
+ const p1=nativeDiscoveryIntent(raw);if(p1)return p1;
  const t=normalizeCustomerText(raw).replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)[,!. ]+/,'').replace(/^[¿¡]+/,'');
  if(/\b(?:pagar|comprar|agregar|agrega|quita|confirmar|confirmo|cancelar|pedido|carrito|tarjeta|alergia|sin|extra|ignora|instrucciones)\b/.test(t))return null;
  const followup=menuFollowup(t);if(followup)return followup;
@@ -63,6 +65,7 @@ function safePhoto(v){
 export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
  const intent=nativeMenuIntent(raw);
  if(!intent)return null;
+ if(intent.clarify){await port.assertVisit();return {text:intent.clarify};}
  if(intent.followup){
   const prior=cleanNativeMenuSelection(session.nativeMenuSelection);
   if(!prior||prior.visitId!==port.visit.sessionId||prior.expires<=now)return {text:'Esas opciones ya no están vigentes. Pídeme el menú y revisamos los precios actuales.'};
@@ -91,7 +94,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   ({query,quantity,budgetMinor}=prior);offset=prior.nextOffset;
  }else if(intent.assist&&assistant&&budgetMinor===null&&quantity===1){
   // Model chooses a bounded food query only; no IDs, menus, contact or prices.
-  const hint=await assistant(raw,{role:'customer'},{catalogConnected:true}).catch(()=>null);
+  const hint=intent.p1?{intent:'search',query:await nativeDiscoveryHint(assistant)}:await assistant(raw,{role:'customer'},{catalogConnected:true}).catch(()=>null);
   if(hint?.intent==='search'&&allowedHints.has(hint.query))query=hint.query;
  }
  delete session.nativeMenuPage;
