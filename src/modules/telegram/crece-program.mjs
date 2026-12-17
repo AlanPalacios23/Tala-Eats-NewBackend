@@ -44,6 +44,8 @@ const descriptions=Object.freeze({
 });
 if(Object.keys(descriptions).length!==27||!all.every(id=>Object.hasOwn(descriptions,id)))throw Error('TELEGRAM_CRECE_COPY_INVALID');
 const kind=b=>b.kind==='assisted'?'Acompañamiento personalizado':b.kind==='advanced'?'Herramienta avanzada':'Herramienta digital';
+const serviceSummary='Con TALA EATS Food puedes ofrecer pedidos para recoger y entregas a domicilio. Con TALA EATS Menú Inteligente puedes digitalizar la atención dentro de tu restaurante: tus clientes escanean el QR de su mesa, consultan el menú, personalizan platillos, realizan pedidos individuales o grupales y pagan desde Telegram. Tu equipo recibe las comandas y gestiona la preparación, el servicio y el cierre de mesa.';
+const menuDescription='🍽️ TALA EATS Menú Inteligente\n\nTransforma la atención dentro de tu restaurante. Cada mesa puede contar con un código QR para que tus clientes consulten el menú con fotografías y precios desde Telegram, sin instalar otra aplicación de TALA EATS.\n\nLos comensales pueden pedir individualmente o en grupo, personalizar sus platillos, revisar el total y confirmar el pago con tarjeta. Tu equipo recibe las comandas, organiza la preparación, marca los pedidos listos, confirma el servido y cierra la mesa.\n\nEl objetivo es agilizar la atención, reducir errores y facilitar la consulta de ventas. La habilitación depende de la configuración y autorización de tu restaurante. Los cobros y el alta comercial aún no están habilitados en este canal.\n\n¿Quieres conocer los 27 beneficios o saber cómo afiliar tu restaurante?';
 export function creceProgramReply(raw,session){
  if(session?.role!=='merchant'||session?.onboarding?.role!=='merchant'||typeof raw!=='string'||raw.length>120||/[\u0000-\u001f\u007f]|@|https?:/i.test(raw))return null;
  const t=normalizeCustomerText(raw);
@@ -53,6 +55,7 @@ export function creceProgramReply(raw,session){
  if(/^(?:quiero afiliar mi restaurante|quiero afiliar mi negocio|me interesa afiliarme|como me afilio|como puedo afiliarme|como afilio mi restaurante|como registro mi restaurante|cuanto cuesta afiliarme|cuanto cuesta la afiliacion)$/.test(t)){
   return {text:'¡Qué gusto que te interese! La afiliación prevista no tiene costo de alta, mensualidad obligatoria ni exclusividad. La comisión estándar prevista es del 17% sobre productos.\n\nPara afiliar un restaurante debemos verificar al propietario, revisar las condiciones del programa, configurar su negocio y obtener la aprobación correspondiente.\n\nEl alta comercial aún no está habilitada en este canal; no se ha enviado ninguna solicitud ni asignado una plaza. Puedo explicarte los 27 beneficios y las condiciones. No compartas documentos ni datos personales por aquí.'};
  }
+ if(/^(?:menu inteligente|tala eats menu inteligente|que es (?:el )?menu inteligente|como funciona (?:el )?menu inteligente|cuentame (?:del|sobre el) menu inteligente|quiero conocer (?:el )?menu inteligente|como funciona (?:el )?qr (?:de|en) (?:la |mi )?mesa|como funciona el servicio en mesa)$/.test(t))return {text:menuDescription};
  const detail=t.match(/^beneficio ([1-9]|1\d|2[0-7])$/);
  if(!detail)return null;
  const b=manifest.benefits[Number(detail[1])-1];
@@ -63,10 +66,11 @@ export function creceProgramReply(raw,session){
 export function creceWelcome({consentPending=false}={}){
  return [
   '¡Hola! 👋 Bienvenido a TALA EATS. Soy tu asistente. Queremos ayudarte a digitalizar tu restaurante, llegar a más clientes y administrar tus ventas.',
+  serviceSummary,
   'Al afiliarte, podrás acceder al programa TALA EATS Crece, que contempla 27 beneficios, entre ellos:',
   '📸 Fotografías y catálogo digital.\n📢 Promoción y visibilidad local.\n🍽️ Menú Inteligente y códigos QR.\n🛵 Gestión de pedidos y entregas.\n📊 Reportes, herramientas financieras y asesoría.',
   'La afiliación prevista es gratuita, sin mensualidad obligatoria ni exclusividad. Comisión estándar prevista: 17% sobre productos. No garantizamos ventas.',
   'Los beneficios están sujetos a disponibilidad y condiciones. El alta comercial y los cobros todavía no están habilitados en este canal.',
-  consentPending?'Antes de continuar, revisa los términos y el aviso de privacidad vigentes para este acceso. No compartas información personal ni bancaria.':'¿Te gustaría conocer los 27 beneficios o saber cómo afiliar tu restaurante?'
+  consentPending?'Antes de continuar, revisa los términos y el aviso de privacidad vigentes para este acceso. No compartas información personal ni bancaria.':'¿Te gustaría conocer Menú Inteligente, los 27 beneficios o saber cómo afiliar tu restaurante?'
  ].join('\n\n');
 }

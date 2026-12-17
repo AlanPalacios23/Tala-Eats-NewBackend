@@ -1759,3 +1759,27 @@ test('C1.2 prospect welcome does not intercept unrelated customer or mixed purch
   assert.doesNotMatch(reply.text,/27 beneficios/,raw);assert.deepEqual(session,{});
  }
 });
+
+
+test('C1.4 restaurant prospect learns Food and Menú Inteligente, then asks about table service naturally',async()=>{
+ const session={},access=createDemoAccessRegistry(),onboarding={access,subject:17,chatVerified:true};
+ const say=text=>respondToPilot(text,session,{onboarding});
+ const first=await say('Hola, tengo un restaurante');
+ assert.match(first.text,/TALA EATS Food/);assert.match(first.text,/TALA EATS Menú Inteligente/);
+ assert.match(first.text,/QR de su mesa/);assert.match(first.text,/pedidos individuales o grupales/);
+ assert.match(first.text,/comandas/);assert.match(first.text,/27 beneficios/);
+ assert.ok(first.text.length<4096);assert.deepEqual(session,{});
+ await say('Acepto la demostración');await say('Tengo un restaurante');
+ const before=structuredClone(session);
+ for(const raw of ['¿Cómo funciona el Menú Inteligente?','Cuéntame del Menú Inteligente','¿Qué es el Menú Inteligente?','¿Cómo funciona el QR de mi mesa?']){
+  const reply=await say(raw);
+  assert.match(reply.text,/^🍽️ TALA EATS Menú Inteligente/);
+  assert.match(reply.text,/fotografías y precios/);assert.match(reply.text,/individualmente o en grupo/);
+  assert.match(reply.text,/comandas/);assert.match(reply.text,/cierra la mesa/);
+  assert.match(reply.text,/no están habilitados/);assert.doesNotMatch(reply.text,/\bpiloto\b/);
+  assert.deepEqual(session,before);
+ }
+ assert.equal(creceProgramReply('Menú Inteligente y paga',session),null);
+ assert.equal(creceProgramReply('Menú Inteligente',{role:'customer',onboarding:{role:'customer'}}),null);
+ assert.match((await say('Mis beneficios')).text,/Programa de 27 beneficios/);
+});
