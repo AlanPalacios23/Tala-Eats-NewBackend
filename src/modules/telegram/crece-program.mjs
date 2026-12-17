@@ -20,6 +20,9 @@ export function creceProgramReply(raw,session){
  if(/^(?:crece|tala eats crece|mis beneficios|ver beneficios|beneficios de afiliados|27 beneficios|beneficios para restaurantes)$/.test(t)){
   return {text:['TALA EATS Crece · Programa de 27 beneficios','Consulta informativa del piloto. No implica afiliación aprobada, activación comercial ni acceso a datos de tu negocio.',...groups.map((g,i)=>'\n'+(i+1)+'. '+g.label+'\n'+g.ids.map(id=>{const b=byId.get(id);return b.number+'. '+label(b)+' — '+kind(b);}).join('\n')),'\nEscribe «Beneficio 10» para conocer su alcance. Las funciones requieren verificación y autorización; no se ha contratado ni activado nada.'].join('\n')};
  }
+ if(/^(?:quiero afiliar mi restaurante|quiero afiliar mi negocio|me interesa afiliarme|como me afilio|como puedo afiliarme|como afilio mi restaurante|como registro mi restaurante|cuanto cuesta afiliarme|cuanto cuesta la afiliacion)$/.test(t)){
+  return {text:'¡Qué gusto que te interese! La afiliación prevista no tiene costo de alta, mensualidad obligatoria ni exclusividad. La comisión estándar prevista es del 17% sobre productos.\n\nPara afiliar un restaurante debemos verificar al propietario, revisar las condiciones del programa, configurar su negocio y obtener la aprobación correspondiente.\n\nPor ahora puedo explicarte el programa de prueba y sus 27 beneficios. El alta comercial aún no está habilitada; no se ha enviado ninguna solicitud ni asignado una plaza. No compartas documentos ni datos reales en este chat.'};
+ }
  const detail=t.match(/^beneficio ([1-9]|1\d|2[0-7])$/);
  if(!detail)return null;
  const b=manifest.benefits[Number(detail[1])-1];
