@@ -1,4 +1,5 @@
 // P1 native Food discovery, reusing M6 and existing visual choices. No cart writes.
+import {nativeCombinationIntent,foodCombinationReply} from './native-food-combinations.mjs';
 import {nativeEconomicIntent,readEconomicFoodOffers} from './native-economic-recommendations.mjs';
 import {resolveNativeContext,nativeInitialFoodContextIntent,makeNativeDiscoveryContext} from './native-discovery-context.mjs';
 import {nativeDiscoveryIntent,nativeDiscoveryHint} from './native-discovery-intent.mjs';
@@ -37,6 +38,8 @@ async function quoteVisible(intent,working,port,mode){
 
 export async function nativeFoodDiscoveryReply(raw,working,port,mode,assistant,remember=true){
  if(!remember)delete working.discoveryContext;
+ const combination=nativeCombinationIntent(raw);
+ if(combination){if(combination.clarify)return {text:combination.clarify};delete working.discoveryContext;return foodCombinationReply(combination,working,port,mode);}
  const intent=nativeEconomicIntent(raw)??resolveNativeContext(raw,working.discoveryContext,mode)??nativeDiscoveryIntent(raw)??nativeInitialFoodContextIntent(raw);if(!intent)return null;
  if(intent.clarify)return {text:intent.clarify};
  if(intent.resetSearch){delete working.discoveryContext;delete working.catalogChoices;return {text:'Sin problema. Dejamos atrás esas opciones; tu carrito y pedidos no cambiaron. ¿Qué se te antoja ahora?'};}
