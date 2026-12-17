@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
+import {createCreceOwnerBridgeLab} from '../adapters/crece-owner-bridge-lab.js';
 import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab.js';
 import {createMerchantIdentityBridgeLab} from '../adapters/merchant-identity-bridge-lab.js';
 import {createDriverIdentityBridgeLab} from '../adapters/driver-identity-bridge-lab.js';
@@ -130,6 +131,22 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   await assert.rejects(gate.listForAdmin({sessionToken:stranger.session}),
    isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
   const firstStore=await newStore(restaurantsPool,one);
+  // Host resolver test seam: real M4 sessions and M6 ownership, synthetic
+  // already-verified Telegram proof. Do not mistake this for signed device acceptance.
+  const bridgeEnv={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false'};
+  const bridge=createCreceOwnerBridgeLab(gate,async proof=>{
+   if(proof==='verified-owner')return {role:'merchant',sessionToken:one.session,storeId:firstStore};
+   if(proof==='foreign-owner')return {role:'merchant',sessionToken:two.session,storeId:firstStore};
+   throw new IntegrationError('M11_CRECE_OWNER_BRIDGE_DENIED');
+  },bridgeEnv);
+  assert.equal((await bridge.status('verified-owner',{})).status,'not_requested');
+  await assert.rejects(bridge.status('foreign-owner',{}),isErr('M11_CRECE_OWNER_REQUIRED'));
+  await assert.rejects(bridge.status('forged',{}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+  await assert.rejects(bridge.status('verified-owner',{storeId:firstStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+  await assert.rejects(bridge.submit('verified-owner',{operationId:uid(),termsAccepted:true,agreementVersion:agreement.agreementVersion}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+  await assert.rejects(bridge.requestAssistance('verified-owner',{operationId:uid(),benefitId:'fidelidad'}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+  assert.throws(()=>createCreceOwnerBridgeLab(gate,async()=>({role:'merchant',sessionToken:one.session,storeId:firstStore}),{...bridgeEnv,CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'true'}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+
   // Exercise the existing M11 HTTP shell using the actual M4/M6/M9/M11 gate.
   const dbUrls=Object.fromEntries(Object.entries(DATABASES).map(([key,db])=>
    [key,'postgresql://integration_ci:only_ci@127.0.0.1:5432/'+db])) as Record<DbKey,string>;
@@ -216,7 +233,9 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   for(let i=0;i<12;i++){
    const merchant=[one,two,three][Math.floor(i/4)]!;
    const storeId=i===0?firstStore:await newStore(restaurantsPool,merchant);
-   const res=await gate.submit({
+   const res=i===0?await bridge.submit('verified-owner',{
+    operationId:uid(),...agreement,marketingOptIn:false
+   }):await gate.submit({
     sessionToken:merchant.session,storeId,operationId:uid(),
     ...agreement,marketingOptIn:i%2===1
    });
@@ -291,8 +310,8 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    const operationId=benefitId==='alta'?httpServiceOp:uid();
    serviceOperations.push(operationId);
    const requested:{requestId:string;status:string;replayed:boolean}=
-    benefitId==='alta'?httpService!:await gate.requestAssistance({
-    sessionToken:one.session,storeId:storeIds[0]!,operationId,benefitId
+    benefitId==='alta'?httpService!:await bridge.requestAssistance('verified-owner',{
+    operationId,benefitId
    });
    assert.equal(requested.status,'requested');
    assert.equal(requested.replayed,false);
@@ -303,9 +322,7 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    assert.equal(replay.requestId,requested.requestId);
    serviceRequests.push(requested.requestId);
   }
-  const myAssistance=await gate.listMyAssistance({
-   sessionToken:one.session,storeId:storeIds[0]!
-  });
+  const myAssistance=await bridge.listAssistance('verified-owner',{});
   assert.equal(myAssistance.length,7);
   assert.deepEqual(new Set(myAssistance.map(x=>x.benefitId)),new Set(assisted));
   assert.ok(myAssistance.every(x=>x.status==='requested'));
