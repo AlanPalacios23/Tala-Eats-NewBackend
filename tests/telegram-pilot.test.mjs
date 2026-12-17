@@ -2173,3 +2173,45 @@ test('Crece schedule editor preserves overnight and full-day slots and requires 
  await find('Consultar horarios de sucursal',card()).onclick();await find('Reactivar sucursal').onclick();assert.equal(active,true);
  editable=false;await find('Consultar horarios de sucursal',card()).onclick();assert.equal(find('Guardar semana completa'),undefined);assert.equal(find('Pausar sucursal'),undefined);
 });
+
+
+test('Crece closure editor converts local times, retries exact command and cancels explicitly',async()=>{
+ const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  setAttribute(){}
+ }
+ const branchId='11111111-1111-4111-8111-111111111111',operationId='22222222-2222-4222-8222-222222222222',closureId='33333333-3333-4333-8333-333333333333';
+ const counts={enabledVariants:0,disabledVariants:0,physicalInStock:0,physicalSoldOut:0,physicalLowStock:0,sharedTracked:0,sharedSoldOut:0,untracked:0};
+ let confirmed=false,lost=true,editable=true,closures=[];const requests=[];
+ const fetch=async(path,options)=>{
+  assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);requests.push(p);let result;
+  if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
+  else if(p.action==='list-assistance')result=[];
+  else if(p.action==='branch-overview')result={commercialReady:false,financialWrites:false,capacityConfirmed:false,sharedStockIsNotAdditive:true,nextCursor:null,branches:[{branchId,name:'Centro',city:'Tala',version:1,active:true,reason:'OPEN',open:true,pickupAvailable:true,deliveryAvailable:false,catalog:counts}]};
+  else if(p.action==='branch-closures')result={branchId,editable,closures,sourceMayBeTruncated:false,timeZone:'America/Mexico_City',commercialReady:false,financialWrites:false};
+  else if(p.action==='branch-closure-create'){
+   assert.deepEqual(p.body,{branchId,startsAt:'2030-01-15T16:00:00.000Z',endsAt:'2030-01-15T18:00:00.000Z',reason:'maintenance',operationId});
+   if(lost){lost=false;closures=[{closureId,startsAt:p.body.startsAt,endsAt:p.body.endsAt,reason:p.body.reason,cancelledAt:null}];throw Error('lost response');}
+   result={id:closureId,branchId,replayed:true,testOnly:true,commercialReady:false,existingOrdersCancelled:false};
+  }else if(p.action==='branch-closure-cancel'){
+   assert.deepEqual(p.body,{branchId,closureId});closures[0].cancelledAt='2030-01-14T00:00:00.000Z';result={id:closureId,branchId,cancelled:true,testOnly:true,commercialReady:false,existingOrdersCancelled:false};
+  }else throw Error('unexpected');
+  return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
+ };
+ const window={},root=new Element('main');
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout,confirm:()=>confirmed,crypto:{randomUUID:()=>operationId}});
+ window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const detail=root.children[0].children[2],find=(label,parent=detail)=>parent.children.find(x=>x.textContent===label),card=()=>detail.children.find(x=>x.tag==='article');
+ await find('Consultar menú, stock y horarios').onclick();await find('Consultar cierres excepcionales',card()).onclick();
+ const inputs=detail.children.filter(x=>x.tag==='input');inputs[0].value='2030-01-15T10:00';inputs[1].value='2030-01-15T12:00';detail.children.find(x=>x.tag==='select').value='maintenance';
+ await find('Programar cierre').onclick();assert.equal(requests.filter(x=>x.action==='branch-closure-create').length,0);
+ confirmed=true;await find('Programar cierre').onclick();assert.equal(closures.length,1);assert.equal(find('Programar cierre'),undefined);
+ await find('Reintentar cierre pendiente').onclick();assert.equal(closures.length,1);assert.equal(requests.filter(x=>x.action==='branch-closure-create').length,2);
+ await find('Cancelar cierre',card()).onclick();assert.ok(closures[0].cancelledAt);
+ editable=false;await find('Volver a sucursales').onclick();await find('Consultar cierres excepcionales',card()).onclick();assert.equal(find('Programar cierre'),undefined);
+});

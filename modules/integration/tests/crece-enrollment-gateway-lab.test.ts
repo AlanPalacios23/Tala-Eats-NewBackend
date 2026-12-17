@@ -731,6 +731,25 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    const pause=await approvedBridge.changeBranchActive('approved-owner',{branchId:center.id,expectedVersion:verifiedSchedule.version,active:false});
    assert.equal(pause.active,false);assert.equal(pause.existingOrdersCancelled,false);
    assert.equal((await approvedBridge.branchSchedule('approved-owner',{branchId:north.id})).slots.length,0);
+   const startsAt=new Date(Date.now()+86400000).toISOString(),endsAt=new Date(Date.parse(startsAt)+7200000).toISOString();
+   const closureCommand={branchId:center.id,operationId:uid(),startsAt,endsAt,reason:'maintenance'};
+   const closure=await approvedBridge.createBranchClosure('approved-owner',closureCommand);
+   assert.equal(closure.replayed,false);assert.equal(closure.existingOrdersCancelled,false);
+   const closureReplay=await approvedBridge.createBranchClosure('approved-owner',closureCommand);
+   assert.equal(closureReplay.id,closure.id);assert.equal(closureReplay.replayed,true);
+   await assert.rejects(approvedBridge.createBranchClosure('approved-owner',{...closureCommand,operationId:uid()}));
+   const centerClosures=await approvedBridge.branchClosures('approved-owner',{branchId:center.id});
+   assert.equal(centerClosures.editable,true);
+   assert.deepEqual(centerClosures.closures,[{closureId:closure.id,startsAt,endsAt,reason:'maintenance',cancelledAt:null}]);
+   assert.equal((await approvedBridge.branchClosures('approved-owner',{branchId:north.id})).closures.length,0);
+   assert.equal((await approvedBridge.cancelBranchClosure('approved-owner',{branchId:north.id,closureId:closure.id})).cancelled,false);
+   assert.equal((await approvedBridge.cancelBranchClosure('approved-owner',{branchId:center.id,closureId:closure.id})).cancelled,true);
+   assert.equal((await approvedBridge.cancelBranchClosure('approved-owner',{branchId:center.id,closureId:closure.id})).cancelled,false);
+   const cancelled=(await approvedBridge.branchClosures('approved-owner',{branchId:center.id})).closures[0];
+   assert.ok(cancelled?.cancelledAt);
+   await assert.rejects(approvedBridge.branchClosures('foreign-owner',{branchId:center.id}),isErr('M11_CRECE_OWNER_REQUIRED'));
+   await assert.rejects(approvedBridge.createBranchClosure('approved-owner',{...closureCommand,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+
    await assert.rejects(approvedBridge.saveBranchSchedule('foreign-owner',scheduleCommand),isErr('M11_CRECE_OWNER_REQUIRED'));
    await assert.rejects(approvedBridge.changeBranchActive('approved-owner',{branchId:center.id,expectedVersion:pause.version,active:true,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
 
