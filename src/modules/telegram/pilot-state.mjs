@@ -1,4 +1,5 @@
 // Single-worker private pilot storage. No raw messages, names, phone numbers or credentials.
+import {cleanNativeTastePreference} from './native-taste-preference.mjs';
 import {cleanNativeDiscoveryContext} from './native-discovery-context.mjs';
 import {cleanRecommendationPreference} from './recommendations.mjs';
 import {cleanOnboarding} from './onboarding.mjs';
@@ -24,6 +25,7 @@ export function cleanSession(s,restore=false){
  const recommendation=cleanRecommendationPreference(s.recommendation);if(recommendation)out.recommendation=recommendation;
  const consent=cleanOnboarding(s.onboarding);if(consent)out.onboarding=consent;
  if(roles.has(s.role))out.role=s.role;
+ if(consent?.role==='customer'&&s.role==='customer'){const taste=cleanNativeTastePreference(s.nativeTastePreference);if(taste)out.nativeTastePreference=taste;}
  const mode=cleanNativeFoodMode(s.nativeFoodMode);if(consent?.role==='customer'&&s.role==='customer'){
   if(mode)out.nativeFoodMode=mode;
   const basket=cleanNativeFoodBasket(s.nativeFoodBasket,restore||!mode,mode==='delivery');if(basket){if(!mode)delete basket.discoveryContext;out.nativeFoodBasket=basket;}
