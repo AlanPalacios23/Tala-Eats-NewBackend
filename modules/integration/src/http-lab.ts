@@ -44,7 +44,7 @@ export function createIntegrationLabHttpServer(input:{
   }
   if(input.admin&&adminEnabled(input.env)&&adminEnabled(process.env)&&req.url?.startsWith('/admin-lab/')){
    const crece=input.crece&&input.env.TALA_CRECE_ADMIN_APPROVAL==='I_APPROVE_ISOLATED_CRECE_ADMIN_ONLY'&&input.env.TALA_ADMIN_M4_APPROVAL==='I_APPROVE_M4_PRIVILEGED_SESSION_ONLY'?input.crece:undefined;
-   void handleAdminView(req,res,{...input.admin,crece});return;
+   void handleAdminView(req,res,{...input.admin,...(crece?{crece}:{})});return;
   }
   // Explicit host injection only; default shell remains read-only.
   if(input.crece&&input.env.CORE_V2_CRECE_PRIVATE_HTTP_ENABLED==='true'&&
