@@ -32,11 +32,43 @@ function mountCreceOwner({root,tg}){
    const result=await call(action,{...body,operationId:pending.get(key)});
    if(action==='marketing-preference')confirmed=result?.marketingOptIn===body.marketingOptIn;
    if(action==='request-assistance')confirmed=typeof result?.requestId==='string'&&Object.hasOwn(states,result.status);
+   if(action==='respond-assistance'||action==='respond-remediation')confirmed=result?.requestId===body.requestId&&result?.decision===body.decision&&result?.commerceActivated===false;
    if(confirmed)pending.delete(key);
   }catch{}finally{busy=false;refresh.disabled=false;}
   if(!panel.isConnected)return;
   await load();
   if(panel.isConnected&&feedback.textContent==='Información verificada.')feedback.textContent=confirmed?message:'No se pudo confirmar la respuesta. Revisa el estado actualizado antes de intentar nuevamente.';
+ }
+ async function timeline(item){
+  if(busy||!panel.isConnected)return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando historial…';
+  try{
+   const data=await call('assistance-timeline',{requestId:item.requestId});
+   if(!panel.isConnected)return;
+   if(!data||data.requestId!==item.requestId||data.benefitId!==item.benefitId||!Array.isArray(data.events)||!data.events.length)throw Error('CRECE_UNAVAILABLE');
+   detail.append(node('h3',benefits[item.benefitId]),node('p','Historial de la solicitud'));
+   for(const event of data.events){
+    if(!event||!Object.hasOwn(states,event.status)||typeof event.note!=='string')throw Error('CRECE_UNAVAILABLE');
+    detail.append(node('p',states[event.status]+' · '+event.note+(event.evidenceRecorded===true?' · Evidencia registrada':'')));
+   }
+   if(data.ownerResponse)detail.append(node('p',data.ownerResponse.decision==='accepted'?'Entrega aceptada':'Entrega en aclaración'));
+   if(data.remediation)detail.append(node('p','Corrección reportada: '+String(data.remediation.note??'')),node('p',data.remediation.decision==='accepted'?'Corrección aceptada':data.remediation.decision==='disputed'?'Corrección en aclaración':'Corrección pendiente de tu respuesta'));
+   const last=data.events[data.events.length-1];
+   const action=data.remediation&&data.remediation.decision===null&&data.ownerResponse?.decision==='disputed'?'respond-remediation':!data.ownerResponse&&!data.remediation&&last.status==='reported_completed'&&last.evidenceRecorded===true?'respond-assistance':null;
+   if(action){
+    const note=node('textarea');note.maxLength=500;note.setAttribute('aria-label','Observación de entrega');note.placeholder='Explica qué falta si necesitas una aclaración';
+    detail.append(node('p','Revisa la entrega antes de confirmar. La evidencia registrada no equivale a una certificación comercial.'),note);
+    for(const [decision,label] of [['accepted','Aceptar entrega'],['disputed','Solicitar aclaración']]){
+     detail.append(button(label,()=>{
+      const value=(note.value??'').trim();
+      if(value.length>500||(decision==='disputed'&&value.length<8)){feedback.textContent='Describe la aclaración con al menos 8 caracteres.';return;}
+      return mutate(action,JSON.stringify([action,item.requestId,decision,value]),{requestId:item.requestId,decision,note:value},'Respuesta registrada para seguimiento.');
+     }));
+    }
+   }
+   detail.append(button('Volver a mis solicitudes',load));feedback.textContent='Historial verificado.';
+  }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar el historial. Actualiza tu afiliación.';}}
+  finally{busy=false;refresh.disabled=false;}
  }
  async function load(){
   if(busy||!panel.isConnected)return;
@@ -53,6 +85,7 @@ function mountCreceOwner({root,tg}){
    for(const item of list){
     if(!item||!Object.hasOwn(benefits,item.benefitId)||!Object.hasOwn(states,item.status))throw Error('CRECE_UNAVAILABLE');
     const row=node('p',benefits[item.benefitId]+' · '+states[item.status]);detail.append(row);
+    if(typeof item.requestId==='string'&&/^[0-9a-f-]{36}$/i.test(item.requestId))detail.append(button('Ver historial: '+benefits[item.benefitId],()=>timeline(item)));
    }
    // The current status, not a locally optimistic flag, controls available actions.
    if(status.status!=='not_requested'){
