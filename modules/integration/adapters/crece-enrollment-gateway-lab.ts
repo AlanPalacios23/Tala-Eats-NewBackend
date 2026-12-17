@@ -972,7 +972,8 @@ export function createCreceEnrollmentLab(config:Config){
   readOwnerBranchClosures:async(input:{sessionToken:string;storeId:string;branchId:string})=>{
    const {storeId,branchId,actor}=await scheduleOwner(config,input,'crece.draft.read');
    const result=await listBranchClosures(config.restaurantsPool,{actorId:actor},{storeId,branchId});
-   return {branchId,closures:result.closures.map(row=>({closureId:validUuid(row.id),startsAt:new Date(row.starts_at).toISOString(),endsAt:new Date(row.ends_at).toISOString(),reason:String(row.reason),cancelledAt:row.cancelled_at===null?null:new Date(row.cancelled_at).toISOString()})),sourceMayBeTruncated:result.closures.length===100,timeZone:'America/Mexico_City' as const,commercialReady:false as const,financialWrites:false as const};
+   const recoveryScope=process.env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY'?createHmac('sha256',config.security.pseudonymKey).update('crece-closure-recovery:v1|'+actor+'|'+storeId+'|'+branchId).digest('hex'):null;
+   return {branchId,recoveryScope,closures:result.closures.map(row=>({closureId:validUuid(row.id),startsAt:new Date(row.starts_at).toISOString(),endsAt:new Date(row.ends_at).toISOString(),reason:String(row.reason),cancelledAt:row.cancelled_at===null?null:new Date(row.cancelled_at).toISOString()})),sourceMayBeTruncated:result.closures.length===100,timeZone:'America/Mexico_City' as const,commercialReady:false as const,financialWrites:false as const};
   },
   createOwnerBranchClosure:async(input:{sessionToken:string;storeId:string;branchId:string;operationId:string;startsAt:string;endsAt:string;reason:'holiday'|'maintenance'|'emergency'|'other'})=>{
    const {storeId,branchId,actor}=await scheduleOwner(config,input,'merchant.branch.availability.write');
