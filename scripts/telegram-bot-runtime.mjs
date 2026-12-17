@@ -5,6 +5,7 @@ import {respondToPilot} from '../src/modules/telegram/respond.mjs';
 import {sendNativeMenuReply,createNativeMenuPhotoSender} from '../src/modules/telegram/native-menu.mjs';
 import {nativeSelectionCallback} from '../src/modules/telegram/native-menu-selection.mjs';
 import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
+import {withNativeTyping} from '../src/modules/telegram/native-typing.mjs';
 import {nativeGridButton} from '../src/modules/telegram/native-visual-grid.mjs';
 import {miniAppConfig} from '../src/modules/telegram/miniapp-auth.mjs';
 import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
@@ -22,6 +23,7 @@ async function main(){
  await verifyReviewedRuntimeStart();
  const {token,allowed}=parseConfig(process.env);
  const api=telegramApi(token);
+ const nativeTyping=(id,work)=>withNativeTyping(id,(body,signal)=>telegramApi(token,(url,options)=>fetch(url,{...options,signal:AbortSignal.any([options.signal,signal])}))('sendChatAction',body),work);
  const assistant=groqEnabled(process.env)?createGroqAssistant(process.env.TELEGRAM_GROQ_API_KEY):null;
  const me=await api('getMe');
  if(!me?.is_bot)throw Error('TELEGRAM_BOT_INVALID');
@@ -146,13 +148,13 @@ async function main(){
     if(nativeIdentity?.foodEntry&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&nativeIdentity.foodEntry.matches(u,state.get(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&state.get(u.message.chat.id).onboarding?.role==='customer'){
      const id=u.message.chat.id;
      if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
-     const answer=await serialize(async()=>{
+     const answer=await serialize(()=>nativeTyping(id,async()=>{
       const session=state.get(id);
       const reply=await nativeIdentity.foodEntry.handle(u,catalog.port,session,assistant);
       if(!reply)return null;
       try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
       return reply.menuCards?.some(c=>c.caption?.startsWith('Patrocinado · '))&&mini&&catalog?.port?.directoryPage?{...reply,reply_markup:nativeGridButton(mini)}:reply;
-     });
+     }));
      offset=u.update_id+1;
      if(answer)try{await sendNativeMenuReply({api,photoSender:nativePhotoSender,chatId:id,reply:answer});}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
      continue;
@@ -162,14 +164,13 @@ async function main(){
     if(nativeIdentity?.menu&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60&&state.get(u.message.chat.id).onboarding?.role==='customer'&&nativeIdentity.menu.matches(u)){
      const id=u.message.chat.id;
      if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
-     await api('sendChatAction',{chat_id:id,action:'typing'}).catch(()=>{});
-     const answer=await serialize(async()=>{
+     const answer=await serialize(()=>nativeTyping(id,async()=>{
       const session=state.get(id);
       const reply=await nativeIdentity.menu.handle(u,session,assistant);
       if(!reply)return null;
       try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
       return reply;
-     });
+     }));
      offset=u.update_id+1;
      if(answer)try{await sendNativeMenuReply({api,photoSender:nativePhotoSender,chatId:id,reply:answer});console.log('TELEGRAM_NATIVE_MENU_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
      continue;
