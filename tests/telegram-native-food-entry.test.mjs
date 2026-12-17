@@ -926,3 +926,28 @@ test('P6.1 optional model is only a synthetic allowlisted hint, not price or mut
  assert.equal(await nativeDiscoveryHint(async()=>{throw Error('provider unavailable');}),null);
  assert.equal(await nativeDiscoveryHint(async()=>({intent:'search',query:'tacos'})),'tacos');
 });
+
+
+test('P6.2 both checkout ports enabled: recovery uses authenticated subject and current fulfillment only',async()=>{
+ const cfg={...env,CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_CHAT_CHECKOUT_ONLY',TALA_TELEGRAM_NATIVE_FOOD_DELIVERY_CHAT_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_DELIVERY_CHAT_CHECKOUT_ONLY'};
+ const calls=[];let writes=0,revoked=false;
+ const forbidden=async()=>{writes++;throw Error('UNEXPECTED_WRITE');};
+ const checkout=mode=>({recover:async token=>{calls.push([mode,token]);return null;},prepare:forbidden,issue:forbidden});
+ const entry=createNativeFoodEntry({env:cfg,allowed:new Set(['17','18']),registration:{withCustomer:async(u,work)=>{if(revoked)throw Error('TELEGRAM_NATIVE_ACCOUNT_REQUIRED');return work('fixture-'+u.message.from.id);}},pickupCheckout:checkout('pickup'),deliveryCheckout:checkout('delivery'),deliveryPreview:{confirm:forbidden,quote:forbidden,places:async()=>[]}});
+ const onboarding={version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'};
+ const s1={role:'customer',onboarding,nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[]}},s2={role:'customer',onboarding,nativeFoodMode:'delivery',nativeFoodBasket:{catalogCart:[]}};
+ const p={discover:async()=>[],search:async()=>[],read:async()=>null};
+ let n=0;
+ const turn=(id,s,text)=>entry.handle({update_id:++n,message:{text,chat:{type:'private',id},from:{id,is_bot:false}}},p,s);
+ assert.match((await turn(17,s1,'Recuperar pago')).text,/No encontré/);
+ assert.match((await turn(18,s2,'Recuperar pago')).text,/No encontré/);
+ assert.match((await turn(17,s1,'Pagar')).text,/Primero revisa/);
+ await turn(17,s1,'Pedir a domicilio');
+ assert.match((await turn(17,s1,'Pagar')).text,/Primero cotiza/);
+ assert.match((await turn(17,s1,'Recuperar pago')).text,/No encontré/);
+ assert.deepEqual(calls,[['pickup','fixture-17'],['delivery','fixture-18'],['pickup','fixture-17'],['delivery','fixture-17'],['delivery','fixture-17']]);
+ revoked=true;
+ assert.match((await turn(17,s1,'Recuperar pago')).text,/vincula tu cuenta/);
+ assert.equal(calls.length,5);assert.equal(writes,0);
+ assert.deepEqual(s1.nativeFoodBasket.catalogCart,[]);assert.deepEqual(s2.nativeFoodBasket.catalogCart,[]);
+});
