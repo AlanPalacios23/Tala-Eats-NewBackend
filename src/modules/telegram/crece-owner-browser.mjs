@@ -54,7 +54,7 @@ function mountCreceOwner({root,tg}){
     if(!p||typeof p.name!=='string'||typeof p.active!=='boolean'||typeof p.variantsTruncated!=='boolean'||!Array.isArray(p.variants)||p.variants.length>20)throw Error('CRECE_UNAVAILABLE');
     const card=node('article');card.append(node('h3',p.name),node('p',p.active?'Producto activo':'Producto inactivo'));
     for(const v of p.variants){
-     if(!v||typeof v.name!=='string'||typeof v.active!=='boolean'||typeof v.priceMinor!=='string'||!/^\\d{1,12}$/.test(v.priceMinor)||!['shared','branch','untracked'].includes(v.stockMode)||(v.stockMode==='shared'?!(Number.isSafeInteger(v.sharedStock)&&v.sharedStock>=0):v.sharedStock!==null))throw Error('CRECE_UNAVAILABLE');
+     if(!v||typeof v.name!=='string'||typeof v.active!=='boolean'||typeof v.priceMinor!=='string'||!/^[0-9]{1,12}$/.test(v.priceMinor)||!['shared','branch','untracked'].includes(v.stockMode)||(v.stockMode==='shared'?!(Number.isSafeInteger(v.sharedStock)&&v.sharedStock>=0):v.sharedStock!==null))throw Error('CRECE_UNAVAILABLE');
      const stock=v.stockMode==='shared'?'Existencias compartidas: '+v.sharedStock:v.stockMode==='branch'?'Inventario por sucursal: consulta disponibilidad':'Sin seguimiento de existencias';
      card.append(node('p',v.name+' · '+money.format(Number(v.priceMinor)/100)+' · '+(v.active?'Activa':'Inactiva')+' · '+stock));
     }
