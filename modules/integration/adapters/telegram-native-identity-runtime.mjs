@@ -147,6 +147,8 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    const {createTelegramDineInMenuLab}=await import('./telegram-dine-in-menu-lab.ts');
    const {createLocalCatalogPhotoReader}=await import('./telegram-catalog-presentation-lab.ts');
    const {nativeMenuIntent,nativeMenuReply}=await import('../../../src/modules/telegram/native-menu.mjs');
+   const {nativeMemoryIntent,nativeMemoryReply}=await import('../../../src/modules/telegram/native-memory-privacy.mjs');
+   const {tableContextScope}=await import('../../../src/modules/telegram/native-discovery-context.mjs');
    const restaurantsPool=await connect(env.TELEGRAM_CATALOG_DB_URL,'tala_restaurants_v2_test');
    if(env.TELEGRAM_MEDIA_ROOT||env.TALA_TELEGRAM_MEDIA_APPROVAL){
     if(!env.TELEGRAM_MEDIA_ROOT||env.TALA_TELEGRAM_MEDIA_APPROVAL!=='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY')throw Error('TELEGRAM_MEDIA_APPROVAL');
@@ -307,6 +309,15 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    }
    menu={hostedTest:Boolean(checkout),matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text)||configuredReviewIntent(update?.message?.text))),async handle(update,session,assistant){
     try{return await registration.withCustomer(update,async sessionToken=>{
+     // Account-authenticated privacy controls must work even without an active table.
+     const memoryAction=nativeMemoryIntent(update.message.text);
+     if(memoryAction){
+      let scope=null;
+      if(memoryAction==='view'){
+       try{const current=await scoped.forCustomer(sessionToken);scope=tableContextScope(current.visit.sessionId);}catch{}
+      }
+      return nativeMemoryReply(memoryAction,session,scope);
+     }
      const receiptRequest=configuredReviewIntent(update.message.text);
      if(receiptRequest?.kind==='receipt')
       return tableReceiptReply(settlement?await settlement.order(sessionToken,null,undefined,receiptRequest.reference):null);
@@ -330,7 +341,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
      return selectionIntent(update.message.text)?nativeSelectionReply(update.message.text,session,chatPort,update.update_id):nativeMenuReply(update.message.text,session,chatPort,assistant);
     });}
     catch(e){
-     delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
+     delete session.nativeTableContext;delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
      if(e?.message==='DINE_IN_MENU_VISIT_REQUIRED')return {text:'Para ver el menú de tu restaurante, primero vincula tu cuenta a una mesa activa mediante su QR.'};
      if(e?.message==='DINE_IN_MENU_MULTIPLE_VISITS')return {text:'Tienes más de una mesa activa. No puedo elegir por ti; pide al personal que confirme tu mesa.'};
      if(e?.message==='TELEGRAM_NATIVE_CONTACT_REQUIRED'||e?.message==='TELEGRAM_NATIVE_ACCOUNT_REQUIRED')return {text:'Primero vincula tu cuenta de prueba de Telegram.',reply_markup:{keyboard:[[{text:'Registrar mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};
