@@ -24,6 +24,8 @@ const routes:Readonly<Record<string,Route>>=Object.freeze({
  '/v1/integration/crece/assistance/respond':{method:'respondToAssistance',required:['storeId','requestId','operationId','decision'],optional:['note']},
  '/v1/integration/crece/advanced/combo':{method:'previewCombo',required:['storeId','branchId','draftId','revision','quantity']},
  '/v1/integration/crece/advanced/scheduled':{method:'previewScheduledPickup',required:['storeId','branchId','draftId','revision','pickupAt']},
+ '/v1/integration/crece/catalog/price':{method:'setOwnerCatalogPrice',required:['storeId','variantId','expectedVersion','priceCents']},
+ '/v1/integration/crece/catalog/stock':{method:'adjustOwnerCatalogStock',required:['storeId','variantId','operationId','delta','reason']},
  '/v1/integration/crece/catalog/owner':{method:'readOwnerCatalog',required:['storeId'],optional:['afterProductId']},
  '/v1/integration/crece/advanced/branches':{method:'readBranchOverview',required:['storeId'],optional:['limit','afterBranchId']},
  '/v1/integration/crece/advanced/quality':{method:'previewQuality',required:['storeId','branchId','draftId','revision']},
