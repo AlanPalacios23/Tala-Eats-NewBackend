@@ -15,6 +15,7 @@ import type {Pool,PoolClient} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {readStore,setBranchActive,getBranchAvailability} from '../../restaurants/src/stores.js';
 import {readBranchSchedule,setBranchSchedule,type ScheduleDay} from '../../restaurants/src/schedule.js';
+import {listBranchClosures,scheduleBranchClosure,cancelBranchClosure} from '../../restaurants/src/closures.js';
 import {readCatalog,setVariantPrice,adjustStock} from '../../restaurants/src/catalog.js';
 import {readBranchStock,adjustBranchStock} from '../../restaurants/src/branch-stock.js';
 import {authorizeSecurityAction,type SecurityConfig} from
@@ -943,6 +944,21 @@ export function createCreceEnrollmentLab(config:Config){
    const scope=await catalogWriteOwner(config,input,'merchant.catalog.stock.write');
    const result=await adjustStock(config.restaurantsPool,{actorId:scope.actor},{storeId:scope.storeId,variantId:scope.variantId,operationId:validUuid(input.operationId),delta:input.delta,reason:input.reason});
    return {...result,testOnly:true as const,commercialReady:false as const};
+  },
+  readOwnerBranchClosures:async(input:{sessionToken:string;storeId:string;branchId:string})=>{
+   const {storeId,branchId,actor}=await scheduleOwner(config,input,'crece.draft.read');
+   const result=await listBranchClosures(config.restaurantsPool,{actorId:actor},{storeId,branchId});
+   return {branchId,closures:result.closures.map(row=>({closureId:validUuid(row.id),startsAt:new Date(row.starts_at).toISOString(),endsAt:new Date(row.ends_at).toISOString(),reason:String(row.reason),cancelledAt:row.cancelled_at===null?null:new Date(row.cancelled_at).toISOString()})),sourceMayBeTruncated:result.closures.length===100,timeZone:'America/Mexico_City' as const,commercialReady:false as const,financialWrites:false as const};
+  },
+  createOwnerBranchClosure:async(input:{sessionToken:string;storeId:string;branchId:string;operationId:string;startsAt:string;endsAt:string;reason:'holiday'|'maintenance'|'emergency'|'other'})=>{
+   const {storeId,branchId,actor}=await scheduleOwner(config,input,'merchant.branch.availability.write');
+   const result=await scheduleBranchClosure(config.restaurantsPool,{actorId:actor},{storeId,branchId,operationId:validUuid(input.operationId),startsAt:input.startsAt,endsAt:input.endsAt,reason:input.reason});
+   return {...result,branchId,testOnly:true as const,commercialReady:false as const,existingOrdersCancelled:false as const};
+  },
+  cancelOwnerBranchClosure:async(input:{sessionToken:string;storeId:string;branchId:string;closureId:string})=>{
+   const {storeId,branchId,actor}=await scheduleOwner(config,input,'merchant.branch.availability.write');
+   const result=await cancelBranchClosure(config.restaurantsPool,{actorId:actor},{storeId,branchId,closureId:validUuid(input.closureId)});
+   return {...result,branchId,testOnly:true as const,commercialReady:false as const,existingOrdersCancelled:false as const};
   },
   readOwnerBranchSchedule:async(input:{sessionToken:string;storeId:string;branchId:string})=>{
    const {storeId,branchId,actor}=await scheduleOwner(config,input,'crece.draft.read');
