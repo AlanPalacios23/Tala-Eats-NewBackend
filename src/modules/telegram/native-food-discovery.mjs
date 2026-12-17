@@ -1,4 +1,5 @@
 // P1 native Food discovery, reusing M6 and existing visual choices. No cart writes.
+import {resolveNativeContext,nativeInitialFoodContextIntent,makeNativeDiscoveryContext} from './native-discovery-context.mjs';
 import {nativeDiscoveryIntent,nativeDiscoveryHint} from './native-discovery-intent.mjs';
 import {cleanOffer,cleanCatalogCart,cleanCatalogChoices,rememberCatalogOffers,catalogChoiceKey} from './catalog-cart.mjs';
 import {quoteOrder} from '../orders/pricing.ts';
@@ -34,14 +35,16 @@ async function quoteVisible(intent,working,port,mode){
 }
 
 export async function nativeFoodDiscoveryReply(raw,working,port,mode,assistant){
- const intent=nativeDiscoveryIntent(raw);if(!intent)return null;
+ const intent=resolveNativeContext(raw,working.discoveryContext,mode)??nativeDiscoveryIntent(raw)??nativeInitialFoodContextIntent(raw);if(!intent)return null;
  if(intent.clarify)return {text:intent.clarify};
- if(intent.resetSearch){delete working.catalogChoices;return {text:'Sin problema. Dejamos atrás esas opciones; tu carrito y pedidos no cambiaron. ¿Qué se te antoja ahora?'};}
+ if(intent.resetSearch){delete working.discoveryContext;delete working.catalogChoices;return {text:'Sin problema. Dejamos atrás esas opciones; tu carrito y pedidos no cambiaron. ¿Qué se te antoja ahora?'};}
  if(intent.followup)return quoteVisible(intent,working,port,mode);
  if(typeof port.search!=='function')return {text:'El catálogo no está disponible. Podemos intentarlo de nuevo.'};
  if(intent.quantity>10)return {text:'Para Food puedo consultar hasta 10 unidades por producto. ¿Buscamos una cantidad menor?'};
+ const context=makeNativeDiscoveryContext(intent,mode);
+ if(context)working.discoveryContext=context;else delete working.discoveryContext;
  const query=intent.query||(intent.assist?await nativeDiscoveryHint(assistant,intent.profile):null);
- if(!query)return {text:(intent.profile==='breakfast'?'¡Busquemos un desayuno! ':intent.profile==='dinner'?'¡Busquemos algo para cenar! ':intent.profile==='economical'?'Busquemos opciones de buen precio. ':'¡Vamos a encontrar algo rico! ')+(intent.budgetMinor!==null?'Buscas '+intent.quantity+' unidad(es) con un presupuesto de '+money(intent.budgetMinor)+' MXN. ':'')+'¿Se te antojan tacos, hamburguesas, pizza o algo diferente?'};
+ if(!query){delete working.catalogChoices;return {text:(intent.profile==='breakfast'?'¡Busquemos un desayuno! ':intent.profile==='dinner'?'¡Busquemos algo para cenar! ':intent.profile==='economical'?'Busquemos opciones de buen precio. ':'¡Vamos a encontrar algo rico! ')+(intent.budgetMinor!==null?'Buscas '+intent.quantity+' unidad(es) con un presupuesto de '+money(intent.budgetMinor)+' MXN. ':'')+'¿Se te antojan tacos, hamburguesas, pizza o algo diferente?'};}
  const cart=cleanCatalogCart(working.catalogCart??[])??[];
  delete working.catalogChoices;
  let rows;
