@@ -37,6 +37,14 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    if(!exact(payload,['operationId','benefitId'])||typeof payload.operationId!=='string'||!assisted.includes(payload.benefitId as AssistedId))return denied();
    return gate.requestAssistance({...await owner(initData),operationId:validUuid(payload.operationId),benefitId:payload.benefitId as AssistedId});
   },
+  async updateMarketingPreference(initData:unknown,payload:unknown){
+   if(!exact(payload,['operationId','marketingOptIn'])||typeof payload.operationId!=='string'||typeof payload.marketingOptIn!=='boolean')return denied();
+   return gate.updateMarketingPreference({...await owner(initData),operationId:validUuid(payload.operationId),marketingOptIn:payload.marketingOptIn});
+  },
+  async assistanceTimeline(initData:unknown,payload:unknown){
+   if(!exact(payload,['requestId'])||typeof payload.requestId!=='string')return denied();
+   return gate.readMyAssistanceTimeline({...await owner(initData),requestId:validUuid(payload.requestId)});
+  },
   async listAssistance(initData:unknown,payload:unknown){
    if(!exact(payload,[]))return denied();
    return gate.listMyAssistance(await owner(initData));

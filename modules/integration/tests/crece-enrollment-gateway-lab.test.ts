@@ -252,8 +252,7 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   // verified M6 owner. Signed founder terms are never rewritten.
   const marketingOperation=uid();
   const changes=await Promise.all(Array.from({length:4},()=>
-   gate.updateMarketingPreference({
-    sessionToken:one.session,storeId:storeIds[0]!,
+   bridge.updateMarketingPreference('verified-owner',{
     operationId:marketingOperation,marketingOptIn:true
    })));
   assert.equal(changes.filter(x=>!x.replayed).length,1);
@@ -261,16 +260,20 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   assert.equal((await gate.readMyStatus({
    sessionToken:one.session,storeId:storeIds[0]!
   })).marketingOptIn,true);
-  await assert.rejects(gate.updateMarketingPreference({
-   sessionToken:two.session,storeId:storeIds[0]!,
+  await assert.rejects(bridge.updateMarketingPreference('foreign-owner',{
    operationId:uid(),marketingOptIn:false
   }),isErr('M11_CRECE_OWNER_REQUIRED'));
+  await assert.rejects(bridge.updateMarketingPreference('verified-owner',{
+   operationId:uid(),marketingOptIn:false,storeId:firstStore
+  }),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+  await assert.rejects(bridge.updateMarketingPreference('verified-owner',{
+   operationId:uid(),marketingOptIn:'false'
+  }),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
   await assert.rejects(gate.updateMarketingPreference({
    sessionToken:one.session,storeId:storeIds[0]!,
    operationId:marketingOperation,marketingOptIn:false
   }),isErr('M11_CRECE_OPERATION_CONFLICT'));
-  const optOut=await gate.updateMarketingPreference({
-   sessionToken:one.session,storeId:storeIds[0]!,
+  const optOut=await bridge.updateMarketingPreference('verified-owner',{
    operationId:uid(),marketingOptIn:false
   });
   assert.equal(optOut.replayed,false);
@@ -436,9 +439,10 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    sessionToken:one.session,storeId:storeIds[0]!
   });
   assert.equal(afterPhoto.find(x=>x.benefitId==='fotos')?.status,'reported_completed');
-  const timeline=await gate.readMyAssistanceTimeline({
-   sessionToken:one.session,storeId:storeIds[0]!,requestId:photos
-  });
+  const timeline=await bridge.assistanceTimeline('verified-owner',{requestId:photos});
+  await assert.rejects(bridge.assistanceTimeline('foreign-owner',{requestId:photos}),isErr('M11_CRECE_OWNER_REQUIRED'));
+  await assert.rejects(bridge.assistanceTimeline('verified-owner',{requestId:photos,storeId:firstStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+  await assert.rejects(bridge.assistanceTimeline('forged',{requestId:photos}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
   assert.equal(timeline.benefitId,'fotos');
   assert.deepEqual(timeline.events.map(x=>x.status),
    ['requested','in_progress','reported_completed']);
