@@ -678,6 +678,55 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   assert.equal(verified.status,'approved');
   assert.equal(verified.founderSeatGranted,true);
 
+  // Certification: exercise the actual approved owner's bridge with real
+  // M4/M6/M9/M11, not a mocked browser result or an eleventh founder seat.
+  const approvedStore=storeIds[firstWin.storeIndex]!,approvedActor={actorId:ownerOfWin.id};
+  const certEnv={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_CRECE_CATALOG_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'};
+  const previousCertEnv=Object.fromEntries(Object.keys(certEnv).map(k=>[k,process.env[k]]));
+  try{
+   Object.assign(process.env,certEnv);
+   const approvedBridge=createCreceOwnerBridgeLab(gate,async proof=>{
+    if(proof==='approved-owner')return {role:'merchant',sessionToken:ownerOfWin.session,storeId:approvedStore};
+    if(proof==='foreign-owner')return {role:'merchant',sessionToken:([one,two,three].find(m=>m.id!==ownerOfWin.id))!.session,storeId:approvedStore};
+    throw new IntegrationError('M11_CRECE_OWNER_BRIDGE_DENIED');
+   },certEnv);
+   const product=await createProduct(restaurantsPool,approvedActor,{storeId:approvedStore,operationId:uid(),name:'Certificación de catálogo',category:'Comida'});
+   const shared=await createVariant(restaurantsPool,approvedActor,{storeId:approvedStore,productId:product.id,operationId:uid(),label:'Compartida',priceCents:4500,stockQuantity:4,trackStock:true});
+   const physical=await createVariant(restaurantsPool,approvedActor,{storeId:approvedStore,productId:product.id,operationId:uid(),label:'Física',priceCents:6000,stockQuantity:0,trackStock:true});
+   await enableBranchInventory(restaurantsPool,approvedActor,{storeId:approvedStore,variantId:physical.id,expectedVersion:1});
+   const makeBranch=(name:string)=>createBranch(restaurantsPool,approvedActor,{storeId:approvedStore,operationId:uid(),name,address:'Calle Prueba 123, Tala',city:'tala',pickupEnabled:true,deliveryEnabled:false});
+   const [center,north]=await Promise.all([makeBranch('Centro certificación'),makeBranch('Norte certificación')]);
+   const catalog=await approvedBridge.catalogDetails('approved-owner',{afterProductId:null});
+   assert.equal(catalog.editable,true);assert.match(catalog.recoveryScope??'',/^[a-f0-9]{64}$/);
+   const projected=catalog.products.find(p=>p.productId===product.id);
+   assert.ok(projected);
+   const sharedRow=projected.variants.find(v=>v.variantId===shared.id);
+   assert.equal(sharedRow?.version,1);assert.equal(sharedRow?.sharedStock,4);
+   const price=await approvedBridge.catalogPrice('approved-owner',{variantId:shared.id,expectedVersion:1,priceCents:4900});
+   assert.equal(price.priceCents,4900);assert.equal(price.version,2);assert.equal(price.commercialReady,false);
+   await assert.rejects(approvedBridge.catalogPrice('approved-owner',{variantId:shared.id,expectedVersion:1,priceCents:5000}));
+   const stock={variantId:shared.id,operationId:uid(),delta:2,reason:'restock'};
+   const oneAdjustment=await approvedBridge.catalogStock('approved-owner',stock);
+   const replayAdjustment=await approvedBridge.catalogStock('approved-owner',stock);
+   assert.equal(oneAdjustment.replayed,false);assert.equal(replayAdjustment.replayed,true);assert.equal(replayAdjustment.after,6);
+   const local=await approvedBridge.branchStock('approved-owner',{branchId:center.id,afterVariantId:null});
+   assert.equal(local.editable,true);assert.equal(local.recoveryScope,catalog.recoveryScope);
+   const localCommand={branchId:center.id,variantId:physical.id,operationId:uid(),delta:5,reason:'restock'};
+   assert.equal((await approvedBridge.adjustBranchStock('approved-owner',localCommand)).after,5);
+   assert.equal((await approvedBridge.adjustBranchStock('approved-owner',localCommand)).replayed,true);
+   await assert.rejects(approvedBridge.adjustBranchStock('approved-owner',{...localCommand,branchId:north.id}));
+   const centerRead=await approvedBridge.branchStock('approved-owner',{branchId:center.id,afterVariantId:null});
+   const northRead=await approvedBridge.branchStock('approved-owner',{branchId:north.id,afterVariantId:null});
+   assert.equal(centerRead.balances.find(v=>v.variantId===physical.id)?.quantity,5);
+   assert.equal(northRead.balances.find(v=>v.variantId===physical.id)?.quantity,0);
+   const finalCatalog=await approvedBridge.catalogDetails('approved-owner',{afterProductId:null});
+   const finalShared=finalCatalog.products.find(p=>p.productId===product.id)?.variants.find(v=>v.variantId===shared.id);
+   assert.equal(finalShared?.priceMinor,'4900');assert.equal(finalShared?.sharedStock,6);
+   await assert.rejects(approvedBridge.catalogPrice('foreign-owner',{variantId:shared.id,expectedVersion:3,priceCents:5100}),isErr('M11_CRECE_OWNER_REQUIRED'));
+   await assert.rejects(approvedBridge.adjustBranchStock('approved-owner',{...localCommand,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+  }finally{for(const [k,v] of Object.entries(previousCertEnv)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+
+
   // Exact same review operation replays without consuming an eleventh seat.
   const replay=await gate.review({
    sessionToken:admin.session,applicationId:firstWin.applicationId,

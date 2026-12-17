@@ -1,0 +1,7 @@
+# Crece — approved-owner catalog acceptance, isolated LAB
+
+Baseline: PR200–222 exact reviewed heads, 138/138 CI SUCCESS. PR223 head e2a479973a4e2e21cb2e64a0d8ec546df0907e19: five workflows SUCCESS at review; M11 run 50153129040 pending, PostgreSQL 16/18 upgrade rehearsals SUCCESS, immutable tree and eight domain suites SUCCESS. Do not mark M11 PASS until the complete workflow finishes.
+
+This increment adds no feature or permission. It exercises the real approved owner selected by the existing ten-seat quota race (no artificial approval, no extra seat). M4 session, M6 ownership, M9 grants and canonical M6 writes through the existing owner bridge. Assertions cover editable catalog and recovery namespace; price update/readback and stale version; shared inventory exact replay; physical inventory exact replay, changed branch conflict, distinct balances, matching recovery namespace and foreign-owner/injected store denial. Synthetic proof resolver is a test seam: not real Telegram signed-device acceptance. CI pending on this exact new head. Do not report test PASS based on source assertions alone.
+
+Commercial certification remains 0/27. No actual merchant, contract acceptance, device operation, Kali deployment, live charges or payouts. The next release gate requires actual isolated Telegram WebView acceptance, approved agreement and operator evidence. No changes to production flags, migrations or domain pins.
