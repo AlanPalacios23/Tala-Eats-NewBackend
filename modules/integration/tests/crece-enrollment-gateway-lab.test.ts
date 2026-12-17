@@ -1030,6 +1030,12 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
     const initial=await client.call('readOwnerBranchStock',owner.session,{storeId,branchId:a.id});
     assert.deepEqual(initial.balances,[{variantId:physical.id,quantity:0,version:0,productName:'Menú verificado',variantName:'Sucursal',active:true}]);
     assert.equal(initial.sharedStockIncluded,false);
+    const branchView=await enabledBridge.branchStock('owner',{branchId:a.id,afterVariantId:null});
+    assert.deepEqual(branchView.balances,initial.balances);assert.equal(branchView.editable,false);assert.equal(branchView.recoveryScope,null);
+    await assert.rejects(enabledBridge.branchStock('owner',{branchId:a.id,afterVariantId:null,storeId}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+    await assert.rejects(ownerBridge.branchStock('stranger',{branchId:a.id,afterVariantId:null}),isErr('M11_CRECE_OWNER_REQUIRED'));
+    await assert.rejects(enabledBridge.adjustBranchStock('owner',{branchId:a.id,variantId:physical.id,operationId:uid(),delta:1,reason:'restock'}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+
     const command={storeId,branchId:a.id,variantId:physical.id,operationId:uid(),delta:5,reason:'restock' as const};
     const results=await Promise.all([client.call('adjustOwnerBranchStock',owner.session,command),client.call('adjustOwnerBranchStock',owner.session,command)]);
     assert.equal(results.filter(x=>!x.replayed).length,1);

@@ -2091,3 +2091,45 @@ test('Crece owner catalog requires explicit confirmation and preserves stock ope
  editable=false;await find('Volver a mis solicitudes').onclick();await find('Consultar productos y precios').onclick();
  assert.equal(find('Guardar precio',card()),undefined);
 });
+
+
+test('Crece physical stock preserves the exact branch on retry from a different branch',async()=>{
+ const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  setAttribute(){}
+ }
+ const a='11111111-1111-4111-8111-111111111111',b='22222222-2222-4222-8222-222222222222',variantId='33333333-3333-4333-8333-333333333333',op='44444444-4444-4444-8444-444444444444';
+ const persisted=new Map(),requests=[],stock=new Map([[a,0],[b,0]]);let lost=true;
+ const localStorage={getItem:k=>persisted.get(k)??null,setItem:(k,v)=>persisted.set(k,v),removeItem:k=>persisted.delete(k)};
+ const navigator={locks:{request:async(key,options,fn)=>fn({name:key})}};
+ const counts={enabledVariants:1,disabledVariants:0,physicalInStock:0,physicalSoldOut:1,physicalLowStock:0,sharedTracked:0,sharedSoldOut:0,untracked:0};
+ const fetch=async(path,options)=>{
+  const p=JSON.parse(options.body);requests.push(p);let result;
+  if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
+  else if(p.action==='list-assistance')result=[];
+  else if(p.action==='branch-overview')result={commercialReady:false,financialWrites:false,capacityConfirmed:false,sharedStockIsNotAdditive:true,nextCursor:null,branches:[a,b].map((branchId,i)=>({branchId,name:i?'Norte':'Centro',city:'Tala',reason:'OPEN',open:true,pickupAvailable:true,deliveryAvailable:false,catalog:counts}))};
+  else if(p.action==='branch-stock')result={branchId:p.body.branchId,editable:true,recoveryScope:'a'.repeat(64),commercialReady:false,financialWrites:false,sharedStockIncluded:false,sourceMayBeTruncated:false,nextCursor:null,balances:[{variantId,quantity:stock.get(p.body.branchId),version:0,productName:'Tacos',variantName:'Orden',active:true}]};
+  else if(p.action==='branch-stock-adjust'){assert.deepEqual(p.body,{branchId:a,variantId,delta:5,reason:'restock',operationId:op});if(lost){lost=false;stock.set(a,5);throw Error('lost response');}result={id:op,replayed:true,before:0,after:5,testOnly:true,commercialReady:false};}
+  else throw Error('unexpected');
+  return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
+ };
+ const window={},root=new Element('main');
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout,confirm:()=>true,crypto:{randomUUID:()=>op},localStorage,navigator});
+ window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const detail=root.children[0].children[2],find=(label,parent=detail)=>parent.children.find(x=>x.textContent===label),cards=()=>detail.children.filter(x=>x.tag==='article');
+ await find('Consultar menú, stock y horarios').onclick();
+ await find('Consultar inventario de sucursal',cards()[0]).onclick();
+ cards()[0].children.find(x=>x.tag==='input').value='5';cards()[0].children.find(x=>x.tag==='select').value='restock';
+ await find('Registrar ajuste de sucursal',cards()[0]).onclick();
+ assert.equal(stock.get(a),5);assert.equal(persisted.size,1);
+ await find('Volver a sucursales').onclick();await find('Consultar inventario de sucursal',cards()[1]).onclick();
+ assert.equal(find('Registrar ajuste de sucursal',cards()[0]),undefined);
+ await find('Reintentar el mismo ajuste').onclick();
+ assert.equal(stock.get(a),5);assert.equal(stock.get(b),0);assert.equal(persisted.size,0);
+ assert.equal(requests.filter(x=>x.action==='branch-stock-adjust').length,2);
+});

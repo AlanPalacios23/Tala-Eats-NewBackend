@@ -72,6 +72,20 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    const editable=env.TALA_CRECE_CATALOG_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'&&(await gate.readMyStatus(scope)).status==='approved';
    return {...result,recoveryScope:editable?result.recoveryScope:null,editable};
   },
+  async branchStock(initData:unknown,payload:unknown){
+   if(!exact(payload,['branchId','afterVariantId'])||typeof payload.branchId!=='string'||(payload.afterVariantId!==null&&typeof payload.afterVariantId!=='string'))return denied();
+   const scope=await owner(initData);
+   const result=await gate.readOwnerBranchStock({...scope,branchId:validUuid(payload.branchId),...(payload.afterVariantId===null?{}:{afterVariantId:validUuid(payload.afterVariantId)})});
+   const editable=env.TALA_CRECE_CATALOG_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'&&(await gate.readMyStatus(scope)).status==='approved';
+   const recoveryScope=editable?(await gate.readOwnerCatalog(scope)).recoveryScope:null;
+   return {...result,editable,recoveryScope};
+  },
+  async adjustBranchStock(initData:unknown,payload:unknown){
+   if(env.TALA_CRECE_CATALOG_WRITE_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'||!exact(payload,['branchId','variantId','operationId','delta','reason'])||typeof payload.branchId!=='string'||typeof payload.variantId!=='string'||typeof payload.operationId!=='string'||typeof payload.delta!=='number'||!Number.isSafeInteger(payload.delta)||payload.delta===0||Math.abs(payload.delta)>1000000||(payload.reason!=='restock'&&payload.reason!=='correction'&&payload.reason!=='waste'))return denied();
+   const scope=await owner(initData);
+   if((await gate.readMyStatus(scope)).status!=='approved')return denied();
+   return gate.adjustOwnerBranchStock({...scope,branchId:validUuid(payload.branchId),variantId:validUuid(payload.variantId),operationId:validUuid(payload.operationId),delta:payload.delta,reason:payload.reason});
+  },
   async branchOverview(initData:unknown,payload:unknown){
    if(!exact(payload,['afterBranchId'])||(payload.afterBranchId!==null&&typeof payload.afterBranchId!=='string'))return denied();
    const scope=await owner(initData);
