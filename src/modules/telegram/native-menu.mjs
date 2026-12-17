@@ -1,4 +1,5 @@
 // Native, read-only menu cards. All facts originate in M6, never Groq.
+import {nativeTasteIntent,nativeTastePlan} from './native-taste-preference.mjs';
 import {nativeContextFollowup,resolveNativeContext,makeNativeDiscoveryContext,tableContextScope} from './native-discovery-context.mjs';
 import {nativeDiscoveryIntent,nativeDiscoveryHint} from './native-discovery-intent.mjs';
 import {normalizeCustomerText} from './customer-intents.mjs';
@@ -27,6 +28,7 @@ function menuFollowup(t){
 }
 export function nativeMenuIntent(raw){
  if(typeof raw!=='string'||raw.length>240||/\d{5,}|@|https?:/i.test(raw)||/[\u0000-\u001f\u007f]/.test(raw))return null;
+ if(nativeTasteIntent(raw))return {taste:true};
  const p1=nativeDiscoveryIntent(raw);if(p1)return p1;
  if(nativeContextFollowup(raw))return {contextual:true};
  const t=normalizeCustomerText(raw).replace(/^(?:hola|buenas|buenos dias|buenas tardes|buenas noches)[,!. ]+/,'').replace(/^[¿¡]+/,'');
@@ -66,6 +68,18 @@ function safePhoto(v){
 }
 export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
  const scope=tableContextScope(port?.visit?.sessionId);
+ const taste=nativeTasteIntent(raw);
+ if(taste){
+  await port.assertVisit();
+  const plan=nativeTastePlan(taste,session.nativeTastePreference,now);
+  if(plan.reply){
+   if(Object.hasOwn(plan,'update')){if(plan.update)session.nativeTastePreference=plan.update;else delete session.nativeTastePreference;}
+   if(taste.kind==='forget'){delete session.nativeTableContext;delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;}
+   return plan.reply;
+  }
+  const reply=await nativeMenuReply('muestrame '+plan.query,session,port,null,now);
+  return {...reply,text:'Según tu preferencia guardada por '+plan.query+':\n'+reply.text};
+ }
  const intent=resolveNativeContext(raw,session.nativeTableContext,scope,now)??nativeMenuIntent(raw);
  if(!intent)return null;
  if(intent.contextual){await port.assertVisit();return {text:'Dime qué platillo buscas y tu presupuesto actual.'};}
