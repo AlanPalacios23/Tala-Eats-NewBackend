@@ -47,9 +47,10 @@ test('budget, insufficient stock, changed version, foreign branch, missing image
 test('AI only suggests allowlisted food query; fabricated price and IDs ignored',async()=>{
  let query;
  const p=port({page:async q=>{query=q;return {restaurant:{storeName:offer.storeName},table:'Mesa 10',offers:[offer],nextOffset:null};}});
- const result=await nativeMenuReply('Recomiéndame algo',{},p,async()=>({intent:'search',query:'tacos',price:1}),now);
+ const result=await nativeMenuReply('Recomiéndame algo',{},p,async(text)=>{assert.equal(text,'Recomiendame algo de comer');return {intent:'search',query:'tacos'};},now);
  assert.equal(query,'tacos');assert.match(result.menuCards[0].caption,/\$35\.00/);
  await nativeMenuReply('Recomiéndame algo',{},p,async()=>({intent:'search',query:'inventado'}),now);assert.equal(query,'');
+ await nativeMenuReply('Recomiéndame algo',{},p,async()=>({intent:'search',query:'tacos',price:1}),now);assert.equal(query,'');
 });
 test('transport uses multipart native photo and honest fallback, never sends base64 in JSON',async()=>{
  const result=await nativeMenuReply('Menú',{},port(),null,now);
