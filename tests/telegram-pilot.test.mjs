@@ -1710,3 +1710,25 @@ test('RC1 hostile Mini App requests never reach Food customer or operator mutati
   assert.equal((await send(base)).status,200);assert.equal(calls,1);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+import {creceProgramReply} from '../src/modules/telegram/crece-program.mjs';
+test('C1.1 merchant Crece catalog uses all 27 canonical benefits without activation or session mutation',async()=>{
+ const session={role:'merchant',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'}},before=structuredClone(session);
+ const onboarding={access:createDemoAccessRegistry(),subject:17,chatVerified:true};
+ const catalog=await respondToPilot('Mis beneficios',session,{onboarding});
+ assert.match(catalog.text,/Programa de 27 beneficios/);
+ assert.ok(catalog.text.length<4096);
+ for(let n=1;n<=27;n++){
+  assert.match(catalog.text,new RegExp('(?:^|\\n)'+n+'\\. '));
+  const item=await respondToPilot('Beneficio '+n,session,{onboarding});
+  assert.match(item.text,new RegExp('^Beneficio '+n+' ·'));
+  assert.match(item.text,/pendiente de certificación/);
+ }
+ assert.deepEqual(session,before);
+ assert.match(catalog.text,/adaptación a Telegram pendiente/);
+ assert.match(catalog.text,/No implica afiliación aprobada/);
+ for(const text of ['Beneficio 0','Beneficio 28','Beneficio 10 y paga','Crece @usuario','Mis beneficios https://example.test'])assert.equal(creceProgramReply(text,session),null);
+ for(const role of ['customer','driver'])assert.equal(creceProgramReply('Mis beneficios',{role,onboarding:{role}}),null);
+ assert.equal(creceProgramReply('Mis beneficios',{role:'merchant'}),null);
+});
