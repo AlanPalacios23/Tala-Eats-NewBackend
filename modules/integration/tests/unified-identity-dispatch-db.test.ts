@@ -1421,6 +1421,44 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.sessions WHERE account_id=$1 AND expires_at>clock_timestamp() AND expires_at<=clock_timestamp()+interval '5 minutes'",[merchantId])).rows[0]?.n,1);
    assert.deepEqual((await operatorLogin.run(init,{initData:init,role:'merchant',action:'queue'})).orders,[]);
    assert.deepEqual(await operatorLogin.runCreceOwner(init,'status',{}),{status:'not_requested',founderSeatGranted:false,marketingOptIn:false});
+   // Real signed Telegram proof + reviewed MFA session, not a fake gateway.
+   // This owner has no founder seat. Reads stay private; writes must fail.
+   const profile=await operatorLogin.runCreceOwner(init,'owner-profile',{});
+   assert.equal(profile.name,'Unified LAB');assert.equal(profile.publicPublished,false);assert.equal(profile.shareUrl,null);assert.equal(profile.editable,false);
+   const catalog=await operatorLogin.runCreceOwner(init,'catalog-details',{afterProductId:null});
+   assert.equal(catalog.editable,false);assert.equal(catalog.recoveryScope,null);
+   assert.ok(catalog.products.some((p:{productId:string})=>p.productId===product.id));
+   const branches=await operatorLogin.runCreceOwner(init,'branch-overview',{afterBranchId:null});
+   assert.ok(branches.branches.some((b:{branchId:string})=>b.branchId===scope.branchId));
+   const schedule=await operatorLogin.runCreceOwner(init,'branch-schedule',{branchId:scope.branchId});
+   assert.equal(schedule.branchId,scope.branchId);assert.equal(schedule.editable,false);assert.equal(schedule.capacityConfirmed,false);
+   const localStock=await operatorLogin.runCreceOwner(init,'branch-stock',{branchId:scope.branchId,afterVariantId:null});
+   assert.equal(localStock.editable,false);assert.equal(localStock.recoveryScope,null);assert.equal(localStock.sharedStockIncluded,false);
+   const closures=await operatorLogin.runCreceOwner(init,'branch-closures',{branchId:scope.branchId});
+   assert.equal(closures.branchId,scope.branchId);assert.equal(closures.editable,false);
+   await assert.rejects(operatorLogin.runCreceOwner(init,'owner-profile',{storeId:scope.storeId}),/M11_CRECE_OWNER_BRIDGE_DENIED/);
+   await assert.rejects(operatorLogin.runCreceOwner(init,'branch-schedule',{branchId:uid()}));
+   await assert.rejects(operatorLogin.runCreceOwner(reordered,'owner-profile',{}),/OPERATOR_DENIED/);
+   const approvalFlags={TALA_CRECE_CATALOG_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY',TALA_CRECE_SCHEDULE_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY',TALA_CRECE_PROFILE_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_PROFILE_ONLY'};
+   const priorApproval=Object.fromEntries(Object.keys(approvalFlags).map(k=>[k,process.env[k]]));
+   try{
+    Object.assign(creceEnv,approvalFlags);Object.assign(process.env,approvalFlags);
+    assert.equal((await operatorLogin.runCreceOwner(init,'owner-profile',{})).editable,false);
+    assert.equal((await operatorLogin.runCreceOwner(init,'catalog-details',{afterProductId:null})).recoveryScope,null);
+    const deniedActions=[
+     ['owner-profile-save',{expectedVersion:profile.version,name:'Unauthorized edit',description:''}],
+     ['catalog-price',{variantId:uid(),expectedVersion:1,priceCents:5000}],
+     ['catalog-stock',{variantId:uid(),operationId:uid(),delta:1,reason:'restock'}],
+     ['branch-stock-adjust',{branchId:scope.branchId,variantId:uid(),operationId:uid(),delta:1,reason:'restock'}],
+     ['branch-schedule-save',{branchId:scope.branchId,expectedVersion:schedule.version,days:Array.from({length:7},(_,weekday)=>({weekday,closed:true}))}],
+     ['branch-active',{branchId:scope.branchId,expectedVersion:schedule.version,active:false}],
+     ['branch-closure-create',{branchId:scope.branchId,operationId:uid(),startsAt:new Date(Date.now()+86400000).toISOString(),endsAt:new Date(Date.now()+90000000).toISOString(),reason:'maintenance'}],
+     ['branch-closure-cancel',{branchId:scope.branchId,closureId:uid()}]
+    ] as const;
+    for(const [action,payload] of deniedActions)await assert.rejects(operatorLogin.runCreceOwner(init,action,payload),/M11_CRECE_OWNER_BRIDGE_DENIED/);
+    assert.equal((await operatorLogin.runCreceOwner(init,'owner-profile',{})).name,profile.name);
+   }finally{for(const [key,value] of Object.entries(priorApproval)){delete (creceEnv as NodeJS.ProcessEnv)[key];if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+
    await assert.rejects(operatorLogin.runCreceOwner(reordered,'status',{}),/OPERATOR_DENIED/);
    await assert.rejects(operatorLogin.runCreceOwner(init,'status',{storeId:scope.storeId}),/M11_CRECE_OWNER_BRIDGE_DENIED/);
    await assert.rejects(operatorLogin.runCreceOwner(init,'review',{}),/OPERATOR_DENIED/);
