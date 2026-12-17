@@ -959,7 +959,7 @@ test('P6.3 unavailable authoritative recovery never starts another checkout or c
  const checkout={recover:async()=>{recoveries++;if(!available)throw Error('synthetic recovery unavailable');return null;},prepare:async()=>{prepares++;throw Error('UNEXPECTED_PREPARE');},issue:async()=>{issues++;throw Error('UNEXPECTED_ISSUE');}};
  const entry=createNativeFoodEntry({env:cfg,allowed,registration:{withCustomer:async(u,work)=>work('fixture-17')},pickupCheckout:checkout});
  const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[]}};
- const port={discover:async()=>[]};
+ const port={discover:async()=>[],search:async()=>[],read:async()=>null};
  for(const raw of ['Pagar','Recuperar pago','Pagar']){
   const reply=await entry.handle(update(raw),port,session);
   assert.match(reply.text,/Puede existir un pedido pendiente/);
