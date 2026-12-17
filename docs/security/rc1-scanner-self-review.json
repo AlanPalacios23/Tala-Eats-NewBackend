@@ -34,7 +34,7 @@
     },
     {
       "path": "scripts/security_secret_fixture_review.py",
-      "blob": "67356d4e5ad739afb4d1ef507fe59d00a5e8b75f",
+      "blob": "4efabf1d470f86009b2a42fa4da64189b8661838",
       "commit": "none",
       "line": 95,
       "start": 102,
@@ -54,7 +54,7 @@
     },
     {
       "path": "scripts/security_secret_fixture_review.py",
-      "blob": "67356d4e5ad739afb4d1ef507fe59d00a5e8b75f",
+      "blob": "4efabf1d470f86009b2a42fa4da64189b8661838",
       "commit": "none",
       "line": 95,
       "start": 208,
