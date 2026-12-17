@@ -66,11 +66,12 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
  const intent=nativeMenuIntent(raw);
  if(!intent)return null;
  if(intent.clarify){await port.assertVisit();return {text:intent.clarify};}
+ if(intent.resetSearch){await port.assertVisit();delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;return {text:'Sin problema. Dejamos atrás esas opciones; tu carrito y pedidos no cambiaron. ¿Qué se te antoja ahora?'};}
  if(intent.followup){
   const prior=cleanNativeMenuSelection(session.nativeMenuSelection);
   if(!prior||prior.visitId!==port.visit.sessionId||prior.expires<=now)return {text:'Esas opciones ya no están vigentes. Pídeme el menú y revisamos los precios actuales.'};
   const quantity=intent.quantity??1;
-  const candidates=intent.followup==='price'?[prior.offers[intent.index-1]]:prior.offers;
+  const candidates=intent.followup==='price'||intent.followup==='details'?[prior.offers[intent.index-1]]:prior.offers;
   const current=[];
   for(const o of candidates){
    if(!o||o.storeId!==port.visit.storeId||o.branchId!==port.visit.branchId)continue;
@@ -80,6 +81,14 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   }
   await port.assertVisit();
   if(!current.length||intent.followup==='cheapest'&&current.length!==candidates.length)return {text:'Esa opción cambió, no pude verificar todas las opciones o ya no alcanza para esa cantidad. ¿Consultamos el menú de nuevo?'};
+  if(intent.followup==='details'){
+   const o=current[0];let p;
+   try{p=typeof port.present==='function'?await port.present(o):null;}catch{}
+   await port.assertVisit();
+   if(!p)return {text:'No pude verificar la ficha actual. Consultemos el menú nuevamente.'};
+   const description=clean(p.description,240);
+   return {text:o.name+' — '+o.label+'. '+(description?'Descripción del restaurante: '+description+'. ':'No tengo una descripción verificada. ')+'No puedo garantizar ingredientes ni ausencia de alérgenos; consulta al restaurante. No agregué nada.'};
+  }
   current.sort((a,b)=>Number(a.priceMinor)-Number(b.priceMinor));
   const o=current[0];
   const q=quoteOrder({lines:[{unitMinor:BigInt(o.priceMinor),quantity}],fulfillment:'dine_in',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});

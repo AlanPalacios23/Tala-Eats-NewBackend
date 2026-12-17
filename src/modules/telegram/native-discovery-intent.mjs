@@ -47,9 +47,22 @@ function composedDiscovery(t){
  return null;
 }
 
+// P1.3: explicit search changes and read-only detail requests, not order cancellation.
+const changeSearch=new RegExp('^(?:mejor (?:busca|muestrame|ensename|quiero ver)|cambiemos a|prefiero ver) '+article+'('+food+')$');
+const details=/^(?:y )?(?:que (?:trae|incluye|contiene)|que ingredientes (?:tiene|trae)|de que es|me puedes decir que trae) (?:la |el )?(primera|primero|segunda|segundo|tercera|tercero|cuarta|cuarto|quinta|quinto|sexta|sexto|opcion [1-6])(?: opcion)?$/;
+function clarificationIntent(t){
+ const change=t.match(changeSearch);if(change)return {...composed(change[1]),replaceSearch:true};
+ const detail=t.match(details);if(detail)return {followup:'details',index:ord[detail[1]]??Number(detail[1].slice(-1))};
+ if(/^(?:mejor no|mejor otra cosa|cambie de opinion|ya no se me antoja|ya no quiero eso|olvida la busqueda)$/.test(t))return {resetSearch:true};
+ if(/^(?:quiero|dame|agrega|ponme) (?:un[oa]? |dos |tres )?(?:tacos?|hamburguesas?|pizza|quesadillas?) (?:y|o) (?:un[oa]? |dos |tres )?(?:tacos?|hamburguesas?|pizza|quesadillas?)$/.test(t))return {clarify:'¿Quieres consultar las dos opciones o elegir solo una? Dime cuál buscamos primero. No agregué nada.'};
+ if(/^(?:quiero|dame|se me antoja(?:n)?|me gustaria) (?:un[oa]? |dos |tres )?(?:tacos?|hamburguesas?|pizza|quesadillas?) (?:sin|con extra) (?:cebolla|cilantro|queso|chile|salsa|mayonesa|jitomate)(?: y (?:sin|con extra) (?:cebolla|cilantro|queso|chile|salsa|mayonesa|jitomate))?$/.test(t))return {clarify:'Puedo consultar el platillo y las personalizaciones del restaurante. Primero elige una ficha; los cambios de ingredientes se verifican antes de agregarlos.'};
+ return null;
+}
+
 export function nativeDiscoveryIntent(raw){
  if(typeof raw!=='string'||raw.length>180||/[\u0000-\u001f\u007f]|@|https?:/i.test(raw))return null;
  const t=normalizeCustomerText(raw).replace(/^(?:hola|buenas)[, ]+/,'');
+ const clarification=clarificationIntent(t);if(clarification)return clarification;
  const composite=composedDiscovery(t);if(composite)return composite;
  if(/^(?:ando con hambre|traigo hambre|no se que se me antoja|que me recomiendas de comer|se me antoja algo rico)$/.test(t))return {query:'',quantity:1,budgetMinor:null,assist:true,p1:true};
  const a=t.match(alternative);
