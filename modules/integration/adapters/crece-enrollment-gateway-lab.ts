@@ -13,7 +13,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {normalizeCreceDraft,type CreceFutureId} from './crece-future-contracts.js';
 import type {Pool,PoolClient} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
-import {readStore,setBranchActive,getBranchAvailability} from '../../restaurants/src/stores.js';
+import {readStore,updateStore,setBranchActive,getBranchAvailability} from '../../restaurants/src/stores.js';
 import {readBranchSchedule,setBranchSchedule,type ScheduleDay} from '../../restaurants/src/schedule.js';
 import {listBranchClosures,scheduleBranchClosure,cancelBranchClosure} from '../../restaurants/src/closures.js';
 import {readCatalog,setVariantPrice,adjustStock} from '../../restaurants/src/catalog.js';
@@ -944,6 +944,30 @@ export function createCreceEnrollmentLab(config:Config){
    const scope=await catalogWriteOwner(config,input,'merchant.catalog.stock.write');
    const result=await adjustStock(config.restaurantsPool,{actorId:scope.actor},{storeId:scope.storeId,variantId:scope.variantId,operationId:validUuid(input.operationId),delta:input.delta,reason:input.reason});
    return {...result,testOnly:true as const,commercialReady:false as const};
+  },
+  readOwnerProfile:async(input:{sessionToken:string;storeId:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   await Promise.all([correctDb(config.usersPool,'tala_users_v2_test'),correctDb(config.restaurantsPool,'tala_restaurants_v2_test')]);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.draft.read',storeId);
+   const store=owned.store;
+   return {name:store.display_name,description:store.description,slug:store.slug,kind:store.kind,status:store.status,version:store.version,publicPublished:false as const,shareUrl:null,commercialReady:false as const,financialWrites:false as const};
+  },
+  updateOwnerProfile:async(input:{sessionToken:string;storeId:string;expectedVersion:number;name:string;description:string})=>{
+   configCheck(config);
+   const approved=()=>process.env.NODE_ENV==='test'&&process.env.TALA_CRECE_PROFILE_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_PROFILE_ONLY'&&process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='false'&&process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED==='false'&&process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED==='false';
+   if(!approved())throw new IntegrationError('M11_CRECE_PROFILE_WRITE_DISABLED');
+   if(typeof input.name!=='string'||typeof input.description!=='string'||input.name.trim().length<2||input.name.trim().length>100||input.description.trim().length>1000)throw new IntegrationError('M11_CRECE_PROFILE_INVALID');
+   const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   await Promise.all([correctDb(config.usersPool,'tala_users_v2_test'),correctDb(config.restaurantsPool,'tala_restaurants_v2_test')]);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.draft.write',storeId);
+   if(!approved())throw new IntegrationError('M11_CRECE_PROFILE_WRITE_DISABLED');
+   const result=await updateStore(config.restaurantsPool,{actorId:actor},{storeId,expectedVersion:input.expectedVersion,name:input.name,description:input.description});
+   return {...result,testOnly:true as const,commercialReady:false as const,publicPublished:false as const};
   },
   readOwnerBranchClosures:async(input:{sessionToken:string;storeId:string;branchId:string})=>{
    const {storeId,branchId,actor}=await scheduleOwner(config,input,'crece.draft.read');
