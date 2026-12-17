@@ -1,6 +1,7 @@
 // Explicit Food context, native customer proof, read-only M6 discovery.
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
+import {nativeRestaurantIntent,nativeRestaurantMenuReply} from './native-restaurant-navigation.mjs';
 import {nativeSponsoredDirectoryReply} from './native-sponsored-directory.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {nativePromotionIntent,nativePromotionReply} from './native-promotion-guidance.mjs';
@@ -176,6 +177,13 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
       if(current==='delivery'&&/^(?:restaurantes|ver restaurantes|catalogo|ver catalogo)$/.test(normalizeCustomerText(update.message.text))&&deliveryPreview){
        const directory=await nativeSponsoredDirectoryReply(port,current);
        if(directory)return {next:current,reply:directory};
+      }
+      const restaurant=nativeRestaurantIntent(update.message.text);
+      if(restaurant){
+       if(current==='delivery'&&!deliveryPreview)return {next:current,reply:{text:'El servicio a domicilio todavía no está habilitado.'}};
+       const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
+       const reply=await nativeRestaurantMenuReply(restaurant,basket,port,current);
+       return {next:current,basket:cleanNativeFoodBasket(basket,false,current==='delivery'),reply:{...reply,reply_markup:current==='delivery'?{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}]],resize_keyboard:true,one_time_keyboard:true}:keyboard}};
       }
       const promotion=nativePromotionIntent(update.message.text);
       if(promotion){
