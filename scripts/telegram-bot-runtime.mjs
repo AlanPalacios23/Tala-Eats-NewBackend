@@ -36,7 +36,7 @@ async function main(){
  if(process.env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL&&!nativeIdentity?.menu)throw Error('TELEGRAM_DINE_IN_MENU_DISABLED');
  if(process.env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL&&!nativeIdentity?.tableChat)throw Error('TELEGRAM_DINE_IN_QR_DISABLED');
  if(process.env.TALA_TELEGRAM_DINE_IN_CART_APPROVAL&&!nativeIdentity?.menu)throw Error('TELEGRAM_DINE_IN_CART_DISABLED');
- const nativePhotoSender=nativeIdentity?.menu?createNativeMenuPhotoSender(token):null;
+ const nativePhotoSender=(nativeIdentity?.menu||nativeIdentity?.foodEntry)?createNativeMenuPhotoSender(token):null;
  const catalog=process.env.TELEGRAM_CATALOG_DB_URL?await (await import('../modules/integration/adapters/telegram-catalog-runtime.ts')).openTelegramCatalogLab(process.env):null;
  if(process.env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL&&(!nativeIdentity?.foodEntry||!catalog?.port?.discover))throw Error('TELEGRAM_NATIVE_FOOD_PREREQUISITES');
  const mini=miniAppConfig(process.env);
@@ -153,7 +153,7 @@ async function main(){
       return reply;
      });
      offset=u.update_id+1;
-     if(answer)try{await api('sendMessage',{chat_id:id,...answer});}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+     if(answer)try{await sendNativeMenuReply({api,photoSender:nativePhotoSender,chatId:id,reply:answer});}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
      continue;
     }
     // Native menu presentation is a separate read-only dine-in path. Never
