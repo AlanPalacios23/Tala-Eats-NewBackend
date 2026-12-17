@@ -1,6 +1,7 @@
 // Explicit Food context, native customer proof, read-only M6 discovery.
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
+import {nativeSocialIntent,nativeSocialReply} from './native-social-dialogue.mjs';
 import {nativeGridView} from './native-visual-grid.mjs';
 import {nativeRestaurantIntent,nativeRestaurantMenuReply} from './native-restaurant-navigation.mjs';
 import {nativeSponsoredDirectoryReply} from './native-sponsored-directory.mjs';
@@ -181,6 +182,8 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
      if(mode==='delivery-entry')return {next:'delivery',reply:{text:'Estás en TALA EATS Food. La entrega a domicilio todavía no está habilitada en este piloto. Puedes consultar restaurantes para recoger; no se creó ningún pedido.',reply_markup:keyboard}};
      if(mode==='food-context'){
       const current=cleanNativeFoodMode(session.nativeFoodMode);
+      const social=nativeSocialIntent(update.message.text);
+      if(social)return {next:current,reply:nativeSocialReply(social,current,{deliveryAvailable:Boolean(deliveryPreview)})};
       if(current==='delivery'&&/^(?:restaurantes|ver restaurantes|catalogo|ver catalogo)$/.test(normalizeCustomerText(update.message.text))&&deliveryPreview){
        const directory=await nativeSponsoredDirectoryReply(port,current);
        if(directory)return {next:current,reply:directory};

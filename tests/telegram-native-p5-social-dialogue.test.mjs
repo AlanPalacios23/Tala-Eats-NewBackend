@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {nativeSocialIntent,nativeSocialReply} from '../src/modules/telegram/native-social-dialogue.mjs';
+import {nativeMenuIntent,nativeMenuReply} from '../src/modules/telegram/native-menu.mjs';
+import {createNativeFoodEntry,NATIVE_FOOD_APPROVAL} from '../src/modules/telegram/native-food-entry.mjs';
+import {POLICY_VERSION} from '../src/modules/telegram/onboarding.mjs';
+const env={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:NATIVE_FOOD_APPROVAL};
+const onboarding={version:POLICY_VERSION,acceptedAt:1,role:'customer'};
+const make=withCustomer=>createNativeFoodEntry({env,allowed:new Set(['17']),registration:{withCustomer}});
+const update=text=>({update_id:1,message:{text,chat:{type:'private',id:17},from:{id:17,is_bot:false}}});
+test('P5.1 bounded Spanish social courtesies never absorb transaction clauses',()=>{
+ for(const [raw,kind] of [['¡Hola, buenas tardes!','greeting'],['Holi','greeting'],['Muchas gracias','thanks'],['¿Qué puedes hacer?','help']])assert.equal(nativeSocialIntent(raw).kind,kind);
+ for(const raw of ['Gracias, confirma mi pedido','Sí, confirmo','Hola, quiero tacos','Gracias @usuario','Perfecto','Gracias y paga','Hola https://example.test'])assert.equal(nativeSocialIntent(raw),null);
+ assert.match(nativeSocialReply(nativeSocialIntent('Buenas noches'),'table').text,/¡Buenas noches!/);
+ assert.match(nativeSocialReply(nativeSocialIntent('Ayuda'),'delivery',{deliveryAvailable:false}).text,/todavía no está habilitado/);
+});
+test('P5.1 native Food social turns require identity and do not search, pay or change basket',async()=>{
+ const s={role:'customer',onboarding,nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[]}},before=structuredClone(s);
+ let proofs=0;
+ const entry=make(async(u,work)=>{proofs++;return work('internal');});
+ const forbidden=async()=>{throw Error('UNEXPECTED_EXTERNAL_ACTION');};
+ const port={discover:forbidden,search:forbidden,read:forbidden,preview:forbidden};
+ const hi=await entry.handle(update('Buenas tardes'),port,s,forbidden);
+ assert.match(hi.text,/¡Buenas tardes!/);assert.match(hi.text,/recoger/);
+ const thanks=await entry.handle(update('Muchas gracias'),port,s,forbidden);
+ assert.equal(thanks.text,'¡Con gusto! Si necesitas algo más, aquí estoy.');
+ const help=await entry.handle(update('¿Qué puedes hacer?'),port,s,forbidden);
+ assert.match(help.text,/revisar tu carrito/);assert.deepEqual(s,before);assert.equal(proofs,3);
+ const denied=await make(async()=>{throw Error('TELEGRAM_NATIVE_ACCOUNT_REQUIRED');}).handle(update('Hola'),port,s);
+ assert.match(denied.text,/vincula tu cuenta/);assert.deepEqual(s,before);
+});
+test('P5.1 table courtesy requires current visit and preserves session',async()=>{
+ const session={nativeTastePreference:{query:'tacos',expires:Date.now()+60000}},before=structuredClone(session);
+ let checks=0;
+ const port={visit:{sessionId:'00000000-0000-4000-8000-000000000001'},assertVisit:async()=>{checks++;},page:async()=>{throw Error('UNEXPECTED_MENU_READ');}};
+ assert.deepEqual(nativeMenuIntent('Hola'),{social:true});
+ const reply=await nativeMenuReply('Hola',session,port,null);
+ assert.match(reply.text,/menú de esta mesa/);
+ assert.match((await nativeMenuReply('Gracias',session,port,null)).text,/Con gusto/);
+ assert.equal(checks,2);assert.deepEqual(session,before);
+ await assert.rejects(nativeMenuReply('Hola',session,{...port,assertVisit:async()=>{throw Error('VISIT_DENIED');}},null),/VISIT_DENIED/);
+});
