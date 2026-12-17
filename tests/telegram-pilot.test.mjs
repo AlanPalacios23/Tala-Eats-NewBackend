@@ -2046,23 +2046,28 @@ test('Crece owner catalog requires explicit confirmation and preserves stock ope
   replaceChildren(){this.children=[];}
   setAttribute(){}
  }
- const root=new Element('main'),window={},requests=[];let confirmed=false,editable=true,price=5000,version=1,stock=4,lost=true;
+ const requests=[],persisted=new Map();let confirmed=false,editable=true,price=5000,version=1,stock=4,lost=true,scope='a'.repeat(64);
+ const localStorage={getItem:key=>persisted.get(key)??null,setItem:(key,value)=>persisted.set(key,value),removeItem:key=>persisted.delete(key)};
+ const navigator={locks:{request:async(key,options,fn)=>{assert.equal(options.ifAvailable,true);return fn({name:key});}}};
  const variantId='11111111-1111-4111-8111-111111111111',op='22222222-2222-4222-8222-222222222222';
  const fetch=async(path,options)=>{
   assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);requests.push(p);
   let result;
   if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
   else if(p.action==='list-assistance')result=[];
-  else if(p.action==='catalog-details')result={editable,commercialReady:false,financialWrites:false,sourceMayBeTruncated:false,nextCursor:null,products:[{name:'Tacos',active:true,variantsTruncated:false,variants:[{name:'Orden',variantId,version,priceMinor:String(price),active:true,stockMode:'shared',sharedStock:stock}]}]};
+  else if(p.action==='catalog-details')result={editable,recoveryScope:scope,commercialReady:false,financialWrites:false,sourceMayBeTruncated:false,nextCursor:null,products:[{name:'Tacos',active:true,variantsTruncated:false,variants:[{name:'Orden',variantId,version,priceMinor:String(price),active:true,stockMode:'shared',sharedStock:stock}]}]};
   else if(p.action==='catalog-price'){assert.equal(p.body.expectedVersion,version);price=p.body.priceCents;version++;result={id:variantId,priceCents:price,version,testOnly:true,commercialReady:false};}
   else if(p.action==='catalog-stock'){assert.equal(p.body.operationId,op);if(lost){lost=false;stock+=p.body.delta;throw Error('lost response');}result={id:op,replayed:true,before:4,after:stock,testOnly:true,commercialReady:false};}
   else throw Error('unexpected');
   return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
  };
- runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout,confirm:()=>confirmed,crypto:{randomUUID:()=>op}});
- window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
- await new Promise(resolve=>setImmediate(resolve));
- const panel=root.children[0],detail=panel.children[2],find=(label,parent=detail)=>parent.children.find(x=>x.textContent===label),card=()=>detail.children.find(x=>x.tag==='article');
+ async function reopen(withLocks=true){
+  const root=new Element('main'),window={};
+  runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout,confirm:()=>confirmed,crypto:{randomUUID:()=>op},localStorage,...(withLocks?{navigator}:{})});
+  window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+  await new Promise(resolve=>setImmediate(resolve));return root.children[0].children[2];
+ }
+ let detail=await reopen();const find=(label,parent=detail)=>parent.children.find(x=>x.textContent===label),card=()=>detail.children.find(x=>x.tag==='article');
  await find('Consultar productos y precios').onclick();
  card().children.find(x=>x.tag==='input').value='62.00';
  await find('Guardar precio',card()).onclick();
@@ -2070,8 +2075,18 @@ test('Crece owner catalog requires explicit confirmation and preserves stock ope
  confirmed=true;await find('Guardar precio',card()).onclick();assert.equal(price,6200);
  card().children.filter(x=>x.tag==='input')[1].value='3';card().children.find(x=>x.tag==='select').value='restock';
  await find('Registrar ajuste de inventario',card()).onclick();assert.equal(stock,7);
- assert.ok(find('Reintentar el mismo ajuste',card()));
- await find('Reintentar el mismo ajuste',card()).onclick();assert.equal(stock,7);
+ assert.equal(persisted.size,1);
+ assert.equal(JSON.parse([...persisted.values()][0]).operationId,op);
+ assert.ok(![...persisted.values()][0].includes('synthetic-proof'));
+ // Another owner cannot see or retry this pending operation.
+ scope='b'.repeat(64);detail=await reopen();await find('Consultar productos y precios').onclick();
+ assert.equal(find('Reintentar el mismo ajuste'),undefined);
+ scope='a'.repeat(64);detail=await reopen();await find('Consultar productos y precios').onclick();
+ assert.ok(find('Reintentar el mismo ajuste'));
+ assert.equal(find('Registrar ajuste de inventario',card()),undefined);
+ await find('Reintentar el mismo ajuste').onclick();assert.equal(stock,7);assert.equal(persisted.size,0);
+ detail=await reopen(false);await find('Consultar productos y precios').onclick();
+ assert.equal(find('Registrar ajuste de inventario',card()),undefined);
  assert.deepEqual(requests.filter(x=>x.action==='catalog-stock').map(x=>x.body.operationId),[op,op]);
  editable=false;await find('Volver a mis solicitudes').onclick();await find('Consultar productos y precios').onclick();
  assert.equal(find('Guardar precio',card()),undefined);

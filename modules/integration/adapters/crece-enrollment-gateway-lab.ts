@@ -8,7 +8,7 @@
  * No HTTP entrypoint, no Stripe or LIVE payment permission. No actorId is
  * supplied by the caller. Production deliberately fails closed.
  */
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHmac} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {normalizeCreceDraft,type CreceFutureId} from './crece-future-contracts.js';
 import type {Pool,PoolClient} from 'pg';
@@ -943,7 +943,8 @@ export function createCreceEnrollmentLab(config:Config){
    if(cursor&&!products.some(p=>p.id===cursor))throw new IntegrationError('M11_CRECE_CATALOG_CURSOR_INVALID');
    const remaining=products.filter(p=>cursor===null||p.id.localeCompare(cursor)>0);
    const page=remaining.slice(0,10);
-   return {products:page.map(p=>{
+   const recoveryScope=process.env.TALA_CRECE_CATALOG_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'?createHmac('sha256',config.security.pseudonymKey).update('crece-stock-recovery:v1|'+actor+'|'+storeId).digest('hex'):null;
+   return {recoveryScope,products:page.map(p=>{
     const variants=catalog.variants.filter(v=>v.product_id===p.id).sort((a,b)=>a.id.localeCompare(b.id));
     return {productId:p.id,name:p.name,category:p.category,active:p.is_active,variants:variants.slice(0,20).map(v=>{
      if(!('branch_stock_enabled' in v)||typeof v.branch_stock_enabled!=='boolean')throw new IntegrationError('M11_CRECE_CATALOG_SOURCE_INVALID');
