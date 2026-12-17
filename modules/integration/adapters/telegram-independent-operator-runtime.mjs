@@ -28,6 +28,8 @@ export async function readReviewedOperatorManifest(env){
 export async function openReviewedFoodOperatorPort(env,config){
  const {credentialMode,data}=await readReviewedOperatorManifest(env);
  if(credentialMode)return createReviewedOperatorLoginPort(env,config,data);
+ // Crece requires current credential-mode MFA, not imported operator sessions.
+ if(config.creceOwnerGateway!==undefined||env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==undefined)deny();
  const entries=new Map(),tokens=new Set(),now=Date.now();
  for(const e of data){
   if(!e||typeof e!=='object'||!['merchant','driver'].includes(e.role)||typeof e.telegramId!=='string'||!config.allowed.has(e.telegramId)||entries.has(e.telegramId)||!hex.test(e.sessionToken??'')||!/^[A-Za-z0-9_-]{43}$/.test(e.m4SessionToken??'')||!Number.isSafeInteger(e.expiresAt)||e.expiresAt<=now||e.expiresAt>now+43200000||tokens.has(e.sessionToken)||tokens.has(e.m4SessionToken))deny();
@@ -87,11 +89,11 @@ export async function createReviewedOperatorLoginPort(env,config,data){
   const {createCreceOwnerBridgeLab}=await import('./crece-owner-bridge-lab.ts');
   const bridge=createCreceOwnerBridgeLab(config.creceOwnerGateway,async initData=>{
    if(env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==creceApproval)deny();
-   const {proof}=proofFor(initData,'merchant');
+   const {key,proof}=proofFor(initData,'merchant');
    const actor=await requireMfa(proof);
    const scope=await readTelegramIndependentOperatorLab(c,proof);
    const current=proofFor(initData,'merchant').proof;
-   if(scope.role!=='merchant'||scope.storeId!==proof.storeId||scope.branchId!==proof.branchId||actor.userId!==entries.get(String(verifyInitData(initData,{token:c.botToken,allowed:c.allowed}).id))?.m4UserId||current.m4SessionToken!==proof.m4SessionToken||current.sessionToken!==proof.sessionToken)deny();
+   if(scope.role!=='merchant'||scope.storeId!==proof.storeId||scope.branchId!==proof.branchId||actor.userId!==entries.get(key)?.m4UserId||current.m4SessionToken!==proof.m4SessionToken||current.sessionToken!==proof.sessionToken)deny();
    return {role:'merchant',sessionToken:proof.m4SessionToken,storeId:scope.storeId};
   },env);
   creceOwner=async(initData,action,payload)=>{
