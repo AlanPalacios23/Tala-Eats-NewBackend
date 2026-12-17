@@ -2001,3 +2001,37 @@ test('Crece digital branch overview shows authoritative stock counts and clears 
  assert.equal(detail.children.length,0);
  assert.match(panel.children[1].textContent,/No pudimos verificar/);
 });
+
+
+test('Crece catalog reads canonical variant price and distinguishes branch inventory',async()=>{
+ const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  setAttribute(){}
+ }
+ const root=new Element('main'),window={},requests=[];let denied=false;
+ const fetch=async(path,options)=>{
+  assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);requests.push(p);
+  const result=p.action==='status'?{status:'approved',founderSeatGranted:true,marketingOptIn:false}:p.action==='list-assistance'?[]:{commercialReady:false,financialWrites:false,sourceMayBeTruncated:true,nextCursor:null,products:[{name:'Tacos',active:true,variantsTruncated:false,variants:[{name:'Orden',priceMinor:'5000',active:true,stockMode:'shared',sharedStock:4},{name:'Especial',priceMinor:'7000',active:true,stockMode:'branch',sharedStock:null}]}]};
+  return {ok:!(denied&&p.action==='catalog-details'),json:async()=>({testOnly:true,commercialReady:false,result})};
+ };
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout});
+ window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const panel=root.children[0],detail=panel.children[2];
+ const find=label=>detail.children.find(x=>x.textContent===label);
+ await find('Consultar productos y precios').onclick();
+ assert.deepEqual(requests.at(-1).body,{afterProductId:null});
+ assert.ok(find('Mi catálogo'));
+ assert.ok(find('La fuente alcanzó su límite de consulta. El catálogo puede estar incompleto.'));
+ const card=detail.children.find(x=>x.tag==='article');
+ assert.ok(card.children.some(x=>x.textContent.includes('50.00')&&x.textContent.includes('Existencias compartidas: 4')));
+ assert.ok(card.children.some(x=>x.textContent.includes('Inventario por sucursal: consulta disponibilidad')));
+ await find('Volver a mis solicitudes').onclick();denied=true;
+ await find('Consultar productos y precios').onclick();
+ assert.equal(detail.children.length,0);
+ assert.match(panel.children[1].textContent,/No pudimos verificar/);
+});
