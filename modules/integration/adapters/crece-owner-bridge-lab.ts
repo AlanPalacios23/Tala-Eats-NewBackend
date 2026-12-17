@@ -86,6 +86,11 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    if((await gate.readMyStatus(scope)).status!=='approved')return denied();
    return gate.adjustOwnerBranchStock({...scope,branchId:validUuid(payload.branchId),variantId:validUuid(payload.variantId),operationId:validUuid(payload.operationId),delta:payload.delta,reason:payload.reason});
   },
+  async publicCatalogPreview(initData:unknown,payload:unknown){
+   if(!exact(payload,['afterProductId'])||(payload.afterProductId!==null&&typeof payload.afterProductId!=='string'))return denied();
+   const scope=await owner(initData);
+   return gate.previewOwnerPublicCatalog({...scope,...(payload.afterProductId===null?{}:{afterProductId:validUuid(payload.afterProductId)})});
+  },
   async profile(initData:unknown,payload:unknown){
    if(!exact(payload,[]))return denied();
    const scope=await owner(initData);
