@@ -41,9 +41,10 @@ export async function nativeFoodDiscoveryReply(raw,working,port,mode,assistant){
  if(intent.followup)return quoteVisible(intent,working,port,mode);
  if(typeof port.search!=='function')return {text:'El catálogo no está disponible. Podemos intentarlo de nuevo.'};
  if(intent.quantity>10)return {text:'Para Food puedo consultar hasta 10 unidades por producto. ¿Buscamos una cantidad menor?'};
- const context=makeNativeDiscoveryContext(intent,mode);
- if(context)working.discoveryContext=context;else delete working.discoveryContext;
  const query=intent.query||(intent.assist?await nativeDiscoveryHint(assistant,intent.profile):null);
+ // Remember the effective allowlisted category, not merely the empty recommendation intent.
+ const context=makeNativeDiscoveryContext({...intent,query:query??''},mode);
+ if(context)working.discoveryContext=context;else delete working.discoveryContext;
  if(!query){delete working.catalogChoices;return {text:(intent.profile==='breakfast'?'¡Busquemos un desayuno! ':intent.profile==='dinner'?'¡Busquemos algo para cenar! ':intent.profile==='economical'?'Busquemos opciones de buen precio. ':'¡Vamos a encontrar algo rico! ')+(intent.budgetMinor!==null?'Buscas '+intent.quantity+' unidad(es) con un presupuesto de '+money(intent.budgetMinor)+' MXN. ':'')+'¿Se te antojan tacos, hamburguesas, pizza o algo diferente?'};}
  const cart=cleanCatalogCart(working.catalogCart??[])??[];
  delete working.catalogChoices;
