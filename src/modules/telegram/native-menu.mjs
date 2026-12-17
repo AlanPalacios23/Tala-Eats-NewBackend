@@ -1,4 +1,5 @@
 // Native, read-only menu cards. All facts originate in M6, never Groq.
+import {tableDiscoveryMessage} from './native-catalog-dialogue.mjs';
 import {nativeSocialIntent,nativeSocialReply} from './native-social-dialogue.mjs';
 import {productCard,decodeCatalogPhoto as safePhoto,safeCatalogCaption} from './native-product-card.mjs';
 import {nativePromotionIntent,nativePromotionReply} from './native-promotion-guidance.mjs';
@@ -166,7 +167,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
  await port.assertVisit();
  if(!intent.more){const context=makeNativeDiscoveryContext({...intent,query},scope,now);if(context&&session.nativeMemoryDisabled!==true)session.nativeTableContext=context;else delete session.nativeTableContext;}
  const heading=clean(page.restaurant?.storeName,80)+' · '+clean(page.table,80)+(intent.p3Economic?'\nOpciones económicas de la página consultada, no de todo el catálogo.':'');
- return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré una opción individual que cumpla esos criterios en esta página.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':'')+groupCombinationText(combinations,quantity)+(intent.p3Combination&&!combinations.length?'\nNo encontré una combinación verificable en esta página. Puedes buscar otros platillos.':''),menuCards:cards,reply_markup:{keyboard:[[{text:'Ver menú'},{text:'Bebidas'},{text:'Postres'}],...(hasNext?[[{text:'Más opciones'}]]:[]),...(typeof port.cartPreview==='function'?[[{text:'Mi carrito'}]]:[])],resize_keyboard:true,one_time_keyboard:true}};
+ return {text:heading+'\n'+tableDiscoveryMessage({count:cards.length,quantity,budgetMinor,hasNext,canSelect:typeof port.cartPreview==='function'})+groupCombinationText(combinations,quantity)+(intent.p3Combination&&!combinations.length?'\nNo encontré una combinación verificable en esta página. Puedes buscar otros platillos.':''),menuCards:cards,reply_markup:{keyboard:[[{text:'Ver menú'},{text:'Bebidas'},{text:'Postres'}],...(hasNext?[[{text:'Más opciones'}]]:[]),...(typeof port.cartPreview==='function'?[[{text:'Mi carrito'}]]:[])],resize_keyboard:true,one_time_keyboard:true}};
 }
 export async function sendNativeMenuReply({api,photoSender,chatId,reply}){
  // Only this host-owned rendering path can upload bounded verified local bytes.
