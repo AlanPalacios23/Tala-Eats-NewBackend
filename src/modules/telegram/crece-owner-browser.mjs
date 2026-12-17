@@ -182,6 +182,40 @@ function mountCreceOwner({root,tg}){
   }catch{if(panel.isConnected){recoveryKey=null;detail.replaceChildren();feedback.textContent='No pudimos verificar el inventario de sucursal.';}}
   finally{busy=false;refresh.disabled=false;}
  }
+ async function profile(){
+  if(busy||!panel.isConnected)return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando perfil…';
+  try{
+   const data=await call('owner-profile');
+   if(!panel.isConnected)return;
+   if(!data||typeof data.name!=='string'||typeof data.description!=='string'||typeof data.slug!=='string'||!['draft','ready','paused'].includes(data.status)||!Number.isSafeInteger(data.version)||data.version<1||data.publicPublished!==false||data.shareUrl!==null||data.commercialReady!==false||data.financialWrites!==false)throw Error('CRECE_UNAVAILABLE');
+   detail.append(node('h3','Mi perfil comercial'),node('p','Vista privada de prueba. No está publicada ni dispone de enlace o QR comercial.'));
+   detail.append(node('p','Identificador: '+data.slug),node('p','Estado interno: '+({draft:'Borrador',ready:'Preparado en prueba',paused:'Pausado'}[data.status])));
+   if(data.editable===true){
+    const name=node('input'),description=node('textarea');name.maxLength=100;description.maxLength=1000;name.value=data.name;description.value=data.description;name.setAttribute('aria-label','Nombre comercial');description.setAttribute('aria-label','Descripción comercial');
+    detail.append(node('p','Nombre comercial'),name,node('p','Descripción'),description,button('Guardar perfil',()=>{
+     const nextName=String(name.value??'').trim(),nextDescription=String(description.value??'').trim();
+     if(nextName.length<2||nextName.length>100||nextDescription.length>1000){feedback.textContent='Revisa el nombre y la descripción.';return;}
+     if(nextName===data.name&&nextDescription===data.description){feedback.textContent='No hay cambios por guardar.';return;}
+     return saveProfile({expectedVersion:data.version,name:nextName,description:nextDescription});
+    }));
+   }else detail.append(node('h3',data.name),node('p',data.description));
+   detail.append(button('Volver a mis solicitudes',load));feedback.textContent='Perfil verificado.';
+  }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar el perfil.';}}
+  finally{busy=false;refresh.disabled=false;}
+ }
+ async function saveProfile(body){
+  if(busy||!panel.isConnected)return;
+  if(!globalThis.confirm('¿Confirmas modificar el perfil privado del restaurante? No se publicará.'))return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Guardando perfil…';let confirmed=false;
+  try{
+   const result=await call('owner-profile-save',body);
+   confirmed=result?.testOnly===true&&result?.commercialReady===false&&result?.publicPublished===false&&result?.version===body.expectedVersion+1;
+  }catch{}finally{busy=false;refresh.disabled=false;}
+  if(!panel.isConnected)return;
+  await profile();
+  if(feedback.textContent==='Perfil verificado.')feedback.textContent=confirmed?'Perfil guardado en prueba.':'Respuesta no confirmada. Revisa el perfil actualizado antes de volver a editar.';
+ }
  async function closureEditor(row){
   if(busy||!panel.isConnected)return;
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando cierres excepcionales…';
@@ -398,6 +432,7 @@ function mountCreceOwner({root,tg}){
    if(status.status==='approved'){
     detail.append(button('Consultar menú, stock y horarios',()=>branches()));
     detail.append(button('Consultar productos y precios',()=>catalog()));
+    detail.append(button('Mi perfil comercial',profile));
     const requested=new Set(list.map(item=>item.benefitId));
     for(const [benefitId,label] of Object.entries(benefits)){
      if(requested.has(benefitId)){pending.delete('benefit:'+benefitId);continue;}
