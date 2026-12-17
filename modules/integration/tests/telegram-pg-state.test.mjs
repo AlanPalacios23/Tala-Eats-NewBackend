@@ -160,3 +160,77 @@ test('P2.5 PostgreSQL state drops expired or wrong-service optional context on c
   assert.deepEqual(state.get(123456789).nativeFoodBasket.catalogCart,[]);
  }finally{await state.close();}
 });
+
+
+import {createNativeFoodEntry,NATIVE_FOOD_APPROVAL} from '../../../src/modules/telegram/native-food-entry.mjs';
+import {quoteOrder} from '../../../src/modules/orders/pricing.ts';
+test('P3.5 PostgreSQL native Food recommendation journey: current offers, combinations, coupon consultation, preference and restart',{skip:!url,timeout:30000},async()=>{
+ const env={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:url,TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:NATIVE_FOOD_APPROVAL};
+ const cfg={botId:randomInt(1000000,2000000000),token:'synthetic-recommendation-fixture',allowed:new Set(['17','18'])};
+ const onboarding={version:POLICY_MANIFEST.version,acceptedAt:Date.now(),role:'customer'};
+ const a={storeId:'00000000-0000-4000-8000-000000000001',branchId:'00000000-0000-4000-8000-000000000002',variantId:'00000000-0000-4000-8000-000000000003',name:'Tacos',label:'Orden',storeName:'Restaurante LAB',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:10};
+ const b={...a,variantId:'00000000-0000-4000-8000-000000000004',name:'Pizza',priceMinor:'8000'};
+ const cart=[{...a,quantity:2}],offers=[a,b],calls={search:[],preview:0,coupon:0,model:0};
+ const find=ref=>offers.find(o=>o.storeId===ref.storeId&&o.branchId===ref.branchId&&o.variantId===ref.variantId);
+ const price=lines=>quoteOrder({fulfillment:'pickup',lines,deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+ const port={discover:async()=>[],search:async q=>{calls.search.push(q);return q==='tacos'?[a]:q==='pizza'?[b]:[];},read:async ref=>find(ref),present:async()=>({description:'Ficha LAB'}),
+  modifierPreview:{describe:async ref=>{const o=find(ref);return {previewOnly:true,commercialReady:false,stockReserved:false,cartChanged:false,paymentConfirmed:false,version:o.version,baseUnitMinor:o.priceMinor,groups:[]};}},
+  preview:async input=>{
+   calls.preview++;
+   const lines=input.lines.map(l=>{const o=find({...input,variantId:l.variantId});return {variantId:l.variantId,expectedVersion:o.version,unitMinor:o.priceMinor,quantity:l.quantity,name:o.name+' — '+o.label};});
+   const q=price(lines.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})));
+   return {source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:input.storeId,branchId:input.branchId,lines,quote:Object.fromEntries(['policyVersion','itemsMinor','serviceFeeMinor','deliveryFeeMinor','tipMinor','totalMinor'].map(k=>[k,String(q[k])]))};
+  },
+  couponPreview:async(input,code)=>{
+   calls.coupon++;assert.equal(code,'AHORRO10');
+   const q=price(input.lines.map(l=>({unitMinor:BigInt(find({...input,variantId:l.variantId}).priceMinor),quantity:l.quantity}))),discount=(q.itemsMinor*1000n+5000n)/10000n;
+   return {code,percentBps:1000,expiresOn:'2099-12-31',remainingUsesIllustrative:2,currency:'MXN',basePolicy:q.policyVersion,financing:'platform_funded_original_fee_base',previewOnly:true,cartChanged:false,stockReserved:false,paymentConfirmed:false,commercialReady:false,redeemed:false,published:false,usageReserved:false,additionalPlatformFundingMinor:'0',itemsMinor:String(q.itemsMinor),serviceFeeMinor:String(q.serviceFeeMinor),deliveryFeeMinor:'0',tipMinor:'0',originalTotalMinor:String(q.totalMinor),discountMinor:String(discount),discountedItemsMinor:String(q.itemsMinor-discount),illustrativeTotalMinor:String(q.totalMinor-discount),illustrativeMerchantPayableMinor:String(q.merchantPayableMinor),illustrativePlatformNetMinor:String(q.platformGrossMinor-discount)};
+  }};
+ const entry=createNativeFoodEntry({env,allowed:cfg.allowed,registration:{withCustomer:async(u,work)=>work('internal')}});
+ const assistant=async()=>{calls.model++;throw Error('P3_UNEXPECTED_PROVIDER');};
+ let state=await openTelegramPostgresState(env,cfg);
+ const turn=async(id,n,text)=>{
+  const s=state.get(id),u={update_id:n,message:{text,chat:{type:'private',id},from:{id,is_bot:false}}};
+  const reply=await entry.handle(u,port,s,assistant);
+  assert.ok(reply?.text);assert.equal(await state.commit(id,n,s),true);
+  assert.deepEqual(state.get(id).nativeFoodBasket.catalogCart,id===17?cart:[]);
+  return reply;
+ };
+ try{
+  await state.commit(17,1,{role:'customer',onboarding,nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:cart}});
+  await state.commit(18,2,{role:'customer',onboarding,nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[]}});
+  await turn(17,3,'Recuerda que me gustan los tacos');
+  await turn(18,4,'Recuerda que me gusta la pizza');
+  const economic=await turn(17,5,'Compara opciones económicas para dos personas con 250 pesos');
+  assert.equal(economic.menuCards.length,2);assert.match(economic.menuCards[0].caption,/Pizza/);
+  const combination=await turn(17,6,'Combinaciones para dos personas con 200 pesos');
+  assert.match(combination.text,/Combinación 1:/);assert.match(combination.text,/\$192\.60/);
+  assert.equal(state.get(17).nativeFoodBasket.catalogChoices,undefined);assert.ok(calls.preview>0);
+  const coupon=await turn(17,7,'Consulta cupón AHORRO10');
+  assert.match(coupon.text,/Total estimado con cupón: \$194\.00/);
+  assert.equal(state.get(17).nativeFoodBasket.couponCode,undefined);assert.equal(calls.coupon,1);
+  const personal=await turn(17,8,'Recomiéndame según mis gustos para dos personas con 300 pesos');
+  assert.match(personal.text,/preferencia guardada por tacos/);assert.equal(personal.menuCards.length,1);
+  const before=state.get(17).nativeTastePreference;
+  const override=await turn(17,9,'Recomiéndame según mis gustos pero prefiero pizza con ese presupuesto');
+  assert.match(override.text,/solicitud actual de pizza/);assert.match(override.text,/Presupuesto: \$300\.00/);
+  assert.deepEqual(state.get(17).nativeTastePreference,before);
+  await state.close();state=await openTelegramPostgresState(env,cfg);
+  assert.deepEqual(state.get(17).nativeTastePreference,before);
+  assert.equal(state.get(17).nativeFoodBasket.discoveryContext.query,'pizza');
+  assert.equal(state.get(17).nativeFoodBasket.catalogChoices,undefined);
+  assert.equal(state.get(18).nativeTastePreference.query,'pizza');assert.equal(state.get(18).nativeFoodBasket.discoveryContext,undefined);
+  const other=await turn(18,10,'Recomiéndame según mis gustos con ese presupuesto');
+  assert.match(other.text,/No tengo un presupuesto vigente/);
+  const stale=state.get(17);
+  await turn(17,11,'Desactiva mi memoria');
+  assert.equal(await state.commit(17,9,stale),false);
+  await state.close();state=await openTelegramPostgresState(env,cfg);
+  assert.equal(state.get(17).nativeMemoryDisabled,true);assert.equal(state.get(17).nativeTastePreference,undefined);
+  assert.equal(state.get(17).nativeFoodBasket.discoveryContext,undefined);
+  const noTaste=await turn(17,12,'Recomiéndame según mis gustos para dos personas con 300 pesos');
+  assert.match(noTaste.text,/no tienes una preferencia guardada/i);
+  assert.equal(state.get(18).nativeTastePreference.query,'pizza');
+  assert.deepEqual(state.get(17).nativeFoodBasket.catalogCart,cart);assert.equal(state.get(17).nativeFoodBasket.couponCode,undefined);assert.equal(calls.model,0);
+ }finally{await state.close();}
+});
