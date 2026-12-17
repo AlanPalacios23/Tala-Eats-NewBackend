@@ -4,6 +4,7 @@ import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
 import {nativePromotionIntent,nativePromotionReply} from './native-promotion-guidance.mjs';
 import {nativeMemoryIntent,nativeMemoryReply} from './native-memory-privacy.mjs';
+import {personalizedTasteSearch} from './native-personalized-recommendations.mjs';
 import {nativeTasteIntent,nativeTastePlan} from './native-taste-preference.mjs';
 import {cleanNativeDiscoveryContext} from './native-discovery-context.mjs';
 import {nativeFoodDiscoveryReply} from './native-food-discovery.mjs';
@@ -182,15 +183,16 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
       if(taste&&session.nativeMemoryDisabled===true&&taste.kind==='save')return {next:current,reply:{text:'Tu memoria conversacional está desactivada. Si quieres guardar un gusto, primero di «Activa mi memoria».'}};
       if(taste){
        const plan=nativeTastePlan(taste,session.nativeMemoryDisabled===true?null:session.nativeTastePreference);
-       if(plan.reply){
+       const personalized=taste.kind==='search'?personalizedTasteSearch(taste,plan,session.nativeFoodBasket?.discoveryContext,current,session.nativeMemoryDisabled!==true):plan;
+       if(personalized.reply){
         const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
         if(taste.kind==='forget'){delete basket.discoveryContext;delete basket.catalogChoices;}
-        return {next:current,basket,p2Discovery:true,...(Object.hasOwn(plan,'update')?{tasteUpdate:plan.update}:{}),reply:plan.reply};
+        return {next:current,basket,p2Discovery:true,...(Object.hasOwn(plan,'update')?{tasteUpdate:plan.update}:{}),reply:personalized.reply};
        }
        if(!current||current==='delivery'&&!deliveryPreview||typeof port.search!=='function')return {next:current,reply:{text:'El catálogo de este servicio todavía no está disponible. Tu preferencia sigue guardada.'}};
        const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
-       const reply=await nativeFoodDiscoveryReply('muestrame '+plan.query,basket,port,current,undefined,session.nativeMemoryDisabled!==true);
-       return {next:current,basket:cleanNativeFoodBasket(basket,false,current==='delivery'),p2Discovery:true,reply:{...reply,text:'Según tu preferencia guardada por '+plan.query+':\n'+reply.text}};
+       const reply=await nativeFoodDiscoveryReply(personalized.raw,basket,port,current,undefined,session.nativeMemoryDisabled!==true);
+       return {next:current,basket:cleanNativeFoodBasket(basket,false,current==='delivery'),p2Discovery:true,reply:{...reply,text:personalized.prefix+'\n'+reply.text}};
       }
       const orderIntent=normalizeCustomerText(update.message.text).match(/^(mi pedido|estado de mi pedido|donde esta mi pedido|ver comprobante|mi comprobante|comprobante)(?: #?([a-f0-9]{8}))?$/);
       if(current&&orderRead&&orderIntent)return {next:current,reply:await orderReply(token,current,orderIntent)};
