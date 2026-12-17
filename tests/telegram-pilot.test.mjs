@@ -1845,3 +1845,32 @@ test('Crece owner HTTP is private, consent scoped, and rejects forged authority'
   assert.equal(calls,1);
  }finally{await new Promise(resolve=>server.close(resolve));for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });
+
+
+test('Crece browser panel renders verified status and clears stale data after denial',async()=>{
+ const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  setAttribute(){}
+ }
+ const root=new Element('main'),window={},requests=[];let denied=false;
+ const fetch=async(path,options)=>{
+  assert.equal(path,'/telegram/api/crece-owner');const payload=JSON.parse(options.body);requests.push(payload);
+  const result=payload.action==='status'?{status:'approved',founderSeatGranted:true,marketingOptIn:false}:[{benefitId:'fotos',status:'in_progress'}];
+  return {ok:!denied,json:async()=>({testOnly:true,commercialReady:false,result})};
+ };
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout});
+ window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const panel=root.children[0],detail=panel.children[2],refresh=panel.children[3];
+ assert.deepEqual(requests.map(x=>x.action),['status','list-assistance']);
+ assert.ok(requests.every(x=>Object.keys(x).sort().join(',')==='action,body,initData'));
+ assert.ok(detail.children.some(x=>x.textContent==='Afiliación aprobada en prueba'));
+ assert.ok(detail.children.some(x=>x.textContent==='Fotografías · En proceso'));
+ denied=true;await refresh.onclick();
+ assert.equal(detail.children.length,0);
+ assert.match(panel.children[1].textContent,/No pudimos verificar/);
+});
