@@ -1874,3 +1874,50 @@ test('Crece browser panel renders verified status and clears stale data after de
  assert.equal(detail.children.length,0);
  assert.match(panel.children[1].textContent,/No pudimos verificar/);
 });
+
+
+test('Crece owner actions use explicit requests, reconcile uncertain outcomes, and preserve operation identity',async()=>{
+ const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  setAttribute(){}
+ }
+ const root=new Element('main'),window={},requests=[];let opted=false,approved=true,failOnce=true,seq=0;const recorded=[];
+ const fetch=async(path,options)=>{
+  assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);requests.push(p);
+  let result;
+  if(p.action==='status')result={status:approved?'approved':'interested',founderSeatGranted:approved,marketingOptIn:opted};
+  else if(p.action==='list-assistance')result=recorded;
+  else if(p.action==='marketing-preference'){opted=p.body.marketingOptIn;result={marketingOptIn:opted};}
+  else if(p.action==='request-assistance'){
+   if(failOnce){failOnce=false;throw Error('network');}
+   recorded.push({benefitId:p.body.benefitId,status:'requested'});
+   result={requestId:'request-1',status:'requested'};
+  }else throw Error('unexpected action');
+  return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
+ };
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout,crypto:{randomUUID:()=> 'operation-'+(++seq)}});
+ window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const panel=root.children[0],detail=panel.children[2],refresh=panel.children[3];
+ const find=label=>detail.children.find(x=>x.textContent===label);
+ assert.equal(detail.children.filter(x=>x.tag==='button'&&x.textContent.startsWith('Solicitar ')).length,7);
+ assert.equal(requests.filter(x=>x.action==='request-assistance').length,0);
+ await find('Solicitar Fotografías').onclick();
+ assert.match(panel.children[1].textContent,/No se pudo confirmar/);
+ await find('Solicitar Fotografías').onclick();
+ const submissions=requests.filter(x=>x.action==='request-assistance');
+ assert.equal(submissions.length,2);
+ assert.equal(submissions[0].body.operationId,submissions[1].body.operationId);
+ assert.equal(find('Solicitar Fotografías'),undefined);
+ assert.ok(find('Fotografías · Solicitado'));
+ await find('Autorizar comunicaciones comerciales').onclick();
+ assert.ok(find('Retirar autorización comercial'));
+ await find('Retirar autorización comercial').onclick();
+ assert.ok(find('Autorizar comunicaciones comerciales'));
+ approved=false;await refresh.onclick();
+ assert.equal(detail.children.filter(x=>x.tag==='button'&&x.textContent.startsWith('Solicitar ')).length,0);
+});
