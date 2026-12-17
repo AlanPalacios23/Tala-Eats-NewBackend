@@ -183,7 +183,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
       if((current==='pickup'||current==='delivery'&&deliveryPreview)&&typeof port.search==='function'){
        const discoveryBasket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
        const discovery=await nativeFoodDiscoveryReply(update.message.text,discoveryBasket,port,current,assistant);
-       if(discovery)return {next:current,basket:cleanNativeFoodBasket(discoveryBasket,false,current==='delivery'),reply:{...discovery,reply_markup:keyboard}};
+       if(discovery)return {next:current,basket:cleanNativeFoodBasket(discoveryBasket,false,current==='delivery'),reply:{...discovery,reply_markup:current==='delivery'?{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}:keyboard}};
       }
       if(current==='delivery'&&deliveryPreview){
        const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,true)??{catalogCart:[]};
