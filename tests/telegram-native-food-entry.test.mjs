@@ -990,3 +990,24 @@ test('P6.4 private acceptance ledger cannot convert synthetic or incomplete resu
  assert.equal(reviewPrivateEvidence(failed,sha).reviewReady,false);
  assert.equal(reviewPrivateEvidence(failed,sha).commercialReady,false);
 });
+
+
+import {auditReleaseEvidence,REQUIRED_CI} from '../src/modules/telegram/release-evidence-audit.mjs';
+test('P6.5 exact SHA and distinct six CI workflows are mandatory; offline evidence never grants GO',()=>{
+ const sha='a'.repeat(40);
+ const ci={source:sha,runs:REQUIRED_CI.map((name,i)=>({name,id:i+1,headSha:sha,status:'completed',conclusion:'success'}))};
+ const remote={source:sha,environment:'private-test',livePayments:false,payouts:false,cases:PRIVATE_CASES.map(id=>({id,status:'PASS',evidenceDigest:'b'.repeat(64)}))};
+ const complete=auditReleaseEvidence(sha,ci,remote);
+ assert.equal(complete.ciRecordedPass,6);assert.equal(complete.remoteRecordedPass,15);assert.equal(complete.reviewReady,true);
+ for(const k of ['commercialReady','livePayments','payouts','ciVerified','remoteVerified'])assert.equal(complete[k],false);
+ assert.equal(complete.decision,'NO_GO');assert.ok(complete.blockers.includes('EXPLICIT_RELEASE_AUTHORIZATION_REQUIRED'));
+ const missing=auditReleaseEvidence(sha,ci);assert.equal(missing.remoteRecordedPass,0);assert.equal(missing.reviewReady,false);
+ const pending=auditReleaseEvidence(sha,{...ci,runs:ci.runs.map((v,i)=>i===0?{...v,status:'in_progress',conclusion:null}:v)},remote);
+ assert.equal(pending.ciRecordedPass,5);assert.ok(pending.blockers.includes('CI_NOT_ALL_SUCCESS'));
+ for(const bad of [{...ci,source:'c'.repeat(40)},{...ci,runs:ci.runs.slice(1)},{...ci,runs:ci.runs.map((v,i)=>i===0?{...v,headSha:'c'.repeat(40)}:v)},{...ci,runs:ci.runs.map((v,i)=>i===0?ci.runs[1]:v)},{...ci,runs:ci.runs.map((v,i)=>i===0?{...v,status:'in_progress'}:v)},{...ci,runs:ci.runs.map((v,i)=>i===0?{...v,id:2}:v)}]){
+  const rejected=auditReleaseEvidence(sha,bad,remote);assert.equal(rejected.ciRecordedPass,0);assert.equal(rejected.decision,'NO_GO');assert.ok(rejected.blockers.includes('CI_EVIDENCE_INVALID'));
+ }
+ assert.equal(auditReleaseEvidence(sha,ci,{...remote,payouts:true}).reviewReady,false);
+ const failed=auditReleaseEvidence(sha,{...ci,runs:ci.runs.map((v,i)=>i===0?{...v,conclusion:'failure'}:v)},remote);
+ assert.equal(failed.ciRecordedPass,5);assert.equal(failed.decision,'NO_GO');assert.equal(failed.reviewReady,false);
+});
