@@ -76,9 +76,12 @@ export function createGroqAssistant(key,fetcher=fetch){
    const reader=r.body?.getReader();if(!reader)return null;
    const chunks=[];let size=0;
    try{while(true){const p=await reader.read();if(p.done)break;size+=p.value.byteLength;if(size>16384){await reader.cancel();return null;}chunks.push(p.value);}}finally{reader.releaseLock();}
-   const c=JSON.parse(Buffer.concat(chunks).toString()).choices?.[0];
-   if(c?.finish_reason!=='stop'||c.message?.role!=='assistant'||c.message.tool_calls?.length)return null;
-   const v=JSON.parse(c.message.content);
+   const envelope=JSON.parse(Buffer.concat(chunks).toString());
+   if(!Array.isArray(envelope?.choices)||envelope.choices.length!==1)return null;
+   const c=envelope.choices[0],m=c?.message;
+   if(c?.finish_reason!=='stop'||m?.role!=='assistant'||(m.tool_calls!=null&&(!Array.isArray(m.tool_calls)||m.tool_calls.length!==0))||m.function_call!=null||m.refusal||typeof m.content!=='string'||m.content.length>1024)return null;
+   const v=JSON.parse(m.content);
+   if(!v||typeof v!=='object'||Array.isArray(v))return null;
    if(catalogConnected&&v&&typeof v==='object'&&!Array.isArray(v)){
     if(Object.keys(v).length===2&&v.intent==='search'&&catalogQueries.has(v.query))return {intent:'search',query:v.query};
     if(Object.keys(v).length===1&&['cart','account','orders'].includes(v.intent))return {intent:v.intent};
