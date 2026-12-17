@@ -3,7 +3,7 @@ function mountCreceOwner({root,tg}){
  const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
  const panel=node('article');panel.className='panel crece-owner';
  const feedback=node('p','Consulta tu afiliación y tus solicitudes.');feedback.setAttribute('role','status');feedback.setAttribute('aria-live','polite');
- const detail=node('div');let busy=false;const pending=new Map();
+ const detail=node('div');let busy=false;const pending=new Map(),pendingStock=new Map();
  const labels={not_requested:'Sin solicitud',interested:'En revisión',approved:'Afiliación aprobada en prueba',declined:'Solicitud no aprobada'};
  const benefits={alta:'Alta y configuración',fotos:'Fotografías',kit:'Kit comercial',destacado:'Visibilidad destacada',redes:'Redes sociales',comisiones:'Asesoría de comisiones',soporte:'Soporte'};
  const states={requested:'Solicitado',in_progress:'En proceso',reported_completed:'Reportado como completado',declined:'No aprobado'};
@@ -39,6 +39,28 @@ function mountCreceOwner({root,tg}){
   await load();
   if(panel.isConnected&&feedback.textContent==='Información verificada.')feedback.textContent=confirmed?message:'No se pudo confirmar la respuesta. Revisa el estado actualizado antes de intentar nuevamente.';
  }
+ async function writeCatalog(action,body,afterProductId){
+  if(busy||!panel.isConnected)return;
+  if(!globalThis.confirm('¿Confirmas este cambio de catálogo en el entorno privado de prueba?'))return;
+  if(action==='catalog-stock'){
+   if(!pendingStock.has(body.variantId)){
+    if(typeof globalThis.crypto?.randomUUID!=='function'){feedback.textContent='No se pudo generar una operación segura.';return;}
+    pendingStock.set(body.variantId,{...body,operationId:globalThis.crypto.randomUUID()});
+   }
+   body=pendingStock.get(body.variantId);
+  }
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Guardando cambio…';
+  let confirmed=false;
+  try{
+   const result=await call(action,body);
+   if(action==='catalog-price')confirmed=result?.testOnly===true&&result?.commercialReady===false&&result?.id===body.variantId&&result?.priceCents===body.priceCents&&result?.version===body.expectedVersion+1;
+   else confirmed=result?.testOnly===true&&result?.commercialReady===false&&typeof result.id==='string'&&typeof result.replayed==='boolean'&&Number.isSafeInteger(result.before)&&Number.isSafeInteger(result.after)&&result.after-result.before===body.delta;
+   if(confirmed&&action==='catalog-stock')pendingStock.delete(body.variantId);
+  }catch{}finally{busy=false;refresh.disabled=false;}
+  if(!panel.isConnected)return;
+  await catalog(afterProductId);
+  if(feedback.textContent==='Catálogo verificado.')feedback.textContent=confirmed?'Cambio registrado. Consulta el valor actualizado.':action==='catalog-stock'?'Respuesta no confirmada. Solo reintenta la misma operación de inventario; no registres otra hasta resolverla.':'Respuesta no confirmada. Revisa el precio actualizado antes de volver a cambiarlo.';
+ }
  async function catalog(afterProductId=null){
   if(busy||!panel.isConnected)return;
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando catálogo…';
@@ -57,6 +79,32 @@ function mountCreceOwner({root,tg}){
      if(!v||typeof v.name!=='string'||typeof v.active!=='boolean'||typeof v.priceMinor!=='string'||!/^[0-9]{1,12}$/.test(v.priceMinor)||!['shared','branch','untracked'].includes(v.stockMode)||(v.stockMode==='shared'?!(Number.isSafeInteger(v.sharedStock)&&v.sharedStock>=0):v.sharedStock!==null))throw Error('CRECE_UNAVAILABLE');
      const stock=v.stockMode==='shared'?'Existencias compartidas: '+v.sharedStock:v.stockMode==='branch'?'Inventario por sucursal: consulta disponibilidad':'Sin seguimiento de existencias';
      card.append(node('p',v.name+' · '+money.format(Number(v.priceMinor)/100)+' · '+(v.active?'Activa':'Inactiva')+' · '+stock));
+     if(data.editable===true&&p.active&&v.active){
+      if(typeof v.variantId!=='string'||!/^[0-9a-f-]{36}$/i.test(v.variantId)||!Number.isSafeInteger(v.version)||v.version<1)throw Error('CRECE_UNAVAILABLE');
+      const prior=pendingStock.get(v.variantId);
+      if(prior){
+       card.append(node('p','Ajuste de inventario sin confirmación: '+prior.delta+' ('+prior.reason+').'),button('Reintentar el mismo ajuste',()=>writeCatalog('catalog-stock',prior,afterProductId)));
+       continue;
+      }
+      const price=node('input');price.type='text';price.inputMode='decimal';price.setAttribute('aria-label','Nuevo precio de '+v.name+' en MXN');price.value=(Number(v.priceMinor)/100).toFixed(2);
+      card.append(price,button('Guardar precio',()=>{
+       const value=String(price.value??'').trim();
+       if(!/^[0-9]{1,7}([.][0-9]{1,2})?$/.test(value)){feedback.textContent='Ingresa un precio válido con hasta dos decimales.';return;}
+       const [whole,fraction='']=value.split('.'),priceCents=Number(whole)*100+Number(fraction.padEnd(2,'0'));
+       if(priceCents<1||priceCents>100000000||priceCents===Number(v.priceMinor)){feedback.textContent='Ingresa un precio diferente y válido.';return;}
+       return writeCatalog('catalog-price',{variantId:v.variantId,expectedVersion:v.version,priceCents},afterProductId);
+      }));
+      if(v.stockMode==='shared'){
+       const delta=node('input');delta.type='number';delta.step='1';delta.setAttribute('aria-label','Cambio de unidades de '+v.name);
+       const reason=node('select');reason.setAttribute('aria-label','Motivo del ajuste');
+       for(const [value,label] of [['restock','Reposición'],['correction','Corrección'],['waste','Merma']]){const option=node('option',label);option.value=value;reason.append(option);}
+       card.append(delta,reason,button('Registrar ajuste de inventario',()=>{
+        const change=Number(delta.value),why=reason.value;
+        if(!Number.isSafeInteger(change)||change===0||Math.abs(change)>1000000||!['restock','correction','waste'].includes(why)||(why==='restock'&&change<0)||(why==='waste'&&change>0)||v.sharedStock+change<0){feedback.textContent='Revisa las unidades y el motivo del ajuste.';return;}
+        return writeCatalog('catalog-stock',{variantId:v.variantId,delta:change,reason:why},afterProductId);
+       }));
+      }
+     }
     }
     if(p.variantsTruncated)card.append(node('p','Solo se muestran las primeras 20 variantes.'));
     detail.append(card);
