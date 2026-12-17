@@ -457,7 +457,7 @@ test('first contact gates every intent, explicit policy acceptance and signed Mi
   const view=(subject,space='customer',initData=signedMiniData(token,subject))=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData,space})});
   assert.match((await say('hola')).text,/Bienvenido a TALA EATS/);
   assert.match((await say('quiero tacos')).text,/Términos de la demostración/);
-  assert.match((await say('role:merchant')).text,/piloto privado/);
+  assert.match((await say('role:merchant')).text,/alta comercial y los cobros todavía no están habilitados/);
   assert.equal(calls,0);
   assert.equal((await view(id)).status,403);
   assert.match((await say('onboard:privacy')).text,/seudonimizado/);
