@@ -908,6 +908,11 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
   await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
   try{
    const client=createCreceLabClient('http://127.0.0.1:'+(http.address() as AddressInfo).port);
+   const ownerBridge=createCreceOwnerBridgeLab(gate,async proof=>{
+    if(proof==='owner')return {role:'merchant',sessionToken:owner.session,storeId};
+    if(proof==='stranger')return {role:'merchant',sessionToken:stranger.session,storeId};
+    throw new IntegrationError('M11_CRECE_OWNER_BRIDGE_DENIED');
+   },{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false'});
    const benefits=['alta','fotos','kit','destacado','redes','comisiones','soporte'] as const;
    for(const benefitId of benefits){
     const req=await client.call('requestAssistance',owner.session,{storeId,operationId:uid(),benefitId});
@@ -915,11 +920,15 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
     await client.call('reviewAssistance',admin.session,{requestId:req.requestId,operationId:uid(),status:'reported_completed',note:'Entrega reportada en LAB',evidenceSha256:'b'.repeat(64)});
     const response={storeId,requestId:req.requestId,operationId:uid(),decision:benefitId==='soporte'?'disputed' as const:'accepted' as const,
      ...(benefitId==='soporte'?{note:'Falta resolver incidencia'}:{})};
-    const result=await client.call('respondToAssistance',owner.session,response);
+    const {storeId:discard,...body}=response;
+    const payload={...body,note:response.note??''};
+    const result=await ownerBridge.respondAssistance('owner',payload);
+    await assert.rejects(ownerBridge.respondAssistance('owner',{...payload,storeId:discard}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
     assert.equal(result.decision,response.decision);assert.equal(result.commerceActivated,false);
     if(benefitId==='alta'){
      assert.equal((await client.call('respondToAssistance',owner.session,response)).replayed,true);
-     await assert.rejects(client.call('respondToAssistance',stranger.session,response),isErr('M11_CRECE_OWNER_REQUIRED'));
+     await assert.rejects(ownerBridge.respondAssistance('stranger',payload),isErr('M11_CRECE_OWNER_REQUIRED'));
+     await assert.rejects(ownerBridge.respondAssistance('owner',{...payload,decision:'disputed',note:'x'}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
     }
    }
    const list=await client.call('listMyAssistance',owner.session,{storeId});
@@ -935,7 +944,10 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
    assert.equal((await client.call('listMyAssistance',owner.session,{storeId})).find(x=>x.benefitId==='soporte')?.remediationState,'awaiting_owner');
    const acceptance={storeId,requestId:support.requestId,operationId:uid(),decision:'accepted' as const};
    await assert.rejects(client.call('respondToRemediation',stranger.session,acceptance),isErr('M11_CRECE_OWNER_REQUIRED'));
-   assert.equal((await client.call('respondToRemediation',owner.session,acceptance)).decision,'accepted');
+   const {storeId:ignored,...acceptanceBody}=acceptance;
+   assert.equal(ignored,storeId);
+   assert.equal((await ownerBridge.respondRemediation('owner',{...acceptanceBody,note:''})).decision,'accepted');
+   await assert.rejects(ownerBridge.respondRemediation('stranger',{...acceptanceBody,note:''}),isErr('M11_CRECE_OWNER_REQUIRED'));
    assert.equal((await client.call('respondToRemediation',owner.session,acceptance)).replayed,true);
    const final=await client.call('readMyAssistanceTimeline',owner.session,{storeId,requestId:support.requestId});
    assert.equal(final.ownerResponse?.decision,'disputed');assert.equal(final.remediation?.decision,'accepted');

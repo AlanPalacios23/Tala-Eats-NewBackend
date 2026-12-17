@@ -105,6 +105,8 @@ export async function createReviewedOperatorLoginPort(env,config,data){
     case 'list-assistance':return bridge.listAssistance(initData,payload);
     case 'marketing-preference':return bridge.updateMarketingPreference(initData,payload);
     case 'assistance-timeline':return bridge.assistanceTimeline(initData,payload);
+    case 'respond-assistance':return bridge.respondAssistance(initData,payload);
+    case 'respond-remediation':return bridge.respondRemediation(initData,payload);
     default:return deny();
    }
   };

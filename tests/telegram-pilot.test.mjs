@@ -1921,3 +1921,48 @@ test('Crece owner actions use explicit requests, reconcile uncertain outcomes, a
  approved=false;await refresh.onclick();
  assert.equal(detail.children.filter(x=>x.tag==='button'&&x.textContent.startsWith('Solicitar ')).length,0);
 });
+
+
+test('Crece owner reviews timeline evidence and explicitly accepts or disputes',async()=>{
+ const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  setAttribute(){}
+ }
+ const root=new Element('main'),window={},requests=[],requestId='00000000-0000-4000-8000-000000000001';
+ let decision=null,remediation=null;
+ const fetch=async(path,options)=>{
+  assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);requests.push(p);let result;
+  if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
+  else if(p.action==='list-assistance')result=[{requestId,benefitId:'fotos',status:'reported_completed'}];
+  else if(p.action==='assistance-timeline')result={requestId,benefitId:'fotos',events:[{status:'reported_completed',note:'Entrega reportada',evidenceRecorded:true}],ownerResponse:decision?{decision}:null,remediation};
+  else if(p.action==='respond-assistance'){decision=p.body.decision;result={requestId,decision,commerceActivated:false};}
+  else if(p.action==='respond-remediation'){remediation.decision=p.body.decision;result={requestId,decision:p.body.decision,commerceActivated:false};}
+  else throw Error('unexpected action');
+  return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
+ };
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout,crypto:{randomUUID:()=>requestId}});
+ window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const panel=root.children[0],detail=panel.children[2];
+ const find=label=>detail.children.find(x=>x.textContent===label);
+ await find('Ver historial: Fotografías').onclick();
+ assert.ok(find('Reportado como completado · Entrega reportada · Evidencia registrada'));
+ assert.equal(requests.filter(x=>x.action==='respond-assistance').length,0);
+ await find('Solicitar aclaración').onclick();
+ assert.match(panel.children[1].textContent,/8 caracteres/);
+ detail.children.find(x=>x.tag==='textarea').value='Faltan las fotos del menú';
+ await find('Solicitar aclaración').onclick();
+ assert.equal(decision,'disputed');
+ await find('Ver historial: Fotografías').onclick();
+ assert.ok(find('Entrega en aclaración'));assert.equal(find('Aceptar entrega'),undefined);
+ remediation={note:'Fotos corregidas',decision:null};
+ await find('Volver a mis solicitudes').onclick();
+ await find('Ver historial: Fotografías').onclick();
+ await find('Aceptar entrega').onclick();
+ assert.equal(remediation.decision,'accepted');
+ assert.deepEqual(requests.filter(x=>x.action.startsWith('respond-')).map(x=>x.action),['respond-assistance','respond-remediation']);
+});
