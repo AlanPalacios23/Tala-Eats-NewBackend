@@ -194,7 +194,7 @@ function mountCreceOwner({root,tg}){
    const format=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
    for(const slot of data.slots){
     if(!slot||!Number.isInteger(slot.weekday)||slot.weekday<0||slot.weekday>6||!Number.isInteger(slot.openMinute)||slot.openMinute<0||slot.openMinute>=1440||!Number.isInteger(slot.closeMinute)||slot.closeMinute<0||slot.closeMinute>=1440||typeof slot.closesNextDay!=='boolean'||(slot.closesNextDay?slot.closeMinute>slot.openMinute:slot.closeMinute<=slot.openMinute)||byDay[slot.weekday].length>=4)throw Error('CRECE_UNAVAILABLE');
-    byDay[slot.weekday].push(format(slot.openMinute)+'-'+format(slot.closeMinute));
+    byDay[slot.weekday].push(format(slot.openMinute)+'-'+format(slot.closesNextDay&&slot.closeMinute===0?1440:slot.closeMinute));
    }
    detail.append(node('h3','Horarios · '+row.name),node('p','Hora local: Ciudad de México. '+(data.availability.isOpen?'Dentro de disponibilidad':'No disponible actualmente')+'. No garantiza capacidad ni cancela pedidos.'));
    const fields=[];
