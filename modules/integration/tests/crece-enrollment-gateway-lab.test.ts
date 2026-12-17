@@ -966,7 +966,8 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
     const page=await fetch(origin+'/admin-lab/',{headers:{cookie:'tala_admin_lab='+admin.session}});
     assert.equal(page.status,200);assert.match(await page.text(),/crece-admin-title/);
     const script=await fetch(origin+'/admin-lab/crece.js',{headers:{cookie:'tala_admin_lab='+admin.session}});
-    assert.equal(script.status,200);assert.match(await script.text(),/Registrar corrección/);
+    assert.equal(script.status,200);const browserSource=await script.text();assert.match(browserSource,/Registrar corrección/);
+    const {Script}=await import('node:vm');assert.doesNotThrow(()=>new Script(browserSource));
     const unauthorized=await fetch(origin+'/admin-lab/crece.js',{headers:{cookie:'tala_admin_lab='+owner.session}});
     assert.equal(unauthorized.status,401);
     const inbox=await send('assistance',{limit:1},admin.session);assert.equal(inbox.status,200);
