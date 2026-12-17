@@ -179,7 +179,15 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
      const {openReviewedFoodOperatorPort}=await import('./telegram-independent-operator-runtime.mjs');
      let trackingRoute;
      if(deliveryConfig&&env.TALA_NATIVE_FOOD_ROAD_TARIFF_APPROVAL){const {createLocalOsrmRouteLab}=await import('./local-osrm-route-lab.ts');trackingRoute={locationsPool:deliveryConfig.locationsPool,cipher:deliveryConfig.locationCipher,route:createLocalOsrmRouteLab({port:Number(env.TELEGRAM_NATIVE_FOOD_ROAD_OSRM_PORT)})};}
-     operator=await openReviewedFoodOperatorPort(env,{...planConfig,trackingRoute,financePool,photoRoot:env.TELEGRAM_MEDIA_ROOT});
+     let creceOwnerGateway;
+     if(env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==undefined){
+      const kid=env.TELEGRAM_CRECE_M9_KEY_ID,signing=env.TELEGRAM_CRECE_M9_SIGNING_KEY,pseudonym=env.TELEGRAM_CRECE_M9_PSEUDONYM_KEY;
+      if(env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_CRECE_OWNER_ONLY'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||!env.TELEGRAM_MINIAPP_URL||!/^[a-zA-Z0-9_-]{1,32}$/.test(kid??'')||!/^[a-f0-9]{64}$/.test(signing??'')||!/^[a-f0-9]{64}$/.test(pseudonym??'')||signing===pseudonym)throw Error('TELEGRAM_CRECE_CONFIG_DENIED');
+      const securityPool=await connect(env.TELEGRAM_CRECE_M9_DB_URL,'tala_security_v2_test');
+      const {createCreceEnrollmentLab}=await import('./crece-enrollment-gateway-lab.ts');
+      creceOwnerGateway=createCreceEnrollmentLab({...planConfig,security:{pool:securityPool,keyring:{[kid]:Buffer.from(signing,'hex')},pseudonymKey:Buffer.from(pseudonym,'hex')},grantKeyId:kid});
+     }
+     operator=await openReviewedFoodOperatorPort(env,{...planConfig,trackingRoute,financePool,photoRoot:env.TELEGRAM_MEDIA_ROOT,...(creceOwnerGateway?{creceOwnerGateway}:{})});
     }
     const {openTableSettlement}=await import('./dine-in-telegram-settlement.mjs');
     const qrKey=env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY'&&/^[a-f0-9]{64}$/.test(env.TELEGRAM_DINE_IN_QR_KEY??'')?Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex'):undefined;
@@ -359,6 +367,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
   if(dispatchRequested&&(!settlement||!deliveryCheckout))throw Error('M11_NATIVE_DISPATCH_DISABLED');
   if(deliveryHeldRequested&&(!settlement||!deliveryCheckout))throw Error('M11_NATIVE_DELIVERY_HELD_WORKER_DISABLED');
   if(orderReadRequested&&(!orderRead||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
+  if(env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==undefined&&typeof operator?.runCreceOwner!=='function')throw Error('TELEGRAM_CRECE_CONFIG_DENIED');
   if(env.TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL&&(!operator||!env.TELEGRAM_MINIAPP_URL||!deliveryCheckout||!pickupCheckout))throw Error('TELEGRAM_INDEPENDENT_FOOD_OPERATOR_DISABLED');
   const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout,orderRead,handoffPin}):null;
   if(foodNoticesRequested&&(!notifyFoodOrders||!settlement))throw Error('TELEGRAM_NATIVE_FOOD_NOTICES_DISABLED');
