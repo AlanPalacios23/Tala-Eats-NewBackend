@@ -120,12 +120,12 @@
       "mode": "dir",
       "commit": "none",
       "path": "modules/integration/adapters/telegram-native-identity-runtime.mjs",
-      "line": 185,
+      "line": 193,
       "startColumn": 12,
       "endColumn": 58,
-      "endLine": 185,
+      "endLine": 193,
       "rule": "generic-api-key",
-      "blob": "616370709b3ec56faad5479e5ee403f1a2e5d410",
+      "blob": "6b21672ca4cbc2979bb5f760130e352234595ac0",
       "kind": "environment-reference"
     },
     {
@@ -327,6 +327,54 @@
       "blob": "b28b571a93104a4d0698567c4bb3dba7d0277a9a",
       "kind": "operation-identifier",
       "value": "m11-ownership-"
+    },
+    {
+      "mode": "dir",
+      "commit": "none",
+      "path": "modules/integration/adapters/telegram-native-identity-runtime.mjs",
+      "line": 184,
+      "startColumn": 55,
+      "endColumn": 134,
+      "endLine": 184,
+      "rule": "generic-api-key",
+      "blob": "6b21672ca4cbc2979bb5f760130e352234595ac0",
+      "kind": "crece-m9-env-reference"
+    },
+    {
+      "mode": "git",
+      "commit": "130f193118f796fda66aaa2c4e9ea4fab567c432",
+      "path": "modules/integration/adapters/telegram-native-identity-runtime.mjs",
+      "line": 184,
+      "startColumn": 55,
+      "endColumn": 134,
+      "endLine": 184,
+      "rule": "generic-api-key",
+      "blob": "6b21672ca4cbc2979bb5f760130e352234595ac0",
+      "kind": "crece-m9-env-reference"
+    },
+    {
+      "mode": "dir",
+      "commit": "none",
+      "path": "docs/CRECE-V1-TELEGRAM-INTEGRATION.md",
+      "line": 43,
+      "startColumn": 517,
+      "endColumn": 579,
+      "endLine": 43,
+      "rule": "generic-api-key",
+      "blob": "de3e8a626b751f742218e1f8e1803b486369d135",
+      "kind": "crece-m9-env-reference"
+    },
+    {
+      "mode": "git",
+      "commit": "ea1a6135c21b4b64ee41743f8482d73eecd78d39",
+      "path": "docs/CRECE-V1-TELEGRAM-INTEGRATION.md",
+      "line": 43,
+      "startColumn": 517,
+      "endColumn": 579,
+      "endLine": 43,
+      "rule": "generic-api-key",
+      "blob": "de3e8a626b751f742218e1f8e1803b486369d135",
+      "kind": "crece-m9-env-reference"
     }
   ]
 }
