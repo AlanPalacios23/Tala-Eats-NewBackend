@@ -1011,6 +1011,11 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
     const additions=await Promise.all([client.call('adjustOwnerCatalogStock',owner.session,stock),client.call('adjustOwnerCatalogStock',owner.session,stock)]);
     assert.equal(additions.filter(x=>!x.replayed).length,1);
     assert.ok(additions.every(x=>x.before===4&&x.after===7&&x.commercialReady===false));
+    const enabledBridge=createCreceOwnerBridgeLab(gate,async()=>({role:'merchant',sessionToken:owner.session,storeId}),{...catalogFlags,CORE_V2_INTEGRATION_RUNTIME:'isolated-lab'});
+    assert.equal((await enabledBridge.catalogDetails('owner',{afterProductId:null})).editable,false);
+    await assert.rejects(enabledBridge.catalogPrice('owner',{variantId:variant.id,expectedVersion:3,priceCents:6300}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+    await assert.rejects(enabledBridge.catalogStock('owner',{variantId:variant.id,operationId:uid(),delta:1,reason:'restock'}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+    await assert.rejects(ownerBridge.catalogPrice('owner',{variantId:variant.id,expectedVersion:3,priceCents:6300}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
     const actual=(await gate.readOwnerCatalog({sessionToken:owner.session,storeId})).products.find(p=>p.productId===product.id);
     assert.equal(actual?.variants[0]?.priceMinor,'6200');assert.equal(actual?.variants[0]?.sharedStock,7);
    }finally{for(const [k,v] of Object.entries(priorFlags)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
