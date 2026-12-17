@@ -3,7 +3,7 @@ Baseline: PR169 SHA 953a3a4a439f2789bbcbc50f9732cc398e33b36d, 6/6 SUCCESS verifi
 
 | Priority | Objective | Status |
 | --- | --- | --- |
-| P1 | Advanced bounded intent understanding, ambiguity handling, Groq integration | P1.1 5/6 CI observed; P1.2 implemented, CI pending |
+| P1 | Advanced bounded intent understanding, ambiguity handling, Groq integration | P1.1–P1.3 6/6 each; P1.4 implemented, CI pending |
 | P2 | Session context, preferences and privacy controls | Planned |
 | P3 | Personalized recommendations, combinations and budget | Planned (P1 includes explicit read-only budget/quantity discovery, not complete recommendation engine) |
 | P4 | Premium visual directory and sponsored restaurants | Planned |
@@ -17,3 +17,6 @@ Full-match clause grammar accepts alternate order of people/budget/food, more co
 
 ## P1.3 — Ambiguity and safe product details
 P1.1 6/6; P1.2 corrected SHA c1315379ab6c8c23ef27d47a206ab057021b4bca, 5/6 observed, M11 pending at initial check. P1.3 separates a change of search from order cancellation, clears only presentation choices (not cart/order), asks before mixed product or ingredient requests, and reads description only through current scoped offer and M6 presentation verification. No allergy guarantee or inferred customization. Five new regression tests; eight selected parser checks executed in isolated JS, 8/8 PASS. No new context persistence, real-text AI, schema, payment or deployment. CI pending. P1 still needs broader safe semantic interpretation and authorized provider/runtime acceptance; P2–P6 unchanged.
+
+## P1.4 — Semantic projection and strict native AI boundary
+Verified PR170, PR171 corrected c1315379 and PR172 ac7f3724: 6/6 each (M11 49943759696, 49945905795, 49946763974). P1.4 maps recognized meal concepts (breakfast/dinner, hunger, sweet/drinks, economical) to bounded category searches or predefined synthetic model prompts. Native table recommendation path no longer passes raw user message to optional assistant, and validates exact own keys of provider suggestion, rejecting additional metadata. Food uses same constrained model hint; direct dessert/drinks lookup needs no AI. Explicit party size/budget are retained locally and applied by canonical pricing/catalog logic. No nutrition/price guarantee from the model, no new persistence or transaction authority. Five new regression tests and eight selected isolated interpreter cases PASS; CI pending. This is bounded semantic projection, not unrestricted natural language reasoning. Legacy non-native assistant remains outside this change; actual Groq synthetic remote acceptance and real Telegram UX remain pending. P2–P6 unchanged.

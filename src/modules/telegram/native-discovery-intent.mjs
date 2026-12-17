@@ -59,11 +59,27 @@ function clarificationIntent(t){
  return null;
 }
 
+// P1.4: project only recognized meal concepts, not raw customer messages.
+const mealIntent=/^(?:que (?:me|nos) recomiendas para|que (?:hay|tienen) para|que podemos|busco algo para|quiero algo para|se me antoja algo para) (desayunar|comer|cenar)(?: para (un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|[1-9][0-9]{0,2}) (?:personas|comensales))?(?: (?:con|hasta) \$?([1-9][0-9]{0,3})(?: pesos| mxn)?)?$/;
+function semanticDiscovery(t){
+ const m=t.match(mealIntent);
+ if(m){
+  const base=composed('',m[2],m[3]);
+  return base.clarify?base:{...base,assist:true,profile:m[1]==='desayunar'?'breakfast':m[1]==='cenar'?'dinner':'generic'};
+ }
+ if(/^(?:tengo (?:mucha )?hambre(?:,? que me recomiendas)?|no se que comer|que me recomiendas|recomiendame algo(?: de comer)?)$/.test(t))return {query:'',quantity:1,budgetMinor:null,assist:true,p1:true};
+ if(/^(?:se me antoja|ando buscando|quiero ver|recomiendame) algo (?:dulce|para el postre)$/.test(t))return composed('postres');
+ if(/^(?:tengo sed|que tienen para tomar|que hay para beber|algo para tomar)$/.test(t))return composed('bebidas');
+ if(/^(?:ando buscando|quiero ver|se me antoja|recomiendame) algo (?:economico|barato|que no este tan caro)$/.test(t))return {query:'',quantity:1,budgetMinor:null,assist:true,p1:true,profile:'economical'};
+ return null;
+}
+
 export function nativeDiscoveryIntent(raw){
  if(typeof raw!=='string'||raw.length>180||/[\u0000-\u001f\u007f]|@|https?:/i.test(raw))return null;
  const t=normalizeCustomerText(raw).replace(/^(?:hola|buenas)[, ]+/,'');
  const clarification=clarificationIntent(t);if(clarification)return clarification;
  const composite=composedDiscovery(t);if(composite)return composite;
+ const projected=semanticDiscovery(t);if(projected)return projected;
  if(/^(?:ando con hambre|traigo hambre|no se que se me antoja|que me recomiendas de comer|se me antoja algo rico)$/.test(t))return {query:'',quantity:1,budgetMinor:null,assist:true,p1:true};
  const a=t.match(alternative);
  if(a)return {clarify:'¿Prefieres que busque '+aliases[a[1]]+' o '+aliases[a[2]]+' primero? No agregué nada.'};
@@ -77,8 +93,8 @@ export function nativeDiscoveryIntent(raw){
 export async function nativeDiscoveryHint(assistant,profile='generic'){
  if(typeof assistant!=='function')return null;
  try{
-  const synthetic={generic:'Recomiendame algo de comer',light:'Recomiendame una opcion de comida ligera',hearty:'Recomiendame una opcion de comida abundante'};
+  const synthetic={generic:'Recomiendame algo de comer',light:'Recomiendame una opcion de comida ligera',hearty:'Recomiendame una opcion de comida abundante',breakfast:'Recomiendame una categoria de comida para desayunar',dinner:'Recomiendame una categoria de comida para cenar',economical:'Recomiendame una categoria de comida economica sin afirmar precios'};
   const v=await assistant(Object.hasOwn(synthetic,profile)?synthetic[profile]:synthetic.generic,{role:'customer'},{catalogConnected:true});
-  return v&&Object.keys(v).length===2&&v.intent==='search'&&safeHints.has(v.query)?v.query:null;
+  return v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===2&&Object.hasOwn(v,'intent')&&Object.hasOwn(v,'query')&&v.intent==='search'&&safeHints.has(v.query)?v.query:null;
  }catch{return null;}
 }

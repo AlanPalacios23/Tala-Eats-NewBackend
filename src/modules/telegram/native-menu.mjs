@@ -101,10 +101,10 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   const prior=cleanNativeMenuPage(session.nativeMenuPage);
   if(!prior||prior.visitId!==port.visit.sessionId||prior.expires<=now){delete session.nativeMenuPage;return {text:'Esa página ya caducó. Pídeme el menú para consultar las opciones actuales.'};}
   ({query,quantity,budgetMinor}=prior);offset=prior.nextOffset;
- }else if(intent.assist&&assistant&&budgetMinor===null&&quantity===1){
+ }else if(intent.assist&&assistant){
   // Model chooses a bounded food query only; no IDs, menus, contact or prices.
-  const hint=intent.p1?{intent:'search',query:await nativeDiscoveryHint(assistant,intent.profile)}:await assistant(raw,{role:'customer'},{catalogConnected:true}).catch(()=>null);
-  if(hint?.intent==='search'&&allowedHints.has(hint.query))query=hint.query;
+  const hint=await nativeDiscoveryHint(assistant,intent.profile);
+  if(allowedHints.has(hint))query=hint;
  }
  delete session.nativeMenuPage;
  const page=await port.page(query,offset,budgetMinor!==null?'price':'category');
