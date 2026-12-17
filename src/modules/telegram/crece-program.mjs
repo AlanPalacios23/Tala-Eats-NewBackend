@@ -25,3 +25,15 @@ export function creceProgramReply(raw,session){
  const b=manifest.benefits[Number(detail[1])-1];
  return {text:'Beneficio '+b.number+' · '+label(b)+'\n'+kind(b)+'.\nCondición de aceptación: '+b.acceptance+'\nEstado comercial: pendiente de certificación. Esta consulta no activa el beneficio ni registra una solicitud.'};
 }
+
+
+export function creceWelcome({consentPending=false}={}){
+ return [
+  '¡Hola! 👋 Bienvenido a TALA EATS. Soy tu asistente. Queremos ayudarte a digitalizar tu restaurante, llegar a más clientes y administrar tus ventas.',
+  'Al afiliarte, podrás acceder al programa TALA EATS Crece, que contempla 27 beneficios, entre ellos:',
+  '📸 Fotografías y catálogo digital.\n📢 Promoción y visibilidad local.\n🍽️ Menú Inteligente y códigos QR.\n🛵 Gestión de pedidos y entregas.\n📊 Reportes, herramientas financieras y asesoría.',
+  'La afiliación prevista es gratuita, sin mensualidad obligatoria ni exclusividad. Comisión estándar prevista: 17% sobre productos. No garantizamos ventas.',
+  'Actualmente estamos en un piloto privado, sin compras ni cobros reales. Los beneficios están sujetos a disponibilidad, certificación y autorización.',
+  consentPending?'Antes de continuar, revisa los términos y la privacidad de prueba. No compartas información personal real ni bancaria.':'Puedes decir «Mis beneficios» para conocer los 27 o «Quiero afiliar mi restaurante» para informarte sobre la afiliación. La consulta no registra ni aprueba una afiliación.'
+ ].join('\n\n');
+}
