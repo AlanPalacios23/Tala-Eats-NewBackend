@@ -2,6 +2,7 @@
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
+import {nativeTasteIntent,nativeTastePlan} from './native-taste-preference.mjs';
 import {cleanNativeDiscoveryContext} from './native-discovery-context.mjs';
 import {nativeFoodDiscoveryReply} from './native-food-discovery.mjs';
 import {visualFoodChoices} from './native-food-visual-catalog.mjs';
@@ -168,6 +169,19 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
      if(mode==='delivery-entry')return {next:'delivery',reply:{text:'Estás en TALA EATS Food. La entrega a domicilio todavía no está habilitada en este piloto. Puedes consultar restaurantes para recoger; no se creó ningún pedido.',reply_markup:keyboard}};
      if(mode==='food-context'){
       const current=cleanNativeFoodMode(session.nativeFoodMode);
+      const taste=nativeTasteIntent(update.message.text);
+      if(taste){
+       const plan=nativeTastePlan(taste,session.nativeTastePreference);
+       if(plan.reply){
+        const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
+        if(taste.kind==='forget'){delete basket.discoveryContext;delete basket.catalogChoices;}
+        return {next:current,basket,p2Discovery:true,...(Object.hasOwn(plan,'update')?{tasteUpdate:plan.update}:{}),reply:plan.reply};
+       }
+       if(!current||current==='delivery'&&!deliveryPreview||typeof port.search!=='function')return {next:current,reply:{text:'El catálogo de este servicio todavía no está disponible. Tu preferencia sigue guardada.'}};
+       const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
+       const reply=await nativeFoodDiscoveryReply('muestrame '+plan.query,basket,port,current);
+       return {next:current,basket:cleanNativeFoodBasket(basket,false,current==='delivery'),p2Discovery:true,reply:{...reply,text:'Según tu preferencia guardada por '+plan.query+':\n'+reply.text}};
+      }
       const orderIntent=normalizeCustomerText(update.message.text).match(/^(mi pedido|estado de mi pedido|donde esta mi pedido|ver comprobante|mi comprobante|comprobante)(?: #?([a-f0-9]{8}))?$/);
       if(current&&orderRead&&orderIntent)return {next:current,reply:await orderReply(token,current,orderIntent)};
       const pinIntent=normalizeCustomerText(update.message.text).match(/^(?:mi pin|generar pin|pin de entrega|pin de recogida)(?: #?([a-f0-9]{8}))?$/);
@@ -298,6 +312,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
      session.nativeFoodMode=result.next;
     }else{delete session.nativeFoodMode;const saved=cleanNativeFoodBasket(session.nativeFoodBasket,true);if(saved)session.nativeFoodBasket=saved;}
     if(result.basket)session.nativeFoodBasket=result.basket;
+    if(Object.hasOwn(result,'tasteUpdate')){if(result.tasteUpdate)session.nativeTastePreference=result.tasteUpdate;else delete session.nativeTastePreference;}
     if(result.next)delete session.nativeTableContext;
     if(session.nativeFoodBasket&&(result.next!==previousMode||mode==='delivery-entry'||mode==='pickup-discovery'||!result.p2Discovery&&previousChoices!==JSON.stringify(session.nativeFoodBasket.catalogChoices??null)))delete session.nativeFoodBasket.discoveryContext;
     return result.reply;
