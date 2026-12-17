@@ -681,7 +681,7 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   // Certification: exercise the actual approved owner's bridge with real
   // M4/M6/M9/M11, not a mocked browser result or an eleventh founder seat.
   const approvedStore=storeIds[firstWin.storeIndex]!,approvedActor={actorId:ownerOfWin.id};
-  const certEnv={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_CRECE_CATALOG_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'};
+  const certEnv={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_CRECE_CATALOG_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY',TALA_CRECE_SCHEDULE_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY'};
   const previousCertEnv=Object.fromEntries(Object.keys(certEnv).map(k=>[k,process.env[k]]));
   try{
    Object.assign(process.env,certEnv);
@@ -719,6 +719,21 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    const northRead=await approvedBridge.branchStock('approved-owner',{branchId:north.id,afterVariantId:null});
    assert.equal(centerRead.balances.find(v=>v.variantId===physical.id)?.quantity,5);
    assert.equal(northRead.balances.find(v=>v.variantId===physical.id)?.quantity,0);
+   const initialSchedule=await approvedBridge.branchSchedule('approved-owner',{branchId:center.id});
+   assert.equal(initialSchedule.editable,true);
+   const week=Array.from({length:7},(_,weekday)=>weekday===1?{weekday,closed:false,intervals:[{openMinute:600,closeMinute:900},{openMinute:1080,closeMinute:120}]}:{weekday,closed:true});
+   const scheduleCommand={branchId:center.id,expectedVersion:initialSchedule.version,days:week};
+   const savedSchedule=await approvedBridge.saveBranchSchedule('approved-owner',scheduleCommand);
+   assert.equal(savedSchedule.updatedDays,7);assert.equal(savedSchedule.version,initialSchedule.version+1);
+   await assert.rejects(approvedBridge.saveBranchSchedule('approved-owner',scheduleCommand));
+   const verifiedSchedule=await approvedBridge.branchSchedule('approved-owner',{branchId:center.id});
+   assert.deepEqual(verifiedSchedule.slots,[{weekday:1,slot:0,openMinute:600,closeMinute:900,closesNextDay:false},{weekday:1,slot:1,openMinute:1080,closeMinute:120,closesNextDay:true}]);
+   const pause=await approvedBridge.changeBranchActive('approved-owner',{branchId:center.id,expectedVersion:verifiedSchedule.version,active:false});
+   assert.equal(pause.active,false);assert.equal(pause.existingOrdersCancelled,false);
+   assert.equal((await approvedBridge.branchSchedule('approved-owner',{branchId:north.id})).slots.length,0);
+   await assert.rejects(approvedBridge.saveBranchSchedule('foreign-owner',scheduleCommand),isErr('M11_CRECE_OWNER_REQUIRED'));
+   await assert.rejects(approvedBridge.changeBranchActive('approved-owner',{branchId:center.id,expectedVersion:pause.version,active:true,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+
    const finalCatalog=await approvedBridge.catalogDetails('approved-owner',{afterProductId:null});
    const finalShared=finalCatalog.products.find(p=>p.productId===product.id)?.variants.find(v=>v.variantId===shared.id);
    assert.equal(finalShared?.priceMinor,'4900');assert.equal(finalShared?.sharedStock,6);

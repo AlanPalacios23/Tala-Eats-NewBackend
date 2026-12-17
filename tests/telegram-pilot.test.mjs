@@ -2133,3 +2133,43 @@ test('Crece physical stock preserves the exact branch on retry from a different 
  assert.equal(stock.get(a),5);assert.equal(stock.get(b),0);assert.equal(persisted.size,0);
  assert.equal(requests.filter(x=>x.action==='branch-stock-adjust').length,2);
 });
+
+
+test('Crece schedule editor preserves overnight and full-day slots and requires confirmation',async()=>{
+ const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  setAttribute(){}
+ }
+ const branchId='11111111-1111-4111-8111-111111111111';
+ const counts={enabledVariants:0,disabledVariants:0,physicalInStock:0,physicalSoldOut:0,physicalLowStock:0,sharedTracked:0,sharedSoldOut:0,untracked:0};
+ let version=1,active=true,editable=true,confirmed=false;
+ const requests=[],slots=[{weekday:0,slot:0,openMinute:0,closeMinute:0,closesNextDay:true},{weekday:1,slot:0,openMinute:1080,closeMinute:120,closesNextDay:true}];
+ const fetch=async(path,options)=>{
+  assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);requests.push(p);let result;
+  if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
+  else if(p.action==='list-assistance')result=[];
+  else if(p.action==='branch-overview')result={commercialReady:false,financialWrites:false,capacityConfirmed:false,sharedStockIsNotAdditive:true,nextCursor:null,branches:[{branchId,name:'Centro',city:'Tala',version,active,reason:active?'OPEN':'BRANCH_PAUSED',open:active,pickupAvailable:active,deliveryAvailable:false,catalog:counts}]};
+  else if(p.action==='branch-schedule')result={branchId,version,editable,timeZone:'America/Mexico_City',slots,availability:{branchId,isOpen:active},commercialReady:false,financialWrites:false,capacityConfirmed:false};
+  else if(p.action==='branch-schedule-save'){assert.equal(p.body.expectedVersion,version);assert.equal(p.body.days.length,7);assert.deepEqual(p.body.days[0],{weekday:0,closed:false,intervals:[{openMinute:0,closeMinute:1440}]});assert.deepEqual(p.body.days[1],{weekday:1,closed:false,intervals:[{openMinute:1080,closeMinute:120}]});version++;result={branchId,version,updatedDays:7,testOnly:true,commercialReady:false};}
+  else if(p.action==='branch-active'){assert.equal(p.body.expectedVersion,version);active=p.body.active;version++;result={branchId,active,version,existingOrdersCancelled:false,testOnly:true,commercialReady:false};}
+  else throw Error('unexpected');
+  return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
+ };
+ const window={},root=new Element('main');
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout,confirm:()=>confirmed});
+ window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const detail=root.children[0].children[2],find=(label,parent=detail)=>parent.children.find(x=>x.textContent===label),card=()=>detail.children.find(x=>x.tag==='article');
+ await find('Consultar menú, stock y horarios').onclick();await find('Consultar horarios de sucursal',card()).onclick();
+ const inputs=detail.children.filter(x=>x.tag==='input');assert.equal(inputs.length,7);assert.equal(inputs[0].value,'00:00-24:00');assert.equal(inputs[1].value,'18:00-02:00');
+ await find('Guardar semana completa').onclick();assert.equal(requests.filter(x=>x.action==='branch-schedule-save').length,0);
+ confirmed=true;inputs[2].value='99:00-10:00';await find('Guardar semana completa').onclick();assert.equal(requests.filter(x=>x.action==='branch-schedule-save').length,0);
+ inputs[2].value='cerrado';await find('Guardar semana completa').onclick();assert.equal(version,2);
+ await find('Consultar horarios de sucursal',card()).onclick();await find('Pausar sucursal').onclick();assert.equal(active,false);
+ await find('Consultar horarios de sucursal',card()).onclick();await find('Reactivar sucursal').onclick();assert.equal(active,true);
+ editable=false;await find('Consultar horarios de sucursal',card()).onclick();assert.equal(find('Guardar semana completa'),undefined);assert.equal(find('Pausar sucursal'),undefined);
+});

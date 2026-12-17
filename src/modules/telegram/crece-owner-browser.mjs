@@ -182,6 +182,71 @@ function mountCreceOwner({root,tg}){
   }catch{if(panel.isConnected){recoveryKey=null;detail.replaceChildren();feedback.textContent='No pudimos verificar el inventario de sucursal.';}}
   finally{busy=false;refresh.disabled=false;}
  }
+ async function scheduleEditor(row){
+  if(busy||!panel.isConnected)return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando horarios…';
+  const branchId=row.branchId;
+  try{
+   const data=await call('branch-schedule',{branchId});
+   if(!panel.isConnected)return;
+   if(!data||data.branchId!==branchId||data.commercialReady!==false||data.financialWrites!==false||data.capacityConfirmed!==false||data.timeZone!=='America/Mexico_City'||!Number.isSafeInteger(data.version)||data.version<1||!Array.isArray(data.slots)||data.slots.length>28||typeof data.availability?.isOpen!=='boolean'||data.availability.branchId!==branchId)throw Error('CRECE_UNAVAILABLE');
+   const days=['Domingo','Lunes','Martes','Miércoles','Jueves','Viernes','Sábado'],byDay=Array.from({length:7},()=>[]);
+   const format=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+   for(const slot of data.slots){
+    if(!slot||!Number.isInteger(slot.weekday)||slot.weekday<0||slot.weekday>6||!Number.isInteger(slot.openMinute)||slot.openMinute<0||slot.openMinute>=1440||!Number.isInteger(slot.closeMinute)||slot.closeMinute<0||slot.closeMinute>=1440||typeof slot.closesNextDay!=='boolean'||(slot.closesNextDay?slot.closeMinute>slot.openMinute:slot.closeMinute<=slot.openMinute)||byDay[slot.weekday].length>=4)throw Error('CRECE_UNAVAILABLE');
+    byDay[slot.weekday].push(format(slot.openMinute)+'-'+format(slot.closesNextDay&&slot.closeMinute===0?1440:slot.closeMinute));
+   }
+   detail.append(node('h3','Horarios · '+row.name),node('p','Hora local: Ciudad de México. '+(data.availability.isOpen?'Dentro de disponibilidad':'No disponible actualmente')+'. No garantiza capacidad ni cancela pedidos.'));
+   const fields=[];
+   for(let weekday=0;weekday<7;weekday++){
+    const current=byDay[weekday].join(', ')||'cerrado';
+    if(data.editable===true){
+     const input=node('input');input.type='text';input.maxLength=64;input.value=current;input.setAttribute('aria-label',days[weekday]+' horario');fields.push(input);
+     detail.append(node('p',days[weekday]),input);
+    }else detail.append(node('p',days[weekday]+': '+current));
+   }
+   if(data.editable===true){
+    detail.append(node('p','Escribe cerrado o hasta cuatro intervalos HH:MM-HH:MM separados por comas. Ejemplo: 10:00-15:00, 18:00-02:00. Un cierre anterior a la apertura corresponde al día siguiente.'));
+    const minute=(value,close)=>{const parts=value.split(':'),h=Number(parts[0]),m=Number(parts[1]);if(m>59||h>24||(h===24&&(!close||m!==0)))throw Error('HORARIO');return h*60+m;};
+    detail.append(button('Guardar semana completa',()=>{
+     let week;
+     try{
+      week=fields.map((field,weekday)=>{
+       const value=String(field.value??'').trim().toLowerCase();
+       if(value==='cerrado')return {weekday,closed:true};
+       const chunks=value.split(',').map(x=>x.trim());
+       if(chunks.length<1||chunks.length>4)throw Error('HORARIO');
+       const intervals=chunks.map(chunk=>{
+        if(!/^[0-9]{2}:[0-9]{2}-[0-9]{2}:[0-9]{2}$/.test(chunk))throw Error('HORARIO');
+        const [start,end]=chunk.split('-'),openMinute=minute(start,false),closeMinute=minute(end,true);
+        if(openMinute===closeMinute)throw Error('HORARIO');
+        return {openMinute,closeMinute};
+       });
+       return {weekday,closed:false,intervals};
+      });
+     }catch{feedback.textContent='Revisa todos los días: usa cerrado o intervalos válidos.';return;}
+     return saveSchedule('branch-schedule-save',{branchId,expectedVersion:data.version,days:week});
+    }));
+    if(typeof row.active==='boolean'&&row.version===data.version)detail.append(button(row.active?'Pausar sucursal':'Reactivar sucursal',()=>saveSchedule('branch-active',{branchId,expectedVersion:data.version,active:!row.active})));
+    else detail.append(node('p','Para cambiar la pausa, vuelve a consultar las sucursales y su versión actual.'));
+   }
+   detail.append(button('Volver a sucursales',()=>branches()));feedback.textContent='Horario verificado.';
+  }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar el horario.';}}
+  finally{busy=false;refresh.disabled=false;}
+ }
+ async function saveSchedule(action,body){
+  if(busy||!panel.isConnected)return;
+  if(!globalThis.confirm(action==='branch-active'?'¿Confirmas cambiar la disponibilidad de esta sucursal? Los pedidos existentes no se cancelan.':'¿Confirmas reemplazar el horario de los siete días de esta sucursal?'))return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Guardando horario…';
+  let confirmed=false;
+  try{
+   const result=await call(action,body);
+   confirmed=result?.testOnly===true&&result?.commercialReady===false&&result.branchId===body.branchId&&result.version===body.expectedVersion+1&&(action==='branch-active'?(result.active===body.active&&result.existingOrdersCancelled===false):result.updatedDays===7);
+  }catch{}finally{busy=false;refresh.disabled=false;}
+  if(!panel.isConnected)return;
+  await branches();
+  if(feedback.textContent==='Disponibilidad verificada.')feedback.textContent=confirmed?'Cambio registrado. Consulta nuevamente el horario.':'Cambio no confirmado. Consulta el horario actualizado antes de volver a editar.';
+ }
  async function branches(afterBranchId=null){
   if(busy||!panel.isConnected)return;
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando disponibilidad y catálogo…';
@@ -197,7 +262,7 @@ function mountCreceOwner({root,tg}){
     if(!row||typeof row.name!=='string'||typeof row.city!=='string'||!Object.hasOwn(reasons,row.reason)||typeof row.open!=='boolean'||typeof row.pickupAvailable!=='boolean'||typeof row.deliveryAvailable!=='boolean'||!row.catalog||!Object.keys(counts).every(k=>Number.isSafeInteger(row.catalog[k])&&row.catalog[k]>=0))throw Error('CRECE_UNAVAILABLE');
     const card=node('article');card.append(node('h3',row.name+' · '+row.city),node('p',reasons[row.reason]),node('p','Recogida: '+(row.pickupAvailable?'Disponible por horario':'No disponible')+' · Entrega: '+(row.deliveryAvailable?'Disponible por horario':'No disponible')));
     for(const [key,label] of Object.entries(counts))card.append(node('p',label+': '+row.catalog[key]));
-    if(typeof row.branchId==='string'&&/^[0-9a-f-]{36}$/i.test(row.branchId))card.append(button('Consultar inventario de sucursal',()=>physicalStock(row.branchId)));
+    if(typeof row.branchId==='string'&&/^[0-9a-f-]{36}$/i.test(row.branchId))card.append(button('Consultar inventario de sucursal',()=>physicalStock(row.branchId)),button('Consultar horarios de sucursal',()=>scheduleEditor(row)));
     detail.append(card);
    }
    detail.append(node('p','El stock compartido no debe sumarse entre sucursales.'));

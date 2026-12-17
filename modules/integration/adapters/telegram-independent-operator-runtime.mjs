@@ -113,6 +113,9 @@ export async function createReviewedOperatorLoginPort(env,config,data){
     case 'catalog-stock':return bridge.catalogStock(initData,payload);
     case 'branch-stock':return bridge.branchStock(initData,payload);
     case 'branch-stock-adjust':return bridge.adjustBranchStock(initData,payload);
+    case 'branch-schedule':return bridge.branchSchedule(initData,payload);
+    case 'branch-schedule-save':return bridge.saveBranchSchedule(initData,payload);
+    case 'branch-active':return bridge.changeBranchActive(initData,payload);
     default:return deny();
    }
   };
