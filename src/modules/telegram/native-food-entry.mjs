@@ -2,6 +2,7 @@
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
+import {visualFoodChoices} from './native-food-visual-catalog.mjs';
 import {catalogCartReply,cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket,linkedPickupCart} from './catalog-cart.mjs';
 import {nativeFoodModifierReply,nativeFoodCombinedCartReply,cleanFoodCombinedLines,cleanNativeFoodCustomReview,cleanNativeFoodCoupon} from './native-food-modifiers.mjs';
 import {nativeDeliveryCartReply} from './native-food-delivery-cart.mjs';
@@ -261,6 +262,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
          }
         }
         if(answer){
+         answer=await visualFoodChoices(answer,working,port);
          if(working.couponCode)delete working.catalogReview;
          const reviewed=cleanCheckoutReview(working.catalogReview,working.catalogCart);
          const signedReview=cleanNativeFoodCustomReview(working);
@@ -270,7 +272,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
          }
          const text=answer.text.replace(' Si estás de acuerdo, puedes decir «sí, confirmo».','');
          const guidance=reviewed?.status==='reviewed'&&reviewed.expires>Date.now()&&text.includes('Cotización M6/M1 conciliada')?(pickupCheckout?'\nPuedes decir «sí, confirmo» y después «Pagar» para abrir Checkout TEST.':'\nPuedes decir «sí, confirmo» para aprobar únicamente esta cotización. El pago aún no está habilitado.'):'';
-         return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:text+guidance+'\n\nPuedes elegir por número, pedir una cantidad o escribir «Mi carrito». No hay reserva ni pago.',reply_markup:keyboard}};
+         return {next:current,basket:cleanNativeFoodBasket(working),reply:{text:text+guidance+'\n\nPuedes elegir por número, pedir una cantidad o escribir «Mi carrito». No hay reserva ni pago.',...(answer.menuCards?{menuCards:answer.menuCards}:{}),reply_markup:keyboard}};
         }
        }
       }
