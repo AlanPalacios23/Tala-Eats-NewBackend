@@ -2,6 +2,7 @@
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
+import {nativePromotionIntent,nativePromotionReply} from './native-promotion-guidance.mjs';
 import {nativeMemoryIntent,nativeMemoryReply} from './native-memory-privacy.mjs';
 import {nativeTasteIntent,nativeTastePlan} from './native-taste-preference.mjs';
 import {cleanNativeDiscoveryContext} from './native-discovery-context.mjs';
@@ -170,6 +171,11 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
      if(mode==='delivery-entry')return {next:'delivery',reply:{text:'Estás en TALA EATS Food. La entrega a domicilio todavía no está habilitada en este piloto. Puedes consultar restaurantes para recoger; no se creó ningún pedido.',reply_markup:keyboard}};
      if(mode==='food-context'){
       const current=cleanNativeFoodMode(session.nativeFoodMode);
+      const promotion=nativePromotionIntent(update.message.text);
+      if(promotion){
+       const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
+       return {next:current,reply:await nativePromotionReply(promotion,basket,port,current)};
+      }
       const memoryAction=nativeMemoryIntent(update.message.text);
       if(memoryAction)return {next:current,memoryAction,reply:null};
       const taste=nativeTasteIntent(update.message.text);
