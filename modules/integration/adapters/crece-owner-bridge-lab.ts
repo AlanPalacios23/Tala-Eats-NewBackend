@@ -86,6 +86,19 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    if((await gate.readMyStatus(scope)).status!=='approved')return denied();
    return gate.adjustOwnerBranchStock({...scope,branchId:validUuid(payload.branchId),variantId:validUuid(payload.variantId),operationId:validUuid(payload.operationId),delta:payload.delta,reason:payload.reason});
   },
+  async profile(initData:unknown,payload:unknown){
+   if(!exact(payload,[]))return denied();
+   const scope=await owner(initData);
+   const result=await gate.readOwnerProfile(scope);
+   const editable=env.TALA_CRECE_PROFILE_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_PROFILE_ONLY'&&(await gate.readMyStatus(scope)).status==='approved';
+   return {...result,editable};
+  },
+  async saveProfile(initData:unknown,payload:unknown){
+   if(env.TALA_CRECE_PROFILE_WRITE_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_PROFILE_ONLY'||!exact(payload,['expectedVersion','name','description'])||typeof payload.expectedVersion!=='number'||!Number.isSafeInteger(payload.expectedVersion)||payload.expectedVersion<1||typeof payload.name!=='string'||typeof payload.description!=='string')return denied();
+   const scope=await owner(initData);
+   if((await gate.readMyStatus(scope)).status!=='approved')return denied();
+   return gate.updateOwnerProfile({...scope,expectedVersion:payload.expectedVersion,name:payload.name,description:payload.description});
+  },
   async branchClosures(initData:unknown,payload:unknown){
    if(!exact(payload,['branchId'])||typeof payload.branchId!=='string')return denied();
    const scope=await owner(initData);
