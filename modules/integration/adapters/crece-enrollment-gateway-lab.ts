@@ -14,7 +14,7 @@ import {normalizeCreceDraft,type CreceFutureId} from './crece-future-contracts.j
 import type {Pool,PoolClient} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
 import {readStore} from '../../restaurants/src/stores.js';
-import {readCatalog} from '../../restaurants/src/catalog.js';
+import {readCatalog,setVariantPrice,adjustStock} from '../../restaurants/src/catalog.js';
 import {authorizeSecurityAction,type SecurityConfig} from
  '../../security/src/gate.js';
 import {signHostGrant,type HostGrant,type SecurityAction} from
@@ -183,6 +183,18 @@ async function withLinkedDeliveryBuyer<T>(config:Config,input:{sessionToken:stri
   try{return await run(ordersPool,buyerId,orderId);}
   catch(e){if(e instanceof OrderServiceError)throw new IntegrationError('M11_CUSTOMER_'+e.code);throw e;}
  },true);
+}
+async function catalogWriteOwner(config:Config,input:{sessionToken:string;storeId:string;variantId:string},action:'merchant.catalog.price.write'|'merchant.catalog.stock.write'){
+ configCheck(config);
+ if(process.env.NODE_ENV!=='test'||process.env.TALA_CRECE_CATALOG_WRITE_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw new IntegrationError('M11_CRECE_CATALOG_WRITE_DISABLED');
+ const storeId=validUuid(input.storeId),variantId=validUuid(input.variantId);
+ await Promise.all([correctDb(config.usersPool,'tala_users_v2_test'),correctDb(config.restaurantsPool,'tala_restaurants_v2_test')]);
+ const actor=await authenticated(config,input.sessionToken,['merchant']);
+ const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+ if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+ await grant(config,actor,action,variantId);
+ if(process.env.TALA_CRECE_CATALOG_WRITE_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY')throw new IntegrationError('M11_CRECE_CATALOG_WRITE_DISABLED');
+ return {storeId,variantId,actor};
 }
 async function assertAssistedOperationUnused(c:PoolClient,op:string){
  const used=await c.query('SELECT operation_id FROM tala_integration_v2.crece_assisted_events WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_owner_responses WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_remediations WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_remediation_responses WHERE operation_id=$1',[op]);
@@ -906,6 +918,16 @@ export function createCreceEnrollmentLab(config:Config){
    if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
    await grant(config,actor,'crece.draft.read',storeId);
    return previewCreceScheduledPickupLab(config,input);
+  },
+  setOwnerCatalogPrice:async(input:{sessionToken:string;storeId:string;variantId:string;expectedVersion:number;priceCents:number})=>{
+   const scope=await catalogWriteOwner(config,input,'merchant.catalog.price.write');
+   const result=await setVariantPrice(config.restaurantsPool,{actorId:scope.actor},{storeId:scope.storeId,variantId:scope.variantId,expectedVersion:input.expectedVersion,priceCents:input.priceCents});
+   return {...result,testOnly:true as const,commercialReady:false as const};
+  },
+  adjustOwnerCatalogStock:async(input:{sessionToken:string;storeId:string;variantId:string;operationId:string;delta:number;reason:'restock'|'correction'|'waste'})=>{
+   const scope=await catalogWriteOwner(config,input,'merchant.catalog.stock.write');
+   const result=await adjustStock(config.restaurantsPool,{actorId:scope.actor},{storeId:scope.storeId,variantId:scope.variantId,operationId:validUuid(input.operationId),delta:input.delta,reason:input.reason});
+   return {...result,testOnly:true as const,commercialReady:false as const};
   },
   readOwnerCatalog:async(input:{sessionToken:string;storeId:string;afterProductId?:string})=>{
    configCheck(config);

@@ -18,7 +18,7 @@ const PATHS={
  listAdminAssistance:'assistance/admin/list',reviewAssistance:'assistance/admin/review',
  remediateAssistance:'assistance/admin/remediate',respondToRemediation:'assistance/remediation/respond',
  respondToAssistance:'assistance/respond',previewCombo:'advanced/combo',
- previewScheduledPickup:'advanced/scheduled',readBranchOverview:'advanced/branches',readOwnerCatalog:'catalog/owner',previewQuality:'advanced/quality',
+ previewScheduledPickup:'advanced/scheduled',readBranchOverview:'advanced/branches',readOwnerCatalog:'catalog/owner',setOwnerCatalogPrice:'catalog/price',adjustOwnerCatalogStock:'catalog/stock',previewQuality:'advanced/quality',
  readCouponRules:'advanced/coupons',readCampaigns:'advanced/campaigns',readMyLoyalty:'advanced/loyalty',
  submitCorporate:'corporate/submit',offerCorporate:'corporate/offer',respondCorporate:'corporate/respond',readCorporate:'corporate/read',
  advanceLinkedMerchantKitchenOrder:'merchant/orders/kitchen',
