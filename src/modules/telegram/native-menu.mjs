@@ -1,4 +1,5 @@
 // Native, read-only menu cards. All facts originate in M6, never Groq.
+import {nativeRecoveryIntent,nativeRecoveryReply} from './native-context-recovery.mjs';
 import {tableDiscoveryMessage} from './native-catalog-dialogue.mjs';
 import {nativeSocialIntent,nativeSocialReply} from './native-social-dialogue.mjs';
 import {productCard,decodeCatalogPhoto as safePhoto,safeCatalogCaption} from './native-product-card.mjs';
@@ -36,6 +37,7 @@ function menuFollowup(t){
 }
 export function nativeMenuIntent(raw){
  if(typeof raw!=='string'||raw.length>240||/\d{5,}|@|https?:/i.test(raw)||/[\u0000-\u001f\u007f]/.test(raw))return null;
+ if(nativeRecoveryIntent(raw))return {recovery:true};
  if(nativeSocialIntent(raw))return {social:true};
  if(nativePromotionIntent(raw))return {promotion:true};
  if(nativeMemoryIntent(raw))return {memory:true};
@@ -72,6 +74,8 @@ const allowedHints=new Set(['tacos','tacos al pastor','tacos de asada','tacos de
 const stable=(a,b)=>b&&['storeId','branchId','variantId','name','label','storeName','branchName','version','priceMinor'].every(k=>a[k]===b[k]);
 export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
  const scope=tableContextScope(port?.visit?.sessionId);
+ const recovery=nativeRecoveryIntent(raw);
+ if(recovery){await port.assertVisit();return nativeRecoveryReply(recovery,session.nativeTableContext,scope,{enabled:session.nativeMemoryDisabled!==true,now});}
  const social=nativeSocialIntent(raw);
  if(social){await port.assertVisit();return nativeSocialReply(social,'table');}
  const promotion=nativePromotionIntent(raw);
