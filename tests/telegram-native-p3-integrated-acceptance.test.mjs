@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {nativeMenuReply} from '../src/modules/telegram/native-menu.mjs';
+import {quoteOrder} from '../src/modules/orders/pricing.ts';
+const a={storeId:'00000000-0000-4000-8000-000000000001',branchId:'00000000-0000-4000-8000-000000000002',variantId:'00000000-0000-4000-8000-000000000003',name:'Tacos',label:'Orden',storeName:'Restaurante LAB',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:20};
+const b={...a,variantId:'00000000-0000-4000-8000-000000000004',name:'Pizza',priceMinor:'8000'};
+const visit={storeId:a.storeId,branchId:a.branchId,sessionId:'00000000-0000-4000-8000-000000000005'};
+test('P3.5 table recommendation journey respects active visit, no automatic discount or order mutation',async()=>{
+ const session={},calls=[],offers=[a,b];let quotes=0;
+ const port={visit,page:async(q,offset,sort)=>{calls.push([q,sort]);return {restaurant:{storeName:a.storeName},table:'Mesa 8',offers:q==='tacos'?[a]:q==='pizza'?[b]:[b,a],nextOffset:null};},read:async ref=>offers.find(o=>o.variantId===ref.variantId),present:async()=>({description:'Ficha LAB'}),assertVisit:async()=>{},describeModifiers:async o=>({version:o.version,baseUnitMinor:o.priceMinor,groups:[]}),quoteCombination:async lines=>{
+  quotes++;
+  const projected=lines.map(l=>({...l,unitMinor:offers.find(o=>o.variantId===l.variantId).priceMinor}));
+  const q=quoteOrder({fulfillment:'dine_in',lines:projected.map(l=>({unitMinor:BigInt(l.unitMinor),quantity:l.quantity})),deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
+  return {lines:projected,itemsMinor:String(q.itemsMinor),serviceFeeMinor:String(q.serviceFeeMinor),totalMinor:String(q.totalMinor),stockReserved:false,paymentAuthorized:false};
+ },cartReplace:async()=>{throw Error('UNEXPECTED_WRITE');}};
+ const provider=async()=>{throw Error('UNEXPECTED_PROVIDER');};
+ await nativeMenuReply('Recuerda que me gustan los tacos',session,port,provider);
+ const taste=structuredClone(session.nativeTastePreference);
+ const econ=await nativeMenuReply('Compara opciones económicas para dos personas con 250 pesos',session,port,provider);
+ assert.equal(econ.menuCards.length,2);assert.match(econ.menuCards[0].caption,/Pizza/);
+ const mixed=await nativeMenuReply('Combinaciones para dos personas con 200 pesos',session,port,provider);
+ assert.match(mixed.text,/Combinaciones para 2 unidades/);assert.match(mixed.text,/\$192\.60/);assert.ok(quotes>0);
+ const promo=await nativeMenuReply('Consulta cupón AHORRO10',session,port,provider);
+ assert.match(promo.text,/servicio en mesa/);assert.doesNotMatch(promo.text,/Total estimado con cupón/);
+ const personal=await nativeMenuReply('Recomiéndame según mis gustos para dos personas con 300 pesos',session,port,provider);
+ assert.match(personal.text,/preferencia guardada por tacos/);assert.equal(personal.menuCards.length,1);
+ const override=await nativeMenuReply('Recomiéndame según mis gustos pero prefiero pizza con ese presupuesto',session,port,provider);
+ assert.match(override.text,/solicitud actual de pizza/);assert.deepEqual(session.nativeTastePreference,taste);
+ assert.deepEqual(calls,[['','price'],['','price'],['tacos','price'],['pizza','price']]);
+ const other=await nativeMenuReply('Recomiéndame según mis gustos con ese presupuesto',session,{...port,visit:{...visit,sessionId:b.variantId}},provider);
+ assert.match(other.text,/No tengo un presupuesto vigente/);assert.equal(calls.length,4);
+ await nativeMenuReply('Desactiva mi memoria',session,port,provider);
+ assert.equal(session.nativeTastePreference,undefined);assert.equal(session.nativeTableContext,undefined);
+ const disabled=await nativeMenuReply('Recomiéndame según mis gustos para dos personas con 300 pesos',session,port,provider);
+ assert.match(disabled.text,/no tienes una preferencia guardada/i);assert.equal(calls.length,4);
+});
