@@ -120,6 +120,7 @@ export async function createReviewedOperatorLoginPort(env,config,data){
     case 'branch-closure-create':return bridge.createBranchClosure(initData,payload);
     case 'branch-closure-cancel':return bridge.cancelBranchClosure(initData,payload);
     case 'owner-profile':return bridge.profile(initData,payload);
+    case 'public-catalog-preview':return bridge.publicCatalogPreview(initData,payload);
     case 'owner-profile-save':return bridge.saveProfile(initData,payload);
     default:return deny();
    }
