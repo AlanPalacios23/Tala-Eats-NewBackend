@@ -1,4 +1,5 @@
 // Native, read-only menu cards. All facts originate in M6, never Groq.
+import {nativeSocialIntent,nativeSocialReply} from './native-social-dialogue.mjs';
 import {productCard,decodeCatalogPhoto as safePhoto,safeCatalogCaption} from './native-product-card.mjs';
 import {nativePromotionIntent,nativePromotionReply} from './native-promotion-guidance.mjs';
 import {nativeCombinationIntent} from './native-food-combinations.mjs';
@@ -34,6 +35,7 @@ function menuFollowup(t){
 }
 export function nativeMenuIntent(raw){
  if(typeof raw!=='string'||raw.length>240||/\d{5,}|@|https?:/i.test(raw)||/[\u0000-\u001f\u007f]/.test(raw))return null;
+ if(nativeSocialIntent(raw))return {social:true};
  if(nativePromotionIntent(raw))return {promotion:true};
  if(nativeMemoryIntent(raw))return {memory:true};
  if(nativeTasteIntent(raw))return {taste:true};
@@ -69,6 +71,8 @@ const allowedHints=new Set(['tacos','tacos al pastor','tacos de asada','tacos de
 const stable=(a,b)=>b&&['storeId','branchId','variantId','name','label','storeName','branchName','version','priceMinor'].every(k=>a[k]===b[k]);
 export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
  const scope=tableContextScope(port?.visit?.sessionId);
+ const social=nativeSocialIntent(raw);
+ if(social){await port.assertVisit();return nativeSocialReply(social,'table');}
  const promotion=nativePromotionIntent(raw);
  if(promotion){await port.assertVisit();return nativePromotionReply(promotion,null,null,'table');}
  const memoryAction=nativeMemoryIntent(raw);
