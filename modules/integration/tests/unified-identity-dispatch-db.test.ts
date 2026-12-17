@@ -29,6 +29,7 @@ import {enableBranchInventory,adjustBranchStock} from '../../restaurants/src/bra
 import {createProduct,createVariant} from '../../restaurants/src/catalog.js';
 import {createStore,createBranch,setBranchHours,changeStoreStatus} from '../../restaurants/src/stores.js';
 import {IntegrationError} from '../src/events.js';
+import {createCreceEnrollmentLab} from '../adapters/crece-enrollment-gateway-lab.js';
 import {linkTelegramIndependentOperatorLab,readTelegramIndependentOperatorLab,runTelegramIndependentFoodOperatorLab} from '../adapters/telegram-operator-lab.js';
 
 const urls={finance:process.env.FINANCE_CI_URL??'',users:process.env.USERS_CI_URL??'',orders:process.env.CORE_CI_URL??'',restaurants:process.env.RESTAURANTS_CI_URL??'',integration:process.env.INTEGRATION_CI_URL??'',payments:process.env.PAYMENTS_CI_URL??''};
@@ -1379,8 +1380,17 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   assert.deepEqual(rosterCheck,{operators:2,merchants:1,drivers:1,linked:1,pendingEnrollment:1,status:'REVIEWED_ROSTER_SCOPE_MATCH',testOnly:true,commercialReady:false,sessionVerified:false});
   await assert.rejects(inspectReviewedOperatorRoster(loginEnv,tc,[{...roster[0],branchId:uid()},roster[1]]),/OPERATOR_DENIED/);
   await assert.rejects(inspectReviewedOperatorRoster(loginEnv,tc,[{...roster[0],m4UserId:foreign.id},roster[1]]),/OPERATOR_DENIED/);
-  const operatorLogin=await createReviewedOperatorLoginPort(loginEnv,tc,roster);
+  // Compose the actual Crece gateway with the existing signed operator login.
+  // No new application is written in this shared identity fixture.
+  const securityUrl=new URL(process.env.SECURITY_CI_URL??'');
+  assert.equal(securityUrl.hostname,'127.0.0.1');
+  assert.equal(securityUrl.pathname,'/tala_security_v2_test');
+  const creceSecurityPool=new pg.Pool({connectionString:securityUrl.toString()});
+  const creceGateway=createCreceEnrollmentLab({...tc,security:{pool:creceSecurityPool,keyring:{crece01:randomBytes(32)},pseudonymKey:randomBytes(32)},grantKeyId:'crece01'});
+  const creceEnv={...loginEnv,TALA_TELEGRAM_CRECE_OWNER_APPROVAL:'I_APPROVE_ISOLATED_TELEGRAM_CRECE_OWNER_ONLY'};
+  let operatorLogin;
   try{
+   operatorLogin=await createReviewedOperatorLoginPort(creceEnv,{...tc,creceOwnerGateway:creceGateway},roster);
    const init=signed(merchantSubject),credentials={email:owner.email,password,totpCode:'000000'};
    // The courier still lacks enrollment; the pre-enrollment merchant token is also insufficient.
    await assert.rejects(operatorLogin.login(signed(driverSubject),'driver',{email:courier.email,password,totpCode:'000000'}),/OPERATOR_DENIED/);
@@ -1389,6 +1399,7 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    await assert.rejects(operatorLogin.login(init,'merchant',{...credentials,totpCode:''}),/OPERATOR_DENIED/);
    assert.equal(await operatorLogin.canLogin(init,'merchant'),true);
    assert.equal(await operatorLogin.authorize(init,'merchant'),false);
+   await assert.rejects(operatorLogin.runCreceOwner(init,'status',{}),/OPERATOR_DENIED/);
    const foreignAuth=async()=>({credentials:(await usersPool.query('SELECT failed_attempts,locked_until,updated_at FROM tala_users_v2.password_credentials WHERE account_id=$1',[foreign.id])).rows[0],sessions:(await usersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_users_v2.sessions WHERE account_id=$1',[foreign.id])).rows[0]?.n});
    const foreignBefore=await foreignAuth();
    await assert.rejects(operatorLogin.login(init,'merchant',{...credentials,email:foreign.email}),/OPERATOR_DENIED/);
@@ -1409,9 +1420,17 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    assert.equal(scopedSessions,(m1SessionsBefore??0)+1);
    assert.equal((await ordersPool.query<{n:number}>("SELECT count(*)::int AS n FROM tala_core_v2.sessions WHERE account_id=$1 AND expires_at>clock_timestamp() AND expires_at<=clock_timestamp()+interval '5 minutes'",[merchantId])).rows[0]?.n,1);
    assert.deepEqual((await operatorLogin.run(init,{initData:init,role:'merchant',action:'queue'})).orders,[]);
+   assert.deepEqual(await operatorLogin.runCreceOwner(init,'status',{}),{status:'not_requested',founderSeatGranted:false,marketingOptIn:false});
+   await assert.rejects(operatorLogin.runCreceOwner(reordered,'status',{}),/OPERATOR_DENIED/);
+   await assert.rejects(operatorLogin.runCreceOwner(init,'status',{storeId:scope.storeId}),/M11_CRECE_OWNER_BRIDGE_DENIED/);
+   await assert.rejects(operatorLogin.runCreceOwner(init,'review',{}),/OPERATOR_DENIED/);
+   creceEnv.TALA_TELEGRAM_CRECE_OWNER_APPROVAL='';
+   await assert.rejects(operatorLogin.runCreceOwner(init,'status',{}),/OPERATOR_DENIED/);
+   creceEnv.TALA_TELEGRAM_CRECE_OWNER_APPROVAL='I_APPROVE_ISOLATED_TELEGRAM_CRECE_OWNER_ONLY';
    assert.deepEqual(await operatorLogin.logout(init,'merchant'),{authenticated:false,testOnly:true,commercialReady:false});
    assert.equal(await m4ShortSessions(),m4Before);
    assert.equal(await operatorLogin.authorize(init,'merchant'),false);
+   await assert.rejects(operatorLogin.runCreceOwner(init,'status',{}),/OPERATOR_DENIED/);
    await assert.rejects(operatorLogin.login(init,'merchant',credentials),/OPERATOR_DENIED/); // consumed TOTP cannot be replayed
    assert.equal((await ordersPool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_core_v2.sessions WHERE account_id=$1',[merchantId])).rows[0]?.n,m1SessionsBefore);
    await assert.rejects(operatorLogin.run(init,{initData:init,role:'merchant',action:'queue'}));
@@ -1427,8 +1446,9 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    assert.equal((await inspectReviewedOperatorRoster(loginEnv,tc,roster)).linked,2);
    assert.equal((await readTelegramIndependentOperatorLab(tc,td)).sessionIssued,false);
    assert.equal(await operatorLogin.authorize(driverInit,'driver'),true);
+   await assert.rejects(operatorLogin.runCreceOwner(driverInit,'status',{}),/OPERATOR_DENIED/);
    assert.equal((await operatorLogin.run(driverInit,{initData:driverInit,role:'driver',action:'presence'})).online,false);
-  }finally{await operatorLogin.close();}
+  }finally{try{await operatorLogin?.close();}finally{await creceSecurityPool.end();}}
   const driverBalance=await runTelegramIndependentFoodOperatorLab(tc,td,{action:'balance'});
   assert.ok('pendingMinor' in driverBalance&&'availableMinor' in driverBalance);
   assert.equal(driverBalance.availableMinor,'0');
