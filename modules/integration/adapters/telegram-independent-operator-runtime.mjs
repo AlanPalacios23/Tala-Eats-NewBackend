@@ -109,6 +109,8 @@ export async function createReviewedOperatorLoginPort(env,config,data){
     case 'respond-remediation':return bridge.respondRemediation(initData,payload);
     case 'branch-overview':return bridge.branchOverview(initData,payload);
     case 'catalog-details':return bridge.catalogDetails(initData,payload);
+    case 'catalog-price':return bridge.catalogPrice(initData,payload);
+    case 'catalog-stock':return bridge.catalogStock(initData,payload);
     default:return deny();
    }
   };
