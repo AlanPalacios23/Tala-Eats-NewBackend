@@ -147,8 +147,6 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
    const {createTelegramDineInMenuLab}=await import('./telegram-dine-in-menu-lab.ts');
    const {createLocalCatalogPhotoReader}=await import('./telegram-catalog-presentation-lab.ts');
    const {nativeMenuIntent,nativeMenuReply}=await import('../../../src/modules/telegram/native-menu.mjs');
-   const {nativeMemoryIntent,nativeMemoryReply}=await import('../../../src/modules/telegram/native-memory-privacy.mjs');
-   const {tableContextScope}=await import('../../../src/modules/telegram/native-discovery-context.mjs');
    const restaurantsPool=await connect(env.TELEGRAM_CATALOG_DB_URL,'tala_restaurants_v2_test');
    if(env.TELEGRAM_MEDIA_ROOT||env.TALA_TELEGRAM_MEDIA_APPROVAL){
     if(!env.TELEGRAM_MEDIA_ROOT||env.TALA_TELEGRAM_MEDIA_APPROVAL!=='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY')throw Error('TELEGRAM_MEDIA_APPROVAL');
@@ -307,6 +305,8 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
     const tables=createDineInExistingIdentityService({...menuConfig,qrKey:Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex'),requireAdmissionProof:true});
     tableChat=createNativeTableChat({tables,registration,allowed});
    }
+   const {nativeMemoryIntent,nativeMemoryReply}=await import('../../../src/modules/telegram/native-memory-privacy.mjs');
+   const {tableContextScope}=await import('../../../src/modules/telegram/native-discovery-context.mjs');
    menu={hostedTest:Boolean(checkout),matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text)||configuredReviewIntent(update?.message?.text))),async handle(update,session,assistant){
     try{return await registration.withCustomer(update,async sessionToken=>{
      // Account-authenticated privacy controls must work even without an active table.
