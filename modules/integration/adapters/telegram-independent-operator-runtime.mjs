@@ -116,6 +116,9 @@ export async function createReviewedOperatorLoginPort(env,config,data){
     case 'branch-schedule':return bridge.branchSchedule(initData,payload);
     case 'branch-schedule-save':return bridge.saveBranchSchedule(initData,payload);
     case 'branch-active':return bridge.changeBranchActive(initData,payload);
+    case 'branch-closures':return bridge.branchClosures(initData,payload);
+    case 'branch-closure-create':return bridge.createBranchClosure(initData,payload);
+    case 'branch-closure-cancel':return bridge.cancelBranchClosure(initData,payload);
     default:return deny();
    }
   };
