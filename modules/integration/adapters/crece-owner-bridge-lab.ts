@@ -104,7 +104,7 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    const scope=await owner(initData);
    const result=await gate.readOwnerBranchClosures({...scope,branchId:validUuid(payload.branchId)});
    const editable=env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY'&&(await gate.readMyStatus(scope)).status==='approved';
-   return {...result,editable};
+   return {...result,editable,recoveryScope:editable?result.recoveryScope:null};
   },
   async createBranchClosure(initData:unknown,payload:unknown){
    if(env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY'||!exact(payload,['branchId','operationId','startsAt','endsAt','reason'])||typeof payload.branchId!=='string'||typeof payload.operationId!=='string'||typeof payload.startsAt!=='string'||typeof payload.endsAt!=='string'||(payload.reason!=='holiday'&&payload.reason!=='maintenance'&&payload.reason!=='emergency'&&payload.reason!=='other'))return denied();
