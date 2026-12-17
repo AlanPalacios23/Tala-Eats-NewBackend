@@ -234,3 +234,56 @@ test('P3.5 PostgreSQL native Food recommendation journey: current offers, combin
   assert.deepEqual(state.get(17).nativeFoodBasket.catalogCart,cart);assert.equal(state.get(17).nativeFoodBasket.couponCode,undefined);assert.equal(calls.model,0);
  }finally{await state.close();}
 });
+
+
+import {createHash} from 'node:crypto';
+test('P4.5 PostgreSQL native directory to visual menu to chat selection, restart and isolation',{skip:!url,timeout:30000},async()=>{
+ const env={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:url,TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:NATIVE_FOOD_APPROVAL};
+ const cfg={botId:randomInt(1000000,2000000000),token:'synthetic-visual-acceptance-fixture',allowed:new Set(['17','18'])};
+ const onboarding={version:POLICY_MANIFEST.version,acceptedAt:Date.now(),role:'customer'};
+ const a={storeId:'00000000-0000-4000-8000-000000000001',branchId:'00000000-0000-4000-8000-000000000002',variantId:'00000000-0000-4000-8000-000000000003',name:'Tacos',label:'Orden',storeName:'Restaurante LAB',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:10};
+ const b={...a,storeId:'00000000-0000-4000-8000-000000000004',branchId:'00000000-0000-4000-8000-000000000005',variantId:'00000000-0000-4000-8000-000000000006',name:'Pizza',storeName:'Otro LAB'};
+ const row=o=>({key:createHash('sha256').update(JSON.stringify([o.storeId,o.branchId])).digest('hex').slice(0,24),name:o.storeName,branch:o.branchName,pickup:true,delivery:true});
+ const rows=[row(a),row(b)],photo='data:image/png;base64,'+Buffer.from([137,80,78,71,13,10,26,10,0,0,0,0]).toString('base64');
+ let approved=true,active=true,proofs=0;
+ const find=r=>[a,b].find(o=>o.storeId===r.storeId&&o.branchId===r.branchId&&o.variantId===r.variantId);
+ const port={discover:async()=>[],search:async()=>[a,b],directoryPage:async()=>({restaurants:rows,sponsored:approved?[rows[0]]:[],nextOffset:null}),menu:async k=>{const i=rows.findIndex(x=>x.key===k);return i<0?null:{restaurant:rows[i],offers:[i===0?a:b],nextOffset:null};},read:async r=>find(r),present:async()=>({photo,description:'Ficha LAB'}),modifierPreview:{describe:async r=>({previewOnly:true,version:find(r).version,baseUnitMinor:find(r).priceMinor,groups:[]})}};
+ const entry=createNativeFoodEntry({env,allowed:cfg.allowed,registration:{withCustomer:async(u,work)=>{proofs++;if(!active)throw Error('TELEGRAM_NATIVE_ACCOUNT_REQUIRED');return work('internal');}}});
+ let state=await openTelegramPostgresState(env,cfg);
+ const turn=async(id,n,text)=>{
+  const s=state.get(id),reply=await entry.handle({update_id:n,message:{text,chat:{type:'private',id},from:{id,is_bot:false}}},port,s);
+  assert.ok(reply?.text);assert.equal(await state.commit(id,n,s),true);return reply;
+ };
+ try{
+  await state.commit(17,1,{role:'customer',onboarding,nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[]}});
+  await state.commit(18,2,{role:'customer',onboarding,nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[{...b,quantity:1}]}});
+  const directory=await turn(17,3,'Ver restaurantes para recoger');
+  assert.match(directory.menuCards[0].caption,/Patrocinado · Restaurante LAB/);
+  const before=structuredClone(state.get(17)),other=structuredClone(state.get(18));
+  const grid=await entry.browseVerified(17,state.get(17),port,{action:'directory'});
+  assert.equal(grid.sponsored[0].key,rows[0].key);assert.equal(grid.sponsored[0].photo,photo);
+  const visual=await entry.browseVerified(17,state.get(17),port,{action:'menu',restaurantKey:rows[0].key});
+  assert.equal(visual.offers[0].priceMinor,'10000');assert.equal(visual.readOnly,true);
+  assert.deepEqual(state.get(17),before);assert.deepEqual(state.get(18),other);
+  await assert.rejects(entry.browseVerified(17,state.get(17),port,{action:'add'}),/INVALID_REQUEST/);
+  const chat=await turn(17,4,'Ver menú de Restaurante LAB sucursal Centro');
+  assert.equal(chat.menuCards.length,1);assert.equal(chat.menuCards[0].photo,photo);
+  assert.equal(state.get(17).nativeFoodBasket.catalogChoices.offers[0].variantId,a.variantId);
+  assert.deepEqual(state.get(17).nativeFoodBasket.catalogCart,[]);
+  const added=await turn(17,5,'Agrega 2 opción 1');
+  assert.match(added.text,/Agregué 2/);
+  const cart=[{...a,quantity:2}];assert.deepEqual(state.get(17).nativeFoodBasket.catalogCart,cart);
+  approved=false;
+  const revoked=await entry.browseVerified(17,state.get(17),port,{action:'directory'});
+  assert.deepEqual(revoked.sponsored,[]);assert.equal(revoked.restaurants.length,2);
+  const foreign=await turn(17,6,'Ver menú de Otro LAB sucursal Centro');
+  assert.match(foreign.text,/otra sucursal/);assert.deepEqual(state.get(17).nativeFoodBasket.catalogCart,cart);
+  active=false;await assert.rejects(entry.browseVerified(17,state.get(17),port,{action:'directory'}),/TELEGRAM_NATIVE_ACCOUNT_REQUIRED/);active=true;
+  await state.close();state=await openTelegramPostgresState(env,cfg);
+  assert.deepEqual(state.get(17).nativeFoodBasket.catalogCart,cart);assert.deepEqual(state.get(18),other);
+  assert.equal(state.get(17).nativeFoodBasket.catalogChoices,undefined);
+  assert.doesNotMatch(JSON.stringify(state.get(17)),/base64|Patrocinado/);
+  assert.equal(await state.commit(17,5,before),false);
+  assert.ok(proofs>=8);
+ }finally{await state.close();}
+});
