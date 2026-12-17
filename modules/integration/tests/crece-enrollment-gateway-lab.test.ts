@@ -1047,6 +1047,28 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
     await assert.rejects(gate.adjustOwnerBranchStock({...command,branchId:uid(),operationId:uid(),sessionToken:owner.session}));
     await assert.rejects(gate.readOwnerBranchStock({storeId,branchId:a.id,sessionToken:stranger.session}),isErr('M11_CRECE_OWNER_REQUIRED'));
     await assert.rejects(gate.readOwnerBranchStock({storeId,branchId:a.id,afterVariantId:uid(),sessionToken:owner.session}),isErr('M11_CRECE_BRANCH_STOCK_CURSOR_INVALID'));
+    const scheduleFlag=process.env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL;
+    try{
+     const before=await client.call('readOwnerBranchSchedule',owner.session,{storeId,branchId:a.id});
+     const days=Array.from({length:7},(_,weekday)=>weekday===1?{weekday,closed:false,intervals:[{openMinute:600,closeMinute:900},{openMinute:1080,closeMinute:120}]}:{weekday,closed:true});
+     const update={storeId,branchId:a.id,expectedVersion:before.version,days};
+     process.env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL='disabled';
+     await assert.rejects(gate.setOwnerBranchSchedule({...update,sessionToken:owner.session}),isErr('M11_CRECE_SCHEDULE_WRITE_DISABLED'));
+     process.env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL='I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY';
+     await assert.rejects(gate.setOwnerBranchSchedule({...update,sessionToken:stranger.session}),isErr('M11_CRECE_OWNER_REQUIRED'));
+     await assert.rejects(gate.setOwnerBranchSchedule({...update,days:days.slice(0,1),sessionToken:owner.session}),isErr('M11_CRECE_SCHEDULE_WEEK_REQUIRED'));
+     const updated=await client.call('setOwnerBranchSchedule',owner.session,update);
+     assert.equal(updated.updatedDays,7);assert.equal(updated.version,before.version+1);
+     const after=await client.call('readOwnerBranchSchedule',owner.session,{storeId,branchId:a.id});
+     assert.deepEqual(after.slots,[{weekday:1,slot:0,openMinute:600,closeMinute:900,closesNextDay:false},{weekday:1,slot:1,openMinute:1080,closeMinute:120,closesNextDay:true}]);
+     assert.equal(after.capacityConfirmed,false);
+     await assert.rejects(gate.setOwnerBranchSchedule({...update,sessionToken:owner.session}));
+     const paused=await client.call('setOwnerBranchActive',owner.session,{storeId,branchId:a.id,expectedVersion:after.version,active:false});
+     assert.equal(paused.existingOrdersCancelled,false);
+     assert.equal((await client.call('readOwnerBranchSchedule',owner.session,{storeId,branchId:a.id})).availability.isOpen,false);
+     assert.equal((await client.call('readOwnerBranchSchedule',owner.session,{storeId,branchId:b.id})).slots.length,0);
+     await assert.rejects(gate.setOwnerBranchActive({storeId,branchId:uid(),expectedVersion:1,active:false,sessionToken:owner.session}));
+    }finally{if(scheduleFlag===undefined)delete process.env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL;else process.env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL=scheduleFlag;}
     process.env.TALA_CRECE_CATALOG_WRITE_APPROVAL='disabled';
     await assert.rejects(gate.adjustOwnerBranchStock({...command,sessionToken:owner.session}),isErr('M11_CRECE_CATALOG_WRITE_DISABLED'));
 
