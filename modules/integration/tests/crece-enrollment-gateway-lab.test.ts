@@ -987,7 +987,7 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
    const overview=await client.call('readBranchOverview',owner.session,{storeId});
    assert.equal(overview.commercialReady,false);
    const product=await createProduct(restaurantsPool,{actorId:owner.id},{storeId,operationId:uid(),name:'Menú verificado',category:'Comida'});
-   await createVariant(restaurantsPool,{actorId:owner.id},{storeId,productId:product.id,operationId:uid(),label:'Individual',priceCents:5000,stockQuantity:4,trackStock:true});
+   const variant=await createVariant(restaurantsPool,{actorId:owner.id},{storeId,productId:product.id,operationId:uid(),label:'Individual',priceCents:5000,stockQuantity:4,trackStock:true});
    const details=await ownerBridge.catalogDetails('owner',{afterProductId:null});
    assert.equal(details.commercialReady,false);
    const item=details.products.find(p=>p.productId===product.id);
@@ -997,6 +997,23 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
    await assert.rejects(ownerBridge.catalogDetails('stranger',{afterProductId:null}),isErr('M11_CRECE_OWNER_REQUIRED'));
    await assert.rejects(ownerBridge.catalogDetails('owner',{afterProductId:null,storeId}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
    await assert.rejects(ownerBridge.catalogDetails('owner',{afterProductId:uid()}),isErr('M11_CRECE_CATALOG_CURSOR_INVALID'));
+   const catalogFlags={NODE_ENV:'test',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_CRECE_CATALOG_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'};
+   const priorFlags=Object.fromEntries(Object.keys(catalogFlags).map(k=>[k,process.env[k]]));
+   const price={storeId,variantId:variant.id,expectedVersion:1,priceCents:6200};
+   const stock={storeId,variantId:variant.id,operationId:uid(),delta:3,reason:'restock' as const};
+   try{
+    Object.assign(process.env,catalogFlags,{TALA_CRECE_CATALOG_WRITE_APPROVAL:'disabled'});
+    await assert.rejects(gate.setOwnerCatalogPrice({...price,sessionToken:owner.session}),isErr('M11_CRECE_CATALOG_WRITE_DISABLED'));
+    process.env.TALA_CRECE_CATALOG_WRITE_APPROVAL=catalogFlags.TALA_CRECE_CATALOG_WRITE_APPROVAL;
+    await assert.rejects(gate.setOwnerCatalogPrice({...price,sessionToken:stranger.session}),isErr('M11_CRECE_OWNER_REQUIRED'));
+    const attempts=await Promise.allSettled([client.call('setOwnerCatalogPrice',owner.session,price),client.call('setOwnerCatalogPrice',owner.session,price)]);
+    assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);
+    const additions=await Promise.all([client.call('adjustOwnerCatalogStock',owner.session,stock),client.call('adjustOwnerCatalogStock',owner.session,stock)]);
+    assert.equal(additions.filter(x=>!x.replayed).length,1);
+    assert.ok(additions.every(x=>x.before===4&&x.after===7&&x.commercialReady===false));
+    const actual=(await gate.readOwnerCatalog({sessionToken:owner.session,storeId})).products.find(p=>p.productId===product.id);
+    assert.equal(actual?.variants[0]?.priceMinor,'6200');assert.equal(actual?.variants[0]?.sharedStock,7);
+   }finally{for(const [k,v] of Object.entries(priorFlags)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
    const ownerOverview=await ownerBridge.branchOverview('owner',{afterBranchId:null});
    assert.equal(ownerOverview.storeId,storeId);
    assert.equal(ownerOverview.commercialReady,false);
