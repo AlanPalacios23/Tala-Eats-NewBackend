@@ -681,7 +681,7 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   // Certification: exercise the actual approved owner's bridge with real
   // M4/M6/M9/M11, not a mocked browser result or an eleventh founder seat.
   const approvedStore=storeIds[firstWin.storeIndex]!,approvedActor={actorId:ownerOfWin.id};
-  const certEnv={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_CRECE_CATALOG_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY',TALA_CRECE_SCHEDULE_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY'};
+  const certEnv={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_CRECE_CATALOG_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY',TALA_CRECE_SCHEDULE_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY',TALA_CRECE_PROFILE_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_PROFILE_ONLY'};
   const previousCertEnv=Object.fromEntries(Object.keys(certEnv).map(k=>[k,process.env[k]]));
   try{
    Object.assign(process.env,certEnv);
@@ -753,6 +753,22 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    await assert.rejects(approvedBridge.saveBranchSchedule('foreign-owner',scheduleCommand),isErr('M11_CRECE_OWNER_REQUIRED'));
    await assert.rejects(approvedBridge.changeBranchActive('approved-owner',{branchId:center.id,expectedVersion:pause.version,active:true,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
 
+   const originalProfile=await approvedBridge.profile('approved-owner',{});
+   assert.equal(originalProfile.editable,true);assert.equal(originalProfile.publicPublished,false);assert.equal(originalProfile.shareUrl,null);
+   const profileCommand={expectedVersion:originalProfile.version,name:'Restaurante certificado',description:'Descripción privada de prueba'};
+   const savedProfile=await approvedBridge.saveProfile('approved-owner',profileCommand);
+   assert.equal(savedProfile.version,originalProfile.version+1);assert.equal(savedProfile.publicPublished,false);
+   const updatedProfile=await approvedBridge.profile('approved-owner',{});
+   assert.equal(updatedProfile.name,profileCommand.name);assert.equal(updatedProfile.description,profileCommand.description);
+   assert.equal(updatedProfile.slug,originalProfile.slug);assert.equal(updatedProfile.status,originalProfile.status);
+   assert.equal(updatedProfile.shareUrl,null);
+   await assert.rejects(approvedBridge.saveProfile('approved-owner',profileCommand));
+   await assert.rejects(approvedBridge.profile('foreign-owner',{}),isErr('M11_CRECE_OWNER_REQUIRED'));
+   await assert.rejects(approvedBridge.saveProfile('approved-owner',{...profileCommand,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+   await assert.rejects(approvedBridge.saveProfile('approved-owner',{...profileCommand,expectedVersion:updatedProfile.version,publicPublished:true}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+   process.env.TALA_CRECE_PROFILE_WRITE_APPROVAL='disabled';
+   await assert.rejects(gate.updateOwnerProfile({...profileCommand,expectedVersion:updatedProfile.version,storeId:approvedStore,sessionToken:ownerOfWin.session}),isErr('M11_CRECE_PROFILE_WRITE_DISABLED'));
+   process.env.TALA_CRECE_PROFILE_WRITE_APPROVAL=certEnv.TALA_CRECE_PROFILE_WRITE_APPROVAL;
    const finalCatalog=await approvedBridge.catalogDetails('approved-owner',{afterProductId:null});
    const finalShared=finalCatalog.products.find(p=>p.productId===product.id)?.variants.find(v=>v.variantId===shared.id);
    assert.equal(finalShared?.priceMinor,'4900');assert.equal(finalShared?.sharedStock,6);
