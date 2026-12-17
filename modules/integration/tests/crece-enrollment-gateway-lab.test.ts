@@ -1022,6 +1022,28 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
     await assert.rejects(ownerBridge.catalogPrice('owner',{variantId:variant.id,expectedVersion:3,priceCents:6300}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
     const actual=(await gate.readOwnerCatalog({sessionToken:owner.session,storeId})).products.find(p=>p.productId===product.id);
     assert.equal(actual?.variants[0]?.priceMinor,'6200');assert.equal(actual?.variants[0]?.sharedStock,7);
+    const actor={actorId:owner.id};
+    const physical=await createVariant(restaurantsPool,actor,{storeId,productId:product.id,operationId:uid(),label:'Sucursal',priceCents:5000,stockQuantity:0,trackStock:true});
+    await enableBranchInventory(restaurantsPool,actor,{storeId,variantId:physical.id,expectedVersion:1});
+    const makeBranch=(name:string)=>createBranch(restaurantsPool,actor,{storeId,operationId:uid(),name,address:'Calle Prueba 123, Tala',city:'tala',pickupEnabled:true,deliveryEnabled:false});
+    const [a,b]=await Promise.all([makeBranch('Centro'),makeBranch('Norte')]);
+    const initial=await client.call('readOwnerBranchStock',owner.session,{storeId,branchId:a.id});
+    assert.deepEqual(initial.balances,[{variantId:physical.id,quantity:0,version:0,productName:'Menú verificado',variantName:'Sucursal',active:true}]);
+    assert.equal(initial.sharedStockIncluded,false);
+    const command={storeId,branchId:a.id,variantId:physical.id,operationId:uid(),delta:5,reason:'restock' as const};
+    const results=await Promise.all([client.call('adjustOwnerBranchStock',owner.session,command),client.call('adjustOwnerBranchStock',owner.session,command)]);
+    assert.equal(results.filter(x=>!x.replayed).length,1);
+    assert.ok(results.every(x=>x.before===0&&x.after===5&&x.commercialReady===false));
+    assert.equal((await client.call('readOwnerBranchStock',owner.session,{storeId,branchId:a.id})).balances[0]?.quantity,5);
+    assert.equal((await client.call('readOwnerBranchStock',owner.session,{storeId,branchId:b.id})).balances[0]?.quantity,0);
+    await assert.rejects(gate.adjustOwnerBranchStock({...command,branchId:b.id,sessionToken:owner.session}));
+    await assert.rejects(gate.adjustOwnerBranchStock({...command,variantId:variant.id,operationId:uid(),sessionToken:owner.session}));
+    await assert.rejects(gate.adjustOwnerBranchStock({...command,branchId:uid(),operationId:uid(),sessionToken:owner.session}));
+    await assert.rejects(gate.readOwnerBranchStock({storeId,branchId:a.id,sessionToken:stranger.session}),isErr('M11_CRECE_OWNER_REQUIRED'));
+    await assert.rejects(gate.readOwnerBranchStock({storeId,branchId:a.id,afterVariantId:uid(),sessionToken:owner.session}),isErr('M11_CRECE_BRANCH_STOCK_CURSOR_INVALID'));
+    process.env.TALA_CRECE_CATALOG_WRITE_APPROVAL='disabled';
+    await assert.rejects(gate.adjustOwnerBranchStock({...command,sessionToken:owner.session}),isErr('M11_CRECE_CATALOG_WRITE_DISABLED'));
+
    }finally{for(const [k,v] of Object.entries(priorFlags)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
    const ownerOverview=await ownerBridge.branchOverview('owner',{afterBranchId:null});
    assert.equal(ownerOverview.storeId,storeId);
