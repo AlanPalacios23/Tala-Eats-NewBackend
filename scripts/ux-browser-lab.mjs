@@ -29,6 +29,12 @@ const customReview={fingerprint:'b'.repeat(64),signature:'c'.repeat(64),expires:
 const photoProduct={storeId:'33333333-3333-4333-8333-333333333333',productId:'44444444-4444-4444-8444-444444444444',name:'Tacos al pastor',store:'Restaurante de prueba',hasPhoto:false};
 let basket=[],reviewed=false,confirmed=false,uploaded=false;
 const fixtureApi=(path,p)=>{
+ if(path==='/telegram/api/native-grid'){
+  const rows=Array.from({length:6},(_,i)=>({key:String(i+1).padStart(24,'0'),name:'Patrocinado LAB '+(i+1),branch:'Centro',pickup:true,delivery:true,photo:i===0?offer.photo:null,photoLabel:i===0?'Tacos al pastor':null}));
+  if(p.action==='directory'){assert.deepEqual(Object.keys(p).sort(),['action','initData']);return {readOnly:true,mode:'pickup',sponsored:rows,restaurants:[{key:'a'.repeat(24),name:'Orgánico LAB',branch:'Centro',pickup:true,delivery:false}]};}
+  if(p.action==='menu'){assert.deepEqual(Object.keys(p).sort(),['action','initData','restaurantKey']);assert.equal(p.restaurantKey,rows[0].key);return {readOnly:true,mode:'pickup',restaurant:rows[0],offers:[{name:offer.name,label:offer.label,priceMinor:offer.priceMinor,photo:offer.photo,description:offer.description}]};}
+  throw Error('Unexpected native grid action');
+ }
  if(path==='/telegram/api/catalog'&&p.key==='custom-fixture'){
   const result=()=>({key:'custom-fixture',revision:'custom-'+basket.length,offers:[customOffer],cart:[],customBasket:basket.slice(),customCheckoutEnabled:true,directoryEnabled:true});
   if(p.action==='view')return result();
@@ -80,6 +86,26 @@ try{
   await page.getByText('Todavía no tienes pedidos finalizados.').waitFor();
   await page.getByRole('button',{name:'Activos (1)',exact:true}).click();
   await page.getByRole('button',{name:'Ver seguimiento'}).waitFor();const detail=page.getByText('Ver productos, cargos y progreso',{exact:true});await detail.click();await page.getByText('Restaurante aceptó',{exact:true}).waitFor();await detail.click();await capture('cliente');
+  // Native browse is independent of the legacy catalog and never exposes purchase controls.
+  await page.goto(miniOrigin+'/telegram/?space=customer&view=native-grid');
+  const tile=page.getByRole('button',{name:'Ver menú de Patrocinado LAB 1 · Centro',exact:true});
+  await tile.waitFor();
+  assert.equal(await page.locator('.native-grid-card').count(),7);
+  assert.equal(await page.locator('.native-grid-badge').count(),6);
+  const grid=page.locator('.native-grid').first();
+  assert.equal(await grid.evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length),2);
+  const positions=await grid.locator('.native-grid-card').evaluateAll(e=>e.map(x=>({x:x.getBoundingClientRect().x,y:x.getBoundingClientRect().y})));
+  assert.ok(positions[0].x<positions[1].x&&Math.abs(positions[0].y-positions[1].y)<1);
+  assert.ok(positions[2].y>positions[0].y);
+  await tile.locator('img').waitFor();await capture('native-grid-directory');
+  await tile.locator('img').click();
+  await page.getByRole('heading',{name:'Patrocinado LAB 1',exact:true}).waitFor();
+  await page.getByText('Tacos al pastor — Orden',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:/Agregar|Pagar|Confirmar|Comprar/}).count(),0);
+  await page.getByText(/Para elegir y comprar, vuelve al chat/).waitFor();
+  await capture('native-grid-menu');
+  await page.getByRole('button',{name:'Ver restaurantes',exact:true}).click();await tile.waitFor();
+  await capture('native-grid-return');
   await page.goto(miniOrigin+'/telegram/?space=customer&view=catalog&key=fixture');
   await page.getByText('Tacos al pastor',{exact:true}).waitFor();await page.getByRole('img',{name:'Fotografía de Tacos al pastor'}).waitFor();await page.getByText('Descripción',{exact:true}).click();await page.getByText('Descripción sintética',{exact:true}).waitFor();await capture('catalogo');await page.getByRole('button',{name:'Ver restaurantes',exact:true}).click();await page.getByRole('heading',{name:'Restaurantes disponibles'}).waitFor();await page.getByRole('heading',{name:'Restaurantes patrocinados'}).waitFor();await page.getByText('Publicidad · Selección de prueba',{exact:true}).waitFor();await capture('restaurantes');await page.getByRole('button',{name:'Ver menú de Restaurante de prueba · Centro'}).click();await page.getByRole('heading',{name:'Restaurante de prueba',exact:true}).waitFor();await page.getByRole('heading',{name:'Tacos al pastor',exact:true}).waitFor();await capture('menu-restaurante');await page.getByRole('button',{name:'Más productos',exact:true}).click();await page.getByRole('heading',{name:'Quesadilla de prueba',exact:true}).waitFor();await page.getByRole('button',{name:'Productos anteriores',exact:true}).click();await page.getByRole('heading',{name:'Tacos al pastor',exact:true}).waitFor();await page.getByRole('searchbox',{name:'Buscar comida'}).fill('tacos');await page.getByRole('button',{name:'Buscar',exact:true}).click();await page.getByRole('heading',{name:'Tacos al pastor',exact:true}).waitFor();
   // Returning from a scoped menu must open unscoped discovery, without losing the cart.
