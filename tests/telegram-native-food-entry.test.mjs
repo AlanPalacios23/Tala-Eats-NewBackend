@@ -858,3 +858,36 @@ test('P5.4 deadline and business error clean up timers without swallowing errors
  finish('still running independently');assert.equal(await result,'still running independently');
  await assert.rejects(withNativeTyping(17,async()=>{},async()=>{throw Error('BUSINESS_FAILED');},c),/BUSINESS_FAILED/);assert.equal(c.timers.size,0);
 });
+
+
+// P5.5: register focused suites in the already-invoked Telegram pilot acceptance entrypoint.
+import './telegram-native-p5-social-dialogue.test.mjs';
+import './telegram-native-p5-catalog-dialogue.test.mjs';
+import './telegram-native-p5-context-recovery.test.mjs';
+
+test('P5.5 native Food dialogue: courtesy, budget clarification, refreshed search and explicit selection',async()=>{
+ const cfg={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:NATIVE_FOOD_APPROVAL};
+ const a={storeId:'00000000-0000-4000-8000-000000000001',branchId:'00000000-0000-4000-8000-000000000002',variantId:'00000000-0000-4000-8000-000000000003',name:'Tacos',label:'Orden',storeName:'Restaurante LAB',branchName:'Centro',priceMinor:'10000',version:1,tracked:true,stock:10};
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[]}};
+ let queries=0,price=a,proofs=0;
+ const entry=createNativeFoodEntry({env:cfg,allowed:new Set(['17']),registration:{withCustomer:async(u,work)=>{proofs++;return work('internal');}}});
+ const port={discover:async()=>[],search:async()=>{queries++;return [price];},read:async()=>price,present:async()=>({description:'Ficha LAB'}),modifierPreview:{describe:async()=>({previewOnly:true,version:price.version,baseUnitMinor:price.priceMinor,groups:[]})}};
+ let n=0;
+ const turn=text=>entry.handle({update_id:++n,message:{text,chat:{type:'private',id:17},from:{id:17,is_bot:false}}},port,session);
+ assert.match((await turn('Hola')).text,/¡Hola!/);assert.equal(queries,0);
+ const first=await turn('Ando con antojo de tacos para dos personas con 300 pesos');
+ assert.equal(first.menuCards.length,1);assert.match(first.text,/Presupuesto: \$300\.00/);assert.equal(queries,1);
+ const prior=structuredClone(session.nativeFoodBasket.discoveryContext);
+ assert.match((await turn('No entendí')).text,/tacos para 2 unidad\(es\)/);
+ assert.match((await turn('Gracias')).text,/Con gusto/);assert.deepEqual(session.nativeFoodBasket.discoveryContext,prior);
+ assert.equal(queries,1);assert.deepEqual(session.nativeFoodBasket.catalogCart,[]);
+ price={...a,version:2,priceMinor:'11000'};
+ const fresh=await turn('Vuelve a buscar');
+ assert.equal(queries,2);assert.match(fresh.menuCards[0].caption,/\$110\.00/);
+ assert.equal(session.nativeFoodBasket.catalogChoices.offers[0].version,2);
+ const added=await turn('Agrega 2 opción 1');assert.match(added.text,/Agregué 2/);
+ assert.deepEqual(session.nativeFoodBasket.catalogCart,[{...price,quantity:2}]);
+ const saved=structuredClone(session.nativeFoodBasket.catalogCart);
+ await turn('No entendí');await turn('Muchas gracias');
+ assert.deepEqual(session.nativeFoodBasket.catalogCart,saved);assert.equal(queries,2);assert.equal(proofs,8);
+});
