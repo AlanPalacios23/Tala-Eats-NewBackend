@@ -278,7 +278,7 @@ function mountCreceOwner({root,tg}){
     }
    }
    detail.append(button('Volver a sucursales',()=>branches()));feedback.textContent='Cierres verificados.';
-  }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar los cierres.';}}
+  }catch{if(panel.isConnected){closureKey=null;detail.replaceChildren();feedback.textContent='No pudimos verificar los cierres.';}}
   finally{busy=false;refresh.disabled=false;}
  }
  async function saveClosure(action,body,row,key){
@@ -435,7 +435,7 @@ function mountCreceOwner({root,tg}){
  }
  async function load(){
   if(busy||!panel.isConnected)return;
-  recoveryKey=null;
+  recoveryKey=null;closureKey=null;
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando tu restaurante…';
   try{
    const status=await call('status');
