@@ -1,6 +1,7 @@
 // Explicit Food context, native customer proof, read-only M6 discovery.
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
+import {nativeGridView} from './native-visual-grid.mjs';
 import {nativeRestaurantIntent,nativeRestaurantMenuReply} from './native-restaurant-navigation.mjs';
 import {nativeSponsoredDirectoryReply} from './native-sponsored-directory.mjs';
 import {catalogReply} from './catalog-reader.mjs';
@@ -163,6 +164,12 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
   return 'food-context';
  }
  return {
+  async browseVerified(userId,session,port,payload){
+   if(!Number.isSafeInteger(userId)||!allowed.has(String(userId))||session?.onboarding?.role!=='customer'||!cleanNativeFoodMode(session.nativeFoodMode)||session.nativeFoodMode==='delivery'&&!deliveryPreview)throw Error('ROLE_REQUIRED');
+   // Only the Mini App host calls this after signature verification; the synthesized envelope is never committed as a Telegram update.
+   const update={update_id:0,message:{date:Math.floor(Date.now()/1000),text:'Ver restaurantes',chat:{type:'private',id:userId},from:{id:userId,is_bot:false}}};
+   return registration.withCustomer(update,()=>nativeGridView(port,payload,session.nativeFoodMode));
+  },
   matches:(update,session)=>Boolean(intent(update,session)),
   async handle(update,port,session={},assistant){
    const mode=intent(update,session);if(!mode)return null;
