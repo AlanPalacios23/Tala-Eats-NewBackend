@@ -107,7 +107,7 @@ async function main(){
       if(!reply)return null;
       const session=state.get(id);
       // A changed or revoked native binding must not inherit an earlier Food draft.
-      if(u.message.contact||/desvincular/i.test(u.message.text??'')){delete session.nativeFoodMode;delete session.nativeFoodBasket;delete session.nativeTableContext;}
+      if(u.message.contact||/desvincular/i.test(u.message.text??'')){delete session.nativeFoodMode;delete session.nativeFoodBasket;delete session.nativeTableContext;delete session.nativeTastePreference;}
       try{if(!await state.commit(id,u.update_id,session))return null;}catch{throw Error('TELEGRAM_STATE_COMMIT_FAILED');}
       return reply;
      });
