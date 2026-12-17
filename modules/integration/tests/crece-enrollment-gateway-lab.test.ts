@@ -986,6 +986,15 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
    await assert.rejects(integrationPool.query('DELETE FROM tala_integration_v2.crece_assisted_remediations WHERE request_id=$1',[support.requestId]));
    const overview=await client.call('readBranchOverview',owner.session,{storeId});
    assert.equal(overview.commercialReady,false);
+   const ownerOverview=await ownerBridge.branchOverview('owner',{afterBranchId:null});
+   assert.equal(ownerOverview.storeId,storeId);
+   assert.equal(ownerOverview.commercialReady,false);
+   assert.equal(ownerOverview.sharedStockIsNotAdditive,true);
+   assert.equal(ownerOverview.financialWrites,false);
+   await assert.rejects(ownerBridge.branchOverview('stranger',{afterBranchId:null}),isErr('M11_CRECE_OWNER_REQUIRED'));
+   await assert.rejects(ownerBridge.branchOverview('owner',{afterBranchId:null,storeId}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+   await assert.rejects(ownerBridge.branchOverview('owner',{afterBranchId:uid()}),isErr('M11_CRECE_BRANCH_CURSOR_INVALID'));
+
    await assert.rejects(client.call('readBranchOverview',stranger.session,{storeId}),isErr('M11_CRECE_BRANCH_ACCESS_DENIED'));
    await assert.rejects(client.call('previewCombo',stranger.session,{storeId,branchId:uid(),draftId:uid(),revision:1,quantity:1}),isErr('M11_CRECE_OWNER_REQUIRED'));
   }finally{await new Promise<void>((resolve,reject)=>http.close(error=>error?reject(error):resolve()));}
