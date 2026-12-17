@@ -28,6 +28,7 @@ const routes:Readonly<Record<string,Route>>=Object.freeze({
  '/v1/integration/crece/catalog/stock':{method:'adjustOwnerCatalogStock',required:['storeId','variantId','operationId','delta','reason']},
  '/v1/integration/crece/catalog/branch-schedule':{method:'readOwnerBranchSchedule',required:['storeId','branchId']},
  '/v1/integration/crece/catalog/branch-schedule/set':{method:'setOwnerBranchSchedule',required:['storeId','branchId','expectedVersion','days']},
+ '/v1/integration/crece/profile/catalog-preview':{method:'previewOwnerPublicCatalog',required:['storeId'],optional:['afterProductId']},
  '/v1/integration/crece/profile/owner':{method:'readOwnerProfile',required:['storeId']},
  '/v1/integration/crece/profile/owner/update':{method:'updateOwnerProfile',required:['storeId','expectedVersion','name','description']},
  '/v1/integration/crece/catalog/branch-closures':{method:'readOwnerBranchClosures',required:['storeId','branchId']},
