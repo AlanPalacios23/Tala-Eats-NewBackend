@@ -1837,27 +1837,27 @@ test('Crece owner HTTP is private, consent scoped, and rejects forged authority'
   role='driver';assert.equal((await send(p,input)).status,403);role='merchant';
   assert.deepEqual((await send(p,input)).body,{result:{action:'status',body:{}},testOnly:true,commercialReady:false});
   assert.equal(calls,1);
-  const id='11111111-1111-4111-8111-111111111111',op='22222222-2222-4222-8222-222222222222';
+  const resourceId='11111111-1111-4111-8111-111111111111',op='22222222-2222-4222-8222-222222222222';
   const contracts=[
    ['submit',{operationId:op,termsAccepted:true,agreementVersion:'crece-founder-pilot-2026-11-v1',marketingOptIn:false}],
    ['request-assistance',{operationId:op,benefitId:'soporte'}],
    ['list-assistance',{}],
    ['marketing-preference',{operationId:op,marketingOptIn:false}],
-   ['assistance-timeline',{requestId:id}],
-   ['respond-assistance',{requestId:id,operationId:op,decision:'accepted',note:''}],
-   ['respond-remediation',{requestId:id,operationId:op,decision:'accepted',note:''}],
+   ['assistance-timeline',{requestId:resourceId}],
+   ['respond-assistance',{requestId:resourceId,operationId:op,decision:'accepted',note:''}],
+   ['respond-remediation',{requestId:resourceId,operationId:op,decision:'accepted',note:''}],
    ['branch-overview',{afterBranchId:null}],
    ['catalog-details',{afterProductId:null}],
-   ['catalog-price',{variantId:id,expectedVersion:1,priceCents:5000}],
-   ['catalog-stock',{variantId:id,operationId:op,delta:1,reason:'restock'}],
-   ['branch-stock',{branchId:id,afterVariantId:null}],
-   ['branch-stock-adjust',{branchId:id,variantId:id,operationId:op,delta:1,reason:'restock'}],
-   ['branch-schedule',{branchId:id}],
-   ['branch-schedule-save',{branchId:id,expectedVersion:1,days:Array.from({length:7},(_,weekday)=>({weekday,closed:true}))}],
-   ['branch-active',{branchId:id,expectedVersion:1,active:false}],
-   ['branch-closures',{branchId:id}],
-   ['branch-closure-create',{branchId:id,operationId:op,startsAt:'2030-01-15T16:00:00.000Z',endsAt:'2030-01-15T18:00:00.000Z',reason:'maintenance'}],
-   ['branch-closure-cancel',{branchId:id,closureId:id}],
+   ['catalog-price',{variantId:resourceId,expectedVersion:1,priceCents:5000}],
+   ['catalog-stock',{variantId:resourceId,operationId:op,delta:1,reason:'restock'}],
+   ['branch-stock',{branchId:resourceId,afterVariantId:null}],
+   ['branch-stock-adjust',{branchId:resourceId,variantId:resourceId,operationId:op,delta:1,reason:'restock'}],
+   ['branch-schedule',{branchId:resourceId}],
+   ['branch-schedule-save',{branchId:resourceId,expectedVersion:1,days:Array.from({length:7},(_,weekday)=>({weekday,closed:true}))}],
+   ['branch-active',{branchId:resourceId,expectedVersion:1,active:false}],
+   ['branch-closures',{branchId:resourceId}],
+   ['branch-closure-create',{branchId:resourceId,operationId:op,startsAt:'2030-01-15T16:00:00.000Z',endsAt:'2030-01-15T18:00:00.000Z',reason:'maintenance'}],
+   ['branch-closure-cancel',{branchId:resourceId,closureId:resourceId}],
    ['owner-profile',{}],
    ['owner-profile-save',{expectedVersion:1,name:'Perfil de prueba',description:''}]
   ];
