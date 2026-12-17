@@ -12,7 +12,8 @@ type IncidentDecision='contact_customer'|'review_reattempt'|'custody_review';
 type IncidentRow={orderId:string;incidentId:string;reason:string;reportedAt:string;status:string;version:string;reviewDecision?:string|null};
 type IncidentPort={review?:(input:{sessionToken:string;orderId:string;incidentId:string;expectedVersion:string;decision:IncidentDecision})=>Promise<{orderId:string;incidentId:string;reviewRecorded:true;replayed:boolean;testOnly:true;commercialReady:false}>;list:(sessionToken:string)=>Promise<{incidents:IncidentRow[];testOnly:true;commercialReady:false}>;close:(input:{sessionToken:string;orderId:string;incidentId:string;expectedVersion:string})=>Promise<{orderId:string;incidentId:string;closed:true;replayed:boolean;testOnly:true;commercialReady:false}>};
 type BrowserLogin={login:(input:{email:string;password:string;totpCode:string})=>Promise<string>;logout:(token:string)=>Promise<void>};
-export type AdminView={authenticateHost:(req:IncomingMessage)=>Promise<{canReadAdmin?:boolean}|null>;read:()=>Promise<AdminSnapshot>;browserLogin?:BrowserLogin;incidents?:IncidentPort};
+type CreceAdminPort=Pick<ReturnType<typeof import('../adapters/crece-enrollment-gateway-lab.js').createCreceEnrollmentLab>,'listForAdmin'|'review'|'listAdminAssistance'|'reviewAssistance'|'remediateAssistance'>;
+export type AdminView={authenticateHost:(req:IncomingMessage)=>Promise<{canReadAdmin?:boolean}|null>;read:()=>Promise<AdminSnapshot>;browserLogin?:BrowserLogin;incidents?:IncidentPort;crece?:CreceAdminPort};
 export function adminEnabled(env:Record<string,string|undefined>){
  return env.NODE_ENV==='test'&&env.CORE_V2_INTEGRATION_RUNTIME==='isolated-lab'&&env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='false'&&env.CORE_V2_INTEGRATION_WRITES_ENABLED==='false'&&env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED==='false'&&env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED==='false'&&env.TALA_ADMIN_VIEW_APPROVAL==='I_APPROVE_LOCAL_READ_ONLY_ADMIN_LAB';
 }
@@ -136,6 +137,37 @@ export async function handleAdminView(req:IncomingMessage,res:ServerResponse,vie
     if(!/^[A-Za-z0-9_-]{43}$/.test(token))throw Error('M11_ADMIN_SESSION_INVALID');
     respond(303,'text/plain','Acceso verificado',{Location:'/admin-lab/','Set-Cookie':COOKIE+'='+token+'; Path=/admin-lab/; HttpOnly; SameSite=Strict; Max-Age=900'});return;
    }catch{respond(401,'text/html; charset=utf-8',LOGIN_HTML(true),{'Set-Cookie':clear});return;}
+  }
+  if(req.url?.startsWith('/admin-lab/crece/')){
+   if(!view.browserLogin||!view.crece||process.env.TALA_ADMIN_M4_APPROVAL!=='I_APPROVE_M4_PRIVILEGED_SESSION_ONLY'||process.env.TALA_CRECE_ADMIN_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_ADMIN_ONLY'){respond(404,'text/plain','No disponible');return;}
+   const token=cookieToken(req);
+   if(!token||(await view.authenticateHost(req))?.canReadAdmin!==true){respond(401,'text/plain','Acceso requerido');return;}
+   if(req.method!=='POST'){respond(405,'text/plain','Método no permitido');return;}
+   if(req.headers.origin!=='http://'+host){respond(403,'text/plain','Origen no permitido');return;}
+   if((req.headers['content-type']??'').split(';')[0]!=='application/json'){respond(415,'text/plain','Formato no permitido');return;}
+   const routes={
+    '/admin-lab/crece/applications':{method:'listForAdmin',required:[],optional:['limit','status','cursor']},
+    '/admin-lab/crece/application-review':{method:'review',required:['applicationId','operationId','decision'],optional:['reasonCode']},
+    '/admin-lab/crece/assistance':{method:'listAdminAssistance',required:[],optional:['limit','status','cursor']},
+    '/admin-lab/crece/assistance-review':{method:'reviewAssistance',required:['requestId','operationId','status'],optional:['note','evidenceSha256']},
+    '/admin-lab/crece/assistance-remediation':{method:'remediateAssistance',required:['requestId','operationId','note','evidenceSha256'],optional:[]}
+   } as const;
+   const route=Object.hasOwn(routes,req.url)?routes[req.url as keyof typeof routes]:undefined;
+   if(!route){respond(404,'text/plain','No disponible');return;}
+   const chunks:Buffer[]=[];let size=0;
+   for await(const part of req){const b=Buffer.isBuffer(part)?part:Buffer.from(part);size+=b.length;if(size>4096){respond(413,'text/plain','Solicitud demasiado grande');return;}chunks.push(b);}
+   let input:Record<string,unknown>;
+   try{input=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{respond(400,'text/plain','Solicitud inválida');return;}
+   const keys:readonly string[]=[...route.required,...route.optional];
+   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!keys.includes(k))||route.required.some(k=>!Object.hasOwn(input,k))){respond(400,'text/plain','Solicitud inválida');return;}
+   if(!adminEnabled(process.env)||process.env.TALA_CRECE_ADMIN_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_ADMIN_ONLY'||process.env.TALA_ADMIN_M4_APPROVAL!=='I_APPROVE_M4_PRIVILEGED_SESSION_ONLY'||(await view.authenticateHost(req))?.canReadAdmin!==true){respond(403,'text/plain','Acceso no autorizado');return;}
+   try{
+    // The existing gateway authenticates the M4 session, consumes M9 grants
+    // and enforces immutable decisions, evidence, quotas and transitions.
+    const result=await view.crece[route.method]({...input,sessionToken:token} as never);
+    respond(200,'application/json; charset=utf-8',JSON.stringify({result,testOnly:true,commercialReady:false}));
+   }catch{respond(409,'text/plain','No se pudo verificar la operación. Consulta el estado antes de repetir.');}
+   return;
   }
   const reviewPath=req.url==='/admin-lab/incidents/review';
   const incidentPath=req.url==='/admin-lab/incidents'||req.url==='/admin-lab/incidents/close'||reviewPath;
