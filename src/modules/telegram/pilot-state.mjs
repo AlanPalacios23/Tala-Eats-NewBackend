@@ -26,7 +26,7 @@ export function cleanSession(s,restore=false){
  if(roles.has(s.role))out.role=s.role;
  const mode=cleanNativeFoodMode(s.nativeFoodMode);if(consent?.role==='customer'&&s.role==='customer'){
   if(mode)out.nativeFoodMode=mode;
-  const basket=cleanNativeFoodBasket(s.nativeFoodBasket,restore||!mode,mode==='delivery');if(basket)out.nativeFoodBasket=basket;
+  const basket=cleanNativeFoodBasket(s.nativeFoodBasket,restore||!mode,mode==='delivery');if(basket){if(!mode)delete basket.discoveryContext;out.nativeFoodBasket=basket;}
  }
  if(consent?.role==='customer'&&s.role==='customer'&&!mode&&typeof s.nativeTableContext?.scope==='string'&&s.nativeTableContext.scope.startsWith('table:')){const context=cleanNativeDiscoveryContext(s.nativeTableContext,s.nativeTableContext.scope);if(context)out.nativeTableContext=context;}
  const menu=cleanNativeMenuPage(s.nativeMenuPage);if(consent?.role==='customer'&&menu)out.nativeMenuPage=menu;
