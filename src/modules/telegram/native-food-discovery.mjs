@@ -34,7 +34,8 @@ async function quoteVisible(intent,working,port,mode){
  return {text:(intent.followup==='cheapest'?'La opción de menor precio entre las fichas vigentes es ':'Para esa cantidad: ')+o.name+' — '+o.label+' de '+o.storeName+'. '+qty+' unidad(es): '+money(total)+' MXN con servicio incluido'+(mode==='delivery'?', sin envío ni propina; el total a domicilio se verifica al cotizar.':'.')+' No incluye otros productos del carrito. No agregué nada.'};
 }
 
-export async function nativeFoodDiscoveryReply(raw,working,port,mode,assistant){
+export async function nativeFoodDiscoveryReply(raw,working,port,mode,assistant,remember=true){
+ if(!remember)delete working.discoveryContext;
  const intent=resolveNativeContext(raw,working.discoveryContext,mode)??nativeDiscoveryIntent(raw)??nativeInitialFoodContextIntent(raw);if(!intent)return null;
  if(intent.clarify)return {text:intent.clarify};
  if(intent.resetSearch){delete working.discoveryContext;delete working.catalogChoices;return {text:'Sin problema. Dejamos atrás esas opciones; tu carrito y pedidos no cambiaron. ¿Qué se te antoja ahora?'};}
@@ -44,7 +45,7 @@ export async function nativeFoodDiscoveryReply(raw,working,port,mode,assistant){
  const query=intent.query||(intent.assist?await nativeDiscoveryHint(assistant,intent.profile):null);
  // Remember the effective allowlisted category, not merely the empty recommendation intent.
  const context=makeNativeDiscoveryContext({...intent,query:query??''},mode);
- if(context)working.discoveryContext=context;else delete working.discoveryContext;
+ if(context&&remember)working.discoveryContext=context;else delete working.discoveryContext;
  if(!query){delete working.catalogChoices;return {text:(intent.profile==='breakfast'?'¡Busquemos un desayuno! ':intent.profile==='dinner'?'¡Busquemos algo para cenar! ':intent.profile==='economical'?'Busquemos opciones de buen precio. ':'¡Vamos a encontrar algo rico! ')+(intent.budgetMinor!==null?'Buscas '+intent.quantity+' unidad(es) con un presupuesto de '+money(intent.budgetMinor)+' MXN. ':'')+'¿Se te antojan tacos, hamburguesas, pizza o algo diferente?'};}
  const cart=cleanCatalogCart(working.catalogCart??[])??[];
  delete working.catalogChoices;

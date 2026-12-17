@@ -22,23 +22,24 @@ const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 export function cleanSession(s,restore=false){
  if(!plain(s))throw Error('TELEGRAM_STATE_INVALID');
  const out={};
- const recommendation=cleanRecommendationPreference(s.recommendation);if(recommendation)out.recommendation=recommendation;
+ const memoryDisabled=s.nativeMemoryDisabled===true;
+ const recommendation=cleanRecommendationPreference(s.recommendation);if(recommendation&&!memoryDisabled)out.recommendation=recommendation;
  const consent=cleanOnboarding(s.onboarding);if(consent)out.onboarding=consent;
  if(roles.has(s.role))out.role=s.role;
- if(consent?.role==='customer'&&s.role==='customer'){const taste=cleanNativeTastePreference(s.nativeTastePreference);if(taste)out.nativeTastePreference=taste;}
+ if(consent?.role==='customer'&&s.role==='customer'){if(memoryDisabled)out.nativeMemoryDisabled=true;else{const taste=cleanNativeTastePreference(s.nativeTastePreference);if(taste)out.nativeTastePreference=taste;}}
  const mode=cleanNativeFoodMode(s.nativeFoodMode);if(consent?.role==='customer'&&s.role==='customer'){
   if(mode)out.nativeFoodMode=mode;
-  const basket=cleanNativeFoodBasket(s.nativeFoodBasket,restore||!mode,mode==='delivery');if(basket){if(!mode)delete basket.discoveryContext;out.nativeFoodBasket=basket;}
+  const basket=cleanNativeFoodBasket(s.nativeFoodBasket,restore||!mode,mode==='delivery');if(basket){if(!mode||memoryDisabled)delete basket.discoveryContext;out.nativeFoodBasket=basket;}
  }
- if(consent?.role==='customer'&&s.role==='customer'&&!mode&&typeof s.nativeTableContext?.scope==='string'&&s.nativeTableContext.scope.startsWith('table:')){const context=cleanNativeDiscoveryContext(s.nativeTableContext,s.nativeTableContext.scope);if(context)out.nativeTableContext=context;}
- const menu=cleanNativeMenuPage(s.nativeMenuPage);if(consent?.role==='customer'&&menu)out.nativeMenuPage=menu;
+ if(consent?.role==='customer'&&s.role==='customer'&&!memoryDisabled&&!mode&&typeof s.nativeTableContext?.scope==='string'&&s.nativeTableContext.scope.startsWith('table:')){const context=cleanNativeDiscoveryContext(s.nativeTableContext,s.nativeTableContext.scope);if(context)out.nativeTableContext=context;}
+ const menu=cleanNativeMenuPage(s.nativeMenuPage);if(consent?.role==='customer'&&menu&&!memoryDisabled)out.nativeMenuPage=menu;
  const selection=cleanNativeMenuSelection(s.nativeMenuSelection);if(consent?.role==='customer'&&selection)out.nativeMenuSelection=selection;
  const edit=cleanNativeCartEdit(s.nativeCartEdit);if(consent?.role==='customer'&&edit)out.nativeCartEdit=edit;
  const refund=cleanTableRefund(s.nativeTableRefund);if(consent?.role==='customer'&&refund)out.nativeTableRefund=refund;
  const configured=cleanConfiguredReviewState(s.nativeConfiguredReview);if(consent?.role==='customer'&&configured)out.nativeConfiguredReview=configured;
  if(s.welcomed===true)out.welcomed=true;
  // QR payload is not kept on disk; only bounded semantic state.
- if(plain(s.food)&&foods.has(s.food.food)){
+ if(!memoryDisabled&&plain(s.food)&&foods.has(s.food.food)){
   out.food={food:s.food.food};
   if(exclusions.has(s.food.without))out.food.without=s.food.without;
   if(portions.has(s.food.portion))out.food.portion=s.food.portion;

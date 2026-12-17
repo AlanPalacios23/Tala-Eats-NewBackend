@@ -2,6 +2,7 @@
 // The mode is a presentation preference, never an account or payment authority.
 import {normalizeCustomerText} from './customer-intents.mjs';
 import {catalogReply} from './catalog-reader.mjs';
+import {nativeMemoryIntent,nativeMemoryReply} from './native-memory-privacy.mjs';
 import {nativeTasteIntent,nativeTastePlan} from './native-taste-preference.mjs';
 import {cleanNativeDiscoveryContext} from './native-discovery-context.mjs';
 import {nativeFoodDiscoveryReply} from './native-food-discovery.mjs';
@@ -169,9 +170,12 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
      if(mode==='delivery-entry')return {next:'delivery',reply:{text:'Estás en TALA EATS Food. La entrega a domicilio todavía no está habilitada en este piloto. Puedes consultar restaurantes para recoger; no se creó ningún pedido.',reply_markup:keyboard}};
      if(mode==='food-context'){
       const current=cleanNativeFoodMode(session.nativeFoodMode);
+      const memoryAction=nativeMemoryIntent(update.message.text);
+      if(memoryAction)return {next:current,memoryAction,reply:null};
       const taste=nativeTasteIntent(update.message.text);
+      if(taste&&session.nativeMemoryDisabled===true&&taste.kind==='save')return {next:current,reply:{text:'Tu memoria conversacional está desactivada. Si quieres guardar un gusto, primero di «Activa mi memoria».'}};
       if(taste){
-       const plan=nativeTastePlan(taste,session.nativeTastePreference);
+       const plan=nativeTastePlan(taste,session.nativeMemoryDisabled===true?null:session.nativeTastePreference);
        if(plan.reply){
         const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
         if(taste.kind==='forget'){delete basket.discoveryContext;delete basket.catalogChoices;}
@@ -179,7 +183,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
        }
        if(!current||current==='delivery'&&!deliveryPreview||typeof port.search!=='function')return {next:current,reply:{text:'El catálogo de este servicio todavía no está disponible. Tu preferencia sigue guardada.'}};
        const basket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
-       const reply=await nativeFoodDiscoveryReply('muestrame '+plan.query,basket,port,current);
+       const reply=await nativeFoodDiscoveryReply('muestrame '+plan.query,basket,port,current,undefined,session.nativeMemoryDisabled!==true);
        return {next:current,basket:cleanNativeFoodBasket(basket,false,current==='delivery'),p2Discovery:true,reply:{...reply,text:'Según tu preferencia guardada por '+plan.query+':\n'+reply.text}};
       }
       const orderIntent=normalizeCustomerText(update.message.text).match(/^(mi pedido|estado de mi pedido|donde esta mi pedido|ver comprobante|mi comprobante|comprobante)(?: #?([a-f0-9]{8}))?$/);
@@ -198,7 +202,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
       }
       if((current==='pickup'||current==='delivery'&&deliveryPreview)&&typeof port.search==='function'){
        const discoveryBasket=cleanNativeFoodBasket(session.nativeFoodBasket,false,current==='delivery')??{catalogCart:[]};
-       const discovery=await nativeFoodDiscoveryReply(update.message.text,discoveryBasket,port,current,assistant);
+       const discovery=await nativeFoodDiscoveryReply(update.message.text,discoveryBasket,port,current,assistant,session.nativeMemoryDisabled!==true);
        if(discovery)return {next:current,p2Discovery:true,basket:cleanNativeFoodBasket(discoveryBasket,false,current==='delivery'),reply:{...discovery,reply_markup:current==='delivery'?{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}:keyboard}};
       }
       if(current==='delivery'&&deliveryPreview){
@@ -305,6 +309,7 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
      const basket=cleanNativeFoodBasket(session.nativeFoodBasket,true);
      return {next:'pickup',basket,reply:{text:reply?.text?'TALA EATS Food · Recogida de prueba\n'+reply.text+(pickupCheckout?'\nElige un platillo y revisa tu carrito para comprar en modo TEST.':'\nLa compra todavía no está habilitada desde este acceso.'):'El directorio de prueba no está disponible.',reply_markup:keyboard}};
     });
+    if(result.memoryAction)return nativeMemoryReply(result.memoryAction,session,session.nativeFoodMode);
     // Apply the preference only after the native proof transaction succeeds.
     const previousMode=session.nativeFoodMode,previousChoices=JSON.stringify(session.nativeFoodBasket?.catalogChoices??null);
     if(result.next){

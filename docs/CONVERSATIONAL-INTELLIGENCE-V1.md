@@ -4,7 +4,7 @@ Baseline: PR169 SHA 953a3a4a439f2789bbcbc50f9732cc398e33b36d, 6/6 SUCCESS verifi
 | Priority | Objective | Status |
 | --- | --- | --- |
 | P1 | Advanced bounded intent understanding, ambiguity handling, Groq integration | P1 LAB 30/30 PASS; remote Groq and Telegram acceptance pending |
-| P2 | Session context, preferences and privacy controls | P2.1 and P2.2 5/6 observed each; P2.3 implemented, CI pending |
+| P2 | Session context, preferences and privacy controls | P2.1 and P2.2 6/6 each; P2.3 5/6 observed; P2.4 implemented, CI pending |
 | P3 | Personalized recommendations, combinations and budget | Planned (P1 includes explicit read-only budget/quantity discovery, not complete recommendation engine) |
 | P4 | Premium visual directory and sponsored restaurants | Planned |
 | P5 | Natural tone, reduced repetition, typing and guidance | Planned |
@@ -34,3 +34,6 @@ P2.1 PR175 SHA 5880b709b3ed1ad2d3400a26e3002886fafd2bc3: 5/6 observed, M11 49953
 
 ## P2.3 — Contextual refinements and continuity
 P2.1 PR175 5880b709 and P2.2 PR176 74bae51d each 5/6 CI at review; M11 49953188623 and 49953979774 respectively in progress. P2.3 recognizes explicit continuation markers: alternate food, compound changes to quantity and budget, one-person search, removal of budget filter, same-budget search and refresh. Only a valid same-service/visit context supplies untouched constraints. Expired or wrong-scope requests clarify rather than reuse state; ordinary fresh searches keep their existing behavior. The effective allowlisted category selected by the bounded synthetic model hint is retained locally, so refinements requery M6 without another model call. Every result is a fresh catalog search/estimate, not cached price, stock, quote or purchase authority. No new durable fields, raw history, provider data transfer, schema or financial changes. Ten selected pure resolver checks passed; four regression tests added, full CI pending. P2.4 memory/privacy lifecycle and P2.5 acceptance remain. P3–P6 untouched.
+
+## P2.4 — Optional memory controls and privacy lifecycle
+P2.1 PR175 and P2.2 PR176 each 6/6; P2.3 PR177 dd1c74ce 5/6 at review, M11 49954660172 pending. Explicit authenticated view, clear, disable and enable commands manage optional native conversational context and opt-in taste. Disable erases optional fields and stops subsequent native Food/table context storage and favorite saving; enable does not recover deleted state. Scope-verified view is protected; table account-authenticated privacy controls work without an active visit, but unverified table context is not displayed. Opt-out persists through the existing consent/role-validated session cleaner; withdrawal and binding changes clear relevant session fields. Cart, checkout review, order and selection data remain separate; this is not legal erasure of account, backups or operational records. Existing pilot retention applies; no external model transfer, new schema or commercial claims. Six new regression tests, 11/11 selected pure checks passed; full CI pending. P2.5 integration and acceptance remains; P3–P6 unchanged.

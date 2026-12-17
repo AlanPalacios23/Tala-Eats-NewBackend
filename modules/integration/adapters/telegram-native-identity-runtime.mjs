@@ -305,8 +305,19 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
     const tables=createDineInExistingIdentityService({...menuConfig,qrKey:Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex'),requireAdmissionProof:true});
     tableChat=createNativeTableChat({tables,registration,allowed});
    }
+   const {nativeMemoryIntent,nativeMemoryReply}=await import('../../../src/modules/telegram/native-memory-privacy.mjs');
+   const {tableContextScope}=await import('../../../src/modules/telegram/native-discovery-context.mjs');
    menu={hostedTest:Boolean(checkout),matches:update=>Boolean(!update?.message?.contact&&(nativeMenuIntent(update?.message?.text)||selectionIntent(update?.message?.text)||configuredReviewIntent(update?.message?.text))),async handle(update,session,assistant){
     try{return await registration.withCustomer(update,async sessionToken=>{
+     // Account-authenticated privacy controls must work even without an active table.
+     const memoryAction=nativeMemoryIntent(update.message.text);
+     if(memoryAction){
+      let scope=null;
+      if(memoryAction==='view'){
+       try{const current=await scoped.forCustomer(sessionToken);scope=tableContextScope(current.visit.sessionId);}catch{}
+      }
+      return nativeMemoryReply(memoryAction,session,scope);
+     }
      const receiptRequest=configuredReviewIntent(update.message.text);
      if(receiptRequest?.kind==='receipt')
       return tableReceiptReply(settlement?await settlement.order(sessionToken,null,undefined,receiptRequest.reference):null);
@@ -330,7 +341,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
      return selectionIntent(update.message.text)?nativeSelectionReply(update.message.text,session,chatPort,update.update_id):nativeMenuReply(update.message.text,session,chatPort,assistant);
     });}
     catch(e){
-     delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
+     delete session.nativeTableContext;delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;delete session.nativeConfiguredReview;
      if(e?.message==='DINE_IN_MENU_VISIT_REQUIRED')return {text:'Para ver el menú de tu restaurante, primero vincula tu cuenta a una mesa activa mediante su QR.'};
      if(e?.message==='DINE_IN_MENU_MULTIPLE_VISITS')return {text:'Tienes más de una mesa activa. No puedo elegir por ti; pide al personal que confirme tu mesa.'};
      if(e?.message==='TELEGRAM_NATIVE_CONTACT_REQUIRED'||e?.message==='TELEGRAM_NATIVE_ACCOUNT_REQUIRED')return {text:'Primero vincula tu cuenta de prueba de Telegram.',reply_markup:{keyboard:[[{text:'Registrar mi cuenta'}]],resize_keyboard:true,one_time_keyboard:true}};

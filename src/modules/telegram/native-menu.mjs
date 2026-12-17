@@ -1,4 +1,5 @@
 // Native, read-only menu cards. All facts originate in M6, never Groq.
+import {nativeMemoryIntent,nativeMemoryReply} from './native-memory-privacy.mjs';
 import {nativeTasteIntent,nativeTastePlan} from './native-taste-preference.mjs';
 import {nativeContextFollowup,resolveNativeContext,makeNativeDiscoveryContext,tableContextScope} from './native-discovery-context.mjs';
 import {nativeDiscoveryIntent,nativeDiscoveryHint} from './native-discovery-intent.mjs';
@@ -28,6 +29,7 @@ function menuFollowup(t){
 }
 export function nativeMenuIntent(raw){
  if(typeof raw!=='string'||raw.length>240||/\d{5,}|@|https?:/i.test(raw)||/[\u0000-\u001f\u007f]/.test(raw))return null;
+ if(nativeMemoryIntent(raw))return {memory:true};
  if(nativeTasteIntent(raw))return {taste:true};
  const p1=nativeDiscoveryIntent(raw);if(p1)return p1;
  if(nativeContextFollowup(raw))return {contextual:true};
@@ -68,10 +70,13 @@ function safePhoto(v){
 }
 export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
  const scope=tableContextScope(port?.visit?.sessionId);
+ const memoryAction=nativeMemoryIntent(raw);
+ if(memoryAction){await port.assertVisit();return nativeMemoryReply(memoryAction,session,scope,now);}
  const taste=nativeTasteIntent(raw);
  if(taste){
   await port.assertVisit();
-  const plan=nativeTastePlan(taste,session.nativeTastePreference,now);
+  if(session.nativeMemoryDisabled===true&&taste.kind==='save')return {text:'Tu memoria conversacional está desactivada. Si quieres guardar un gusto, primero di «Activa mi memoria».'};
+  const plan=nativeTastePlan(taste,session.nativeMemoryDisabled===true?null:session.nativeTastePreference,now);
   if(plan.reply){
    if(Object.hasOwn(plan,'update')){if(plan.update)session.nativeTastePreference=plan.update;else delete session.nativeTastePreference;}
    if(taste.kind==='forget'){delete session.nativeTableContext;delete session.nativeMenuPage;delete session.nativeMenuSelection;delete session.nativeCartEdit;}
@@ -80,7 +85,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   const reply=await nativeMenuReply('muestrame '+plan.query,session,port,null,now);
   return {...reply,text:'Según tu preferencia guardada por '+plan.query+':\n'+reply.text};
  }
- const intent=resolveNativeContext(raw,session.nativeTableContext,scope,now)??nativeMenuIntent(raw);
+ const intent=resolveNativeContext(raw,session.nativeMemoryDisabled===true?null:session.nativeTableContext,scope,now)??nativeMenuIntent(raw);
  if(!intent)return null;
  if(intent.contextual){await port.assertVisit();return {text:'Dime qué platillo buscas y tu presupuesto actual.'};}
  if(intent.clarify){await port.assertVisit();return {text:intent.clarify};}
@@ -144,7 +149,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   cards.push({caption:(choices.length)+'. '+caption,photo:safePhoto(p?.photo)?p.photo:null});
  }
  await port.assertVisit();
- const hasNext=durableQueries.has(query)&&Number.isSafeInteger(page.nextOffset)&&page.nextOffset>offset&&page.nextOffset<=5000;
+ const hasNext=session.nativeMemoryDisabled!==true&&durableQueries.has(query)&&Number.isSafeInteger(page.nextOffset)&&page.nextOffset>offset&&page.nextOffset<=5000;
  if(hasNext)session.nativeMenuPage={visitId:port.visit.sessionId,query,nextOffset:page.nextOffset,expires:now+300000,quantity,budgetMinor};
  if(cards.length&&typeof port.cartPreview==='function'){
   const own=typeof port.readOwnDraft==='function'?await port.readOwnDraft():await port.cartPreview();
@@ -154,7 +159,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
  }
  const combinations=quantity>1?await suggestGroupCombinations(page.offers,port,quantity,budgetMinor):[];
  await port.assertVisit();
- if(!intent.more){const context=makeNativeDiscoveryContext({...intent,query},scope,now);if(context)session.nativeTableContext=context;else delete session.nativeTableContext;}
+ if(!intent.more){const context=makeNativeDiscoveryContext({...intent,query},scope,now);if(context&&session.nativeMemoryDisabled!==true)session.nativeTableContext=context;else delete session.nativeTableContext;}
  const heading=clean(page.restaurant?.storeName,80)+' · '+clean(page.table,80);
  return {text:heading+'\n'+(cards.length?'¡Mira estas opciones del menú de prueba!'+(quantity>1?' Calculé una unidad por comensal.':'')+(budgetMinor!==null?' Presupuesto: '+money(budgetMinor)+' MXN.':''):'No encontré una opción individual que cumpla esos criterios en esta página.')+'\nLos precios se revalidarán al elegir. No se agregó nada al carrito.'+(hasNext?'\nPuedes pedir «más opciones».':'')+groupCombinationText(combinations,quantity),menuCards:cards,reply_markup:{keyboard:[[{text:'Ver menú'},{text:'Bebidas'},{text:'Postres'}],...(hasNext?[[{text:'Más opciones'}]]:[]),...(typeof port.cartPreview==='function'?[[{text:'Mi carrito'}]]:[])],resize_keyboard:true,one_time_keyboard:true}};
 }
