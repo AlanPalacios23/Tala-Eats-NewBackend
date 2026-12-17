@@ -951,3 +951,25 @@ test('P6.2 both checkout ports enabled: recovery uses authenticated subject and 
  assert.equal(calls.length,5);assert.equal(writes,0);
  assert.deepEqual(s1.nativeFoodBasket.catalogCart,[]);assert.deepEqual(s2.nativeFoodBasket.catalogCart,[]);
 });
+
+
+test('P6.3 unavailable authoritative recovery never starts another checkout or claims payment',async()=>{
+ const cfg={...env,CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_CHAT_CHECKOUT_ONLY'};
+ let prepares=0,issues=0,recoveries=0,available=false;
+ const checkout={recover:async()=>{recoveries++;if(!available)throw Error('synthetic recovery unavailable');return null;},prepare:async()=>{prepares++;throw Error('UNEXPECTED_PREPARE');},issue:async()=>{issues++;throw Error('UNEXPECTED_ISSUE');}};
+ const entry=createNativeFoodEntry({env:cfg,allowed,registration:{withCustomer:async(u,work)=>work('fixture-17')},pickupCheckout:checkout});
+ const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[]}};
+ const port={discover:async()=>[],search:async()=>[],read:async()=>null};
+ for(const raw of ['Pagar','Recuperar pago','Pagar']){
+  const reply=await entry.handle(update(raw),port,session);
+  assert.match(reply.text,/Puede existir un pedido pendiente/);
+  assert.match(reply.text,/Recuperar pago/);
+  assert.doesNotMatch(reply.text,/Pago confirmado|https:\/\/checkout\.stripe\.com/);
+  assert.equal(reply.reply_markup.inline_keyboard,undefined);
+ }
+ available=true;
+ assert.match((await entry.handle(update('Recuperar pago'),port,session)).text,/No encontré/);
+ assert.match((await entry.handle(update('Pagar'),port,session)).text,/Primero revisa/);
+ assert.equal(recoveries,5);assert.equal(prepares,0);assert.equal(issues,0);
+ assert.deepEqual(session.nativeFoodBasket.catalogCart,[]);
+});

@@ -393,3 +393,53 @@ test('P6.2 PostgreSQL service isolation: table, pickup, delivery, visit change a
   assert.equal(reads,1);assert.equal(writes,0);
  }finally{await state.close();}
 });
+
+
+test('P6.3 PostgreSQL restart after checkout response loss before chat commit recovers one pending order',{skip:!url,timeout:30000},async()=>{
+ const env={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',TALA_TELEGRAM_STATE_APPROVAL:'I_APPROVE_SYNTHETIC_TELEGRAM_PG_STATE_ONLY',TELEGRAM_STATE_DB_URL:url,TALA_TELEGRAM_NATIVE_FOOD_APPROVAL:NATIVE_FOOD_APPROVAL,TALA_TELEGRAM_NATIVE_FOOD_CHAT_CHECKOUT_APPROVAL:'I_APPROVE_ISOLATED_NATIVE_FOOD_CHAT_CHECKOUT_ONLY',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false'};
+ const cfg={botId:randomInt(1000000,2000000000),token:'synthetic-recovery-fixture',allowed:new Set(['17','18'])};
+ const onboarding={version:POLICY_MANIFEST.version,acceptedAt:Date.now(),role:'customer'};
+ const a={storeId:'11111111-1111-4111-8111-111111111111',branchId:'22222222-2222-4222-8222-222222222222',variantId:'33333333-3333-4333-8333-333333333333',name:'Tacos al pastor',label:'Orden',storeName:'Restaurante LAB',branchName:'Centro',priceMinor:'50000',version:1,tracked:true,stock:9};
+ const cart=[{...a,quantity:1}],orderId='44444444-4444-4444-8444-444444444444',sessionId='cs_test_fixture12345',expires=new Date(Date.now()+1200000).toISOString();
+ const port={discover:async()=>[],search:async()=>[a],read:async()=>a,modifierPreview:{describe:async()=>({previewOnly:true,version:1,baseUnitMinor:a.priceMinor,groups:[]})},preview:async()=>({source:'real_m6_and_m1_read_contracts',commercialReady:false,m6StockReserved:false,paymentConfirmed:false,storeId:a.storeId,branchId:a.branchId,lines:[{variantId:a.variantId,expectedVersion:1,unitMinor:a.priceMinor,quantity:1,name:'Tacos al pastor — Orden'}],quote:{policyVersion:'pilot-2026-12-v4-17pct-7pct-cap2500',itemsMinor:'50000',serviceFeeMinor:'2500',deliveryFeeMinor:'0',tipMinor:'0',totalMinor:'52500'}})};
+ // A synthetic independent backend survives the loss of chat state; no actual order or Stripe session is created.
+ let pending=null,prepares=0,issues=0,fail=true;
+ const checkout={recover:async token=>token==='fixture-17'?pending:null,prepare:async(token,input)=>{
+  assert.equal(token,'fixture-17');assert.equal(input.review.status,'confirmed');assert.equal(input.confirmed,true);assert.equal(pending,null);
+  prepares++;pending={orderId,totalMinor:'52500',status:'awaiting_payment',checkoutExpiresAt:expires,testOnly:true,commercialReady:false,paymentConfirmed:false};
+  return pending;
+ },issue:async(token,id)=>{
+  assert.equal(token,'fixture-17');assert.equal(id,orderId);issues++;
+  if(fail)throw Error('synthetic provider response lost');
+  return {orderId,totalMinor:'52500',sessionId,url:'https://checkout.stripe.com/c/pay/'+sessionId,expiresAt:expires,paymentConfirmed:false,testOnly:true,commercialReady:false,providerSessionCreated:true};
+ }};
+ const entry=()=>createNativeFoodEntry({env,allowed:cfg.allowed,registration:{withCustomer:async(u,work)=>work('fixture-'+u.message.from.id)},pickupCheckout:checkout});
+ let state=await openTelegramPostgresState(env,cfg),food=entry();
+ const turn=async(id,n,text,commit=true)=>{
+  const s=state.get(id),r=await food.handle({update_id:n,message:{text,chat:{type:'private',id},from:{id,is_bot:false}}},port,s);
+  assert.ok(r?.text);if(commit)assert.equal(await state.commit(id,n,s),true);return r;
+ };
+ try{
+  await state.commit(17,1,{role:'customer',onboarding,nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:cart}});
+  await state.commit(18,2,{role:'customer',onboarding,nativeFoodMode:'pickup',nativeFoodBasket:{catalogCart:[]}});
+  assert.match((await turn(17,3,'Mi carrito')).text,/Cotización M6\/M1 conciliada/);
+  assert.match((await turn(17,4,'sí, confirmo')).text,/Pagar/);
+  const lost=await turn(17,5,'Pagar',false);
+  assert.match(lost.text,/Puede existir/);assert.equal(prepares,1);assert.equal(issues,1);
+  assert.equal(state.seen(17,5),false);
+  await state.close();state=await openTelegramPostgresState(env,cfg);food=entry();
+  assert.equal(state.seen(17,5),false);assert.equal(state.get(17).nativeFoodBasket.catalogReview,undefined);
+  assert.deepEqual(state.get(17).nativeFoodBasket.catalogCart,cart);
+  fail=false;
+  const recovered=await turn(17,5,'Pagar');
+  assert.match(recovered.text,/Recuperé tu pedido/);assert.match(recovered.text,/Pago pendiente/);
+  assert.equal(recovered.reply_markup.inline_keyboard[0][0].url,'https://checkout.stripe.com/c/pay/'+sessionId);
+  assert.equal(prepares,1);assert.equal(issues,2);assert.equal(state.seen(17,5),true);
+  const other=await turn(18,6,'Recuperar pago');assert.match(other.text,/No encontré/);assert.equal(issues,2);
+  await state.close();state=await openTelegramPostgresState(env,cfg);food=entry();
+  assert.equal(state.seen(17,5),true);assert.equal(await state.commit(17,5,{}),false);
+  assert.match((await turn(17,7,'Recuperar pago')).text,/Pago pendiente/);
+  assert.equal(prepares,1);assert.equal(issues,3);assert.deepEqual(state.get(17).nativeFoodBasket.catalogCart,cart);
+  assert.doesNotMatch(JSON.stringify(state.get(17)),/cs_test_|fixture-17|checkout\.stripe/);
+ }finally{await state.close();}
+});
