@@ -70,7 +70,7 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    const scope=await owner(initData);
    const result=await gate.readOwnerCatalog({...scope,...(payload.afterProductId===null?{}:{afterProductId:validUuid(payload.afterProductId)})});
    const editable=env.TALA_CRECE_CATALOG_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY'&&(await gate.readMyStatus(scope)).status==='approved';
-   return {...result,editable};
+   return {...result,recoveryScope:editable?result.recoveryScope:null,editable};
   },
   async branchOverview(initData:unknown,payload:unknown){
    if(!exact(payload,['afterBranchId'])||(payload.afterBranchId!==null&&typeof payload.afterBranchId!=='string'))return denied();
