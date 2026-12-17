@@ -3,7 +3,7 @@ function mountCreceOwner({root,tg}){
  const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
  const panel=node('article');panel.className='panel crece-owner';
  const feedback=node('p','Consulta tu afiliación y tus solicitudes.');feedback.setAttribute('role','status');feedback.setAttribute('aria-live','polite');
- const detail=node('div');let busy=false;const pending=new Map();let recoveryKey=null;
+ const detail=node('div');let busy=false;const pending=new Map(),pendingClosures=new Map();let recoveryKey=null;
  const labels={not_requested:'Sin solicitud',interested:'En revisión',approved:'Afiliación aprobada en prueba',declined:'Solicitud no aprobada'};
  const benefits={alta:'Alta y configuración',fotos:'Fotografías',kit:'Kit comercial',destacado:'Visibilidad destacada',redes:'Redes sociales',comisiones:'Asesoría de comisiones',soporte:'Soporte'};
  const states={requested:'Solicitado',in_progress:'En proceso',reported_completed:'Reportado como completado',declined:'No aprobado'};
@@ -182,6 +182,75 @@ function mountCreceOwner({root,tg}){
   }catch{if(panel.isConnected){recoveryKey=null;detail.replaceChildren();feedback.textContent='No pudimos verificar el inventario de sucursal.';}}
   finally{busy=false;refresh.disabled=false;}
  }
+ async function closureEditor(row){
+  if(busy||!panel.isConnected)return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando cierres excepcionales…';
+  const branchId=row.branchId,labels={holiday:'Día festivo',maintenance:'Mantenimiento',emergency:'Emergencia',other:'Otro'};
+  const local=new Intl.DateTimeFormat('es-MX',{timeZone:'America/Mexico_City',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  const iso=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
+  const fromLocal=value=>{
+   if(!/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$/.test(value))throw Error('DATE');
+   const wanted=Date.parse(value+':00.000Z');
+   if(!Number.isFinite(wanted)||new Date(wanted).toISOString().slice(0,16)!==value)throw Error('DATE');
+   let instant=wanted;
+   const localEpoch=ms=>{
+    const p=Object.fromEntries(local.formatToParts(new Date(ms)).map(x=>[x.type,x.value]));
+    return Date.UTC(Number(p.year),Number(p.month)-1,Number(p.day),Number(p.hour),Number(p.minute));
+   };
+   for(let i=0;i<3;i++)instant+=wanted-localEpoch(instant);
+   if(localEpoch(instant)!==wanted)throw Error('DATE');
+   return new Date(instant).toISOString();
+  };
+  try{
+   const data=await call('branch-closures',{branchId});
+   if(!panel.isConnected)return;
+   if(!data||data.branchId!==branchId||data.commercialReady!==false||data.financialWrites!==false||data.timeZone!=='America/Mexico_City'||typeof data.sourceMayBeTruncated!=='boolean'||!Array.isArray(data.closures)||data.closures.length>100)throw Error('CRECE_UNAVAILABLE');
+   detail.append(node('h3','Cierres excepcionales · '+row.name),node('p','Hora local de Ciudad de México. Un cierre bloquea disponibilidad durante el intervalo; no cancela pedidos existentes.'));
+   if(data.sourceMayBeTruncated)detail.append(node('p','Se muestran hasta 100 cierres; el historial puede estar incompleto.'));
+   if(!data.closures.length)detail.append(node('p','No hay cierres registrados.'));
+   const outstanding=pendingClosures.get(branchId);
+   for(const item of data.closures){
+    if(!item||typeof item.closureId!=='string'||!/^[0-9a-f-]{36}$/i.test(item.closureId)||!iso(item.startsAt)||!iso(item.endsAt)||Date.parse(item.endsAt)<=Date.parse(item.startsAt)||!Object.hasOwn(labels,item.reason)||(item.cancelledAt!==null&&!iso(item.cancelledAt)))throw Error('CRECE_UNAVAILABLE');
+    const card=node('article');card.append(node('h3',labels[item.reason]),node('p',local.format(new Date(item.startsAt))+' — '+local.format(new Date(item.endsAt))),node('p',item.cancelledAt?'Cancelado':Date.parse(item.endsAt)<=Date.now()?'Finalizado':'Programado o vigente'));
+    if(data.editable===true&&!outstanding&&item.cancelledAt===null&&Date.parse(item.endsAt)>Date.now())card.append(button('Cancelar cierre',()=>saveClosure('branch-closure-cancel',{branchId,closureId:item.closureId},row)));
+    detail.append(card);
+   }
+   if(data.editable===true){
+    if(outstanding)detail.append(node('p','Hay una creación sin confirmar. Reintenta exactamente la misma operación antes de registrar otra.'),button('Reintentar cierre pendiente',()=>saveClosure('branch-closure-create',outstanding,row)));
+    else{
+     const start=node('input'),end=node('input'),reason=node('select');start.type=end.type='datetime-local';start.setAttribute('aria-label','Inicio del cierre, hora de Ciudad de México');end.setAttribute('aria-label','Fin del cierre, hora de Ciudad de México');reason.setAttribute('aria-label','Motivo del cierre');
+     for(const [value,label] of Object.entries(labels)){const option=node('option',label);option.value=value;reason.append(option);}
+     detail.append(node('h3','Programar un cierre'),node('p','Inicio'),start,node('p','Fin'),end,reason,button('Programar cierre',()=>{
+      let startsAt,endsAt;
+      try{startsAt=fromLocal(String(start.value??''));endsAt=fromLocal(String(end.value??''));if(Date.parse(endsAt)<=Math.max(Date.parse(startsAt),Date.now())||Date.parse(endsAt)-Date.parse(startsAt)>31*86400000||!Object.hasOwn(labels,reason.value))throw Error('DATE');}catch{feedback.textContent='Revisa el intervalo y el motivo; máximo 31 días, con fin futuro.';return;}
+      return saveClosure('branch-closure-create',{branchId,startsAt,endsAt,reason:reason.value},row);
+     }));
+    }
+   }
+   detail.append(button('Volver a sucursales',()=>branches()));feedback.textContent='Cierres verificados.';
+  }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar los cierres.';}}
+  finally{busy=false;refresh.disabled=false;}
+ }
+ async function saveClosure(action,body,row){
+  if(busy||!panel.isConnected)return;
+  if(!globalThis.confirm(action==='branch-closure-create'?'¿Confirmas programar este cierre excepcional?':'¿Confirmas cancelar este cierre?'))return;
+  if(action==='branch-closure-create'){
+   if(!pendingClosures.has(body.branchId)){
+    if(body.operationId||typeof globalThis.crypto?.randomUUID!=='function')return;
+    pendingClosures.set(body.branchId,{...body,operationId:globalThis.crypto.randomUUID()});
+   }
+   body=pendingClosures.get(body.branchId);
+  }
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Guardando cierre…';let confirmed=false;
+  try{
+   const result=await call(action,body);
+   confirmed=result?.testOnly===true&&result?.commercialReady===false&&result.branchId===body.branchId&&result.existingOrdersCancelled===false&&(action==='branch-closure-create'?typeof result.id==='string'&&typeof result.replayed==='boolean':result.id===body.closureId&&result.cancelled===true);
+   if(confirmed&&action==='branch-closure-create')pendingClosures.delete(body.branchId);
+  }catch{}finally{busy=false;refresh.disabled=false;}
+  if(!panel.isConnected)return;
+  await closureEditor(row);
+  if(feedback.textContent==='Cierres verificados.')feedback.textContent=confirmed?'Cambio registrado.':'Respuesta no confirmada. Revisa el historial antes de otra modificación.';
+ }
  async function scheduleEditor(row){
   if(busy||!panel.isConnected)return;
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando horarios…';
@@ -262,7 +331,7 @@ function mountCreceOwner({root,tg}){
     if(!row||typeof row.name!=='string'||typeof row.city!=='string'||!Object.hasOwn(reasons,row.reason)||typeof row.open!=='boolean'||typeof row.pickupAvailable!=='boolean'||typeof row.deliveryAvailable!=='boolean'||!row.catalog||!Object.keys(counts).every(k=>Number.isSafeInteger(row.catalog[k])&&row.catalog[k]>=0))throw Error('CRECE_UNAVAILABLE');
     const card=node('article');card.append(node('h3',row.name+' · '+row.city),node('p',reasons[row.reason]),node('p','Recogida: '+(row.pickupAvailable?'Disponible por horario':'No disponible')+' · Entrega: '+(row.deliveryAvailable?'Disponible por horario':'No disponible')));
     for(const [key,label] of Object.entries(counts))card.append(node('p',label+': '+row.catalog[key]));
-    if(typeof row.branchId==='string'&&/^[0-9a-f-]{36}$/i.test(row.branchId))card.append(button('Consultar inventario de sucursal',()=>physicalStock(row.branchId)),button('Consultar horarios de sucursal',()=>scheduleEditor(row)));
+    if(typeof row.branchId==='string'&&/^[0-9a-f-]{36}$/i.test(row.branchId))card.append(button('Consultar inventario de sucursal',()=>physicalStock(row.branchId)),button('Consultar horarios de sucursal',()=>scheduleEditor(row)),button('Consultar cierres excepcionales',()=>closureEditor(row)));
     detail.append(card);
    }
    detail.append(node('p','El stock compartido no debe sumarse entre sucursales.'));
