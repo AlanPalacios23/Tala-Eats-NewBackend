@@ -457,7 +457,7 @@ test('first contact gates every intent, explicit policy acceptance and signed Mi
   const view=(subject,space='customer',initData=signedMiniData(token,subject))=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData,space})});
   assert.match((await say('hola')).text,/Bienvenido a TALA EATS/);
   assert.match((await say('quiero tacos')).text,/Términos de la demostración/);
-  assert.match((await say('role:merchant')).text,/piloto privado/);
+  assert.match((await say('role:merchant')).text,/alta comercial y los cobros todavía no están habilitados/);
   assert.equal(calls,0);
   assert.equal((await view(id)).status,403);
   assert.match((await say('onboard:privacy')).text,/seudonimizado/);
@@ -1723,7 +1723,8 @@ test('C1.1 merchant Crece catalog uses all 27 canonical benefits without activat
   assert.match(catalog.text,new RegExp('(?:^|\\n)'+n+'\\. '));
   const item=await respondToPilot('Beneficio '+n,session,{onboarding});
   assert.match(item.text,new RegExp('^Beneficio '+n+' ·'));
-  assert.match(item.text,/pendiente de certificación/);
+  assert.match(item.text,/pendiente de habilitación/);
+  assert.doesNotMatch(item.text,/\b(?:LAB|M11|piloto|borrador)\b/);
  }
  assert.deepEqual(session,before);
  assert.match(catalog.text,/adaptación a Telegram pendiente/);
@@ -1738,14 +1739,14 @@ test('C1.2 restaurant prospect receives Crece welcome before consent and natural
  const session={},access=createDemoAccessRegistry(),onboarding={access,subject:17,chatVerified:true};
  const say=text=>respondToPilot(text,session,{onboarding});
  const first=await say('Hola, tengo un restaurante');
- assert.match(first.text,/Bienvenido a TALA EATS/);assert.match(first.text,/27 beneficios/);assert.match(first.text,/17%/);assert.match(first.text,/piloto privado/);assert.match(first.text,/privacidad/);
+ assert.match(first.text,/Bienvenido a TALA EATS/);assert.match(first.text,/27 beneficios/);assert.match(first.text,/17%/);assert.match(first.text,/alta comercial y los cobros todavía no están habilitados/);assert.doesNotMatch(first.text,/\bpiloto\b/);assert.match(first.text,/privacidad/);
  assert.equal(first.reply_markup.inline_keyboard[1][0].callback_data,'onboard:accept:v2');
  assert.deepEqual(session,{});assert.equal(access.has(17),false);
  assert.match((await say('Mis beneficios')).text,/piloto privado/);assert.deepEqual(session,{});
  await say('Acepto la demostración');assert.equal(session.onboarding.version,POLICY_VERSION);assert.equal(session.onboarding.role,undefined);
  const merchant=await say('Hola, tengo un restaurante');assert.match(merchant.text,/27 beneficios/);assert.equal(session.role,'merchant');assert.equal(session.onboarding.role,'merchant');
  const before=structuredClone(session);
- assert.match((await say('Mis beneficios')).text,/Programa de 27 beneficios/);
+ assert.match((await say('¿Qué beneficios tengo?')).text,/Programa de 27 beneficios/);
  const info=await say('¿Cómo me afilio?');assert.match(info.text,/verificar al propietario/);assert.match(info.text,/no se ha enviado ninguna solicitud/);
  assert.deepEqual(session,before);
  assert.match((await say('Hola, tengo un restaurante')).text,/27 beneficios/);

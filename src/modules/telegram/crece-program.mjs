@@ -13,20 +13,50 @@ const byId=new Map(manifest.benefits.map(b=>[b.id,b]));
 const all=groups.flatMap(g=>g.ids);
 if(manifest.commercialActivation!==false||manifest.approval!==null||manifest.benefits.length!==27||byId.size!==27||all.length!==27||new Set(all).size!==27||!all.every(id=>byId.has(id))||manifest.benefits.some(b=>b.status!=='blocked'||b.commercialEvidence.length))throw Error('TELEGRAM_CRECE_REGISTER_INVALID');
 const label=b=>b.id==='whatsapp'?'Compartir enlace (adaptación a Telegram pendiente)':b.id==='instagram'?'Enlace para Instagram (validación de destino Telegram pendiente)':b.name;
-const kind=b=>b.kind==='assisted'?'Asistido':b.kind==='advanced'?'Avanzado, sujeto a integración':'Base digital existente, sujeta a validación';
+const descriptions=Object.freeze({
+ "alta": "Te acompañamos en la configuración de tu negocio, catálogo y horarios, sin cuota de alta prevista.",
+ "fotos": "Sesión de fotografías de productos, según cobertura y autorización de publicación.",
+ "perfil": "Un espacio para presentar tu restaurante, menú y productos a los clientes.",
+ "qr": "Un código QR para que tus clientes puedan acceder al catálogo o al menú de su mesa.",
+ "kit": "Material de bienvenida y difusión para dar a conocer tu negocio.",
+ "destacado": "Oportunidad de participar en espacios destacados de Fundadores, según cupo, fechas y aprobación.",
+ "redes": "Apoyo para difundir tu negocio en redes sociales con tu autorización.",
+ "whatsapp": "Comparte el enlace de tu restaurante por WhatsApp; el destino hacia Telegram está pendiente de habilitación.",
+ "instagram": "Un enlace para compartir tu restaurante en Instagram; el destino hacia Telegram está pendiente de habilitación.",
+ "cupones": "Ofrece descuentos con reglas, vigencia y financiación verificadas antes de aplicarlos.",
+ "temporadas": "Participa en campañas de fechas especiales, sujetas a presupuesto y aprobación.",
+ "pedidos": "Organiza tus pedidos y consulta su avance desde la recepción hasta la entrega.",
+ "menu": "Administra productos, precios, opciones e inventario de tu restaurante.",
+ "horarios": "Configura tus horarios y disponibilidad para recibir pedidos.",
+ "cocina": "Organiza la preparación de los pedidos y avisa cuando estén listos.",
+ "programados": "Planifica pedidos anticipados según horarios y capacidad disponible.",
+ "combos": "Diseña paquetes de platillos con precios y disponibilidad comprobados.",
+ "sucursales": "Administra cada sucursal con permisos, catálogo e inventario independientes.",
+ "reportes": "Consulta el desempeño de tu negocio mediante reportes basados en ventas registradas.",
+ "csv": "Exporta los datos autorizados de tus pedidos en formato CSV.",
+ "wallet": "Consulta movimientos y saldos conciliados. No implica retiros habilitados.",
+ "comisiones": "Recibe orientación sobre comisiones, tarifas y conciliación de tus ventas.",
+ "soporte": "Solicita acompañamiento para resolver dudas e incidencias de tu restaurante.",
+ "consejos": "Recibe sugerencias comerciales basadas en datos verificables, sin promesas de resultados.",
+ "fidelidad": "Programa de recompensas sujeto a reglas, financiación y habilitación.",
+ "empresas": "Gestiona propuestas de pedidos para empresas y eventos, según capacidad y aprobación.",
+ "calidad": "Reconocimientos sujetos a indicadores comprobables y evaluación."
+});
+if(Object.keys(descriptions).length!==27||!all.every(id=>Object.hasOwn(descriptions,id)))throw Error('TELEGRAM_CRECE_COPY_INVALID');
+const kind=b=>b.kind==='assisted'?'Acompañamiento personalizado':b.kind==='advanced'?'Herramienta avanzada':'Herramienta digital';
 export function creceProgramReply(raw,session){
  if(session?.role!=='merchant'||session?.onboarding?.role!=='merchant'||typeof raw!=='string'||raw.length>120||/[\u0000-\u001f\u007f]|@|https?:/i.test(raw))return null;
  const t=normalizeCustomerText(raw);
- if(/^(?:crece|tala eats crece|mis beneficios|ver beneficios|beneficios de afiliados|27 beneficios|beneficios para restaurantes)$/.test(t)){
-  return {text:['TALA EATS Crece · Programa de 27 beneficios','Consulta informativa del piloto. No implica afiliación aprobada, activación comercial ni acceso a datos de tu negocio.',...groups.map((g,i)=>'\n'+(i+1)+'. '+g.label+'\n'+g.ids.map(id=>{const b=byId.get(id);return b.number+'. '+label(b)+' — '+kind(b);}).join('\n')),'\nEscribe «Beneficio 10» para conocer su alcance. Las funciones requieren verificación y autorización; no se ha contratado ni activado nada.'].join('\n')};
+ if(/^(?:crece|tala eats crece|mis beneficios|ver beneficios|beneficios de afiliados|27 beneficios|beneficios para restaurantes|que beneficios tengo|que beneficios tendria|que beneficios ofrecen|cuales son los beneficios|que beneficios me ofrecen)$/.test(t)){
+  return {text:['TALA EATS Crece · Programa de 27 beneficios','Conoce las herramientas y el acompañamiento que ofrece nuestro programa. No implica afiliación aprobada ni activación de beneficios.',...groups.map((g,i)=>'\n'+(i+1)+'. '+g.label+'\n'+g.ids.map(id=>{const b=byId.get(id);return b.number+'. '+label(b)+' — '+kind(b);}).join('\n')),'\nEscribe «Beneficio 10» para conocer su alcance. Cada beneficio está sujeto a disponibilidad y condiciones. No se ha contratado ni activado nada.'].join('\n')};
  }
  if(/^(?:quiero afiliar mi restaurante|quiero afiliar mi negocio|me interesa afiliarme|como me afilio|como puedo afiliarme|como afilio mi restaurante|como registro mi restaurante|cuanto cuesta afiliarme|cuanto cuesta la afiliacion)$/.test(t)){
-  return {text:'¡Qué gusto que te interese! La afiliación prevista no tiene costo de alta, mensualidad obligatoria ni exclusividad. La comisión estándar prevista es del 17% sobre productos.\n\nPara afiliar un restaurante debemos verificar al propietario, revisar las condiciones del programa, configurar su negocio y obtener la aprobación correspondiente.\n\nPor ahora puedo explicarte el programa de prueba y sus 27 beneficios. El alta comercial aún no está habilitada; no se ha enviado ninguna solicitud ni asignado una plaza. No compartas documentos ni datos reales en este chat.'};
+  return {text:'¡Qué gusto que te interese! La afiliación prevista no tiene costo de alta, mensualidad obligatoria ni exclusividad. La comisión estándar prevista es del 17% sobre productos.\n\nPara afiliar un restaurante debemos verificar al propietario, revisar las condiciones del programa, configurar su negocio y obtener la aprobación correspondiente.\n\nEl alta comercial aún no está habilitada en este canal; no se ha enviado ninguna solicitud ni asignado una plaza. Puedo explicarte los 27 beneficios y las condiciones. No compartas documentos ni datos personales por aquí.'};
  }
  const detail=t.match(/^beneficio ([1-9]|1\d|2[0-7])$/);
  if(!detail)return null;
  const b=manifest.benefits[Number(detail[1])-1];
- return {text:'Beneficio '+b.number+' · '+label(b)+'\n'+kind(b)+'.\nCondición de aceptación: '+b.acceptance+'\nEstado comercial: pendiente de certificación. Esta consulta no activa el beneficio ni registra una solicitud.'};
+ return {text:'Beneficio '+b.number+' · '+label(b)+'\n'+kind(b)+'.\n'+descriptions[b.id]+'\nDisponibilidad: pendiente de habilitación. Esta consulta no activa el beneficio ni registra una solicitud.'};
 }
 
 
@@ -36,7 +66,7 @@ export function creceWelcome({consentPending=false}={}){
   'Al afiliarte, podrás acceder al programa TALA EATS Crece, que contempla 27 beneficios, entre ellos:',
   '📸 Fotografías y catálogo digital.\n📢 Promoción y visibilidad local.\n🍽️ Menú Inteligente y códigos QR.\n🛵 Gestión de pedidos y entregas.\n📊 Reportes, herramientas financieras y asesoría.',
   'La afiliación prevista es gratuita, sin mensualidad obligatoria ni exclusividad. Comisión estándar prevista: 17% sobre productos. No garantizamos ventas.',
-  'Actualmente estamos en un piloto privado, sin compras ni cobros reales. Los beneficios están sujetos a disponibilidad, certificación y autorización.',
-  consentPending?'Antes de continuar, revisa los términos y la privacidad de prueba. No compartas información personal real ni bancaria.':'Puedes decir «Mis beneficios» para conocer los 27 o «Quiero afiliar mi restaurante» para informarte sobre la afiliación. La consulta no registra ni aprueba una afiliación.'
+  'Los beneficios están sujetos a disponibilidad y condiciones. El alta comercial y los cobros todavía no están habilitados en este canal.',
+  consentPending?'Antes de continuar, revisa los términos y el aviso de privacidad vigentes para este acceso. No compartas información personal ni bancaria.':'¿Te gustaría conocer los 27 beneficios o saber cómo afiliar tu restaurante?'
  ].join('\n\n');
 }
