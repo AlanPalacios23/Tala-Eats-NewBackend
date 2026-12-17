@@ -37,7 +37,7 @@ export async function nativeSponsoredDirectoryReply(port,mode='pickup'){
   const fresh=await port.directoryPage(0);
   if(!Array.isArray(fresh?.restaurants)||fresh.sponsored!==undefined&&!Array.isArray(fresh.sponsored))throw Error('DIRECTORY_INVALID');
   const current=unique((fresh.sponsored??[]).slice(0,10)).filter(eligible);
-  const visible=previews.filter(x=>current.some(r=>same(x.r,r)));
+  const visible=current.slice(0,6).map(r=>previews.find(x=>same(x.r,r))).filter(Boolean);
   const menuCards=visible.map(({r,photo,product})=>({caption:'Patrocinado · '+r.name+'\n'+r.branch+'\n'+(mode==='delivery'?'Domicilio sujeto a cobertura.':'Disponible para recogida.')+(photo?'\nFoto de producto: '+product:''),photo}));
   const excluded=new Set(current.map(r=>r.key));
   const organic=unique(fresh.restaurants.slice(0,30)).filter(eligible).filter(r=>!excluded.has(r.key)).slice(0,6);
