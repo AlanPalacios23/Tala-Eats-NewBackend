@@ -79,7 +79,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
    current.push(fresh);
   }
   await port.assertVisit();
-  if(!current.length)return {text:'Esa opción cambió o ya no alcanza para esa cantidad. ¿Consultamos el menú de nuevo?'};
+  if(!current.length||intent.followup==='cheapest'&&current.length!==candidates.length)return {text:'Esa opción cambió, no pude verificar todas las opciones o ya no alcanza para esa cantidad. ¿Consultamos el menú de nuevo?'};
   current.sort((a,b)=>Number(a.priceMinor)-Number(b.priceMinor));
   const o=current[0];
   const q=quoteOrder({lines:[{unitMinor:BigInt(o.priceMinor),quantity}],fulfillment:'dine_in',deliveryFeeMinor:0n,driverBaseMinor:0n,tipMinor:0n});
@@ -94,7 +94,7 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   ({query,quantity,budgetMinor}=prior);offset=prior.nextOffset;
  }else if(intent.assist&&assistant&&budgetMinor===null&&quantity===1){
   // Model chooses a bounded food query only; no IDs, menus, contact or prices.
-  const hint=intent.p1?{intent:'search',query:await nativeDiscoveryHint(assistant)}:await assistant(raw,{role:'customer'},{catalogConnected:true}).catch(()=>null);
+  const hint=intent.p1?{intent:'search',query:await nativeDiscoveryHint(assistant,intent.profile)}:await assistant(raw,{role:'customer'},{catalogConnected:true}).catch(()=>null);
   if(hint?.intent==='search'&&allowedHints.has(hint.query))query=hint.query;
  }
  delete session.nativeMenuPage;
