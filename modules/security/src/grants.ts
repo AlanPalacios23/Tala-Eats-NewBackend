@@ -26,6 +26,8 @@ export const ACTIONS={
  'crece.draft.read':{limit:90,stepUp:false},
  'merchant.catalog.price.write':{limit:20,stepUp:false},
  'merchant.catalog.stock.write':{limit:30,stepUp:false},
+ 'merchant.branch.schedule.write':{limit:10,stepUp:false},
+ 'merchant.branch.availability.write':{limit:10,stepUp:false},
  'merchant.orders.read':{limit:90,stepUp:false},
  'merchant.orders.kitchen.advance':{limit:60,stepUp:false},
  'driver.logistics.read':{limit:60,stepUp:false},
