@@ -820,3 +820,41 @@ test('RC1 Food rejects malformed and unauthorized private envelopes without invo
  assert.equal(proofs,0);assert.equal(reads,0);
  await entry.handle(update('food'),port,session);assert.equal(proofs,1);assert.equal(reads,1);
 });
+
+
+import {withNativeTyping} from '../src/modules/telegram/native-typing.mjs';
+function typingClock(){
+ let id=0;const timers=new Map();
+ return {timers,schedule:(f,ms)=>{timers.set(++id,{f,ms});return id;},cancel:i=>timers.delete(i),run:async ms=>{const entry=[...timers.entries()].find(([,v])=>v.ms===ms);assert.ok(entry,'expected timer '+ms);timers.delete(entry[0]);await entry[1].f();}};
+}
+test('P5.4 fast native response has no advisory request or artificial delay',async()=>{
+ const c=typingClock();let calls=0;
+ assert.equal(await withNativeTyping(17,async()=>{calls++;},async()=>42,c),42);
+ assert.equal(calls,0);assert.equal(c.timers.size,0);
+});
+test('P5.4 slow native work emits bounded private typing pulses, stops before reply',async()=>{
+ const c=typingClock(),pulses=[];let finish;
+ const result=withNativeTyping(17,async(body,signal)=>{pulses.push({body,signal});},()=>new Promise(r=>finish=r),c);
+ await c.run(350);for(let i=0;i<3;i++)await c.run(4000);
+ assert.equal(pulses.length,4);assert.ok(pulses.every(x=>x.body.chat_id===17&&x.body.action==='typing'));
+ assert.equal(c.timers.size,1);finish('done');
+ assert.equal(await result,'done');assert.equal(c.timers.size,0);assert.ok(pulses.every(x=>x.signal.aborted));
+});
+test('P5.4 advisory failure does not retry or change business result',async()=>{
+ const c=typingClock();let finish,calls=0;
+ const result=withNativeTyping(17,async()=>{calls++;throw Error('TELEGRAM_HTTP_429');},()=>new Promise(r=>finish=r),c);
+ await c.run(350);assert.equal(calls,1);assert.equal(c.timers.size,0);finish('ok');assert.equal(await result,'ok');
+});
+test('P5.4 in-flight advisory aborts on completion and never reschedules',async()=>{
+ const c=typingClock();let signal,finishSend,finishWork;
+ const result=withNativeTyping(17,async(body,s)=>{signal=s;await new Promise(r=>finishSend=r);},()=>new Promise(r=>finishWork=r),c);
+ const running=c.run(350);finishWork('done');assert.equal(await result,'done');
+ assert.equal(signal.aborted,true);assert.equal(c.timers.size,0);finishSend();await running;assert.equal(c.timers.size,0);
+});
+test('P5.4 deadline and business error clean up timers without swallowing errors',async()=>{
+ const c=typingClock();let finish,signal;
+ const result=withNativeTyping(17,async(body,s)=>{signal=s;},()=>new Promise(r=>finish=r),c);
+ await c.run(350);await c.run(18000);assert.equal(signal.aborted,true);assert.equal(c.timers.size,0);
+ finish('still running independently');assert.equal(await result,'still running independently');
+ await assert.rejects(withNativeTyping(17,async()=>{},async()=>{throw Error('BUSINESS_FAILED');},c),/BUSINESS_FAILED/);assert.equal(c.timers.size,0);
+});
