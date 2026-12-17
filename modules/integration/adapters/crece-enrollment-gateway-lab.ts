@@ -13,7 +13,8 @@ import {isDeepStrictEqual} from 'node:util';
 import {normalizeCreceDraft,type CreceFutureId} from './crece-future-contracts.js';
 import type {Pool,PoolClient} from 'pg';
 import {requireLabAccountRole} from '../../users/src/auth.js';
-import {readStore} from '../../restaurants/src/stores.js';
+import {readStore,setBranchActive,getBranchAvailability} from '../../restaurants/src/stores.js';
+import {readBranchSchedule,setBranchSchedule,type ScheduleDay} from '../../restaurants/src/schedule.js';
 import {readCatalog,setVariantPrice,adjustStock} from '../../restaurants/src/catalog.js';
 import {readBranchStock,adjustBranchStock} from '../../restaurants/src/branch-stock.js';
 import {authorizeSecurityAction,type SecurityConfig} from
@@ -196,6 +197,19 @@ async function catalogWriteOwner(config:Config,input:{sessionToken:string;storeI
  await grant(config,actor,action,variantId);
  if(process.env.TALA_CRECE_CATALOG_WRITE_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY')throw new IntegrationError('M11_CRECE_CATALOG_WRITE_DISABLED');
  return {storeId,variantId,actor};
+}
+async function scheduleOwner(config:Config,input:{sessionToken:string;storeId:string;branchId:string},action:'crece.draft.read'|'merchant.branch.schedule.write'|'merchant.branch.availability.write'){
+ configCheck(config);
+ const approved=()=>process.env.NODE_ENV==='test'&&process.env.TALA_CRECE_SCHEDULE_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY'&&process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='false'&&process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED==='false'&&process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED==='false';
+ if(action!=='crece.draft.read'&&!approved())throw new IntegrationError('M11_CRECE_SCHEDULE_WRITE_DISABLED');
+ const storeId=validUuid(input.storeId),branchId=validUuid(input.branchId);
+ await Promise.all([correctDb(config.usersPool,'tala_users_v2_test'),correctDb(config.restaurantsPool,'tala_restaurants_v2_test')]);
+ const actor=await authenticated(config,input.sessionToken,['merchant']);
+ const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+ if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+ await grant(config,actor,action,branchId);
+ if(action!=='crece.draft.read'&&!approved())throw new IntegrationError('M11_CRECE_SCHEDULE_WRITE_DISABLED');
+ return {storeId,branchId,actor};
 }
 async function assertAssistedOperationUnused(c:PoolClient,op:string){
  const used=await c.query('SELECT operation_id FROM tala_integration_v2.crece_assisted_events WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_owner_responses WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_remediations WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_remediation_responses WHERE operation_id=$1',[op]);
@@ -929,6 +943,29 @@ export function createCreceEnrollmentLab(config:Config){
    const scope=await catalogWriteOwner(config,input,'merchant.catalog.stock.write');
    const result=await adjustStock(config.restaurantsPool,{actorId:scope.actor},{storeId:scope.storeId,variantId:scope.variantId,operationId:validUuid(input.operationId),delta:input.delta,reason:input.reason});
    return {...result,testOnly:true as const,commercialReady:false as const};
+  },
+  readOwnerBranchSchedule:async(input:{sessionToken:string;storeId:string;branchId:string})=>{
+   const {storeId,branchId,actor}=await scheduleOwner(config,input,'crece.draft.read');
+   const schedule=await readBranchSchedule(config.restaurantsPool,{actorId:actor},{storeId,branchId});
+   const availability=await getBranchAvailability(config.restaurantsPool,{storeId,branchId});
+   return {...schedule,availability,commercialReady:false as const,financialWrites:false as const,capacityConfirmed:false as const};
+  },
+  setOwnerBranchSchedule:async(input:{sessionToken:string;storeId:string;branchId:string;expectedVersion:number;days:ScheduleDay[]})=>{
+   const {storeId,branchId,actor}=await scheduleOwner(config,input,'merchant.branch.schedule.write');
+   if(!Array.isArray(input.days)||input.days.length!==7)throw new IntegrationError('M11_CRECE_SCHEDULE_WEEK_REQUIRED');
+   for(const day of input.days){
+    if(!day||typeof day!=='object'||Array.isArray(day)||!Number.isInteger(day.weekday)||typeof day.closed!=='boolean'||Object.keys(day).some(k=>!['weekday','closed','intervals'].includes(k))||(!day.closed&&!Array.isArray(day.intervals))||(day.closed&&day.intervals!==undefined&&(!Array.isArray(day.intervals)||day.intervals.length!==0)))throw new IntegrationError('M11_CRECE_SCHEDULE_INVALID');
+    for(const interval of day.intervals??[]){
+     if(!interval||typeof interval!=='object'||Array.isArray(interval)||Object.keys(interval).length!==2||!Object.hasOwn(interval,'openMinute')||!Object.hasOwn(interval,'closeMinute')||!Number.isInteger(interval.openMinute)||!Number.isInteger(interval.closeMinute))throw new IntegrationError('M11_CRECE_SCHEDULE_INVALID');
+    }
+   }
+   const result=await setBranchSchedule(config.restaurantsPool,{actorId:actor},{storeId,branchId,expectedVersion:input.expectedVersion,days:input.days});
+   return {...result,testOnly:true as const,commercialReady:false as const};
+  },
+  setOwnerBranchActive:async(input:{sessionToken:string;storeId:string;branchId:string;expectedVersion:number;active:boolean})=>{
+   const {storeId,branchId,actor}=await scheduleOwner(config,input,'merchant.branch.availability.write');
+   const result=await setBranchActive(config.restaurantsPool,{actorId:actor},{storeId,branchId,expectedVersion:input.expectedVersion,active:input.active});
+   return {...result,testOnly:true as const,commercialReady:false as const,existingOrdersCancelled:false as const};
   },
   readOwnerBranchStock:async(input:{sessionToken:string;storeId:string;branchId:string;afterVariantId?:string})=>{
    configCheck(config);
