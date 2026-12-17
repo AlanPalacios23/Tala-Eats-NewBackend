@@ -5,8 +5,8 @@ Baseline: PR169 SHA 953a3a4a439f2789bbcbc50f9732cc398e33b36d, 6/6 SUCCESS verifi
 | --- | --- | --- |
 | P1 | Advanced bounded intent understanding, ambiguity handling, Groq integration | P1 LAB 30/30 PASS; remote Groq and Telegram acceptance pending |
 | P2 | Session context, preferences and privacy controls | P2 LAB 30/30 PASS; remote device acceptance pending |
-| P3 | Personalized recommendations, combinations and budget | P3 LAB 29/30 PASS; final M11 pending |
-| P4 | Premium visual directory and sponsored restaurants | P4.1 5/6 PASS; P4.2 implemented in draft; CI pending |
+| P3 | Personalized recommendations, combinations and budget | P3 LAB 30/30 PASS; remote acceptance pending |
+| P4 | Premium visual directory and sponsored restaurants | P4.1–P4.2 5/6 each; P4.3 implemented, CI pending |
 | P5 | Natural tone, reduced repetition, typing and guidance | Planned |
 | P6 | Conversation and adversarial acceptance suite, real Telegram tests | Planned |
 
@@ -67,3 +67,6 @@ Native authenticated Food entry now reuses directoryPage(0), existing approved s
 
 ## P4.2 — Native restaurant menu navigation
 P3 final PR184 38a750e5e69edc3a5e3286224914e39008a40ee9 remains 5/6, M11 49964759911 in progress, accumulated P3 29/30. P4.1 PR185 481af25c6f1795de4caadad03fde3ecae8a24ab6 5/6, M11 49965659417 in progress. P4.2 accepts explicit restaurant name and optional branch in the existing authenticated Food conversation. Resolves against fresh first directory page plus approved sponsored placements, deduplicates selectors, clarifies ambiguous branches, rejects foreign cart branch and delivery-disabled branch. Reuses canonical menu/read/presentation and verifies selector derivation from M6 store/branch IDs, price/version/stock and existing cart capacity. Shows up to six current products with existing short-lived ordinal selection. No new persistent directory state, no automatic additions, no payments; old product choices and optional discovery context cleared on menu navigation, cart preserved. First page only; additional pagination and visual grid remain later P4 work. Five selected grammar checks PASS and five regression tests added, not yet executed. No merge or deployment.
+
+## P3 LAB closure / P4.3 — Unified premium product cards
+P3 PR180–184 30/30 SUCCESS, final SHA 38a750e5e69edc3a5e3286224914e39008a40ee9 M11 49964759911 SUCCESS, PostgreSQL state acceptance and PG16/18 rehearsals SUCCESS. P1–P3 total 90/90 CI. P4.1 PR185 5/6 (M11 49965659417 pending), P4.2 PR186 5/6 (M11 49966303995 pending). P4.3 unifies native Food/table product cards: title, canonical unit price, branch when relevant, verified category/description, requested quantity and explicit table service estimate. Existing selection and cart authority unchanged. Shared PNG/JPEG bounded decoder rejects external/invalid media; actual sender uses bounded sanitized captions for media and honest text fallback, preserving newlines and removing control/bidi override characters. Food re-reads current offer after presentation when canonical read capability exists; old adapter without read retains existing presentation proof. Stale version/price/stock omitted and ordinal choices renumbered. Existing table action remains for accessibility and version-scoped selection. Four regression tests added, full CI pending. Native Telegram does not guarantee two columns or image tap menu action; P4.4 optional existing Mini App grid, P4.5 integrated acceptance remain. No migration, merge, commercial writes or deployment. Remote Kali/Telegram/Groq/Stripe TEST remain gates.

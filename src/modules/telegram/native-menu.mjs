@@ -1,4 +1,5 @@
 // Native, read-only menu cards. All facts originate in M6, never Groq.
+import {productCard,decodeCatalogPhoto as safePhoto,safeCatalogCaption} from './native-product-card.mjs';
 import {nativePromotionIntent,nativePromotionReply} from './native-promotion-guidance.mjs';
 import {nativeCombinationIntent} from './native-food-combinations.mjs';
 import {nativeEconomicIntent} from './native-economic-recommendations.mjs';
@@ -66,15 +67,6 @@ export function nativeMenuIntent(raw){
 }
 const allowedHints=new Set(['tacos','tacos al pastor','tacos de asada','tacos de birria','hamburguesa','pizza','quesadilla','torta','pozole','pollo','burrito','ensalada','enchiladas','tamales','sushi']);
 const stable=(a,b)=>b&&['storeId','branchId','variantId','name','label','storeName','branchName','version','priceMinor'].every(k=>a[k]===b[k]);
-function safePhoto(v){
- if(typeof v!=='string'||v.length>175000)return null;
- const m=v.match(/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/);
- if(!m)return null;
- const bytes=Buffer.from(m[2],'base64');
- if(bytes.length<12||bytes.length>128*1024||bytes.toString('base64')!==m[2])return null;
- const valid=m[1]==='png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):bytes[0]===255&&bytes[1]===216&&bytes[2]===255&&bytes.at(-2)===255&&bytes.at(-1)===217;
- return valid?{bytes,mime:'image/'+m[1],filename:'producto.'+(m[1]==='png'?'png':'jpg')}:null;
-}
 export async function nativeMenuReply(raw,session,port,assistant,now=Date.now()){
  const scope=tableContextScope(port?.visit?.sessionId);
  const promotion=nativePromotionIntent(raw);
@@ -154,9 +146,8 @@ export async function nativeMenuReply(raw,session,port,assistant,now=Date.now())
   // Presentation may fail closed; never attach unverified image or stale price.
   const current=cleanOffer(await port.read(o));
   if(!stable(o,current)||current.tracked&&current.stock<quantity)continue;
-  const caption=[o.name+' — '+o.label,money(o.priceMinor)+' MXN por unidad',clean(p?.category,60),clean(p?.description,240),quantity>1||budgetMinor!==null?'Estimado '+quantity+' unidad(es), servicio incluido: '+money(total)+' MXN':null].filter(Boolean).join('\n');
   choices.push(o);
-  cards.push({caption:(choices.length)+'. '+caption,photo:safePhoto(p?.photo)?p.photo:null});
+  cards.push(productCard({offer:o,details:p,index:choices.length,quantity,tableTotal:total,showTableTotal:quantity>1||budgetMinor!==null,includeStore:false}));
  }
  await port.assertVisit();
  const hasNext=session.nativeMemoryDisabled!==true&&durableQueries.has(query)&&Number.isSafeInteger(page.nextOffset)&&page.nextOffset>offset&&page.nextOffset<=5000;
@@ -189,11 +180,11 @@ export async function sendNativeMenuReply({api,photoSender,chatId,reply}){
  }
  await api('sendMessage',{chat_id:chatId,...header,text:remaining});
  for(const card of (Array.isArray(menuCards)?menuCards.slice(0,6):[])){
-  const caption=clean(card.caption,1000); // preserve content but strip controls for transport
+  const caption=safeCatalogCaption(card?.caption);
   if(!caption)continue;
   const photo=safePhoto(card.photo);
-  if(photo&&photoSender){try{await photoSender(chatId,photo,card.caption,card.reply_markup);continue;}catch{/* fallback to honest text */}}
-  await api('sendMessage',{chat_id:chatId,text:card.caption+'\n'+(photo?'Foto no disponible en este envío.':'Sin foto verificada.'),...(card.reply_markup?{reply_markup:card.reply_markup}:{})});
+  if(photo&&photoSender){try{await photoSender(chatId,photo,caption,card.reply_markup);continue;}catch{/* fallback to honest text */}}
+  await api('sendMessage',{chat_id:chatId,text:caption+'\n'+(photo?'Foto no disponible en este envío.':'Sin foto verificada.'),...(card.reply_markup?{reply_markup:card.reply_markup}:{})});
  }
 }
 export function createNativeMenuPhotoSender(token,fetcher=fetch){

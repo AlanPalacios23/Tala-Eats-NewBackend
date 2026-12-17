@@ -1,8 +1,7 @@
 // Presentation-only: enrich the exact bounded catalog choices using M6's existing reader.
 // Photos never enter persisted session, price fingerprints or cart mutations.
-import {cleanCatalogChoices,catalogChoiceKey} from './catalog-cart.mjs';
-const clean=(v,max=120)=>typeof v==='string'?v.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,max):'';
-const money=n=>'$'+(BigInt(n)/100n)+'.'+String(BigInt(n)%100n).padStart(2,'0');
+import {productCard} from './native-product-card.mjs';
+import {cleanOffer,cleanCatalogChoices,catalogChoiceKey} from './catalog-cart.mjs';
 export async function visualFoodChoices(answer,session,port,now=Date.now()){
  if(!answer||typeof port?.present!=='function')return answer;
  const choices=cleanCatalogChoices(session.catalogChoices);
@@ -21,10 +20,15 @@ export async function visualFoodChoices(answer,session,port,now=Date.now()){
   try{details=await port.present(offer);}catch{continue;}
   // Null means the adapter could not revalidate the offer. Do not display stale price.
   if(!details||typeof details!=='object'||Array.isArray(details))continue;
+  if(typeof port.read==='function'){
+   try{
+    const fresh=cleanOffer(await port.read({storeId:offer.storeId,branchId:offer.branchId,variantId:offer.variantId}));
+    if(!fresh||!['storeId','branchId','variantId','version','priceMinor','name','label','storeName','branchName','tracked'].every(k=>fresh[k]===offer[k])||fresh.tracked&&fresh.stock<quantity)continue;
+   }catch{continue;}
+  }
   if(offer.tracked&&offer.stock<quantity)continue;
   visible.push(offer);
-  const caption=[visible.length+'. '+offer.name+' — '+offer.label,offer.storeName+' · '+offer.branchName,money(offer.priceMinor)+' MXN por unidad',quantity>1?quantity+' unidades: '+money(BigInt(offer.priceMinor)*BigInt(quantity))+' MXN (productos)':null,clean(details.category,60),clean(details.description,240)].filter(Boolean).join('\n');
-  menuCards.push({caption,photo:typeof details.photo==='string'&&details.photo.length<=175000?details.photo:null});
+  menuCards.push(productCard({offer,details,index:visible.length,quantity}));
  }
  if(choices.expires<=Date.now()||!visible.length){
   delete session.catalogChoices;
