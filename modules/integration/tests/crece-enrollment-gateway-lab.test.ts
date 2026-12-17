@@ -963,11 +963,19 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
     assert.equal((await send('assistance',{},owner.session)).status,401);
     assert.equal((await send('assistance',{},admin.session,'http://foreign.invalid')).status,403);
     assert.equal((await send('assistance',{sessionToken:admin.session},admin.session)).status,400);
+    const page=await fetch(origin+'/admin-lab/',{headers:{cookie:'tala_admin_lab='+admin.session}});
+    assert.equal(page.status,200);assert.match(await page.text(),/crece-admin-title/);
+    const script=await fetch(origin+'/admin-lab/crece.js',{headers:{cookie:'tala_admin_lab='+admin.session}});
+    assert.equal(script.status,200);const browserSource=await script.text();assert.match(browserSource,/Registrar corrección/);
+    const {Script}=await import('node:vm');assert.doesNotThrow(()=>new Script(browserSource));
+    const unauthorized=await fetch(origin+'/admin-lab/crece.js',{headers:{cookie:'tala_admin_lab='+owner.session}});
+    assert.equal(unauthorized.status,401);
     const inbox=await send('assistance',{limit:1},admin.session);assert.equal(inbox.status,200);
     const envelope=await inbox.json();assert.equal(envelope.commercialReady,false);assert.equal(envelope.result.requests.length,1);
     const replay=await send('assistance-remediation',correction,admin.session);assert.equal(replay.status,200);assert.equal((await replay.json()).result.replayed,true);
     process.env.TALA_CRECE_ADMIN_APPROVAL='disabled';
     assert.equal((await send('assistance',{},admin.session)).status,404);
+    const disabledPage=await fetch(origin+'/admin-lab/',{headers:{cookie:'tala_admin_lab='+admin.session}});assert.doesNotMatch(await disabledPage.text(),/crece-admin-title/);
    }finally{
     await new Promise<void>((resolve,reject)=>adminHttp.close(error=>error?reject(error):resolve()));
     for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
