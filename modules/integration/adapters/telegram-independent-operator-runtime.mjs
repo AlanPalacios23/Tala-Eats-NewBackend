@@ -78,7 +78,36 @@ export async function createReviewedOperatorLoginPort(env,config,data){
  const subject=(initData,role)=>{guard();const user=verifyInitData(initData,{token:c.botToken,allowed:c.allowed}),key=String(user.id),entry=entries.get(key);if(!entry||entry.role!==role)deny();return {key,entry,digest:createHash('sha256').update(initData).digest('hex')};};
  const revoke=async(key)=>{const s=sessions.get(key);sessions.delete(key);if(!s)return;clearTimeout(s.timer);const results=await Promise.allSettled([c.ordersPool.query('DELETE FROM tala_core_v2.sessions WHERE token_hash=$1',[tokenHash(s.sessionToken)]),logoutLabSession(c.usersPool,{sessionToken:s.m4SessionToken,secret:c.usersPasswordPepper})]);if(results.some(r=>r.status==='rejected')){console.error('TELEGRAM_OPERATOR_SESSION_REVOCATION_FAILED');deny();}};
  const proofFor=(initData,role)=>{const {key,entry,digest}=subject(initData,role),s=sessions.get(key);if(!s||s.digest!==digest||s.expires<=Date.now())deny();return {key,proof:{initData,role,sessionToken:s.sessionToken,m4SessionToken:s.m4SessionToken,...(role==='merchant'?{storeId:entry.storeId,branchId:entry.branchId}:{})}};};
- return Object.freeze({photoEnabled:Boolean(c.photoRoot&&env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL==='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY'&&env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL==='I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY'&&env.TALA_TELEGRAM_MEDIA_APPROVAL==='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'),
+ // Host-only optional capability. Never export the M4 token to the browser or bot.
+ // Only short-lived credential-mode sessions may execute Crece owner operations.
+ const creceApproval='I_APPROVE_ISOLATED_TELEGRAM_CRECE_OWNER_ONLY';
+ let creceOwner;
+ if(config.creceOwnerGateway!==undefined||env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==undefined){
+  if(!config.creceOwnerGateway||env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==creceApproval)deny();
+  const {createCreceOwnerBridgeLab}=await import('./crece-owner-bridge-lab.ts');
+  const bridge=createCreceOwnerBridgeLab(config.creceOwnerGateway,async initData=>{
+   if(env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==creceApproval)deny();
+   const {proof}=proofFor(initData,'merchant');
+   const actor=await requireMfa(proof);
+   const scope=await readTelegramIndependentOperatorLab(c,proof);
+   const current=proofFor(initData,'merchant').proof;
+   if(scope.role!=='merchant'||scope.storeId!==proof.storeId||scope.branchId!==proof.branchId||actor.userId!==entries.get(String(verifyInitData(initData,{token:c.botToken,allowed:c.allowed}).id))?.m4UserId||current.m4SessionToken!==proof.m4SessionToken||current.sessionToken!==proof.sessionToken)deny();
+   return {role:'merchant',sessionToken:proof.m4SessionToken,storeId:scope.storeId};
+  },env);
+  creceOwner=async(initData,action,payload)=>{
+   if(env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==creceApproval)deny();
+   switch(action){
+    case 'status':return bridge.status(initData,payload);
+    case 'submit':return bridge.submit(initData,payload);
+    case 'request-assistance':return bridge.requestAssistance(initData,payload);
+    case 'list-assistance':return bridge.listAssistance(initData,payload);
+    case 'marketing-preference':return bridge.updateMarketingPreference(initData,payload);
+    case 'assistance-timeline':return bridge.assistanceTimeline(initData,payload);
+    default:return deny();
+   }
+  };
+ }
+ return Object.freeze({...(creceOwner?{runCreceOwner:creceOwner}:{}),photoEnabled:Boolean(c.photoRoot&&env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL==='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY'&&env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL==='I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY'&&env.TALA_TELEGRAM_MEDIA_APPROVAL==='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'),
   async canLogin(initData,role){try{subject(initData,role);await requireTelegramRoleConsentLab(c,initData,role);return true;}catch{return false;}},
   async canEnroll(initData,role){try{const {entry}=subject(initData,role);if(!enrollmentEnabled||entry.enrollmentAllowed!==true)return false;await requireTelegramRoleConsentLab(c,initData,role);return true;}catch{return false;}},
   async login(initData,role,input,enroll=false){
