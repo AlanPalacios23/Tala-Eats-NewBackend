@@ -73,8 +73,8 @@
       "domain": "security",
       "source": "feat/core-v2-unified",
       "path": "modules/security",
-      "tree": "e00424771114fa6e1ca933f2e078fd53432e238d",
-      "note": "Crece action scopes and tests, preserve RC5 gate transaction retry. SEC-04 audited lock added; previous tree 37d3f0aca90a4575d0cfc08c06ea3bf0f53d9039, lock blob 2bc1a35c058487f210d1340e0af3a0dff25a8b98. Explicit catalog price and stock scopes, prior tree 2600947f55d6bd70780f73dbd1b5ea76dc710673, sole src/grants.ts blob 26a06ccfdfde3cdb688adfb71390cbfb8b440f20. Exact registry regression for 33 scopes, prior tree f104a051676ba23f89f2ce0a8d61e2cee676cc85, sole tests/grants.test.ts blob 3d0eb5cce82d6d622e6961fb7f5c60c8efe80286."
+      "tree": "0efc7c66976cd24cc721f50d41e3cb860183dfb8",
+      "note": "Crece action scopes and tests, preserve RC5 gate transaction retry. SEC-04 audited lock added; previous tree 37d3f0aca90a4575d0cfc08c06ea3bf0f53d9039, lock blob 2bc1a35c058487f210d1340e0af3a0dff25a8b98. Explicit catalog price and stock scopes, prior tree 2600947f55d6bd70780f73dbd1b5ea76dc710673, sole src/grants.ts blob 26a06ccfdfde3cdb688adfb71390cbfb8b440f20. Exact registry regression for 33 scopes, prior tree f104a051676ba23f89f2ce0a8d61e2cee676cc85, sole tests/grants.test.ts blob 3d0eb5cce82d6d622e6961fb7f5c60c8efe80286. Branch schedule and availability permissions, prior tree e00424771114fa6e1ca933f2e078fd53432e238d, exact blobs 1eb8ebbe89e89bcc0a29494043402d71b83aa802 and 32f478f35abb144373cea502470667b1740219a1."
     },
     {
       "id": "M10",
