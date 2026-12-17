@@ -3,7 +3,7 @@ function mountCreceOwner({root,tg}){
  const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
  const panel=node('article');panel.className='panel crece-owner';
  const feedback=node('p','Consulta tu afiliación y tus solicitudes.');feedback.setAttribute('role','status');feedback.setAttribute('aria-live','polite');
- const detail=node('div');let busy=false;const pending=new Map(),pendingStock=new Map();
+ const detail=node('div');let busy=false;const pending=new Map();let recoveryKey=null;
  const labels={not_requested:'Sin solicitud',interested:'En revisión',approved:'Afiliación aprobada en prueba',declined:'Solicitud no aprobada'};
  const benefits={alta:'Alta y configuración',fotos:'Fotografías',kit:'Kit comercial',destacado:'Visibilidad destacada',redes:'Redes sociales',comisiones:'Asesoría de comisiones',soporte:'Soporte'};
  const states={requested:'Solicitado',in_progress:'En proceso',reported_completed:'Reportado como completado',declined:'No aprobado'};
@@ -39,23 +39,47 @@ function mountCreceOwner({root,tg}){
   await load();
   if(panel.isConnected&&feedback.textContent==='Información verificada.')feedback.textContent=confirmed?message:'No se pudo confirmar la respuesta. Revisa el estado actualizado antes de intentar nuevamente.';
  }
+ function readStockPending(key){
+  if(!key||!globalThis.localStorage||typeof globalThis.navigator?.locks?.request!=='function')throw Error('CRECE_RECOVERY_UNAVAILABLE');
+  const raw=globalThis.localStorage.getItem(key);
+  if(raw===null)return null;
+  if(typeof raw!=='string'||raw.length>512)throw Error('CRECE_RECOVERY_INVALID');
+  const value=JSON.parse(raw),uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if(!value||Object.keys(value).length!==4||!['variantId','operationId','delta','reason'].every(k=>Object.hasOwn(value,k))||!uuid.test(value.variantId)||!uuid.test(value.operationId)||!Number.isSafeInteger(value.delta)||value.delta===0||Math.abs(value.delta)>1000000||!['restock','correction','waste'].includes(value.reason)||(value.reason==='restock'&&value.delta<0)||(value.reason==='waste'&&value.delta>0))throw Error('CRECE_RECOVERY_INVALID');
+  return value;
+ }
  async function writeCatalog(action,body,afterProductId){
   if(busy||!panel.isConnected)return;
   if(!globalThis.confirm('¿Confirmas este cambio de catálogo en el entorno privado de prueba?'))return;
-  if(action==='catalog-stock'){
-   if(!pendingStock.has(body.variantId)){
-    if(typeof globalThis.crypto?.randomUUID!=='function'){feedback.textContent='No se pudo generar una operación segura.';return;}
-    pendingStock.set(body.variantId,{...body,operationId:globalThis.crypto.randomUUID()});
-   }
-   body=pendingStock.get(body.variantId);
-  }
+  const key=recoveryKey;
+  if(action==='catalog-stock'&&!key){feedback.textContent='La recuperación de inventario no está disponible en este dispositivo.';return;}
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Guardando cambio…';
   let confirmed=false;
   try{
-   const result=await call(action,body);
-   if(action==='catalog-price')confirmed=result?.testOnly===true&&result?.commercialReady===false&&result?.id===body.variantId&&result?.priceCents===body.priceCents&&result?.version===body.expectedVersion+1;
-   else confirmed=result?.testOnly===true&&result?.commercialReady===false&&typeof result.id==='string'&&typeof result.replayed==='boolean'&&Number.isSafeInteger(result.before)&&Number.isSafeInteger(result.after)&&result.after-result.before===body.delta;
-   if(confirmed&&action==='catalog-stock')pendingStock.delete(body.variantId);
+   if(action==='catalog-price'){
+    const result=await call(action,body);
+    confirmed=result?.testOnly===true&&result?.commercialReady===false&&result?.id===body.variantId&&result?.priceCents===body.priceCents&&result?.version===body.expectedVersion+1;
+   }else{
+    await globalThis.navigator.locks.request(key,{ifAvailable:true},async lock=>{
+     if(!lock||!panel.isConnected||recoveryKey!==key)return;
+     const prior=readStockPending(key);
+     let command;
+     if(prior){
+      if(body.operationId!==prior.operationId||body.variantId!==prior.variantId||body.delta!==prior.delta||body.reason!==prior.reason)return;
+      command=prior;
+     }else{
+      // A retry from a stale window must never mint a new operation.
+      if(body.operationId||typeof globalThis.crypto?.randomUUID!=='function')return;
+      command={...body,operationId:globalThis.crypto.randomUUID()};
+      const encoded=JSON.stringify(command);
+      globalThis.localStorage.setItem(key,encoded);
+      if(globalThis.localStorage.getItem(key)!==encoded)throw Error('CRECE_RECOVERY_UNAVAILABLE');
+     }
+     const result=await call(action,command);
+     confirmed=result?.testOnly===true&&result?.commercialReady===false&&typeof result.id==='string'&&typeof result.replayed==='boolean'&&Number.isSafeInteger(result.before)&&Number.isSafeInteger(result.after)&&result.after-result.before===command.delta;
+     if(confirmed)globalThis.localStorage.removeItem(key);
+    });
+   }
   }catch{}finally{busy=false;refresh.disabled=false;}
   if(!panel.isConnected)return;
   await catalog(afterProductId);
@@ -71,6 +95,13 @@ function mountCreceOwner({root,tg}){
    detail.append(node('h3','Mi catálogo'),node('p','Consulta de prueba. Los precios y existencias pueden cambiar; no son una cotización.'));
    if(data.sourceMayBeTruncated)detail.append(node('p','La fuente alcanzó su límite de consulta. El catálogo puede estar incompleto.'));
    if(!data.products.length)detail.append(node('p','No hay productos en esta página.'));
+   recoveryKey=null;let outstanding=null,stockRecoveryAvailable=false;
+   if(data.editable===true&&typeof data.recoveryScope==='string'&&/^[a-f0-9]{64}$/.test(data.recoveryScope)){
+    const key='tala-crece-stock-v1:'+data.recoveryScope;
+    try{outstanding=readStockPending(key);recoveryKey=key;stockRecoveryAvailable=true;}catch{}
+   }
+   if(data.editable===true&&!stockRecoveryAvailable)detail.append(node('p','La recuperación segura no está disponible. Los ajustes de inventario están deshabilitados.'));
+   if(outstanding)detail.append(node('p','Ajuste de inventario pendiente de confirmar: '+outstanding.delta+' ('+outstanding.reason+').'),button('Reintentar el mismo ajuste',()=>writeCatalog('catalog-stock',outstanding,afterProductId)));
    const money=new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'});
    for(const p of data.products){
     if(!p||typeof p.name!=='string'||typeof p.active!=='boolean'||typeof p.variantsTruncated!=='boolean'||!Array.isArray(p.variants)||p.variants.length>20)throw Error('CRECE_UNAVAILABLE');
@@ -81,11 +112,7 @@ function mountCreceOwner({root,tg}){
      card.append(node('p',v.name+' · '+money.format(Number(v.priceMinor)/100)+' · '+(v.active?'Activa':'Inactiva')+' · '+stock));
      if(data.editable===true&&p.active&&v.active){
       if(typeof v.variantId!=='string'||!/^[0-9a-f-]{36}$/i.test(v.variantId)||!Number.isSafeInteger(v.version)||v.version<1)throw Error('CRECE_UNAVAILABLE');
-      const prior=pendingStock.get(v.variantId);
-      if(prior){
-       card.append(node('p','Ajuste de inventario sin confirmación: '+prior.delta+' ('+prior.reason+').'),button('Reintentar el mismo ajuste',()=>writeCatalog('catalog-stock',prior,afterProductId)));
-       continue;
-      }
+
       const price=node('input');price.type='text';price.inputMode='decimal';price.setAttribute('aria-label','Nuevo precio de '+v.name+' en MXN');price.value=(Number(v.priceMinor)/100).toFixed(2);
       card.append(price,button('Guardar precio',()=>{
        const value=String(price.value??'').trim();
@@ -94,7 +121,7 @@ function mountCreceOwner({root,tg}){
        if(priceCents<1||priceCents>100000000||priceCents===Number(v.priceMinor)){feedback.textContent='Ingresa un precio diferente y válido.';return;}
        return writeCatalog('catalog-price',{variantId:v.variantId,expectedVersion:v.version,priceCents},afterProductId);
       }));
-      if(v.stockMode==='shared'){
+      if(v.stockMode==='shared'&&stockRecoveryAvailable&&!outstanding){
        const delta=node('input');delta.type='number';delta.step='1';delta.setAttribute('aria-label','Cambio de unidades de '+v.name);
        const reason=node('select');reason.setAttribute('aria-label','Motivo del ajuste');
        for(const [value,label] of [['restock','Reposición'],['correction','Corrección'],['waste','Merma']]){const option=node('option',label);option.value=value;reason.append(option);}
@@ -171,6 +198,7 @@ function mountCreceOwner({root,tg}){
   finally{busy=false;refresh.disabled=false;}
  }
  async function load(){
+  recoveryKey=null;
   if(busy||!panel.isConnected)return;
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando tu restaurante…';
   try{
