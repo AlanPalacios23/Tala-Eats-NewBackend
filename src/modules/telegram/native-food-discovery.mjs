@@ -1,4 +1,5 @@
 // P1 native Food discovery, reusing M6 and existing visual choices. No cart writes.
+import {foodDiscoveryMessage} from './native-catalog-dialogue.mjs';
 import {nativeCombinationIntent,foodCombinationReply} from './native-food-combinations.mjs';
 import {nativeEconomicIntent,readEconomicFoodOffers} from './native-economic-recommendations.mjs';
 import {resolveNativeContext,nativeInitialFoodContextIntent,makeNativeDiscoveryContext} from './native-discovery-context.mjs';
@@ -63,5 +64,5 @@ export async function nativeFoodDiscoveryReply(raw,working,port,mode,assistant,r
  const key=catalogChoiceKey(working.catalogChoices);
  const answer={text:offers.map((o,i)=>(i+1)+'. '+o.name+' · '+money(o.priceMinor)+' MXN por unidad').join('\n'),reply_markup:{inline_keyboard:offers.map((o,i)=>[{text:'Elegir '+(i+1),callback_data:'catalog:pick:'+(i+1)+':'+key+':'+intent.quantity}])}};
  const visual=await visualFoodChoices(answer,working,port);
- return {...visual,text:(intent.p3Economic?'Comparé opciones de tacos, hamburguesas, pizza y quesadillas del catálogo consultado; no es una búsqueda de todo el mercado.\n':'')+visual.text+(visual===answer?'\nDime «agrega '+intent.quantity+' opción 1» o el número que prefieras.':'')+'\n'+(intent.budgetMinor!==null?'Presupuesto: '+money(intent.budgetMinor)+' MXN. ':'')+'Filtro estimado para '+intent.quantity+' unidad(es), con servicio, sin incluir otros productos del carrito'+(mode==='delivery'?' ni envío o propina; el total a domicilio se verifica al cotizar.':'. El total se verifica al revisar el carrito.')+' No agregué productos.'};
+ return {...visual,text:foodDiscoveryMessage(visual,answer,intent,mode)};
 }
