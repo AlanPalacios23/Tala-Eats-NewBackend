@@ -198,8 +198,8 @@ function mountCreceOwner({root,tg}){
   finally{busy=false;refresh.disabled=false;}
  }
  async function load(){
-  recoveryKey=null;
   if(busy||!panel.isConnected)return;
+  recoveryKey=null;
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando tu restaurante…';
   try{
    const status=await call('status');
