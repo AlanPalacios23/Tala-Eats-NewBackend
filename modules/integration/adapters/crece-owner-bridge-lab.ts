@@ -53,6 +53,11 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    if(!exact(payload,['requestId','operationId','decision','note'])||typeof payload.requestId!=='string'||typeof payload.operationId!=='string'||(payload.decision!=='accepted'&&payload.decision!=='disputed')||typeof payload.note!=='string'||payload.note.trim().length>500||(payload.decision==='disputed'&&payload.note.trim().length<8))return denied();
    return gate.respondToRemediation({...await owner(initData),requestId:validUuid(payload.requestId),operationId:validUuid(payload.operationId),decision:payload.decision,note:payload.note.trim()});
   },
+  async catalogDetails(initData:unknown,payload:unknown){
+   if(!exact(payload,['afterProductId'])||(payload.afterProductId!==null&&typeof payload.afterProductId!=='string'))return denied();
+   const scope=await owner(initData);
+   return gate.readOwnerCatalog({...scope,...(payload.afterProductId===null?{}:{afterProductId:validUuid(payload.afterProductId)})});
+  },
   async branchOverview(initData:unknown,payload:unknown){
    if(!exact(payload,['afterBranchId'])||(payload.afterBranchId!==null&&typeof payload.afterBranchId!=='string'))return denied();
    const scope=await owner(initData);

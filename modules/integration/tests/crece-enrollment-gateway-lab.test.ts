@@ -986,6 +986,17 @@ test('RC23 all seven assisted benefits require owner acceptance or dispute throu
    await assert.rejects(integrationPool.query('DELETE FROM tala_integration_v2.crece_assisted_remediations WHERE request_id=$1',[support.requestId]));
    const overview=await client.call('readBranchOverview',owner.session,{storeId});
    assert.equal(overview.commercialReady,false);
+   const product=await createProduct(restaurantsPool,{actorId:owner.id},{storeId,operationId:uid(),name:'Menú verificado',category:'Comida'});
+   await createVariant(restaurantsPool,{actorId:owner.id},{storeId,productId:product.id,operationId:uid(),label:'Individual',priceCents:5000,stockQuantity:4,trackStock:true});
+   const details=await ownerBridge.catalogDetails('owner',{afterProductId:null});
+   assert.equal(details.commercialReady,false);
+   const item=details.products.find(p=>p.productId===product.id);
+   assert.ok(item);assert.equal(item.name,'Menú verificado');
+   assert.deepEqual(item.variants,[{name:'Individual',priceMinor:'5000',active:true,stockMode:'shared',sharedStock:4}]);
+   assert.deepEqual((await client.call('readOwnerCatalog',owner.session,{storeId})).products,details.products);
+   await assert.rejects(ownerBridge.catalogDetails('stranger',{afterProductId:null}),isErr('M11_CRECE_OWNER_REQUIRED'));
+   await assert.rejects(ownerBridge.catalogDetails('owner',{afterProductId:null,storeId}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+   await assert.rejects(ownerBridge.catalogDetails('owner',{afterProductId:uid()}),isErr('M11_CRECE_CATALOG_CURSOR_INVALID'));
    const ownerOverview=await ownerBridge.branchOverview('owner',{afterBranchId:null});
    assert.equal(ownerOverview.storeId,storeId);
    assert.equal(ownerOverview.commercialReady,false);

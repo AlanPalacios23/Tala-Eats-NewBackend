@@ -39,6 +39,34 @@ function mountCreceOwner({root,tg}){
   await load();
   if(panel.isConnected&&feedback.textContent==='Información verificada.')feedback.textContent=confirmed?message:'No se pudo confirmar la respuesta. Revisa el estado actualizado antes de intentar nuevamente.';
  }
+ async function catalog(afterProductId=null){
+  if(busy||!panel.isConnected)return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando catálogo…';
+  try{
+   const data=await call('catalog-details',{afterProductId});
+   if(!panel.isConnected)return;
+   if(!data||data.commercialReady!==false||data.financialWrites!==false||typeof data.sourceMayBeTruncated!=='boolean'||!Array.isArray(data.products)||data.products.length>10)throw Error('CRECE_UNAVAILABLE');
+   detail.append(node('h3','Mi catálogo'),node('p','Consulta de prueba. Los precios y existencias pueden cambiar; no son una cotización.'));
+   if(data.sourceMayBeTruncated)detail.append(node('p','La fuente alcanzó su límite de consulta. El catálogo puede estar incompleto.'));
+   if(!data.products.length)detail.append(node('p','No hay productos en esta página.'));
+   const money=new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'});
+   for(const p of data.products){
+    if(!p||typeof p.name!=='string'||typeof p.active!=='boolean'||typeof p.variantsTruncated!=='boolean'||!Array.isArray(p.variants)||p.variants.length>20)throw Error('CRECE_UNAVAILABLE');
+    const card=node('article');card.append(node('h3',p.name),node('p',p.active?'Producto activo':'Producto inactivo'));
+    for(const v of p.variants){
+     if(!v||typeof v.name!=='string'||typeof v.active!=='boolean'||typeof v.priceMinor!=='string'||!/^[0-9]{1,12}$/.test(v.priceMinor)||!['shared','branch','untracked'].includes(v.stockMode)||(v.stockMode==='shared'?!(Number.isSafeInteger(v.sharedStock)&&v.sharedStock>=0):v.sharedStock!==null))throw Error('CRECE_UNAVAILABLE');
+     const stock=v.stockMode==='shared'?'Existencias compartidas: '+v.sharedStock:v.stockMode==='branch'?'Inventario por sucursal: consulta disponibilidad':'Sin seguimiento de existencias';
+     card.append(node('p',v.name+' · '+money.format(Number(v.priceMinor)/100)+' · '+(v.active?'Activa':'Inactiva')+' · '+stock));
+    }
+    if(p.variantsTruncated)card.append(node('p','Solo se muestran las primeras 20 variantes.'));
+    detail.append(card);
+   }
+   if(typeof data.nextCursor==='string'&&/^[0-9a-f-]{36}$/i.test(data.nextCursor))detail.append(button('Siguiente página',()=>catalog(data.nextCursor)));
+   if(afterProductId)detail.append(button('Primera página',()=>catalog()));
+   detail.append(button('Volver a mis solicitudes',load));feedback.textContent='Catálogo verificado.';
+  }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar el catálogo. Actualiza tu afiliación.';}}
+  finally{busy=false;refresh.disabled=false;}
+ }
  async function branches(afterBranchId=null){
   if(busy||!panel.isConnected)return;
   busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando disponibilidad y catálogo…';
@@ -118,6 +146,7 @@ function mountCreceOwner({root,tg}){
    }
    if(status.status==='approved'){
     detail.append(button('Consultar menú, stock y horarios',()=>branches()));
+    detail.append(button('Consultar productos y precios',()=>catalog()));
     const requested=new Set(list.map(item=>item.benefitId));
     for(const [benefitId,label] of Object.entries(benefits)){
      if(requested.has(benefitId)){pending.delete('benefit:'+benefitId);continue;}
