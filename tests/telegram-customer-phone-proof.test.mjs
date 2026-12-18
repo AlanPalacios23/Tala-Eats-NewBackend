@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {canonicalTelegramPhone,createCustomerContactRequest,proveCustomerContact,decideCustomerContactBinding} from '../src/modules/telegram/customer-phone-proof.mjs';
+import {canonicalTelegramPhone,createCustomerContactRequest,proveCustomerContact,decideCustomerContactBinding,privateOwnContactEnabled,enforceContactScope,PRIVATE_OWN_CONTACT_APPROVAL,isTypedPhone} from '../src/modules/telegram/customer-phone-proof.mjs';
 const now=1_800_000_000_000;
 const host={botId:12345,userId:101,allowed:new Set(['101','102']),phoneKey:Buffer.alloc(32,7),consent:{role:'customer',accepted:true,version:'synthetic-v1',revision:'7',acceptedAt:now-1000,termsHash:'a'.repeat(64),privacyHash:'b'.repeat(64)}};
 const phone='+12025550123'; // reserved fictional NANP 555-01xx
@@ -52,4 +52,26 @@ test('phone collision, change, revoked and partial links never merge or authenti
  assert.equal(decideCustomerContactBinding(p,row,{...row,accountId:'account-b'}),'recovery_required');
  assert.equal(decideCustomerContactBinding(p,row,{...row,revoked:true}),'recovery_required');
  assert.equal(decideCustomerContactBinding(p,{...row,phoneHash:'f'.repeat(64)},row),'recovery_required');
+});
+
+test('private own-contact mode is opt-in, TEST-only and still requires own-contact evidence',()=>{
+ const env={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false'};
+ assert.equal(privateOwnContactEnabled(env),false);
+ const enabled={...env,TALA_TELEGRAM_PRIVATE_REAL_CONTACT_APPROVAL:PRIVATE_OWN_CONTACT_APPROVAL};
+ assert.equal(privateOwnContactEnabled(enabled),true);
+ for(const [k,v] of Object.entries(env))assert.throws(()=>privateOwnContactEnabled({...enabled,[k]:v==='false'?'true':'production'}),/TELEGRAM_PRIVATE_OWN_CONTACT_DISABLED/);
+ assert.throws(()=>privateOwnContactEnabled({...enabled,TALA_TELEGRAM_PRIVATE_REAL_CONTACT_APPROVAL:'yes'}));
+ const nonFixture='+10000000000'; // deliberately unassigned NANP area code; syntax fixture only
+ assert.throws(()=>enforceContactScope(nonFixture),/TELEGRAM_CONTACT_SYNTHETIC_ONLY/);
+ assert.doesNotThrow(()=>enforceContactScope(phone));
+ assert.doesNotThrow(()=>enforceContactScope(nonFixture,true));
+ const own={...update,message:{...update.message,contact:{...update.message.contact,phone_number:nonFixture}}};
+ const p=proveCustomerContact(own,host,request().intent,now+500);
+ assert.match(p.phoneHash,/^[a-f0-9]{64}$/);
+ assert.equal(p.smsVerified,false);
+ assert.ok(!JSON.stringify(p).includes(nonFixture));
+ assert.throws(()=>proveCustomerContact({...own,message:{...own.message,contact:{...own.message.contact,user_id:102}}},host,request().intent,now+500));
+ assert.equal(isTypedPhone(nonFixture),true);
+ assert.equal(isTypedPhone('1234'),false);
+ assert.equal(isTypedPhone('quiero tacos'),false);
 });
