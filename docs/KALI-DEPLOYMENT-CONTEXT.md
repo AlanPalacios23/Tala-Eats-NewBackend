@@ -75,3 +75,8 @@ Para reducir trabajo y costos: no reinstalar infraestructura, no duplicar módul
 ## 5. Regla de continuidad
 
 Actualizar el corte operativo de este documento con fecha, SHA realmente desplegado, servicios verificados, migraciones aplicadas, evidencia de respaldo/restore y bloqueos abiertos. El README de main enlaza esta referencia; la rama candidata certificada permanece separada. No confundir una descarga, un commit o un CI verde con un despliegue real. En futuras conversaciones, comenzar por este documento y la evidencia más reciente del host.
+
+### Corte operativo 18-dic-2026 — UPDATE real de bases PASS
+- Operador confirmó PostgreSQL 15465 accepting connections tras recuperación; respaldo privado predeploy-db3QOj: 10 archivos verificados, restauración aislada 10/10 PASS, ensayo forward 31/31 PASS y cuatro diferencias de formato CHECK revisadas (AND asociativo; sin cambio semántico).
+- Actualizador real reportó `REVIEWED_UPGRADE_APPLIED`, `applied:31`, `created:0`, `remaining:0` y `RC2_DATABASE_UPGRADE_COMPLETED` para SHA f71a96abec7f6f78647c0dff4ab9cef8052c5a9e. No repetir DDL. Comercial false, serverStartRequested false.
+- Checkout activo todavía en SHA anterior 1029a425: Git bloqueó switch por diez package-lock.json locales no versionados. Respaldar solamente esos archivos fuera del repositorio, checkout RC2 exacto, instalar locks versionados, revisar perfil privado y arrancar de forma controlada. No declarar despliegue operativo hasta verificar servicios. No LIVE/payouts.
