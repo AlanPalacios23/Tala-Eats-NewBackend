@@ -2,13 +2,13 @@
  * Reuses committed M1 evidence, M6/M8 and the M3 journal. No payout or network.
  * The committed M1 outbox remains the retry source; never redo the handoff.
  */
-import type {Pool} from 'pg';
+import type {Pool,PoolClient} from 'pg';
 import {validUuid,IntegrationError} from '../src/events.js';
 import {requireApprovedDineInSnapshot,requireApprovedV4Snapshot,APPROVED_POLICY_V4} from '../src/policy-v3.js';
 import {verifyBoundConfiguredOrderLab} from './configured-order-evidence-lab.js';
 import {verifyBoundCustomPickupLab} from './telegram-custom-checkout-evidence-lab.js';
 import {assertStoredM1OrderLines} from '../src/stored-order-lines.js';
-import {inspectM6StockHold} from '../m6-extension/reservations.js';
+import {inspectM6StockHold,inspectM6StockHoldReadOnlyLab} from '../m6-extension/reservations.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
 import {hasStripeTestRefundFence} from '../../../src/modules/orders/cancel.ts';
 // @ts-expect-error M3 native ESM contract.
@@ -39,6 +39,27 @@ async function recordCompletedHeldLab(c:Config,host:Host,orderId:string,mode:'pi
   await lock.query("SET lock_timeout='3000ms'");
   await lock.query('SELECT pg_advisory_lock(hashtextextended($1,8522))',[mode+'-held|'+id]);
   locked=true;
+  const {o,snapshot}=await readCompletedHeldProofLab(c,lock,id,mode,false);
+  const j=await recordLabHeldAllocation(c.financePool,{orderId:id,restaurantId:o.restaurant_id,snapshot,commandKey:(mode==='pickup'?'m11-digital-pickup-held-v1-':'m11-dine-in-held-v1-')+id});
+  return {status:'held' as const,replayed:j.replayed===true,testOnly:true as const,withdrawable:false as const,commercialReady:false as const};
+ }finally{
+  let discard=false;
+  try{
+   if(locked)await lock.query('SELECT pg_advisory_unlock(hashtextextended($1,8522))',[mode+'-held|'+id]);
+   await lock.query('RESET lock_timeout');
+  }catch{discard=true;}
+  lock.release(discard||!locked);
+ }
+}
+
+/** Internal reusable proof, with no journal creation. Caller supplies the
+ * already admitted TEST connection. Read-only audits must not lock stock. */
+export async function readCompletedDineInHeldProofLab(c:Config,db:PoolClient,orderId:string){
+ const target=(await db.query<{db:string;local:boolean;ro:string}>("SELECT current_database() AS db,inet_server_addr()=inet '127.0.0.1' AS local,current_setting('transaction_read_only') AS ro")).rows[0];
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||target?.db!=='tala_integration_v2_test'||target.local!==true||target.ro!=='on')return deny();
+ return readCompletedHeldProofLab(c,db,validUuid(orderId),'dine_in',true);
+}
+async function readCompletedHeldProofLab(c:Config,lock:PoolClient,id:string,mode:'pickup'|'dine_in',readOnly:boolean){
   const orders=await c.ordersPool.query<{id:string;buyer_id:string;restaurant_id:string;total_minor:string;price_snapshot:Record<string,unknown>}>(
    "SELECT id,buyer_id,restaurant_id,total_minor::text,price_snapshot FROM tala_core_v2.orders WHERE id=$1 AND status='delivered' AND fulfillment=$2 AND payment_method='stripe' AND payment_status='paid'",[id,mode]);
   const o=orders.rows[0];
@@ -54,7 +75,7 @@ async function recordCompletedHeldLab(c:Config,host:Host,orderId:string,mode:'pi
    "SELECT i.intent_id,i.m1_order_id,i.m8_payment_id,i.m4_customer_id,i.m1_buyer_id,i.idempotency_key,i.request_hash,i.store_id,i.branch_id FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.branch_catalog_links b ON b.m6_store_id=i.store_id AND b.m6_branch_id=i.branch_id WHERE i.m1_order_id=$1 AND i.m1_buyer_id=$2 AND b.m1_restaurant_id=$3 AND i.state='verified'",[id,o.buyer_id,o.restaurant_id]);
   const i=intents.rows[0];
   if(intents.rowCount!==1||!i)return deny();
-  const hold=await inspectM6StockHold(c.restaurantsPool,i.intent_id);
+  const hold=await (readOnly?inspectM6StockHoldReadOnlyLab:inspectM6StockHold)(c.restaurantsPool,i.intent_id);
   if(hold?.state!=='confirmed'||hold.orderId!==id)return deny();
   if(mode==='dine_in'){
    const binding=await lock.query('SELECT 1 FROM tala_integration_v2.dine_in_checkout_bindings b JOIN tala_integration_v2.dine_in_sessions s ON s.id=b.session_id JOIN tala_integration_v2.hosted_checkout_sessions h ON h.intent_id=b.intent_id JOIN tala_integration_v2.hosted_checkout_windows w ON w.intent_id=b.intent_id AND w.payment_id=$2 WHERE b.intent_id=$1 AND b.customer_id=$3 AND b.store_id=$4 AND b.branch_id=$5 AND b.expected_total_minor=$6 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.dine_in_hosted_nonissuance n WHERE n.intent_id=b.intent_id)',[i.intent_id,i.m8_payment_id,i.m4_customer_id,i.store_id,i.branch_id,o.total_minor]);
@@ -83,14 +104,5 @@ async function recordCompletedHeldLab(c:Config,host:Host,orderId:string,mode:'pi
   if(local.rowCount!==1||(mode==='pickup'&&!nativeHosted&&!customHosted?local.rows[0]?.provider_ref!=='pi_'+ref:hostedProof?.rowCount!==1)||p.provider!=='stripe_test'||p.state!=='succeeded'||p.orderRef!==id||p.customerRef!==i.m4_customer_id||p.currency!=='MXN'||String(p.amountCents)!==o.total_minor||facts.length!==1||facts[0]?.source!=='stripe_test'||facts[0]?.currency!=='MXN'||facts[0]?.amountCents!==p.amountCents||(mode==='pickup'&&!nativeHosted&&!customHosted&&facts[0]?.eventId!=='evt_'+ref)||p.stripeTestFacts.some(x=>x.refundId!==null)||p.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))return deny();
   if((await c.financePool.query('SELECT 1 FROM tala_finance_v2.held_reversals WHERE order_id=$1',[id])).rowCount||await hasStripeTestRefundFence(c.ordersPool,id))return deny();
   if(!snapshot)return deny();
-  const j=await recordLabHeldAllocation(c.financePool,{orderId:id,restaurantId:o.restaurant_id,snapshot,commandKey:(mode==='pickup'?'m11-digital-pickup-held-v1-':'m11-dine-in-held-v1-')+id});
-  return {status:'held' as const,replayed:j.replayed===true,testOnly:true as const,withdrawable:false as const,commercialReady:false as const};
- }finally{
-  let discard=false;
-  try{
-   if(locked)await lock.query('SELECT pg_advisory_unlock(hashtextextended($1,8522))',[mode+'-held|'+id]);
-   await lock.query('RESET lock_timeout');
-  }catch{discard=true;}
-  lock.release(discard||!locked);
- }
+  return {o,i,snapshot,hold};
 }

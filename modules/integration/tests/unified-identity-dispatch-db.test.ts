@@ -1261,6 +1261,35 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
     assert.ok(allocations.every(x=>x.replayed));assert.ok(allocations.every(x=>!x.withdrawable));
     const journal=(await financePool.query<{snapshot:{fulfillment:string;merchantPayableMinor:string;platformGrossMinor:string;totalMinor:string}}>('SELECT snapshot FROM tala_finance_v2.journals WHERE order_id=$1',[configuredOrder.orderId])).rows[0]!;
     assert.equal(journal.snapshot.fulfillment,'dine_in');assert.equal(journal.snapshot.merchantPayableMinor,'3320');assert.equal(journal.snapshot.platformGrossMinor,'960');assert.equal(journal.snapshot.totalMinor,'4280');
+    // Run the real assembled proof through database-enforced read-only clients,
+    // exactly the privilege boundary expected for the Kali audit CLI.
+    const ro=(key:keyof typeof urls)=>new pg.Pool({connectionString:urls[key],options:'-c default_transaction_read_only=on',max:2});
+    const readOnlyPools={ordersPool:ro('orders'),restaurantsPool:ro('restaurants'),integrationPool:ro('integration'),paymentsPool:ro('payments'),financePool:ro('finance')};
+    try{
+     const {auditCompletedDineInWalletLab}=await import('../adapters/dine-in-wallet-audit-lab.js');
+     const {auditCreceBranchWalletLab}=await import('../adapters/crece-wallet-reconciliation-lab.js');
+     const exactScope={...scope,orderId:configuredOrder.orderId,restaurantId};
+     const before=(await financePool.query("SELECT id,snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1",[configuredOrder.orderId])).rows;
+     assert.equal((await auditCompletedDineInWalletLab(readOnlyPools,exactScope)).status,'HOSTED_DINE_IN_INTERNAL_AUDIT_PASS');
+     await assert.rejects(auditCompletedDineInWalletLab(readOnlyPools,{...exactScope,branchId:uid()}),/AUDIT_DENIED/);
+     const auditHost={authenticated:true,canAuditHeldFinance:true};
+     const wallet=await auditCreceBranchWalletLab(readOnlyPools,auditHost,scope);
+     assert.ok(wallet.dineInMatched>=1);assert.equal(wallet.matched,wallet.dineInMatched+wallet.hostedFoodMatched);
+     assert.equal(wallet.availableMinor,'0');assert.equal(wallet.completeReconciliation,false);assert.equal(wallet.remoteStripeTestCertified,false);
+     assert.ok(!JSON.stringify(wallet).includes(configuredOrder.orderId));
+     const missingM8=new Proxy(readOnlyPools.paymentsPool,{get(target,key){
+      if(key==='query')return async(...args:unknown[])=>{
+       if(typeof args[0]==='string'&&args[0].includes('hosted_test_terminal_evidence'))throw Error('CI_DINE_IN_M8_PROOF_MISSING');
+       return Reflect.apply(target.query,target,args);
+      };
+      const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
+     }});
+     await assert.rejects(auditCompletedDineInWalletLab({...readOnlyPools,paymentsPool:missingM8},exactScope),/CI_DINE_IN_M8_PROOF_MISSING/);
+     const unresolved=await auditCreceBranchWalletLab({...readOnlyPools,paymentsPool:missingM8},auditHost,scope);
+     assert.equal(unresolved.state,'needs_review');assert.ok(unresolved.needsReview>=1);assert.equal(unresolved.dineInMatched,0);
+     assert.deepEqual((await financePool.query("SELECT id,snapshot,lines FROM tala_finance_v2.journals WHERE order_id=$1",[configuredOrder.orderId])).rows,before);
+    }finally{await Promise.all(Object.values(readOnlyPools).map(p=>p.end()));}
+
 
 
    }finally{

@@ -5,6 +5,7 @@
 import {validUuid,IntegrationError} from '../src/events.js';
 import {isDeepStrictEqual} from 'node:util';
 import {auditCompletedNativeHostedFoodOrderLab,requireNativeHostedAuditLab,type NativeHostedAuditConfig} from './native-food-hosted-audit-lab.js';
+import {auditCompletedDineInWalletLab} from './dine-in-wallet-audit-lab.js';
 // @ts-expect-error M3 native ESM contract.
 import {readMerchantWalletSnapshot} from '../../finance/src/store.mjs';
 // @ts-expect-error M3 native ESM contract.
@@ -58,20 +59,28 @@ export async function auditCreceBranchWalletLab(c:Config,host:Host,input:{storeI
  if(m3&&(m3.examined!==ids.length||m3.withdrawalsAuthorized!==false||
     m3.entries.length!==ids.length||ids.some(id=>m3.entries.filter(x=>x.orderId===id).length!==1)||
     m3.entries.some(x=>x.availableMinor!=='0'||!['held_internally_consistent','fully_reversed','needs_review'].includes(x.state))))return deny();
- let matched=0,needsReview=0,cashOutsideScope=0,dineInOutsideScope=0,otherOutsideScope=0;
+ let matched=0,hostedFoodMatched=0,dineInMatched=0,needsReview=0,cashOutsideScope=0,dineInOutsideScope=0,otherOutsideScope=0;
  for(const order of orders){
   admitted(host);
   const entry=m3?.entries.find(x=>x.orderId===order.id);
   if(!entry||entry.state==='needs_review'){needsReview++;continue;}
   if(order.payment_method==='cash'){cashOutsideScope++;continue;}
-  if(order.fulfillment==='dine_in'){dineInOutsideScope++;continue;}
+  if(order.fulfillment==='dine_in'){
+   if(order.payment_method!=='stripe'){dineInOutsideScope++;continue;}
+   try{
+    const evidence=await auditCompletedDineInWalletLab(c,{orderId:order.id,restaurantId:merchant,storeId:store,branchId:branch});
+    if(evidence.status!=='HOSTED_DINE_IN_INTERNAL_AUDIT_PASS'||evidence.availableMinor!=='0'||evidence.remoteStripeTestCertified!==false)needsReview++;
+    else{matched++;dineInMatched++;}
+   }catch{needsReview++;}
+   continue;
+  }
   if(order.payment_method!=='stripe'||!['pickup','delivery'].includes(order.fulfillment)){
    otherOutsideScope++;continue;
   }
   try{
    const evidence=await auditCompletedNativeHostedFoodOrderLab(c,order.id,merchant);
    if(evidence.status!=='HOSTED_FOOD_INTERNAL_AUDIT_PASS'||evidence.availableMinor!=='0'||evidence.remoteStripeTestCertified!==false)needsReview++;
-   else matched++;
+   else{matched++;hostedFoodMatched++;}
   }catch{needsReview++;} // No source errors, identifiers or credentials returned.
  }
  // A stable before/after read is not an atomic cross-database snapshot.
@@ -81,7 +90,7 @@ export async function auditCreceBranchWalletLab(c:Config,host:Host,input:{storeI
  const outsideScope=cashOutsideScope+dineInOutsideScope+otherOutsideScope;
  return Object.freeze({
   state:needsReview?'needs_review':!ids.length?'no_recent_movements':outsideScope?'partial_scope':'recent_hosted_sample_matched',
-  sampledMovements:first.statement.entries.length,sampledOrders:ids.length,matched,needsReview,
+  sampledMovements:first.statement.entries.length,sampledOrders:ids.length,matched,hostedFoodMatched,dineInMatched,needsReview,
   cashOutsideScope,dineInOutsideScope,otherOutsideScope,hasMore:first.statement.hasMore,
   sampleLimit:25,source:'M3_M8_LOCAL_TEST_EVIDENCE' as const,
   crossDatabaseAtomic:false as const,completeReconciliation:false as const,remoteStripeTestCertified:false as const,

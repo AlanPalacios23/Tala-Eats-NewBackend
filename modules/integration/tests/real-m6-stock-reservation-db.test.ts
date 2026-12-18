@@ -2629,7 +2629,8 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         await assert.rejects(auditCompletedNativeHostedFoodLab(downstream,'bad'),/AUDIT_DENIED/);
         const {auditCreceBranchWalletLab}=await import('../adapters/crece-wallet-reconciliation-lab.js');
         const walletScope={storeId:item.storeId,branchId:item.branchId};
-        const walletAudit=await auditCreceBranchWalletLab(downstream,auditHost,walletScope);
+        const readOnlyInventory=new pg.Pool({connectionString:urls.restaurants,options:'-c default_transaction_read_only=on'});
+        const walletAudit=await (async()=>{try{return await auditCreceBranchWalletLab({...downstream,restaurantsPool:readOnlyInventory},auditHost,walletScope);}finally{await readOnlyInventory.end();}})();
         assert.equal(walletAudit.state,'recent_hosted_sample_matched');assert.equal(walletAudit.matched,1);
         assert.equal(walletAudit.sampledOrders,1);assert.equal(walletAudit.needsReview,0);
         assert.equal(walletAudit.completeReconciliation,false);assert.equal(walletAudit.remoteStripeTestCertified,false);
