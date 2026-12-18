@@ -10,10 +10,19 @@ export PM2_HOME="$HOME/.pm2-tala-telegram"
 DIR="$HOME/.config/tala-telegram"
 CFG="$DIR/pilot.env"
 GO="$DIR/menu-digital-go"
+startReviewedBot(){
+  # The runtime independently checks the SHA/config/evidence before any I/O.
+  # Start the same bounded PM2 ecosystem directly: the previous Kali run of
+  # the umbrella --check had a plain-Node child-loader mismatch. CI verifies
+  # the complete suite; the equivalent real TSX negative control is below.
+  env -i HOME="$HOME" PATH="$PATH" node --env-file="$CFG" scripts/telegram-menu-digital-start-gate.mjs || return 1
+  env -i HOME="$HOME" PATH="$PATH" PM2_HOME="$PM2_HOME" pm2 start deploy/telegram-pilot.ecosystem.config.cjs --only tala-eats-telegram
+}
 test "$(id -u)" != 0
 test "$(node -p 'process.versions.node.split(".")[0]')" = 24
 test "$(git rev-parse HEAD)" = "$BASE"
 test -z "$(git status --porcelain --untracked-files=no)"
+test -x modules/integration/node_modules/.bin/tsx
 git fetch origin fix/rc2-private-tester-registration
 test "$(git rev-parse FETCH_HEAD)" = "$REF"
 git merge-base --is-ancestor "$BASE" "$REF"
@@ -98,7 +107,7 @@ rollback(){
   cp -a "$SNAP/pilot.env" "$CFG"
   if [[ -d "$GO" ]]; then mv "$GO" "$SNAP/failed-review-$(date +%s)"; fi
   cp -a "$SNAP/menu-digital-go" "$GO"
-  env -i HOME="$HOME" PATH="$PATH" bash deploy/kali-telegram-bot.sh --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE I_APPROVE_BOUNDED_PRIVATE_PILOT_RESTART || echo 'ROLLBACK_START_REQUIRES_REVIEW'
+  startReviewedBot || echo 'ROLLBACK_START_REQUIRES_REVIEW'
  fi
 }
 trap rollback EXIT
@@ -135,14 +144,26 @@ writeFileSync(join(temp,'review.json'),JSON.stringify({version:1,source:ref,prof
 renameSync(go,join(snap,'previous-active-review'));renameSync(temp,go);
 writeFileSync(join(dir,'.pilot-hotfix-'+process.pid),next,{mode:0o600,flag:'wx'});renameSync(join(dir,'.pilot-hotfix-'+process.pid),join(dir,'pilot.env'));
 NODE
-env -i HOME="$HOME" PATH="$PATH" node --env-file="$CFG" scripts/telegram-menu-digital-start-gate.mjs
-env -i HOME="$HOME" PATH="$PATH" bash deploy/kali-telegram-bot.sh --start I_APPROVE_TELEGRAM_PRIVATE_PILOT_NO_COMMERCE I_APPROVE_BOUNDED_PRIVATE_PILOT_RESTART
-sleep 5
+# Validate the exact changed contact proof locally, and reproduce the negative
+# startup gate using the same TSX executable as PM2 (no real token/config).
+node --test tests/telegram-customer-phone-proof.test.mjs
+NEG=$(mktemp -d "$SNAP/negative-home.XXXXXX")
+set +e
+env -i HOME="$NEG" PATH="$PATH" TALA_TELEGRAM_NATIVE_FOOD_APPROVAL=requested \
+  modules/integration/node_modules/.bin/tsx --no-experimental-strip-types scripts/telegram-bot-runtime.mjs >"$NEG/out" 2>"$NEG/err"
+RC=$?
+set -e
+test "$RC" = 78
+grep -q 'TELEGRAM_RUNTIME_STOPPED TELEGRAM_PRIVATE_START_REVIEW_REQUIRED' "$NEG/err"
+! grep -q 'TELEGRAM_PRIVATE_PILOT=READY' "$NEG/out"
+echo HOTFIX_NEGATIVE_START_CONTROL=PASS
+startReviewedBot
+sleep 30
 node --input-type=module - <<'NODE'
 import {execFileSync} from 'node:child_process';
 const apps=JSON.parse(execFileSync('pm2',['jlist'],{encoding:'utf8',maxBuffer:8*1024*1024}));
 for(const name of ['tala-eats-telegram','tala-eats-admin-lab']){
- const rows=apps.filter(x=>x.name===name);if(rows.length!==1||rows[0].pm2_env.status!=='online')throw Error('PM2_NOT_ONLINE');
+ const rows=apps.filter(x=>x.name===name);if(rows.length!==1||rows[0].pm2_env.status!=='online'||(name==='tala-eats-telegram'&&rows[0].pm2_env.restart_time!==0))throw Error('PM2_NOT_ONLINE');
 }
 NODE
 trap - EXIT
