@@ -436,6 +436,24 @@ function mountCreceOwner({root,tg}){
    detail.append(node('p','Datos analíticos M10 consistentes con eventos registrados. No equivalen a saldo del comercio ni a conciliación Stripe. La integridad de eventos de origen no está confirmada.'));
    detail.append(node('p','Pedidos completados: '+data.totals.ordersCompleted),node('p','Cancelados: '+data.totals.ordersCanceled),node('p','Entregas: '+data.totals.deliveriesCompleted),node('p','Importe de pedidos: '+money(data.totals.orderGmvCents)),node('p','Pagos registrados: '+money(data.totals.paymentsCents)),node('p','Reembolsos registrados: '+money(data.totals.refundsCents)));
    const csvBox=node('textarea');csvBox.value=csv;csvBox.readOnly=true;csvBox.setAttribute('aria-label','CSV verificado para copiar');detail.append(node('p','CSV de este periodo (centavos MXN). Selecciona y copia el contenido.'),csvBox);
+   if(typeof globalThis.Blob==='function'&&typeof globalThis.URL?.createObjectURL==='function'&&typeof globalThis.URL?.revokeObjectURL==='function'){
+    detail.append(button('Descargar CSV',()=>{
+     if(busy||!panel.isConnected||!csvBox.isConnected||!detail.contains(csvBox))return;
+     let url=null,link=null;
+     try{
+      // Only the exact validated in-memory report is exported. No network,
+      // storage, credentials, merchant IDs or arbitrary filename input.
+      url=globalThis.URL.createObjectURL(new globalThis.Blob([csv],{type:'text/csv;charset=utf-8'}));
+      link=node('a');link.href=url;link.download='tala-eats-reporte-'+range.from+'-'+range.to+'.csv';link.rel='noopener';
+      detail.append(link);link.click();
+      feedback.textContent='Descarga solicitada. Si Telegram no la admite, copia el contenido CSV.';
+     }catch{feedback.textContent='No se pudo solicitar la descarga. Copia el contenido CSV.';}
+     finally{
+      link?.remove();
+      if(url!==null)setTimeout(()=>globalThis.URL.revokeObjectURL(url),1000);
+     }
+    }));
+   }
    feedback.textContent='Reporte verificado.';
   }catch{if(panel.isConnected)feedback.textContent='No pudimos verificar el reporte para este periodo.';}
   finally{busy=false;refresh.disabled=false;}
