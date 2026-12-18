@@ -2351,3 +2351,40 @@ test('Crece report screen validates daily totals, exact CSV and source status be
  await staleDownload.onclick();assert.deepEqual(downloaded,[{href:'blob:fixture-1',name:'tala-eats-reporte-2026-01-01-2026-01-01.csv'}]);assert.equal(await created[0].text(),detail.children.find(x=>x.tag==='textarea').value);assert.deepEqual(revoked,['blob:fixture-1']);
  corrupt=true;await find('Consultar reporte').onclick();assert.equal(requests,2);assert.equal(detail.children.find(x=>x.tag==='textarea'),undefined);assert.equal(find('Descargar CSV'),undefined);await staleDownload.onclick();assert.equal(created.length,1);
 });
+
+test('Crece wallet panel only displays verified internal amounts and clears stale data on denial',async()=>{
+ const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  setAttribute(){}
+ }
+ const branchId='11111111-1111-4111-8111-111111111111';
+ const counts={enabledVariants:0,disabledVariants:0,physicalInStock:0,physicalSoldOut:0,physicalLowStock:0,sharedTracked:0,sharedSoldOut:0,untracked:0};
+ let capability=false,invalid=false,reads=0;
+ const fetch=async(path,options)=>{
+  assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);let result;
+  if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
+  else if(p.action==='list-assistance')result=[];
+  else if(p.action==='branch-overview')result={commercialReady:false,financialWrites:false,capacityConfirmed:false,sharedStockIsNotAdditive:true,walletAvailable:capability,nextCursor:null,branches:[{branchId,name:'Centro',city:'Tala',version:1,active:true,reason:'OPEN',open:true,pickupAvailable:true,deliveryAvailable:false,catalog:counts}]};
+  else if(p.action==='branch-wallet'){
+   reads++;assert.deepEqual(p.body,{branchId});
+   result={branchId,currency:'MXN',source:'M3',internalAccountingOnly:true,singleSnapshotVerified:false,stripeReconciled:false,withdrawalsAuthorized:false,financialWrites:false,commercialReady:false,availableMinor:invalid?'1':'0',pendingMinor:'6640',hasMore:true,entries:[{kind:'allocation_held',pendingDeltaMinor:'6640',recordedAt:'2026-01-01T00:00:00.000Z'}]};
+  }else throw Error('unexpected');
+  return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
+ };
+ const window={},root=new Element('main');
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout});
+ window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const detail=root.children[0].children[2],find=(label,parent=detail)=>parent.children.find(x=>x.textContent===label);
+ await find('Consultar menú, stock y horarios').onclick();
+ assert.equal(find('Consultar Wallet',detail.children.find(x=>x.tag==='article')),undefined);
+ await find('Volver a mis solicitudes').onclick();capability=true;
+ await find('Consultar menú, stock y horarios').onclick();
+ await find('Consultar Wallet',detail.children.find(x=>x.tag==='article')).onclick();
+ assert.equal(reads,1);assert.ok(find('Saldo contable pendiente: $66.40 MXN'));assert.ok(find('Disponible para retirar: $0.00 MXN'));assert.equal(find('Retirar'),undefined);
+ invalid=true;await find('Actualizar Wallet').onclick();assert.equal(reads,2);assert.equal(detail.children.length,0);
+});
