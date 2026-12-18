@@ -2389,3 +2389,14 @@ test('Crece wallet panel only displays verified internal amounts and clears stal
  assert.equal(reads,1);assert.ok(find('Saldo contable pendiente: $66.40 MXN'));assert.ok(find('Disponible para retirar: $0.00 MXN'));assert.equal(find('Retirar'),undefined);
  invalid=true;await find('Actualizar Wallet').onclick();assert.equal(reads,2);assert.equal(detail.children.length,0);
 });
+
+test('Crece wallet runtime preflight refuses every missing or unsafe flag and never claims transport availability',async()=>{
+ const {inspectCreceWalletHost}=await import('../modules/integration/adapters/crece-wallet-host-preflight.mjs');
+ const flags={TELEGRAM_CRECE_WALLET_APPROVAL:'I_APPROVE_ISOLATED_CRECE_WALLET_READ_ONLY',NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_CRECE_OWNER_APPROVAL:'I_APPROVE_ISOLATED_TELEGRAM_CRECE_OWNER_ONLY'};
+ assert.deepEqual(inspectCreceWalletHost({}),{requested:false,configurationValid:false,transportVerified:false,walletAvailable:false});
+ assert.deepEqual(inspectCreceWalletHost(flags),{requested:true,configurationValid:true,transportVerified:false,walletAvailable:false});
+ for(const k of Object.keys(flags)){
+  assert.throws(()=>inspectCreceWalletHost({...flags,[k]:'invalid'}),/TELEGRAM_CRECE_WALLET_CONFIG_DENIED/);
+  if(k!=='TELEGRAM_CRECE_WALLET_APPROVAL'){const missing={...flags};delete missing[k];assert.throws(()=>inspectCreceWalletHost(missing),/TELEGRAM_CRECE_WALLET_CONFIG_DENIED/);}
+ }
+});
