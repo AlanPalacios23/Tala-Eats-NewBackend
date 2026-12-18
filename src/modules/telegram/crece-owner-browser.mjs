@@ -190,6 +190,13 @@ function mountCreceOwner({root,tg}){
    if(!panel.isConnected)return;
    if(!data||typeof data.name!=='string'||typeof data.description!=='string'||data.currency!=='MXN'||data.publicPublished!==false||data.shareUrl!==null||data.availabilityConfirmed!==false||data.commercialReady!==false||data.financialWrites!==false||typeof data.sourceMayBeTruncated!=='boolean'||!Array.isArray(data.products)||data.products.length>10)throw Error('CRECE_UNAVAILABLE');
    detail.append(node('h3',data.name),node('p',data.description),node('p','Vista previa privada del catálogo para clientes. No publicada. Precios informativos; no confirma disponibilidad, pedidos ni cobros.'));
+   if(data.publicationPreflight!==undefined){
+    const p=data.publicationPreflight,labels={STORE_NOT_READY:'Completa la configuración operativa de tu restaurante.',DESCRIPTION_MISSING:'Agrega una descripción comercial.',ACTIVE_CATALOG_MISSING:'Agrega productos y variantes activos.',CATALOG_MAY_BE_TRUNCATED:'Revisa el catálogo completo antes de publicar.'};
+    if(!p||!Number.isSafeInteger(data.profileVersion)||data.profileVersion<1||!Array.isArray(p.blockers)||p.blockers.length>4||p.blockers.some(k=>typeof k!=='string'||!Object.hasOwn(labels,k))||new Set(p.blockers).size!==p.blockers.length||p.basicContentReady!==(p.blockers.length===0)||p.publicationAuthorized!==false||p.atomicSnapshotVerified!==false)throw Error('CRECE_UNAVAILABLE');
+    detail.append(node('h3','Preparación del perfil comercial'));
+    if(p.basicContentReady)detail.append(node('p','Contenido básico preparado. Falta autorización y validación integral antes de publicar.'));
+    else for(const k of p.blockers)detail.append(node('p',labels[k]));
+   }
    if(data.sourceMayBeTruncated)detail.append(node('p','La fuente alcanzó su límite; la vista puede estar incompleta.'));
    if(!data.products.length)detail.append(node('p','No hay productos activos en esta página.'));
    const money=new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'});
