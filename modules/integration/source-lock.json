@@ -25,8 +25,8 @@
       "domain": "finance",
       "source": "feat/core-v2-unified",
       "path": "modules/finance",
-      "tree": "55dd350196b416a2c080c5bac50a41811c90d9ca",
-      "note": "5I.2 explicit TEST coupon held allocation policy, original M3 tree 8018d6a39b216a9c234263f2979cd9d4fda88eac; no withdrawal. Post-lock reversal check at b1ffc9d; deterministic contention regression; historical SQL unchanged. Explicit additive dine-in held policy with 17/7 capped arithmetic, migration 010 and unit/DB regression; no payout; prior tree 1ba8abac713854fd7ad638c3ec1e2a59cd340a62. Additive 011 discounted delivery held policy, JS and SQL preserve full courier fare/tip; only four exact blobs changed; prior tree 4da0ff613eddc03354b9947c59cdb55b6d2c4f51. CI pending. SEC-04 audited lock added; previous tree 373fb333a8a03133b10e06829784de5b45569e09, lock blob 725130214799d0782952db8fdbdc71d801534c61."
+      "tree": "02ebd692a929700ca939bece8e68ce1476589457",
+      "note": "5I.2 explicit TEST coupon held allocation policy, original M3 tree 8018d6a39b216a9c234263f2979cd9d4fda88eac; no withdrawal. Post-lock reversal check at b1ffc9d; deterministic contention regression; historical SQL unchanged. Explicit additive dine-in held policy with 17/7 capped arithmetic, migration 010 and unit/DB regression; no payout; prior tree 1ba8abac713854fd7ad638c3ec1e2a59cd340a62. Additive 011 discounted delivery held policy, JS and SQL preserve full courier fare/tip; only four exact blobs changed; prior tree 4da0ff613eddc03354b9947c59cdb55b6d2c4f51. CI pending. SEC-04 audited lock added; previous tree 373fb333a8a03133b10e06829784de5b45569e09, lock blob 725130214799d0782952db8fdbdc71d801534c61. Wallet read-only repeatable-read snapshot: only src/store.mjs changed (blob 0b940900cb85d71ad43b99b4473a4e4d01ebe772), previous tree 55dd350196b416a2c080c5bac50a41811c90d9ca. No ledger mutation, no payout or Stripe reconciliation claim."
     },
     {
       "id": "M4",

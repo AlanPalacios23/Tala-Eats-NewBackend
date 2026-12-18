@@ -7,10 +7,10 @@ import {FinanceError,proposeHeldAllocation,proposeFullHeldReversal,requireId} fr
 import {createHash} from 'node:crypto';
 
 const LAB=new Set(['tala_finance_v2_test','tala_finance_v2_lab']);
-const tx=async(pool,readOnly,work)=>{
+const tx=async(pool,readOnly,work,{repeatableRead=false}={})=>{
   const c=await pool.connect();
   try{
-    await c.query(readOnly?'BEGIN READ ONLY':'BEGIN');
+    await c.query(readOnly?(repeatableRead?'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY':'BEGIN READ ONLY'):'BEGIN');
     await c.query("SET LOCAL lock_timeout='3000ms'");
     await c.query("SET LOCAL statement_timeout='10000ms'");
     const d=await c.query('SELECT current_database() AS name');
@@ -66,7 +66,9 @@ export async function recordLabHeldAllocation(pool,input){
 /** Preview, never a payout authorization or a promise of liquidity. */
 export async function readMerchantFinancialBalance(pool,restaurantId){
   const id=requireId(restaurantId);
-  return tx(pool,true,async c=>{
+  return tx(pool,true,c=>merchantBalance(c,id));
+}
+async function merchantBalance(c,id){
     const r=await c.query(`
       SELECT pending_minor::text,available_minor::text
       FROM tala_finance_v2.merchant_pending_balances
@@ -74,7 +76,6 @@ export async function readMerchantFinancialBalance(pool,restaurantId){
     return Object.freeze({restaurantId:id,currency:'MXN',
       pendingMinor:r.rows[0]?.pending_minor??'0',
       availableMinor:'0',withdrawable:false,source:'internal_accounting_only'});
-  });
 }
 
 
@@ -166,7 +167,9 @@ export async function readMerchantLedgerStatement(pool,restaurantId,{
   if(!Number.isSafeInteger(limit)||limit<1||limit>100)
     throw new FinanceError('FINANCE_STATEMENT_LIMIT_INVALID');
   const key=decodeStatementCursor(cursor);
-  return tx(pool,true,async c=>{
+  return tx(pool,true,c=>merchantStatement(c,merchant,limit,key));
+}
+async function merchantStatement(c,merchant,limit,key){
     const rows=await c.query(`
       WITH movements AS (
         SELECT id,recorded_at,order_id,restaurant_id,
@@ -206,7 +209,16 @@ export async function readMerchantLedgerStatement(pool,restaurantId,{
       balanceAvailableMinor:'0',withdrawalsAuthorized:false,
       entries:Object.freeze(entries),hasMore,nextCursor
     });
-  });
+}
+
+/** Read both existing projections in one read-only PostgreSQL snapshot. */
+export async function readMerchantWalletSnapshot(pool,restaurantId){
+  const merchant=requireId(restaurantId);
+  return tx(pool,true,async c=>Object.freeze({
+    balance:await merchantBalance(c,merchant),
+    statement:await merchantStatement(c,merchant,25,null),
+    singleSnapshotVerified:true
+  }),{repeatableRead:true});
 }
 
 

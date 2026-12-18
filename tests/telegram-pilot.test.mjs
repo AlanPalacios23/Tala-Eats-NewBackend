@@ -2372,7 +2372,7 @@ test('Crece wallet panel only displays verified internal amounts and clears stal
   else if(p.action==='branch-overview')result={commercialReady:false,financialWrites:false,capacityConfirmed:false,sharedStockIsNotAdditive:true,walletAvailable:capability,nextCursor:null,branches:[{branchId,name:'Centro',city:'Tala',version:1,active:true,reason:'OPEN',open:true,pickupAvailable:true,deliveryAvailable:false,catalog:counts}]};
   else if(p.action==='branch-wallet'){
    reads++;assert.deepEqual(p.body,{branchId});
-   result={branchId,currency:'MXN',source:'M3',internalAccountingOnly:true,singleSnapshotVerified:false,stripeReconciled:false,withdrawalsAuthorized:false,financialWrites:false,commercialReady:false,availableMinor:invalid?'1':'0',pendingMinor:'6640',hasMore:true,entries:[{kind:'allocation_held',pendingDeltaMinor:'6640',recordedAt:'2026-01-01T00:00:00.000Z'}]};
+   result={branchId,currency:'MXN',source:'M3',internalAccountingOnly:true,singleSnapshotVerified:true,stripeReconciled:false,withdrawalsAuthorized:false,financialWrites:false,commercialReady:false,availableMinor:invalid?'1':'0',pendingMinor:'6640',hasMore:true,entries:[{kind:'allocation_held',pendingDeltaMinor:'6640',recordedAt:'2026-01-01T00:00:00.000Z'}]};
   }else throw Error('unexpected');
   return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
  };

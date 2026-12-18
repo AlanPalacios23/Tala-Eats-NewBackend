@@ -1574,7 +1574,7 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
      await assert.rejects(walletClient.call('readOwnerBranchWallet',customer.session,{storeId,branchId:branch.id}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
     }finally{await new Promise<void>(resolve=>walletHttp.close(()=>resolve()));}
     assert.equal(wallet.pendingMinor,'6640');assert.equal(wallet.availableMinor,'0');assert.equal(wallet.withdrawalsAuthorized,false);
-    assert.equal(wallet.source,'M3');assert.equal(wallet.stripeReconciled,false);assert.equal(wallet.singleSnapshotVerified,false);
+    assert.equal(wallet.source,'M3');assert.equal(wallet.stripeReconciled,false);assert.equal(wallet.singleSnapshotVerified,true);
     assert.deepEqual(wallet.entries.map(e=>[e.kind,e.pendingDeltaMinor]),[['allocation_held','6640']]);
     assert.ok(!JSON.stringify(wallet).includes(restaurant));assert.ok(!JSON.stringify(wallet).includes(order.id));
     await assert.rejects(walletGate.readOwnerBranchWallet({...walletInput,sessionToken:customer.session}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));

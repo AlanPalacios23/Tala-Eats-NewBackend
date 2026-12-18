@@ -29,7 +29,7 @@ import {previewCreceScheduledPickupLab} from './crece-scheduled-preview-lab.js';
 import {readCreceBranchOverviewLab} from './crece-branch-overview-lab.js';
 import {readCreceBranchReportLab} from './crece-branch-report-lab.js';
 // @ts-expect-error M3 owns its native ESM implementation without TS declarations.
-import {readMerchantFinancialBalance,readMerchantLedgerStatement} from '../../finance/src/store.mjs';
+import {readMerchantWalletSnapshot} from '../../finance/src/store.mjs';
 import {previewCreceQualityLab} from './crece-quality-preview-lab.js';
 import {createCreceCorporateLab} from './crece-corporate-lab.js';
 import {createCreceLoyaltyLab} from './crece-loyalty-lab.js';
@@ -1108,17 +1108,16 @@ export function createCreceEnrollmentLab(config:Config){
    const before=await link();
    if(!before)throw new IntegrationError('M11_CRECE_WALLET_BRANCH_NOT_LINKED');
    const merchantId=validUuid(before.m1_restaurant_id);
-   const balance=await readMerchantFinancialBalance(config.financePool,merchantId) as {restaurantId:string;currency:string;source:string;pendingMinor:string;availableMinor:string;withdrawable:boolean};
-   const statement=await readMerchantLedgerStatement(config.financePool,merchantId,{limit:25}) as {restaurantId:string;currency:string;source:string;balanceAvailableMinor:string;withdrawalsAuthorized:boolean;hasMore:boolean;entries:Array<{kind:string;pendingDeltaMinor:string;recordedAt:string}>};
-   const after=await readMerchantFinancialBalance(config.financePool,merchantId) as {restaurantId:string;currency:string;source:string;pendingMinor:string;availableMinor:string;withdrawable:boolean};
-   if(balance.restaurantId!==merchantId||after.restaurantId!==merchantId||statement.restaurantId!==merchantId||balance.currency!=='MXN'||after.currency!=='MXN'||statement.currency!=='MXN'||balance.source!=='internal_accounting_only'||statement.source!=='internal_accounting_only'||balance.availableMinor!=='0'||after.availableMinor!=='0'||balance.withdrawable!==false||after.withdrawable!==false||statement.balanceAvailableMinor!=='0'||statement.withdrawalsAuthorized!==false||typeof balance.pendingMinor!=='string'||!/^[0-9]+$/.test(balance.pendingMinor)||balance.pendingMinor!==after.pendingMinor||typeof statement.hasMore!=='boolean'||!Array.isArray(statement.entries)||statement.entries.length>25)throw new IntegrationError('M11_CRECE_WALLET_SOURCE_INVALID');
+   const snapshot=await readMerchantWalletSnapshot(config.financePool,merchantId) as {singleSnapshotVerified:boolean;balance:{restaurantId:string;currency:string;source:string;pendingMinor:string;availableMinor:string;withdrawable:boolean};statement:{restaurantId:string;currency:string;source:string;balanceAvailableMinor:string;withdrawalsAuthorized:boolean;hasMore:boolean;entries:Array<{kind:string;pendingDeltaMinor:string;recordedAt:string}>}};
+   const {balance,statement}=snapshot;
+   if(snapshot.singleSnapshotVerified!==true||balance.restaurantId!==merchantId||statement.restaurantId!==merchantId||balance.currency!=='MXN'||statement.currency!=='MXN'||balance.source!=='internal_accounting_only'||statement.source!=='internal_accounting_only'||balance.availableMinor!=='0'||balance.withdrawable!==false||statement.balanceAvailableMinor!=='0'||statement.withdrawalsAuthorized!==false||typeof balance.pendingMinor!=='string'||!/^[0-9]+$/.test(balance.pendingMinor)||typeof statement.hasMore!=='boolean'||!Array.isArray(statement.entries)||statement.entries.length>25)throw new IntegrationError('M11_CRECE_WALLET_SOURCE_INVALID');
    const entries=statement.entries.map(entry=>{
     if(!['allocation_held','full_held_reversal','merchant_cash_remittance'].includes(entry.kind)||typeof entry.pendingDeltaMinor!=='string'||!/^-?[0-9]+$/.test(entry.pendingDeltaMinor)||typeof entry.recordedAt!=='string'||!Number.isFinite(Date.parse(entry.recordedAt)))throw new IntegrationError('M11_CRECE_WALLET_SOURCE_INVALID');
     return {kind:entry.kind,pendingDeltaMinor:entry.pendingDeltaMinor,recordedAt:entry.recordedAt};
    });
    await owner();
    if(await authenticated(config,input.sessionToken,['merchant'])!==actor||(await link())?.m1_restaurant_id!==merchantId)throw new IntegrationError('M11_CRECE_WALLET_SCOPE_CHANGED');
-   return {branchId,currency:'MXN' as const,pendingMinor:balance.pendingMinor,availableMinor:'0' as const,entries,hasMore:statement.hasMore,source:'M3' as const,internalAccountingOnly:true as const,singleSnapshotVerified:false as const,stripeReconciled:false as const,withdrawalsAuthorized:false as const,financialWrites:false as const,commercialReady:false as const};
+   return {branchId,currency:'MXN' as const,pendingMinor:balance.pendingMinor,availableMinor:'0' as const,entries,hasMore:statement.hasMore,source:'M3' as const,internalAccountingOnly:true as const,singleSnapshotVerified:true as const,stripeReconciled:false as const,withdrawalsAuthorized:false as const,financialWrites:false as const,commercialReady:false as const};
   },
   readOwnerBranchReport:async(input:{sessionToken:string;storeId:string;branchId:string;from:string;to:string})=>{
    configCheck(config);
