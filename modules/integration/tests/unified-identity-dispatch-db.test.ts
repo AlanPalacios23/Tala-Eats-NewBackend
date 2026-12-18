@@ -742,6 +742,12 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    await assert.rejects(reconcileFullStripeTestCancellation({...config,restaurantsPool:interruptedStock},refundHost,refundOrder.intentId),/INJECTED_M6_REFUND_RELEASE_FAILURE/);
    assert.deepEqual(await refundStock(),{m1:beforeRefund.m1,m6:beforeRefund.m6-1});
    assert.equal((await inspectM6StockHold(restaurantsPool,refundOrder.intentId))?.state,'confirmed');
+   const {auditCompletedUnpostedRefundWalletLab}=await import('../adapters/crece-wallet-refund-audit-lab.js');
+   const {auditCreceBranchWalletLab}=await import('../adapters/crece-wallet-reconciliation-lab.js');
+   const refundAuditScope={...scope,orderId:refundOrder.orderId,restaurantId};
+   await assert.rejects(auditCompletedUnpostedRefundWalletLab(config,refundAuditScope),/REFUND_AUDIT_DENIED/);
+   const incomplete=await auditCreceBranchWalletLab(config,{authenticated:true,canAuditHeldFinance:true},scope);
+   assert.equal(incomplete.state,'needs_review');assert.ok(incomplete.refundSampleNeedsReview>=1);
    await assert.rejects(tables.closeSession(owner.session,{...closeInput,operationId:uid()}),denied('DINE_IN_CLOSE_PENDING_COMPENSATION'));
    const recoveredRefund=await tickDineInRefundRecoveryLab({config,client:refundCheckoutClient,host,webhookSecret:secret,readEvidence:async()=>null,limit:100});
    assert.equal(recoveredRefund.failed,0);
@@ -750,6 +756,17 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    assert.equal(replayRefund.paymentStatus,'refunded');assert.equal(replayRefund.m6Replayed,true);
    assert.equal((await inspectM6StockHold(restaurantsPool,refundOrder.intentId))?.state,'released');
    assert.deepEqual(await refundStock(),beforeRefund);
+   const ro=(key:keyof typeof urls)=>new pg.Pool({connectionString:urls[key],options:'-c default_transaction_read_only=on',max:2});
+   const readonlyAudit={ordersPool:ro('orders'),restaurantsPool:ro('restaurants'),integrationPool:ro('integration'),paymentsPool:ro('payments'),financePool:ro('finance')};
+   try{
+    const proof=await auditCompletedUnpostedRefundWalletLab(readonlyAudit,refundAuditScope);
+    assert.equal(proof.status,'FULL_UNPOSTED_REFUND_INTERNAL_AUDIT_PASS');assert.equal(proof.source,'hosted_test');assert.equal(proof.allocation,'never_posted');assert.equal(proof.availableMinor,'0');
+    const sample=await auditCreceBranchWalletLab(readonlyAudit,{authenticated:true,canAuditHeldFinance:true},scope);
+    assert.ok(sample.refundSampleUnpostedMatched>=1);assert.equal(sample.completeReconciliation,false);
+    assert.ok(!JSON.stringify(sample).includes(refundOrder.orderId));
+    await assert.rejects(auditCompletedUnpostedRefundWalletLab(readonlyAudit,{...refundAuditScope,branchId:uid()}),/REFUND_AUDIT_DENIED/);
+    assert.equal((await financePool.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[refundOrder.orderId])).rowCount,0);
+   }finally{await Promise.all(Object.values(readonlyAudit).map(p=>p.end()));}
    const {readBuyerReceipt}=await import('../../../src/modules/orders/orders-read.js');
    const refundedReceipt=await readBuyerReceipt(ordersPool,buyerId,refundOrder.orderId);
    assert.equal(refundedReceipt.paymentStatus,'refunded');assert.equal(refundedReceipt.totalMinor,String(refundTotal));
