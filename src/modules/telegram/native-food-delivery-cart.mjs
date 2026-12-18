@@ -74,5 +74,5 @@ export async function nativeDeliveryCartReply(raw,basket,port){
  if(working.catalogChoices)basket.catalogChoices=working.catalogChoices;else delete basket.catalogChoices;
  if(mutation&&JSON.stringify(plain)!==JSON.stringify(working.catalogCart))focusCart(basket);
  else if(!mutation)delete basket.deliveryCartFocus;
- return {...(answer.menuCards?{menuCards:answer.menuCards}:{}),text:answer.text.replace('Por ahora no hay restaurantes disponibles para recoger en el catálogo de prueba.','Por ahora no hay restaurantes en el catálogo de prueba.').replace('Elige un botón o dime','Dime')+(mutation&&JSON.stringify(plain)!==JSON.stringify(working.catalogCart)?'\nCuando termines, dime «Continuar pedido».':'\nEl envío se calcula al elegir tu domicilio. Aún no hay pedido ni pago.')};
+ return {...(answer.menuCards?{menuCards:answer.menuCards}:{}),text:answer.text.replace('Por ahora no hay restaurantes disponibles para recoger en el catálogo de prueba.','Por ahora no hay restaurantes en el catálogo de prueba.').replace('Elige un botón o dime','Dime')+(mutation&&JSON.stringify(plain)!==JSON.stringify(working.catalogCart)?'\nCuando termines, dime «Continuar pedido».':'\nEl envío se calcula al elegir tu domicilio. No hay pedido ni pago.')};
 }
