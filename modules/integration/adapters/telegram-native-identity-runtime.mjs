@@ -185,7 +185,12 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
       if(env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!=='I_APPROVE_ISOLATED_TELEGRAM_CRECE_OWNER_ONLY'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||!env.TELEGRAM_MINIAPP_URL||!/^[a-zA-Z0-9_-]{1,32}$/.test(kid??'')||!/^[a-f0-9]{64}$/.test(signing??'')||!/^[a-f0-9]{64}$/.test(pseudonym??'')||signing===pseudonym)throw Error('TELEGRAM_CRECE_CONFIG_DENIED');
       const securityPool=await connect(env.TELEGRAM_CRECE_M9_DB_URL,'tala_security_v2_test');
       const {createCreceEnrollmentLab}=await import('./crece-enrollment-gateway-lab.ts');
-      creceOwnerGateway=createCreceEnrollmentLab({...planConfig,security:{pool:securityPool,keyring:{[kid]:Buffer.from(signing,'hex')},pseudonymKey:Buffer.from(pseudonym,'hex')},grantKeyId:kid});
+      let creceAnalyticsPool;
+      if(env.TELEGRAM_CRECE_REPORTS_APPROVAL!==undefined){
+       if(env.TELEGRAM_CRECE_REPORTS_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_REPORTS_READ_ONLY')throw Error('TELEGRAM_CRECE_REPORTS_CONFIG_DENIED');
+       creceAnalyticsPool=await connect(env.TELEGRAM_NATIVE_DELIVERY_ANALYTICS_DB_URL,'tala_analytics_v2_test');
+      }
+      creceOwnerGateway=createCreceEnrollmentLab({...planConfig,...(creceAnalyticsPool?{analyticsPool:creceAnalyticsPool}:{}),security:{pool:securityPool,keyring:{[kid]:Buffer.from(signing,'hex')},pseudonymKey:Buffer.from(pseudonym,'hex')},grantKeyId:kid});
      }
      operator=await openReviewedFoodOperatorPort(env,{...planConfig,trackingRoute,financePool,photoRoot:env.TELEGRAM_MEDIA_ROOT,...(creceOwnerGateway?{creceOwnerGateway}:{})});
     }
