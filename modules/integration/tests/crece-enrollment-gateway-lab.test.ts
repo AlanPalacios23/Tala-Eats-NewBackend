@@ -1566,6 +1566,13 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    try{
     Object.assign(process.env,walletFlags);
     const wallet=await walletGate.readOwnerBranchWallet(walletInput);
+    const walletBridge=createCreceOwnerBridgeLab(walletGate,async proof=>({
+     role:'merchant',sessionToken:proof==='owner'?owner.session:customer.session,storeId
+    }),walletFlags);
+    assert.deepEqual(await walletBridge.branchWallet('owner',{branchId:branch.id}),wallet);
+    await assert.rejects(walletBridge.branchWallet('customer',{branchId:branch.id}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
+    await assert.rejects(walletBridge.branchWallet('owner',{branchId:uid()}),isErr('M11_CRECE_WALLET_BRANCH_NOT_LINKED'));
+    await assert.rejects(walletBridge.branchWallet('owner',{branchId:branch.id,storeId}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
     const walletHttp=createIntegrationLabHttpServer({env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:walletGate});
     await new Promise<void>(resolve=>walletHttp.listen(0,'127.0.0.1',resolve));
     try{

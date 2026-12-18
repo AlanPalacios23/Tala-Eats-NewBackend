@@ -2,6 +2,7 @@
  * no real contact collection authorized. Enable only for controlled fixtures.
  */
 import pg from 'pg';
+import {inspectCreceWalletHost} from './crece-wallet-host-preflight.mjs';
 import {nativeDeliveryMaintenanceRequested,nativeDeliveryRecoveryRequested} from './dine-in-http-boundary.mjs';
 import {createNativeFoodEntry} from '../../../src/modules/telegram/native-food-entry.mjs';
 import {createTelegramContactRegistrationLab} from './telegram-contact-registration-lab.mjs';
@@ -47,6 +48,7 @@ export function createNativeIdentityChatHandler(config,port=createTelegramContac
 }
 export async function openTelegramNativeIdentityLab(env,{token,allowed,botUsername}){
  if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CHAT_ONLY'||env.TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CONTACT_REGISTRATION_ONLY'||env.TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_NATIVE_IDENTITY_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_PHONE_KEY??'')||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_M4_PEPPER??''))throw Error('TELEGRAM_NATIVE_CHAT_DISABLED');
+ const walletPreflight=inspectCreceWalletHost(env);
  nativeDeliveryMaintenanceRequested(env,env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY'&&env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_CONFIGURED_CHECKOUT_ONLY');
  const deliveryRecoveryEnabled=nativeDeliveryRecoveryRequested(env,env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY'&&env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_CONFIGURED_CHECKOUT_ONLY');
  const pools=[];
@@ -190,9 +192,9 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
        if(env.TELEGRAM_CRECE_REPORTS_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_REPORTS_READ_ONLY')throw Error('TELEGRAM_CRECE_REPORTS_CONFIG_DENIED');
        creceAnalyticsPool=await connect(env.TELEGRAM_NATIVE_DELIVERY_ANALYTICS_DB_URL,'tala_analytics_v2_test');
       }
-      creceOwnerGateway=createCreceEnrollmentLab({...planConfig,...(creceAnalyticsPool?{analyticsPool:creceAnalyticsPool}:{}),security:{pool:securityPool,keyring:{[kid]:Buffer.from(signing,'hex')},pseudonymKey:Buffer.from(pseudonym,'hex')},grantKeyId:kid});
+      creceOwnerGateway=createCreceEnrollmentLab({...planConfig,...(creceAnalyticsPool?{analyticsPool:creceAnalyticsPool}:{}),...(walletPreflight.configurationValid?{financePool}:{}),security:{pool:securityPool,keyring:{[kid]:Buffer.from(signing,'hex')},pseudonymKey:Buffer.from(pseudonym,'hex')},grantKeyId:kid});
      }
-     operator=await openReviewedFoodOperatorPort(env,{...planConfig,trackingRoute,financePool,photoRoot:env.TELEGRAM_MEDIA_ROOT,...(creceOwnerGateway?{creceOwnerGateway}:{})});
+     operator=await openReviewedFoodOperatorPort(env,{...planConfig,trackingRoute,financePool,photoRoot:env.TELEGRAM_MEDIA_ROOT,...(creceOwnerGateway?{creceOwnerGateway}:{}),creceWalletAttached:walletPreflight.configurationValid});
     }
     const {openTableSettlement}=await import('./dine-in-telegram-settlement.mjs');
     const qrKey=env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY'&&/^[a-f0-9]{64}$/.test(env.TELEGRAM_DINE_IN_QR_KEY??'')?Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex'):undefined;
@@ -373,6 +375,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
   if(deliveryHeldRequested&&(!settlement||!deliveryCheckout))throw Error('M11_NATIVE_DELIVERY_HELD_WORKER_DISABLED');
   if(orderReadRequested&&(!orderRead||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
   if(env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==undefined&&typeof operator?.runCreceOwner!=='function')throw Error('TELEGRAM_CRECE_CONFIG_DENIED');
+  if(walletPreflight.requested&&operator?.creceWalletEnabled?.()!==true)throw Error('TELEGRAM_CRECE_WALLET_CONFIG_DENIED');
   if(env.TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL&&(!operator||!env.TELEGRAM_MINIAPP_URL||!deliveryCheckout||!pickupCheckout))throw Error('TELEGRAM_INDEPENDENT_FOOD_OPERATOR_DISABLED');
   const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout,orderRead,handoffPin}):null;
   if(foodNoticesRequested&&(!notifyFoodOrders||!settlement))throw Error('TELEGRAM_NATIVE_FOOD_NOTICES_DISABLED');
