@@ -6,6 +6,7 @@ import {sendNativeMenuReply,createNativeMenuPhotoSender} from '../src/modules/te
 import {nativeSelectionCallback} from '../src/modules/telegram/native-menu-selection.mjs';
 import {openPilotState} from '../src/modules/telegram/pilot-state.mjs';
 import {withNativeTyping} from '../src/modules/telegram/native-typing.mjs';
+import {creceCatalogStartIntent} from '../src/modules/telegram/native-crece-catalog-chat.mjs';
 import {nativeGridButton} from '../src/modules/telegram/native-visual-grid.mjs';
 import {miniAppConfig} from '../src/modules/telegram/miniapp-auth.mjs';
 import {createMiniAppServer} from '../src/modules/telegram/miniapp-server.mjs';
@@ -116,6 +117,26 @@ async function main(){
      });
      offset=u.update_id+1;
      if(answer)try{await api('sendMessage',{chat_id:id,...answer});console.log('TELEGRAM_NATIVE_IDENTITY_REPLY_SENT');}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
+     continue;
+    }
+    // Catalog links are disjoint from table links and never enter AI or state.
+    if(creceCatalogStartIntent(u.message?.text)&&u.message?.chat?.type==='private'&&u.message.chat.id===u.message.from?.id&&u.message.from.is_bot===false&&allowed.has(String(u.message.chat.id))&&Number.isSafeInteger(u.message.date)&&u.message.date>=started&&u.message.date<=Math.floor(Date.now()/1000)+60){
+     const id=u.message.chat.id;
+     if(state.seen(id,u.update_id)){offset=u.update_id+1;continue;}
+     const answer=await serialize(async()=>{
+      const session=state.get(id);
+      let reply;
+      if(!nativeIdentity?.creceCatalogChat)reply={text:'Este catálogo de prueba no está habilitado.'};
+      else if(session.onboarding?.role!=='customer'){
+       reply=await respondToPilot('hola',session,{onboarding:{access,subject:id,chatVerified:true}});
+       reply={...reply,text:reply.text+'\nDespués de registrar tu cuenta de cliente, vuelve a abrir el enlace del restaurante.'};
+      }else reply=await nativeIdentity.creceCatalogChat.handle(u);
+      if(!reply)return null;
+      if(!await state.commit(id,u.update_id,session))return null;
+      return reply;
+     });
+     offset=u.update_id+1;
+     if(answer)try{await api('sendMessage',{chat_id:id,...answer});}catch(e){console.error('TELEGRAM_REPLY_FAILED '+safeError(e));}
      continue;
     }
     // Consume QR links before legacy routing; never pass the raw QR to AI

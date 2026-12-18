@@ -4,6 +4,7 @@
 import pg from 'pg';
 import {inspectCreceWalletHost} from './crece-wallet-host-preflight.mjs';
 import {nativeDeliveryMaintenanceRequested,nativeDeliveryRecoveryRequested} from './dine-in-http-boundary.mjs';
+import {createNativeCreceCatalogChat,creceCatalogChatApproved} from '../../../src/modules/telegram/native-crece-catalog-chat.mjs';
 import {createNativeFoodEntry} from '../../../src/modules/telegram/native-food-entry.mjs';
 import {createTelegramContactRegistrationLab} from './telegram-contact-registration-lab.mjs';
 import {readAuthenticatedProfile} from '../../users/src/auth.ts';
@@ -52,7 +53,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
  nativeDeliveryMaintenanceRequested(env,env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY'&&env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_CONFIGURED_CHECKOUT_ONLY');
  const deliveryRecoveryEnabled=nativeDeliveryRecoveryRequested(env,env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY'&&env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_CONFIGURED_CHECKOUT_ONLY');
  const pools=[];
- let settlement=null,operator;
+ let settlement=null,operator,creceCatalogChat;
  const close=async()=>{await operator?.close?.();await settlement?.close();await Promise.allSettled(pools.map(p=>p.end()));};
  async function connect(raw,name){
   const u=new URL(raw??'');
@@ -194,7 +195,8 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
       }
       creceOwnerGateway=createCreceEnrollmentLab({...planConfig,...(creceAnalyticsPool?{analyticsPool:creceAnalyticsPool}:{}),...(walletPreflight.configurationValid?{financePool}:{}),security:{pool:securityPool,keyring:{[kid]:Buffer.from(signing,'hex')},pseudonymKey:Buffer.from(pseudonym,'hex')},grantKeyId:kid});
      }
-     operator=await openReviewedFoodOperatorPort(env,{...planConfig,trackingRoute,financePool,photoRoot:env.TELEGRAM_MEDIA_ROOT,...(creceOwnerGateway?{creceOwnerGateway}:{}),creceWalletAttached:walletPreflight.configurationValid});
+     if(creceCatalogChatApproved(env)&&creceOwnerGateway)creceCatalogChat=createNativeCreceCatalogChat({env,registration,gate:creceOwnerGateway,allowed,botUsername});
+     operator=await openReviewedFoodOperatorPort(env,{...planConfig,trackingRoute,financePool,photoRoot:env.TELEGRAM_MEDIA_ROOT,...(creceOwnerGateway?{creceOwnerGateway}:{}),...(creceCatalogChat?{creceCatalogBotUsername:botUsername}:{}),creceWalletAttached:walletPreflight.configurationValid});
     }
     const {openTableSettlement}=await import('./dine-in-telegram-settlement.mjs');
     const qrKey=env.TALA_TELEGRAM_DINE_IN_QR_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_QR_ONLY'&&/^[a-f0-9]{64}$/.test(env.TELEGRAM_DINE_IN_QR_KEY??'')?Buffer.from(env.TELEGRAM_DINE_IN_QR_KEY,'hex'):undefined;
@@ -375,6 +377,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
   if(deliveryHeldRequested&&(!settlement||!deliveryCheckout))throw Error('M11_NATIVE_DELIVERY_HELD_WORKER_DISABLED');
   if(orderReadRequested&&(!orderRead||!settlement||!env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL))throw Error('TELEGRAM_NATIVE_FOOD_ORDER_READ_DISABLED');
   if(env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==undefined&&typeof operator?.runCreceOwner!=='function')throw Error('TELEGRAM_CRECE_CONFIG_DENIED');
+  if(env.TALA_CRECE_PUBLICATION_APPROVAL!==undefined&&!creceCatalogChat)throw Error('TELEGRAM_CRECE_CATALOG_CONFIG_DENIED');
   if(walletPreflight.requested&&operator?.creceWalletEnabled?.()!==true)throw Error('TELEGRAM_CRECE_WALLET_CONFIG_DENIED');
   if(env.TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL&&(!operator||!env.TELEGRAM_MINIAPP_URL||!deliveryCheckout||!pickupCheckout))throw Error('TELEGRAM_INDEPENDENT_FOOD_OPERATOR_DISABLED');
   const foodEntry=env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL?createNativeFoodEntry({env,registration,allowed,customReview,deliveryPreview,pickupCheckout,deliveryCheckout,orderRead,handoffPin}):null;
@@ -382,6 +385,6 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
   const tableNotices=settlement?(await import('./dine-in-telegram-notices.mjs')).createDineInTelegramNotifier(config,registration,allowed):null;
   // Preserve the existing host callback; Food and table scopes remain independent.
   const notifyTableOrders=tableNotices||notifyFoodOrders?async send=>{if(tableNotices)await tableNotices(send);if(notifyFoodOrders)await notifyFoodOrders(send);}:null;
-  return {foodEntry,operator,notifyTableOrders,handle:createNativeIdentityChatHandler(config,registration),matches:update=>Boolean(update?.message?.contact||nativeIdentityAction(update?.message?.text)),menu,tableChat,close};
+  return {foodEntry,operator,creceCatalogChat,notifyTableOrders,handle:createNativeIdentityChatHandler(config,registration),matches:update=>Boolean(update?.message?.contact||nativeIdentityAction(update?.message?.text)),menu,tableChat,close};
  }catch(e){await close();throw e;}
 }

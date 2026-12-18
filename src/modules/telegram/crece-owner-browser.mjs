@@ -239,7 +239,16 @@ function mountCreceOwner({root,tg}){
     if(!p||typeof p.current!=='boolean'||(p.activePublicationId===null?(p.profileVersion!==null||p.current):(typeof p.activePublicationId!=='string'||!uuid.test(p.activePublicationId)||!Number.isSafeInteger(p.profileVersion)||p.profileVersion<1))||(p.current&&(p.profileVersion!==data.version||data.status!=='ready')))throw Error('CRECE_UNAVAILABLE');
     detail.append(node('h3','Catálogo privado TEST'));
     if(p.activePublicationId!==null){
-     detail.append(node('p',p.current?'Destino de prueba habilitado. No es un enlace público ni permite pagos.':'La versión cambió o el comercio está pausado. Revoca el destino anterior para continuar.'),button('Revocar catálogo de prueba',()=>changePublication('catalog-revoke',{publicationId:p.activePublicationId})));
+     detail.append(node('p',p.current?'Destino de prueba habilitado. No es un enlace comercial ni permite pagos.':'La versión cambió o el comercio está pausado. Revoca el destino anterior para continuar.'));
+     if(p.startUrl!==undefined){
+      if(!p.current||typeof p.startUrl!=='string'||!/^https:\/\/t\.me\/[A-Za-z][A-Za-z0-9_]{4,31}\?start=c1_[A-Za-z0-9_-]{22}$/.test(p.startUrl))throw Error('CRECE_UNAVAILABLE');
+      const link=node('input');link.readOnly=true;link.value=p.startUrl;link.setAttribute('aria-label','Enlace privado de catálogo de prueba');
+      detail.append(node('p','Comparte este enlace solo con clientes autorizados del piloto.'),link);
+      if(typeof globalThis.navigator?.clipboard?.writeText==='function')detail.append(button('Copiar enlace de prueba',async()=>{
+       try{await globalThis.navigator.clipboard.writeText(p.startUrl);if(panel.isConnected)feedback.textContent='Enlace copiado.';}catch{if(panel.isConnected)feedback.textContent='Selecciona y copia el enlace manualmente.';}
+      }));
+     }
+     detail.append(button('Revocar catálogo de prueba',()=>changePublication('catalog-revoke',{publicationId:p.activePublicationId})));
     }else if(data.status==='ready'&&typeof globalThis.crypto?.randomUUID==='function'){
      detail.append(button('Habilitar catálogo de prueba',()=>changePublication('catalog-publish',{publicationId:globalThis.crypto.randomUUID(),expectedVersion:data.version})));
     }
