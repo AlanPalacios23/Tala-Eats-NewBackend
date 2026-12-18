@@ -2309,15 +2309,18 @@ test('Crece report screen validates daily totals, exact CSV and source status be
  const {runInNewContext}=await import('node:vm');
  class Element{
   constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
-  append(...children){this.children.push(...children);}
-  replaceChildren(){this.children=[];}
+  append(...children){for(const c of children)c.parent=this;this.children.push(...children);}
+  replaceChildren(){for(const c of this.children)c.isConnected=false;this.children=[];}
+  contains(c){return this.children.includes(c);}
+  remove(){this.parent.children=this.parent.children.filter(c=>c!==this);this.isConnected=false;}
+  click(){downloaded.push({href:this.href,name:this.download});}
   setAttribute(){}
  }
  const branchId='11111111-1111-4111-8111-111111111111';
  const counts={enabledVariants:0,disabledVariants:0,physicalInStock:0,physicalSoldOut:0,physicalLowStock:0,sharedTracked:0,sharedSoldOut:0,untracked:0};
  const fields=['ordersCompleted','ordersCanceled','deliveriesCompleted','paymentsConfirmed','refundsConfirmed','orderGmvCents','paymentsCents','refundsCents','netPaymentFlowCents'];
  const totals=Object.fromEntries(fields.map((k,i)=>[k,['2','1','1','2','1','10000','10000','500','9500'][i]]));
- let corrupt=false,requests=0;
+ let corrupt=false,requests=0;const downloaded=[],created=[],revoked=[];
  const fetch=async(path,options)=>{
   assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);let result;
   if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
@@ -2332,7 +2335,8 @@ test('Crece report screen validates daily totals, exact CSV and source status be
   return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
  };
  const window={},root=new Element('main');
- runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout});
+ const fakeURL={createObjectURL:blob=>{created.push(blob);return 'blob:fixture-'+created.length;},revokeObjectURL:u=>revoked.push(u)};
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,Blob,URL:fakeURL,setTimeout:(fn,ms)=>ms===1000?(fn(),0):setTimeout(fn,ms),clearTimeout});
  window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
  await new Promise(resolve=>setImmediate(resolve));
  const detail=root.children[0].children[2],find=(label,parent=detail)=>parent.children.find(x=>x.textContent===label);
@@ -2342,5 +2346,7 @@ test('Crece report screen validates daily totals, exact CSV and source status be
  setRange('2026-01-01','2026-03-01');await find('Consultar reporte').onclick();assert.equal(requests,0);
  setRange('2026-01-01','2026-01-01');await find('Consultar reporte').onclick();assert.equal(requests,1);
  assert.ok(find('Importe de pedidos: $100.00 MXN'));assert.equal(detail.children.find(x=>x.tag==='textarea').readOnly,true);
- corrupt=true;await find('Consultar reporte').onclick();assert.equal(requests,2);assert.equal(detail.children.find(x=>x.tag==='textarea'),undefined);
+ const staleDownload=find('Descargar CSV');assert.ok(staleDownload);assert.equal(created.length,0);
+ await staleDownload.onclick();assert.deepEqual(downloaded,[{href:'blob:fixture-1',name:'tala-eats-reporte-2026-01-01-2026-01-01.csv'}]);assert.equal(await created[0].text(),detail.children.find(x=>x.tag==='textarea').value);assert.deepEqual(revoked,['blob:fixture-1']);
+ corrupt=true;await find('Consultar reporte').onclick();assert.equal(requests,2);assert.equal(detail.children.find(x=>x.tag==='textarea'),undefined);assert.equal(find('Descargar CSV'),undefined);await staleDownload.onclick();assert.equal(created.length,1);
 });
