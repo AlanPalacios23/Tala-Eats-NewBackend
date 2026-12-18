@@ -1001,6 +1001,11 @@ test('RC22 quality reads signed immutable M10 evidence; no badge without timing 
    const reportGate=createCreceEnrollmentLab({...config,security:{pool:reportSecurityPool,keyring:{report01:randomBytes(32)},pseudonymKey:randomBytes(32)},grantKeyId:'report01'});
    const range={branchId:b.id,from:at.slice(0,10),to:at.slice(0,10)};
    const reportBridge=createCreceOwnerBridgeLab(reportGate,async proof=>({role:'merchant',sessionToken:proof==='owner'?owner.session:stranger.session,storeId}),reportFlags);
+   assert.equal((await reportBridge.branchOverview('owner',{afterBranchId:null})).reportAvailable,true);
+   const {analyticsPool:unusedAnalytics,...withoutAnalytics}=config;
+   const noReportGate=createCreceEnrollmentLab({...withoutAnalytics,security:{pool:reportSecurityPool,keyring:{report02:randomBytes(32)},pseudonymKey:randomBytes(32)},grantKeyId:'report02'});
+   assert.equal((await noReportGate.readBranchOverview({sessionToken:owner.session,storeId})).reportAvailable,false);
+   await assert.rejects(noReportGate.readOwnerBranchReport({sessionToken:owner.session,storeId,...range}),isErr('M11_CRECE_REPORT_SOURCE_UNAVAILABLE'));
    const report=await reportBridge.branchReport('owner',range);
    assert.equal(report.source,'M10');assert.equal(report.derivedNotLedger,true);assert.equal(report.sourceCompletenessVerified,false);assert.equal(report.ingestedEventsMatch,true);
    assert.equal(report.totals.ordersCompleted,'11');assert.equal(report.totals.ordersCanceled,'1');assert.equal(report.totals.deliveriesCompleted,'10');assert.equal(report.totals.orderGmvCents,'110000');
