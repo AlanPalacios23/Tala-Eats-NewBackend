@@ -40,6 +40,7 @@ const routes:Readonly<Record<string,Route>>=Object.freeze({
  '/v1/integration/crece/catalog/owner':{method:'readOwnerCatalog',required:['storeId'],optional:['afterProductId']},
  '/v1/integration/crece/advanced/branches':{method:'readBranchOverview',required:['storeId'],optional:['limit','afterBranchId']},
  '/v1/integration/crece/reports/branch':{method:'readOwnerBranchReport',required:['storeId','branchId','from','to']},
+ '/v1/integration/crece/wallet/branch':{method:'readOwnerBranchWallet',required:['storeId','branchId']},
  '/v1/integration/crece/advanced/quality':{method:'previewQuality',required:['storeId','branchId','draftId','revision']},
  '/v1/integration/crece/advanced/coupons':{method:'readCouponRules',required:['storeId'],optional:['limit','afterRuleId']},
  '/v1/integration/crece/advanced/campaigns':{method:'readCampaigns',required:['storeId'],optional:['limit','afterCampaignId']},

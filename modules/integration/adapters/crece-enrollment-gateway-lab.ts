@@ -28,6 +28,8 @@ import {previewCreceComboLab} from './crece-combo-preview-lab.js';
 import {previewCreceScheduledPickupLab} from './crece-scheduled-preview-lab.js';
 import {readCreceBranchOverviewLab} from './crece-branch-overview-lab.js';
 import {readCreceBranchReportLab} from './crece-branch-report-lab.js';
+// @ts-expect-error M3 owns its native ESM implementation without TS declarations.
+import {readMerchantFinancialBalance,readMerchantLedgerStatement} from '../../finance/src/store.mjs';
 import {previewCreceQualityLab} from './crece-quality-preview-lab.js';
 import {createCreceCorporateLab} from './crece-corporate-lab.js';
 import {createCreceLoyaltyLab} from './crece-loyalty-lab.js';
@@ -69,7 +71,7 @@ const REASONS=new Set<Reason>([
 type Config={
  usersPool:Pool;usersPasswordPepper:Buffer;
  restaurantsPool:Pool;integrationPool:Pool;
- security:SecurityConfig;grantKeyId:string;analyticsPool?:Pool;ordersPool?:Pool;locationsPool?:Pool;locationCipher?:PrivateLocationCipher;paymentsPool?:Pool;stripeTestClient?:M8TestClient
+ security:SecurityConfig;grantKeyId:string;financePool?:Pool;analyticsPool?:Pool;ordersPool?:Pool;locationsPool?:Pool;locationCipher?:PrivateLocationCipher;paymentsPool?:Pool;stripeTestClient?:M8TestClient
 };
 type ReviewRow={
  application_id:string;operation_id:string;reviewer_id:string;
@@ -1084,6 +1086,32 @@ export function createCreceEnrollmentLab(config:Config){
    await grant(config,actor,'crece.draft.read',storeId);
    const result=await readCreceBranchOverviewLab(config,input);
    return {...result,reportAvailable:Boolean(config.analyticsPool&&process.env.NODE_ENV==='test'&&process.env.CORE_V2_INTEGRATION_RUNTIME==='isolated-lab'&&process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='false'&&process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED==='false'&&process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED==='false')};
+  },
+  readOwnerBranchWallet:async(input:{sessionToken:string;storeId:string;branchId:string})=>{
+   configCheck(config);
+   if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw new IntegrationError('M11_CRECE_COMMERCIAL_DISABLED');
+   const storeId=validUuid(input.storeId),branchId=validUuid(input.branchId);
+   const actor=await authenticated(config,input.sessionToken,['merchant']);
+   if(!config.financePool)throw new IntegrationError('M11_CRECE_WALLET_SOURCE_UNAVAILABLE');
+   await Promise.all([correctDb(config.usersPool,'tala_users_v2_test'),correctDb(config.restaurantsPool,'tala_restaurants_v2_test'),correctDb(config.integrationPool,'tala_integration_v2_test'),correctDb(config.financePool,'tala_finance_v2_test')]);
+   const owner=async()=>{const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');};
+   await owner();
+   await grant(config,actor,'crece.draft.read',storeId);
+   const link=async()=> (await config.integrationPool.query<{m1_restaurant_id:string}>('SELECT m1_restaurant_id FROM tala_integration_v2.branch_catalog_links WHERE m6_store_id=$1 AND m6_branch_id=$2',[storeId,branchId])).rows[0];
+   const before=await link();
+   if(!before)throw new IntegrationError('M11_CRECE_WALLET_BRANCH_NOT_LINKED');
+   const merchantId=validUuid(before.m1_restaurant_id);
+   const balance=await readMerchantFinancialBalance(config.financePool,merchantId) as {restaurantId:string;currency:string;source:string;pendingMinor:string;availableMinor:string;withdrawable:boolean};
+   const statement=await readMerchantLedgerStatement(config.financePool,merchantId,{limit:25}) as {restaurantId:string;currency:string;source:string;balanceAvailableMinor:string;withdrawalsAuthorized:boolean;hasMore:boolean;entries:Array<{kind:string;pendingDeltaMinor:string;recordedAt:string}>};
+   const after=await readMerchantFinancialBalance(config.financePool,merchantId) as {restaurantId:string;currency:string;source:string;pendingMinor:string;availableMinor:string;withdrawable:boolean};
+   if(balance.restaurantId!==merchantId||after.restaurantId!==merchantId||statement.restaurantId!==merchantId||balance.currency!=='MXN'||after.currency!=='MXN'||statement.currency!=='MXN'||balance.source!=='internal_accounting_only'||statement.source!=='internal_accounting_only'||balance.availableMinor!=='0'||after.availableMinor!=='0'||balance.withdrawable!==false||after.withdrawable!==false||statement.balanceAvailableMinor!=='0'||statement.withdrawalsAuthorized!==false||typeof balance.pendingMinor!=='string'||!/^[0-9]+$/.test(balance.pendingMinor)||balance.pendingMinor!==after.pendingMinor||typeof statement.hasMore!=='boolean'||!Array.isArray(statement.entries)||statement.entries.length>25)throw new IntegrationError('M11_CRECE_WALLET_SOURCE_INVALID');
+   const entries=statement.entries.map(entry=>{
+    if(!['allocation_held','full_held_reversal','merchant_cash_remittance'].includes(entry.kind)||typeof entry.pendingDeltaMinor!=='string'||!/^-?[0-9]+$/.test(entry.pendingDeltaMinor)||typeof entry.recordedAt!=='string'||!Number.isFinite(Date.parse(entry.recordedAt)))throw new IntegrationError('M11_CRECE_WALLET_SOURCE_INVALID');
+    return {kind:entry.kind,pendingDeltaMinor:entry.pendingDeltaMinor,recordedAt:entry.recordedAt};
+   });
+   await owner();
+   if(await authenticated(config,input.sessionToken,['merchant'])!==actor||(await link())?.m1_restaurant_id!==merchantId)throw new IntegrationError('M11_CRECE_WALLET_SCOPE_CHANGED');
+   return {branchId,currency:'MXN' as const,pendingMinor:balance.pendingMinor,availableMinor:'0' as const,entries,hasMore:statement.hasMore,source:'M3' as const,internalAccountingOnly:true as const,singleSnapshotVerified:false as const,stripeReconciled:false as const,withdrawalsAuthorized:false as const,financialWrites:false as const,commercialReady:false as const};
   },
   readOwnerBranchReport:async(input:{sessionToken:string;storeId:string;branchId:string;from:string;to:string})=>{
    configCheck(config);

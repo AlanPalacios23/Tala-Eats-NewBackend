@@ -1559,6 +1559,30 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    assert.equal(posted.journalReplayed,false);assert.equal(posted.driverClaimReplayed,false);
    assert.equal(posted.merchantPendingMinor,'6640');assert.equal(posted.driverPendingMinor,'3200');
    assert.equal(posted.withdrawable,false);assert.equal(posted.custodySettled,false);
+   const walletFlags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false'};
+   const walletPrior=Object.fromEntries(Object.keys(walletFlags).map(k=>[k,process.env[k]]));
+   const walletGate=createCreceEnrollmentLab({...config,financePool,security:{pool:securityPool,keyring:{wallet01:randomBytes(32)},pseudonymKey:randomBytes(32)},grantKeyId:'wallet01'});
+   const walletInput={sessionToken:owner.session,storeId,branchId:branch.id};
+   try{
+    Object.assign(process.env,walletFlags);
+    const wallet=await walletGate.readOwnerBranchWallet(walletInput);
+    const walletHttp=createIntegrationLabHttpServer({env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:walletGate});
+    await new Promise<void>(resolve=>walletHttp.listen(0,'127.0.0.1',resolve));
+    try{
+     const walletClient=createCreceLabClient('http://127.0.0.1:'+(walletHttp.address() as AddressInfo).port);
+     assert.deepEqual(await walletClient.call('readOwnerBranchWallet',owner.session,{storeId,branchId:branch.id}),wallet);
+     await assert.rejects(walletClient.call('readOwnerBranchWallet',customer.session,{storeId,branchId:branch.id}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
+    }finally{await new Promise<void>(resolve=>walletHttp.close(()=>resolve()));}
+    assert.equal(wallet.pendingMinor,'6640');assert.equal(wallet.availableMinor,'0');assert.equal(wallet.withdrawalsAuthorized,false);
+    assert.equal(wallet.source,'M3');assert.equal(wallet.stripeReconciled,false);assert.equal(wallet.singleSnapshotVerified,false);
+    assert.deepEqual(wallet.entries.map(e=>[e.kind,e.pendingDeltaMinor]),[['allocation_held','6640']]);
+    assert.ok(!JSON.stringify(wallet).includes(restaurant));assert.ok(!JSON.stringify(wallet).includes(order.id));
+    await assert.rejects(walletGate.readOwnerBranchWallet({...walletInput,sessionToken:customer.session}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
+    await assert.rejects(walletGate.readOwnerBranchWallet({...walletInput,branchId:uid()}),isErr('M11_CRECE_WALLET_BRANCH_NOT_LINKED'));
+    process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED='true';
+    await assert.rejects(walletGate.readOwnerBranchWallet(walletInput),isErr('M11_CRECE_COMMERCIAL_DISABLED'));
+   }finally{for(const [k,v] of Object.entries(walletPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+
    assert.equal('delivered' in posted.notification&&posted.notification.delivered,true);
    assert.equal('delivered' in posted.analytics&&posted.analytics.delivered,true);
    const again=await connectCompletedCashDelivery(downstream,authority,order.id);
@@ -1604,6 +1628,14 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    const reconciled=await auditCompletedDeliveryFinance(downstream,auditAuth,[order.id]);
    assert.equal(reconciled.matched,1);assert.equal(reconciled.merchantHeldMinor,'0');
    assert.equal(reconciled.cashMerchantRemittancePostedMinor,'6640');
+   try{
+    Object.assign(process.env,walletFlags);
+    const wallet=await walletGate.readOwnerBranchWallet(walletInput);
+    assert.equal(wallet.pendingMinor,'0');
+    assert.deepEqual(wallet.entries.map(e=>[e.kind,e.pendingDeltaMinor]),[['merchant_cash_remittance','-6640'],['allocation_held','6640']]);
+    assert.equal(wallet.withdrawalsAuthorized,false);
+   }finally{for(const [k,v] of Object.entries(walletPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+
    assert.equal(reconciled.driverHeldMinor,'3200');assert.equal(reconciled.withdrawalsAuthorized,false);
    assert.equal((await financePool.query<{n:number}>('SELECT count(*)::int AS n FROM tala_finance_v2.merchant_cash_remittances WHERE order_id=$1',[order.id])).rows[0]?.n,1);
    await assert.rejects(postVerifiedDriverCashRetention(downstream,retentionAuth,order.id),isErr('M11_DRIVER_RETENTION_NOT_PROVEN'));
