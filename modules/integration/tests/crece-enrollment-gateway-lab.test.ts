@@ -1566,6 +1566,13 @@ test('RC25D courier bridge: approved driver only, private presence, heartbeat, a
    try{
     Object.assign(process.env,walletFlags);
     const wallet=await walletGate.readOwnerBranchWallet(walletInput);
+    const walletHttp=createIntegrationLabHttpServer({env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:walletGate});
+    await new Promise<void>(resolve=>walletHttp.listen(0,'127.0.0.1',resolve));
+    try{
+     const walletClient=createCreceLabClient('http://127.0.0.1:'+(walletHttp.address() as AddressInfo).port);
+     assert.deepEqual(await walletClient.call('readOwnerBranchWallet',owner.session,{storeId,branchId:branch.id}),wallet);
+     await assert.rejects(walletClient.call('readOwnerBranchWallet',customer.session,{storeId,branchId:branch.id}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
+    }finally{await new Promise<void>(resolve=>walletHttp.close(()=>resolve()));}
     assert.equal(wallet.pendingMinor,'6640');assert.equal(wallet.availableMinor,'0');assert.equal(wallet.withdrawalsAuthorized,false);
     assert.equal(wallet.source,'M3');assert.equal(wallet.stripeReconciled,false);assert.equal(wallet.singleSnapshotVerified,false);
     assert.deepEqual(wallet.entries.map(e=>[e.kind,e.pendingDeltaMinor]),[['allocation_held','6640']]);
