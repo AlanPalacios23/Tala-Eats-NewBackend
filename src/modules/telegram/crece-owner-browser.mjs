@@ -428,7 +428,7 @@ function mountCreceOwner({root,tg}){
    for(const e of data.entries)detail.append(node('p',kinds[e.kind]+' · '+money(e.pendingDeltaMinor)+' · '+new Date(e.recordedAt).toISOString()));
    if(data.hasMore)detail.append(node('p','Se muestran hasta 25 movimientos; no es el historial completo.'));
    detail.append(button('Actualizar Wallet',()=>wallet(row)),button('Volver a sucursales',()=>branches()));feedback.textContent='Consulta contable verificada.';
-  }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar el Wallet.';}}
+  }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar el Wallet.';detail.append(button('Volver a sucursales',()=>branches()));}}
   finally{busy=false;refresh.disabled=false;}
  }
  async function reportEditor(row,range=null){
