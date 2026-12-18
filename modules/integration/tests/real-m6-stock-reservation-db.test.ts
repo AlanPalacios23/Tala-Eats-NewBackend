@@ -2136,6 +2136,20 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        const reversal=await terminalFinance.query("SELECT 1 FROM tala_finance_v2.held_reversals r JOIN tala_finance_v2.journals j ON j.id=r.original_journal_id WHERE j.order_id=$1",[refundable.orderId]);
        assert.equal(reversal.rowCount,1);
        assert.equal((await pool.query('SELECT 1 FROM tala_integration_v2.crece_coupon_lab_releases r JOIN tala_integration_v2.crece_coupon_lab_consumptions z USING(hold_id) WHERE z.order_id=$1 AND r.operation_id=$2',[refundable.orderId,requested.refundId])).rowCount,1);
+       const {auditCompletedCouponRefundWalletLab}=await import('../adapters/crece-wallet-refund-audit-lab.js');
+       const {auditCreceBranchWalletLab}=await import('../adapters/crece-wallet-reconciliation-lab.js');
+       const auditScope={storeId:expiryOffer.storeId,branchId:expiryOffer.branchId};
+       const exactRefund={...auditScope,orderId:refundable.orderId,restaurantId:expiryOffer.restaurantId};
+       const ro=(url:string)=>new pg.Pool({connectionString:url,options:'-c default_transaction_read_only=on',max:2});
+       const auditConfig={ordersPool:ro(urls.orders),restaurantsPool:ro(urls.restaurants),integrationPool:ro(urls.integration),paymentsPool:ro(process.env.PAYMENTS_CI_URL!),financePool:ro(process.env.FINANCE_CI_URL!)};
+       try{
+        const proof=await auditCompletedCouponRefundWalletLab(auditConfig,exactRefund);
+        assert.equal(proof.status,'FULL_COUPON_REFUND_INTERNAL_AUDIT_PASS');assert.equal(proof.source,'hosted_test');assert.equal(proof.remoteStripeTestCertified,false);
+        const branchWallet=await auditCreceBranchWalletLab(auditConfig,{authenticated:true,canAuditHeldFinance:true},auditScope);
+        assert.ok(branchWallet.hostedRefundMatched>=1);assert.equal(branchWallet.offlineRefundMatched,0);assert.equal(branchWallet.availableMinor,'0');
+        assert.ok(!JSON.stringify(branchWallet).includes(refundable.orderId));
+        await assert.rejects(auditCompletedCouponRefundWalletLab(auditConfig,{...exactRefund,branchId:id()}),/REFUND_AUDIT_DENIED/);
+       }finally{await Promise.all(Object.values(auditConfig).map(p=>p.end()));}
        assert.ok((await native.quote(buyer.sessionToken,refundDelivery)).review);
       }finally{for(const [k,v] of Object.entries(refundPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 
@@ -4485,6 +4499,22 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
    process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL='I_APPROVE_SYNTHETIC_FULL_COUPON_REFUND_ONLY';
    const pending=await requestFullStripeTestCancellation(refundConfig,refundClient,host,linked.intent_id);
    await assert.rejects(reconcileFullStripeTestCancellation(refundConfig,host,linked.intent_id),/FULL_REFUND_PROOF_REQUIRED/);
+   const {auditCompletedCouponRefundWalletLab}=await import('../adapters/crece-wallet-refund-audit-lab.js');
+   const {auditCreceBranchWalletLab}=await import('../adapters/crece-wallet-reconciliation-lab.js');
+   const auditScope={storeId:first.storeId,branchId:first.branchId};
+   const exactRefund={...auditScope,orderId,restaurantId:first.restaurantId};
+   const auditConfig={...config,financePool,paymentsPool};
+   // The test uses explicit TEST-only audit gates, not payment execution gates.
+   const gatePrior={live:process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED,payouts:process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED};
+   process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED='false';process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED='false';
+   try{
+    await assert.rejects(auditCompletedCouponRefundWalletLab(auditConfig,exactRefund),/REFUND_AUDIT_DENIED/);
+    const pendingWallet=await auditCreceBranchWalletLab(auditConfig,{authenticated:true,canAuditHeldFinance:true},auditScope);
+    assert.equal(pendingWallet.state,'needs_review');assert.equal(pendingWallet.refundMatched,0);
+   }finally{
+    if(gatePrior.live===undefined)delete process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED;else process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED=gatePrior.live;
+    if(gatePrior.payouts===undefined)delete process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED;else process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED=gatePrior.payouts;
+   }
    assert.deepEqual(await physical(config,first),{m6:2,m1:2});
    const event={id:'evt_TalaRefund'+pending.refundId.replace(/-/g,''),type:'refund.updated',livemode:false,data:{object:{id:pending.stripeRefundId,object:'refund',livemode:false,amount:9215,currency:'mxn',status:'succeeded',payment_intent:paymentIntent,metadata:{m8_refund_id:pending.refundId}}}};
    const raw=Buffer.from(JSON.stringify(event)),secret='whsec_'+randomBytes(32).toString('hex'),ts=String(Math.floor(Date.now()/1000));
@@ -4501,6 +4531,32 @@ test('5I.2 durable multi-product Telegram basket survives restart and reconciles
    assert.equal((await config.integrationPool.query('SELECT count(*)::int AS n FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]?.n,1);
    const capacity=(await config.integrationPool.query<{hold_id:string}>('SELECT hold_id FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE order_id=$1',[orderId])).rows[0]!;
    assert.equal((await config.integrationPool.query('SELECT operation_id FROM tala_integration_v2.crece_coupon_lab_releases WHERE hold_id=$1',[capacity.hold_id])).rows[0]?.operation_id,pending.refundId);
+   const ro=(url:string)=>new pg.Pool({connectionString:url,options:'-c default_transaction_read_only=on',max:2});
+   const readonlyAudit={ordersPool:ro(urls.orders),restaurantsPool:ro(urls.restaurants),integrationPool:ro(urls.integration),paymentsPool:ro(process.env.PAYMENTS_CI_URL!),financePool:ro(process.env.FINANCE_CI_URL!)};
+   process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED='false';process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED='false';
+   try{
+    // A refund audit can run with the refund-operation approval absent.
+    delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL;
+    const audited=await auditCompletedCouponRefundWalletLab(readonlyAudit,exactRefund);
+    assert.equal(audited.source,'synthetic_offline_test');assert.equal(audited.availableMinor,'0');assert.equal(audited.remoteStripeTestCertified,false);
+    const wallet=await auditCreceBranchWalletLab(readonlyAudit,{authenticated:true,canAuditHeldFinance:true},auditScope);
+    assert.equal(wallet.state,'recent_wallet_sample_matched');assert.equal(wallet.sampledOrders,1);assert.equal(wallet.refundMatched,1);assert.equal(wallet.offlineRefundMatched,1);assert.equal(wallet.hostedRefundMatched,0);
+    assert.equal(wallet.sampledMovements,2);assert.equal(wallet.completeReconciliation,false);assert.equal(wallet.financialWrites,false);
+    const missing=new Proxy(readonlyAudit.paymentsPool,{get(target,key){
+     if(key==='query')return async(...args:unknown[])=>{
+      if(typeof args[0]==='string'&&args[0].includes('stripe_test_refunds'))return {rows:[],rowCount:0};
+      return Reflect.apply(target.query,target,args);
+     };
+     const v=Reflect.get(target,key,target);return typeof v==='function'?v.bind(target):v;
+    }});
+    const unresolved=await auditCreceBranchWalletLab({...readonlyAudit,paymentsPool:missing},{authenticated:true,canAuditHeldFinance:true},auditScope);
+    assert.equal(unresolved.state,'needs_review');assert.equal(unresolved.refundMatched,0);assert.equal(unresolved.needsReview,1);
+    assert.equal((await financePool.query('SELECT count(*)::int AS n FROM tala_finance_v2.held_reversals WHERE order_id=$1',[orderId])).rows[0]?.n,1);
+   }finally{
+    await Promise.all(Object.values(readonlyAudit).map(p=>p.end()));
+    if(gatePrior.live===undefined)delete process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED;else process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED=gatePrior.live;
+    if(gatePrior.payouts===undefined)delete process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED;else process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED=gatePrior.payouts;
+   }
   }finally{if(priorApproval===undefined)delete process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL;else process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL=priorApproval;}
   const {createTelegramCustomizedCheckoutLab}=await import('../adapters/telegram-customized-checkout-lab.js');
   const {createTelegramCustomCheckoutEvidenceLab}=await import('../adapters/telegram-custom-checkout-evidence-lab.js');
