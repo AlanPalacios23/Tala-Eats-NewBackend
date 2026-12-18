@@ -7,6 +7,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {auditCompletedNativeHostedFoodOrderLab,requireNativeHostedAuditLab,type NativeHostedAuditConfig} from './native-food-hosted-audit-lab.js';
 import {auditCompletedDineInWalletLab} from './dine-in-wallet-audit-lab.js';
 import {auditCompletedCouponRefundWalletLab,auditCompletedUnpostedRefundWalletLab} from './crece-wallet-refund-audit-lab.js';
+import {inspectPendingCreceRefundWalletLab} from './crece-wallet-pending-refund-audit-lab.js';
 // @ts-expect-error M3 native ESM contract.
 import {readMerchantWalletSnapshot} from '../../finance/src/store.mjs';
 // @ts-expect-error M3 native ESM contract.
@@ -59,6 +60,14 @@ export async function auditCreceBranchWalletLab(c:Config,host:Host,input:{storeI
  // independent, bounded branch sample, not a complete refund history.
  const recentRefunds=async()=>(await c.ordersPool.query<OrderRow>("SELECT id,payment_method,fulfillment,status,payment_status,version::text FROM tala_core_v2.orders WHERE restaurant_id=$1 AND payment_method='stripe' AND status='cancelled' AND payment_status='refunded' ORDER BY updated_at DESC,id LIMIT 26",[merchant])).rows;
  const refunds=await recentRefunds();
+ // Active M1 fences can precede both final cancellation and M3 allocation.
+ // Exclude the guarded failed-review resolution and the finalised M1 sample.
+ const recentPendingRefunds=async()=>(await c.ordersPool.query<OrderRow>(`SELECT o.id,o.payment_method,o.fulfillment,o.status,o.payment_status,o.version::text FROM tala_core_v2.orders o
+  WHERE o.restaurant_id=$1 AND o.payment_method='stripe' AND NOT(o.status='cancelled' AND o.payment_status='refunded')
+  AND EXISTS(SELECT 1 FROM tala_core_v2.outbox f WHERE f.aggregate_id=o.id AND f.event_type='order.refund.requested.test'
+   AND NOT EXISTS(SELECT 1 FROM tala_core_v2.outbox x WHERE x.aggregate_id=o.id AND x.event_type='order.dine_in.refund.failed.reviewed.test' AND x.payload->>'operationId'=f.payload->>'operationId'))
+  ORDER BY o.updated_at DESC,o.id LIMIT 26`,[merchant])).rows;
+ const pendingRefunds=await recentPendingRefunds();
  if(orders.length!==ids.length)return deny();
  const m3=ids.length?await auditInternalLedger(c.financePool,{orderIds:ids,limit:25}) as Audit:null;
  if(m3&&(m3.examined!==ids.length||m3.withdrawalsAuthorized!==false||
@@ -119,17 +128,32 @@ export async function auditCreceBranchWalletLab(c:Config,host:Host,input:{storeI
    }else refundSampleNeedsReview++;
   }catch{refundSampleNeedsReview++;}
  }
+ // Pending/confirmed-but-not-compensated are not successful refunds. The
+ // diagnostic never retries a request or advances the cancellation.
+ let pendingSampleFenceOnly=0,pendingSampleAwaitingProvider=0,pendingSampleConfirmedWaitingCompensation=0,pendingSampleNeedsReview=0;
+ for(const order of pendingRefunds.slice(0,25)){
+  admitted(host);
+  try{
+   const evidence=await inspectPendingCreceRefundWalletLab(c,{orderId:order.id,restaurantId:merchant,storeId:store,branchId:branch});
+   if(evidence.availableMinor!=='0'||evidence.financialWrites!==false||evidence.remoteStripeTestCertified!==false)pendingSampleNeedsReview++;
+   else if(evidence.state==='fence_only')pendingSampleFenceOnly++;
+   else if(evidence.state==='awaiting_provider')pendingSampleAwaitingProvider++;
+   else if(evidence.state==='confirmed_waiting_compensation')pendingSampleConfirmedWaitingCompensation++;
+   else pendingSampleNeedsReview++;
+  }catch{pendingSampleNeedsReview++;}
+ }
  // A stable before/after read is not an atomic cross-database snapshot.
- if(await link()!==merchant||!isDeepStrictEqual(await snapshot(),first)||!isDeepStrictEqual(await scopedOrders(),orders)||!isDeepStrictEqual(await recentRefunds(),refunds))
+ if(await link()!==merchant||!isDeepStrictEqual(await snapshot(),first)||!isDeepStrictEqual(await scopedOrders(),orders)||!isDeepStrictEqual(await recentRefunds(),refunds)||!isDeepStrictEqual(await recentPendingRefunds(),pendingRefunds))
   throw new IntegrationError('M11_CRECE_WALLET_RECONCILIATION_CHANGED');
  admitted(host);
  const outsideScope=cashOutsideScope+dineInOutsideScope+otherOutsideScope;
  return Object.freeze({
-  state:needsReview||refundSampleNeedsReview?'needs_review':outsideScope?'partial_scope':!ids.length?(refunds.length?'recent_refund_sample_matched':'no_recent_movements'):refundMatched||refunds.length?'recent_wallet_sample_matched':'recent_hosted_sample_matched',
+  state:needsReview||refundSampleNeedsReview||pendingSampleNeedsReview||pendingSampleConfirmedWaitingCompensation?'needs_review':pendingRefunds.length?'refunds_pending':outsideScope?'partial_scope':!ids.length?(refunds.length?'recent_refund_sample_matched':'no_recent_movements'):refundMatched||refunds.length?'recent_wallet_sample_matched':'recent_hosted_sample_matched',
   sampledMovements:first.statement.entries.length,sampledOrders:ids.length,matched,hostedFoodMatched,dineInMatched,refundMatched,hostedRefundMatched,offlineRefundMatched,needsReview,
   cashOutsideScope,dineInOutsideScope,otherOutsideScope,hasMore:first.statement.hasMore,
   refundSampledOrders:Math.min(refunds.length,25),refundSampleHasMore:refunds.length>25,refundSamplePostedMatched,refundSampleUnpostedMatched,refundSampleNeedsReview,
   refundSampleLimit:25,
+  pendingSampledOrders:Math.min(pendingRefunds.length,25),pendingSampleHasMore:pendingRefunds.length>25,pendingSampleFenceOnly,pendingSampleAwaitingProvider,pendingSampleConfirmedWaitingCompensation,pendingSampleNeedsReview,pendingSampleLimit:25,
   sampleLimit:25,source:'M3_M8_LOCAL_TEST_EVIDENCE' as const,
   crossDatabaseAtomic:false as const,completeReconciliation:false as const,remoteStripeTestCertified:false as const,
   bankReconciled:false as const,availableMinor:'0' as const,withdrawalsAuthorized:false as const,
