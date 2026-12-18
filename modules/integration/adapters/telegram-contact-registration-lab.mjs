@@ -104,6 +104,10 @@ export function createTelegramContactRegistrationLab(config){
    });
   },
   async consume(update){
+   // Default synthetic pilot rejects non-fixture contacts even without a pending request.
+   // Validate the private allowlisted sender first; the opted-in path still requires the
+   // current consent-bound request and self-contact proof before any binding.
+   if(!realContacts){sender(update);enforceContactScope(update?.message?.contact?.phone_number);}
    return tx(update,async(c,host,subject,consentDigest,now)=>{
     const prior=(await c.query('SELECT * FROM tala_integration_v2.telegram_contact_receipts WHERE bot_id=$1 AND update_id=$2',[botId,update.update_id])).rows[0];
     const pending=(await c.query('SELECT * FROM tala_integration_v2.telegram_contact_requests WHERE bot_id=$1 AND subject_hash=$2',[botId,subject])).rows[0];
