@@ -6,3 +6,6 @@ Private Node HTTP route `reports/branch`, typed client and signed-owner bridge c
 
 ## Increment 2 — source consistency
 A second read derives daily aggregates independently from M10's ingestion journal (issuer checked at ingestion). Every day, counter, amount and issuer must agree with the canonical report; otherwise no report or CSV is returned. A deliberate synthetic rollup discrepancy test demonstrates that consistent-but-wrong derived summaries are rejected, then restores the disposable test row. This does not establish upstream delivery completeness or M3/M8 financial reconciliation. CI pending; no Telegram runtime changes or public release.
+
+## Increment 3 — owner browser report panel
+The private branch panel implements inclusive UTC date range, exact branch/period binding, source flags, BigInt aggregation and centavo display, exact regenerated CSV comparison, read-only selectable CSV and clearing stale results on failure. Synthetic browser test covers range rejection, verified output and corrupted CSV. The report button requires a server-advertised `reportAvailable:true` capability; it stays hidden until the actual runtime action, private HTTP allowlist and analytics pool are wired and validated. No actual file download, Stripe reconciliation or mobile acceptance yet. CI pending.
