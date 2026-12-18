@@ -1082,7 +1082,8 @@ export function createCreceEnrollmentLab(config:Config){
    configCheck(config);
    const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
    await grant(config,actor,'crece.draft.read',storeId);
-   return readCreceBranchOverviewLab(config,input);
+   const result=await readCreceBranchOverviewLab(config,input);
+   return {...result,reportAvailable:Boolean(config.analyticsPool&&process.env.NODE_ENV==='test'&&process.env.CORE_V2_INTEGRATION_RUNTIME==='isolated-lab'&&process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='false'&&process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED==='false'&&process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED==='false')};
   },
   readOwnerBranchReport:async(input:{sessionToken:string;storeId:string;branchId:string;from:string;to:string})=>{
    configCheck(config);
