@@ -86,6 +86,11 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    if((await gate.readMyStatus(scope)).status!=='approved')return denied();
    return gate.adjustOwnerBranchStock({...scope,branchId:validUuid(payload.branchId),variantId:validUuid(payload.variantId),operationId:validUuid(payload.operationId),delta:payload.delta,reason:payload.reason});
   },
+  async branchWallet(initData:unknown,payload:unknown){
+   if(!exact(payload,['branchId'])||typeof payload.branchId!=='string')return denied();
+   const scope=await owner(initData);
+   return gate.readOwnerBranchWallet({...scope,branchId:validUuid(payload.branchId)});
+  },
   async branchReport(initData:unknown,payload:unknown){
    if(!exact(payload,['branchId','from','to'])||typeof payload.branchId!=='string'||typeof payload.from!=='string'||typeof payload.to!=='string')return denied();
    const scope=await owner(initData);
