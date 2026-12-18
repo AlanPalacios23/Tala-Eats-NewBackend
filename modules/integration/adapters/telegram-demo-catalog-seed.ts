@@ -8,7 +8,7 @@ import {linkM6VariantToM1Catalog,previewLinkedM6M1Pickup,type CatalogLabConfig} 
 
 const menu=[
  ['Tacos al pastor','Tacos de asada','Tacos de birria','Quesadilla','Torta ahogada','Burrito de pollo','Hamburguesa','Pizza individual','Pozole rojo','Ensalada de pollo'],
- ['Tacos','Tortas','Burritos','Quesadillas','Hamburguesas','Pizza','Pozole','Birria','Pollo','Ensaladas']
+ ['Tacos','Tacos','Tacos','Quesadillas','Tortas','Burritos','Hamburguesas','Pizza','Pozole','Ensaladas']
 ] as const;
 export async function seedTelegramDemoCatalog(env:NodeJS.ProcessEnv){
  if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_SEED_APPROVAL!=='I_APPROVE_DISPOSABLE_TELEGRAM_CATALOG_SEED')throw Error('TELEGRAM_SEED_DISABLED');
