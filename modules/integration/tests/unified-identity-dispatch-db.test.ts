@@ -713,9 +713,29 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
   const previousHostedApproval=process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL;
   try{
    process.env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL='I_APPROVE_ISOLATED_DINE_IN_CONFIGURED_HOSTED_ONLY';
+   const {inspectPendingCreceRefundWalletLab}=await import('../adapters/crece-wallet-pending-refund-audit-lab.js');
+   const {auditCreceBranchWalletLab}=await import('../adapters/crece-wallet-reconciliation-lab.js');
+   const pendingAuditScope={...scope,orderId:refundOrder.orderId,restaurantId};
+   // Stop after the real M1 fence, before the first M8 refund request.
+   const {reserveStripeTestRefundFence}=await import('../../../src/modules/orders/cancel.ts');
+   const {m1OutboxEventUuid}=await import('../adapters/pickup-lifecycle-lab.js');
+   const {createHash}=await import('node:crypto');
+   const operationId=m1OutboxEventUuid(createHash('sha256').update('full-stripe-test-cancel|'+refundOrder.intentId).digest('hex'));
+   await reserveStripeTestRefundFence(ordersPool,{orderId:refundOrder.orderId,buyerId,paymentId:refundOrder.paymentId,operationId,amountCents:refundTotal});
+   assert.equal((await inspectPendingCreceRefundWalletLab(config,pendingAuditScope)).state,'fence_only');
+   const fencedSample=await auditCreceBranchWalletLab(config,{authenticated:true,canAuditHeldFinance:true},scope);
+   assert.ok(fencedSample.pendingSampleFenceOnly>=1);
+   assert.equal(refundPosts,0);
    const pendingRefund=await requestFullStripeTestCancellation(config,refundTransport,refundHost,refundOrder.intentId);
    const repeatedRefund=await requestFullStripeTestCancellation(config,refundTransport,refundHost,refundOrder.intentId);
    assert.equal(repeatedRefund.refundId,pendingRefund.refundId);assert.equal(refundPosts,1);
+
+   const waiting=await inspectPendingCreceRefundWalletLab(config,pendingAuditScope);
+   assert.equal(waiting.state,'awaiting_provider');assert.equal(waiting.completeReconciliation,false);assert.equal(waiting.financialWrites,false);
+   const waitingSample=await auditCreceBranchWalletLab(config,{authenticated:true,canAuditHeldFinance:true},scope);
+   assert.ok(waitingSample.pendingSampleAwaitingProvider>=1);
+   assert.ok(['refunds_pending','needs_review'].includes(waitingSample.state));
+   await assert.rejects(inspectPendingCreceRefundWalletLab(config,{...pendingAuditScope,branchId:uid()}),/PENDING_REFUND_AUDIT_DENIED/);
    const fencedOrder=(await merchant.listDineInKitchenOrders(kitchenInput)).orders.find(x=>x.orderId===refundOrder.orderId);
    assert.ok(fencedOrder);
    await assert.rejects(merchant.advanceDineInKitchenOrder({...command,orderId:refundOrder.orderId,expectedVersion:fencedOrder.version,operationId:uid()}),denied('M11_MERCHANT_REFUND_IN_PROGRESS'));
@@ -725,6 +745,10 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    await assert.rejects(ingestM8StripeTestWebhook(paymentsPool,secret,refundEvent.raw,'invalid'));
    await ingestM8StripeTestWebhook(paymentsPool,secret,refundEvent.raw,refundEvent.signature);
    await ingestM8StripeTestWebhook(paymentsPool,secret,refundEvent.raw,refundEvent.signature);
+   const confirmedPending=await inspectPendingCreceRefundWalletLab(config,pendingAuditScope);
+   assert.equal(confirmedPending.state,'confirmed_waiting_compensation');
+   const confirmedSample=await auditCreceBranchWalletLab(config,{authenticated:true,canAuditHeldFinance:true},scope);
+   assert.equal(confirmedSample.state,'needs_review');assert.ok(confirmedSample.pendingSampleConfirmedWaitingCompensation>=1);
    // Interrupt only M6's release transaction, after the real M1 refund commit.
    const interruptedStock=new Proxy(restaurantsPool,{get(target,key){
     if(key==='connect')return async()=>{
@@ -743,7 +767,6 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
    assert.deepEqual(await refundStock(),{m1:beforeRefund.m1,m6:beforeRefund.m6-1});
    assert.equal((await inspectM6StockHold(restaurantsPool,refundOrder.intentId))?.state,'confirmed');
    const {auditCompletedUnpostedRefundWalletLab}=await import('../adapters/crece-wallet-refund-audit-lab.js');
-   const {auditCreceBranchWalletLab}=await import('../adapters/crece-wallet-reconciliation-lab.js');
    const refundAuditScope={...scope,orderId:refundOrder.orderId,restaurantId};
    await assert.rejects(auditCompletedUnpostedRefundWalletLab(config,refundAuditScope),/REFUND_AUDIT_DENIED/);
    const incomplete=await auditCreceBranchWalletLab(config,{authenticated:true,canAuditHeldFinance:true},scope);
@@ -763,6 +786,8 @@ test('unified M4/M1/M6/M11 identity bridge uses authorized merchant and driver a
     assert.equal(proof.status,'FULL_UNPOSTED_REFUND_INTERNAL_AUDIT_PASS');assert.equal(proof.source,'hosted_test');assert.equal(proof.allocation,'never_posted');assert.equal(proof.availableMinor,'0');
     const sample=await auditCreceBranchWalletLab(readonlyAudit,{authenticated:true,canAuditHeldFinance:true},scope);
     assert.ok(sample.refundSampleUnpostedMatched>=1);assert.equal(sample.completeReconciliation,false);
+    assert.ok(sample.pendingSampleConfirmedWaitingCompensation<confirmedSample.pendingSampleConfirmedWaitingCompensation);
+    await assert.rejects(inspectPendingCreceRefundWalletLab(readonlyAudit,pendingAuditScope),/PENDING_REFUND_AUDIT_DENIED/);
     assert.ok(!JSON.stringify(sample).includes(refundOrder.orderId));
     await assert.rejects(auditCompletedUnpostedRefundWalletLab(readonlyAudit,{...refundAuditScope,branchId:uid()}),/REFUND_AUDIT_DENIED/);
     assert.equal((await financePool.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[refundOrder.orderId])).rowCount,0);
