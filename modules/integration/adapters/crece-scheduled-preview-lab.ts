@@ -1,12 +1,12 @@
 /** Read-only scheduled pickup planning from persisted Crece/M6 rules.
  * No booking or stock reservation; capacity is configured, not available.
  */
-import type {Pool} from 'pg';
+import type {Pool,PoolClient} from 'pg';
 import {IntegrationError,validUuid} from '../src/events.js';
 import {normalizeCreceDraft} from './crece-future-contracts.js';
 const fail=(code:string):never=>{throw new IntegrationError(code);};
 export async function previewCreceScheduledPickupLab(config:{integrationPool:Pool;restaurantsPool:Pool},
- input:{storeId:string;branchId:string;draftId:string;revision:number;pickupAt:string}){
+ input:{storeId:string;branchId:string;draftId:string;revision:number;pickupAt:string},reader?:PoolClient){
  if(process.env.NODE_ENV==='production'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||
     process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='true')return fail('M11_CRECE_COMMERCIAL_DISABLED');
  const storeId=validUuid(input.storeId),branchId=validUuid(input.branchId),draftId=validUuid(input.draftId);
@@ -14,11 +14,12 @@ export async function previewCreceScheduledPickupLab(config:{integrationPool:Poo
     typeof input.pickupAt!=='string'||!/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/.test(input.pickupAt)||
     !Number.isFinite(Date.parse(input.pickupAt))||new Date(input.pickupAt).toISOString()!==input.pickupAt)
   return fail('M11_CRECE_SCHEDULE_INPUT_INVALID');
- const [i,r]=await Promise.all([config.integrationPool.query<{db:string}>('SELECT current_database() AS db'),
+ const integration=reader??config.integrationPool;
+ const [i,r]=await Promise.all([integration.query<{db:string}>('SELECT current_database() AS db'),
   config.restaurantsPool.query<{db:string}>('SELECT current_database() AS db')]);
  if(i.rows[0]?.db!=='tala_integration_v2_test'||r.rows[0]?.db!=='tala_restaurants_v2_test')
   return fail('M11_CRECE_LAB_ONLY');
- const draft=await config.integrationPool.query<{revision:number;proposal:unknown}>(
+ const draft=await integration.query<{revision:number;proposal:unknown}>(
   'SELECT v.revision,v.proposal FROM tala_integration_v2.crece_feature_drafts d '+
   'JOIN tala_integration_v2.crece_feature_draft_versions v ON v.draft_id=d.id '+
   "WHERE d.id=$1::uuid AND d.store_id=$2::uuid AND d.feature_id='programados' "+

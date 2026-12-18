@@ -262,6 +262,24 @@ async function lockApprovedPublication(c:PoolClient,storeId:string){
  if(row.rowCount!==1)throw new IntegrationError('M11_CRECE_PUBLICATION_NOT_APPROVED');
  return row.rows[0]!.application_id;
 }
+function scheduledCapacityLab(config:Config){
+ configCheck(config);
+ if(process.env.NODE_ENV!=='test'||process.env.TALA_CRECE_SCHEDULED_CAPACITY_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_SCHEDULED_CAPACITY_ONLY'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw new IntegrationError('M11_CRECE_SCHEDULED_CAPACITY_DISABLED');
+}
+type CapacityRow={hold_id:string;store_id:string;branch_id:string;customer_ref:string;draft_id:string;revision:number;prep_starts_at:Date;pickup_at:Date;expires_at:Date;configured_capacity:number;cancelled:boolean;expired:boolean};
+async function capacityRead(c:PoolClient,holdId:string){
+ return (await c.query<CapacityRow>(
+  'SELECT h.*,h.expires_at<=clock_timestamp() AS expired,EXISTS(SELECT 1 FROM tala_integration_v2.crece_scheduled_capacity_cancellations x WHERE x.hold_id=h.hold_id) AS cancelled FROM tala_integration_v2.crece_scheduled_capacity_holds h WHERE h.hold_id=$1',[holdId])).rows[0];
+}
+function capacityView(row:CapacityRow,replayed=false){
+ const status=row.cancelled?'cancelled' as const:row.expired?'expired' as const:'held' as const;
+ return {holdId:row.hold_id,status,storeId:row.store_id,branchId:row.branch_id,prepStartsAt:row.prep_starts_at.toISOString(),pickupAt:row.pickup_at.toISOString(),expiresAt:row.expires_at.toISOString(),configuredMaxConcurrent:row.configured_capacity,capacityHeld:status==='held',replayed,stockReserved:false as const,bookingCreated:false as const,paymentCreated:false as const,commercialReady:false as const};
+}
+async function capacityCustomer(config:Config,sessionToken:string){
+ scheduledCapacityLab(config);
+ await Promise.all([correctDb(config.usersPool,'tala_users_v2_test'),correctDb(config.restaurantsPool,'tala_restaurants_v2_test')]);
+ return authenticated(config,sessionToken,['customer']);
+}
 export function createCreceEnrollmentLab(config:Config){
  configCheck(config);
  return Object.freeze({
@@ -980,6 +998,64 @@ export function createCreceEnrollmentLab(config:Config){
    if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
    await grant(config,actor,'crece.draft.read',storeId);
    return previewCreceScheduledPickupLab(config,input);
+  },
+  holdScheduledPickup:async(input:{sessionToken:string;storeId:string;branchId:string;draftId:string;revision:number;pickupAt:string;holdId:string})=>{
+   const actor=await capacityCustomer(config,input.sessionToken);
+   const storeId=validUuid(input.storeId),branchId=validUuid(input.branchId),draftId=validUuid(input.draftId),holdId=validUuid(input.holdId);
+   if(!Number.isSafeInteger(input.revision)||input.revision<1||input.revision>100||typeof input.pickupAt!=='string'||!/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/.test(input.pickupAt)||!Number.isFinite(Date.parse(input.pickupAt))||new Date(input.pickupAt).toISOString()!==input.pickupAt)throw new IntegrationError('M11_CRECE_SCHEDULE_INPUT_INVALID');
+   return tx(config.integrationPool,async c=>{
+    // Lock operation, current proposal, then the specific branch. Draft edits
+    // share the existing proposal lock; capacity is serialized across revisions.
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['crece.scheduled.operation|'+holdId]);
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['crece.draft|'+storeId+'|programados']);
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['crece.scheduled.branch|'+storeId+'|'+branchId]);
+    const old=await capacityRead(c,holdId);
+    if(old){
+     if(old.customer_ref!==actor||old.store_id!==storeId||old.branch_id!==branchId||old.draft_id!==draftId||old.revision!==input.revision||old.pickup_at.toISOString()!==input.pickupAt)throw new IntegrationError('M11_CRECE_SCHEDULED_CAPACITY_CONFLICT');
+     return capacityView(old,true);
+    }
+    const eligible=await c.query("SELECT 1 FROM tala_integration_v2.crece_founder_interest i JOIN tala_integration_v2.crece_founder_reviews r USING(application_id) JOIN tala_integration_v2.crece_founder_consents x USING(application_id) WHERE i.m6_store_id=$1 AND r.decision='approved'",[storeId]);
+    if(eligible.rowCount!==1)throw new IntegrationError('M11_CRECE_SCHEDULED_NOT_APPROVED');
+    const plan=await previewCreceScheduledPickupLab(config,{storeId,branchId,draftId,revision:input.revision,pickupAt:input.pickupAt},c);
+    const active=await c.query("SELECT 1 FROM tala_integration_v2.crece_scheduled_capacity_holds h WHERE h.store_id=$1 AND h.branch_id=$2 AND h.customer_ref=$3 AND h.expires_at>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_scheduled_capacity_cancellations x WHERE x.hold_id=h.hold_id) LIMIT 1",[storeId,branchId,actor]);
+    if(active.rowCount)throw new IntegrationError('M11_CRECE_SCHEDULED_CUSTOMER_ALREADY_HELD');
+    // Check peak simultaneous occupancy rather than counting unrelated
+    // overlaps. Endpoints are inclusive, matching the current M6 preview.
+    const peak=(await c.query<{peak:number}>(
+     "WITH active AS (SELECT prep_starts_at,pickup_at FROM tala_integration_v2.crece_scheduled_capacity_holds h WHERE h.store_id=$1 AND h.branch_id=$2 AND h.expires_at>clock_timestamp() AND h.prep_starts_at<=$4 AND h.pickup_at>=$3 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_scheduled_capacity_cancellations x WHERE x.hold_id=h.hold_id)), points AS (SELECT $3::timestamptz AS at UNION SELECT prep_starts_at FROM active WHERE prep_starts_at>=$3) SELECT COALESCE(max((SELECT count(*) FROM active a WHERE a.prep_starts_at<=p.at AND a.pickup_at>=p.at)),0)::int AS peak FROM points p",[storeId,branchId,plan.prepStartsAt,plan.pickupAt])).rows[0]?.peak;
+    if(peak===undefined||peak>=plan.configuredMaxConcurrent)throw new IntegrationError('M11_CRECE_SCHEDULED_CAPACITY_FULL');
+    if(await authenticated(config,input.sessionToken,['customer'])!==actor)throw new IntegrationError('M11_CRECE_SESSION_OR_ROLE_DENIED');
+    scheduledCapacityLab(config);
+    const inserted=await c.query("WITH stamp AS (SELECT clock_timestamp() AS at) INSERT INTO tala_integration_v2.crece_scheduled_capacity_holds(hold_id,store_id,branch_id,customer_ref,draft_id,revision,prep_starts_at,pickup_at,configured_capacity,created_at,expires_at) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,at,LEAST(at+interval '10 minutes',$7::timestamptz) FROM stamp WHERE at<$7::timestamptz",[holdId,storeId,branchId,actor,draftId,input.revision,plan.prepStartsAt,plan.pickupAt,plan.configuredMaxConcurrent]);
+    if(inserted.rowCount!==1)throw new IntegrationError('M11_CRECE_SCHEDULE_NOTICE_INVALID');
+    const row=await capacityRead(c,holdId);
+    if(!row)throw new IntegrationError('M11_CRECE_SCHEDULED_CAPACITY_UNAVAILABLE');
+    return capacityView(row);
+   });
+  },
+  readScheduledPickupHold:async(input:{sessionToken:string;holdId:string})=>{
+   const actor=await capacityCustomer(config,input.sessionToken),holdId=validUuid(input.holdId);
+   return tx(config.integrationPool,async c=>{
+    const row=await capacityRead(c,holdId);
+    if(!row||row.customer_ref!==actor)throw new IntegrationError('M11_CRECE_SCHEDULED_HOLD_NOT_FOUND');
+    if(await authenticated(config,input.sessionToken,['customer'])!==actor)throw new IntegrationError('M11_CRECE_SESSION_OR_ROLE_DENIED');
+    scheduledCapacityLab(config);
+    return capacityView(row);
+   },true);
+  },
+  cancelScheduledPickupHold:async(input:{sessionToken:string;holdId:string})=>{
+   const actor=await capacityCustomer(config,input.sessionToken),holdId=validUuid(input.holdId);
+   return tx(config.integrationPool,async c=>{
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['crece.scheduled.operation|'+holdId]);
+    const row=await capacityRead(c,holdId);
+    if(!row||row.customer_ref!==actor)throw new IntegrationError('M11_CRECE_SCHEDULED_HOLD_NOT_FOUND');
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['crece.scheduled.branch|'+row.store_id+'|'+row.branch_id]);
+    if(row.cancelled||row.expired)return capacityView(row,true);
+    if(await authenticated(config,input.sessionToken,['customer'])!==actor)throw new IntegrationError('M11_CRECE_SESSION_OR_ROLE_DENIED');
+    scheduledCapacityLab(config);
+    await c.query('INSERT INTO tala_integration_v2.crece_scheduled_capacity_cancellations(hold_id) VALUES($1)',[holdId]);
+    return capacityView({...row,cancelled:true});
+   });
   },
   setOwnerCatalogPrice:async(input:{sessionToken:string;storeId:string;variantId:string;expectedVersion:number;priceCents:number})=>{
    const scope=await catalogWriteOwner(config,input,'merchant.catalog.price.write');

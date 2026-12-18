@@ -24,6 +24,9 @@ const routes:Readonly<Record<string,Route>>=Object.freeze({
  '/v1/integration/crece/assistance/respond':{method:'respondToAssistance',required:['storeId','requestId','operationId','decision'],optional:['note']},
  '/v1/integration/crece/advanced/combo':{method:'previewCombo',required:['storeId','branchId','draftId','revision','quantity']},
  '/v1/integration/crece/advanced/scheduled':{method:'previewScheduledPickup',required:['storeId','branchId','draftId','revision','pickupAt']},
+ '/v1/integration/crece/advanced/scheduled/hold':{method:'holdScheduledPickup',required:['storeId','branchId','draftId','revision','pickupAt','holdId']},
+ '/v1/integration/crece/advanced/scheduled/hold/read':{method:'readScheduledPickupHold',required:['holdId']},
+ '/v1/integration/crece/advanced/scheduled/hold/cancel':{method:'cancelScheduledPickupHold',required:['holdId']},
  '/v1/integration/crece/catalog/price':{method:'setOwnerCatalogPrice',required:['storeId','variantId','expectedVersion','priceCents']},
  '/v1/integration/crece/catalog/stock':{method:'adjustOwnerCatalogStock',required:['storeId','variantId','operationId','delta','reason']},
  '/v1/integration/crece/catalog/branch-schedule':{method:'readOwnerBranchSchedule',required:['storeId','branchId']},
@@ -115,7 +118,8 @@ function errorStatus(code:string){
  if(['M11_MERCHANT_SESSION_REQUIRED','M11_MERCHANT_OWNER_REQUIRED','M11_MERCHANT_MEMBERSHIP_REQUIRED','M11_MERCHANT_BRANCH_NOT_LINKED','M11_IDENTITY_LINK_REVOKED','M11_IDENTITY_LINK_NOT_FOUND'].includes(code))return 403;
  if(code==='M11_CRECE_SESSION_OR_ROLE_DENIED'||code==='M11_CRECE_CORPORATE_ACCESS_DENIED')return 403;
  if(code==='M11_CRECE_OWNER_REQUIRED'||code==='M11_CRECE_M9_DENIED'||code==='M11_CRECE_BRANCH_ACCESS_DENIED')return 403;
- if(code==='M11_CRECE_PUBLICATION_NOT_APPROVED')return 403;
+ if(code==='M11_CRECE_PUBLICATION_NOT_APPROVED'||code==='M11_CRECE_SCHEDULED_NOT_APPROVED')return 403;
+ if(code==='M11_CRECE_SCHEDULED_CAPACITY_FULL'||code==='M11_CRECE_SCHEDULE_BRANCH_UNAVAILABLE')return 409;
  if(code==='M11_CRECE_PUBLICATION_NOT_READY')return 409;
  if(code.endsWith('_NOT_FOUND'))return 404;
  if(code==='M11_CRECE_HTTP_BODY_TOO_LARGE')return 413;

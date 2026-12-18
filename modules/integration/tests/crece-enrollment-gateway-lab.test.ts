@@ -833,6 +833,43 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
     assert.equal((await gate.revokeOwnerCatalog(command)).replayed,true);
     await assert.rejects(gate.resolvePublishedCatalog(viewer),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
     await assert.rejects(gate.publishOwnerCatalog(command),isErr('M11_CRECE_PUBLICATION_CONFLICT'));
+    // Real capacity holds on the existing M4/M6/M11 scope: one seat at a
+    // time, no stock or payment changes. A cancelled/expired seat is reusable.
+    const allDay=Array.from({length:7},(_,weekday)=>({weekday,closed:false,intervals:[{openMinute:0,closeMinute:1440}]}));
+    const scheduleBefore=await approvedBridge.branchSchedule('approved-owner',{branchId:north.id});
+    await approvedBridge.saveBranchSchedule('approved-owner',{branchId:north.id,expectedVersion:scheduleBefore.version,days:allDay});
+    const schedDrafts=await gate.listMyFutureDrafts({sessionToken:ownerOfWin.session,storeId:approvedStore});
+    const draftOld=schedDrafts.find(x=>x.featureId==='programados');
+    const draft=await gate.saveFutureDraft({sessionToken:ownerOfWin.session,storeId:approvedStore,operationId:uid(),featureId:'programados',expectedRevision:draftOld?.revision??0,proposal:{prepMinutes:10,leadHours:1,maxConcurrent:1}});
+    const pickupAt=new Date(Math.ceil((Date.now()+2*3600000)/60000)*60000).toISOString();
+    const common={storeId:approvedStore,branchId:north.id,draftId:draft.draftId,revision:draft.revision,pickupAt};
+    const customerTwo=await account(usersPool,'customer');
+    const requestA={...common,holdId:uid()},requestB={...common,holdId:uid()},expiredId=uid();
+    const priorCapacity=process.env.TALA_CRECE_SCHEDULED_CAPACITY_APPROVAL;
+    try{
+     delete process.env.TALA_CRECE_SCHEDULED_CAPACITY_APPROVAL;
+     await assert.rejects(publicationClient.call('holdScheduledPickup',stranger.session,requestA),isErr('M11_CRECE_SCHEDULED_CAPACITY_DISABLED'));
+     process.env.TALA_CRECE_SCHEDULED_CAPACITY_APPROVAL='I_APPROVE_ISOLATED_CRECE_SCHEDULED_CAPACITY_ONLY';
+     await integrationPool.query("INSERT INTO tala_integration_v2.crece_scheduled_capacity_holds(hold_id,store_id,branch_id,customer_ref,draft_id,revision,prep_starts_at,pickup_at,configured_capacity,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7::timestamptz-interval '10 minutes',$7,1,clock_timestamp()-interval '11 minutes',clock_timestamp()-interval '2 minutes')",[expiredId,approvedStore,north.id,stranger.id,draft.draftId,draft.revision,pickupAt]);
+     assert.equal((await publicationClient.call('readScheduledPickupHold',stranger.session,{holdId:expiredId})).status,'expired');
+     await assert.rejects(publicationClient.call('holdScheduledPickup',ownerOfWin.session,requestA),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
+     const outcomes=await Promise.allSettled([publicationClient.call('holdScheduledPickup',stranger.session,requestA),publicationClient.call('holdScheduledPickup',customerTwo.session,requestB)]);
+     assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);
+     const rejected=outcomes.find(x=>x.status==='rejected');
+     assert.ok(rejected&&isErr('M11_CRECE_SCHEDULED_CAPACITY_FULL')(rejected.reason));
+     const firstWon=outcomes[0]?.status==='fulfilled',win=firstWon?requestA:requestB,lose=firstWon?requestB:requestA,winSession=firstWon?stranger.session:customerTwo.session,loseSession=firstWon?customerTwo.session:stranger.session;
+     const held=await publicationClient.call('readScheduledPickupHold',winSession,{holdId:win.holdId});
+     assert.equal(held.status,'held');assert.equal(held.capacityHeld,true);assert.equal(held.stockReserved,false);assert.equal(held.paymentCreated,false);assert.equal(held.bookingCreated,false);
+     assert.equal((await publicationClient.call('holdScheduledPickup',winSession,win)).replayed,true);
+     await assert.rejects(publicationClient.call('readScheduledPickupHold',loseSession,{holdId:win.holdId}),isErr('M11_CRECE_SCHEDULED_HOLD_NOT_FOUND'));
+     await assert.rejects(publicationClient.call('cancelScheduledPickupHold',loseSession,{holdId:win.holdId}),isErr('M11_CRECE_SCHEDULED_HOLD_NOT_FOUND'));
+     assert.equal((await publicationClient.call('cancelScheduledPickupHold',winSession,{holdId:win.holdId})).status,'cancelled');
+     assert.equal((await publicationClient.call('holdScheduledPickup',winSession,win)).status,'cancelled');
+     assert.equal((await publicationClient.call('holdScheduledPickup',loseSession,lose)).status,'held');
+     assert.equal((await publicationClient.call('cancelScheduledPickupHold',loseSession,{holdId:lose.holdId})).status,'cancelled');
+     const history=await integrationPool.query("SELECT count(*)::int AS n FROM tala_integration_v2.crece_scheduled_capacity_holds WHERE hold_id=ANY($1::uuid[])",[[expiredId,requestA.holdId,requestB.holdId]]);
+     assert.equal(history.rows[0]?.n,3);
+    }finally{if(priorCapacity===undefined)delete process.env.TALA_CRECE_SCHEDULED_CAPACITY_APPROVAL;else process.env.TALA_CRECE_SCHEDULED_CAPACITY_APPROVAL=priorCapacity;}
     const next={...command,publicationId:uid()};
     await approvedBridge.publishCatalog('approved-owner',{publicationId:next.publicationId,expectedVersion:next.expectedVersion});
     assert.equal((await approvedBridge.profile('approved-owner',{})).isolatedPublication?.activePublicationId,next.publicationId);
