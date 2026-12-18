@@ -18,6 +18,7 @@ const PATHS={
  listAdminAssistance:'assistance/admin/list',reviewAssistance:'assistance/admin/review',
  remediateAssistance:'assistance/admin/remediate',respondToRemediation:'assistance/remediation/respond',
  respondToAssistance:'assistance/respond',previewCombo:'advanced/combo',
+ holdScheduledPickup:'advanced/scheduled/hold',readScheduledPickupHold:'advanced/scheduled/hold/read',cancelScheduledPickupHold:'advanced/scheduled/hold/cancel',
  previewScheduledPickup:'advanced/scheduled',readBranchOverview:'advanced/branches',readOwnerCatalog:'catalog/owner',setOwnerCatalogPrice:'catalog/price',adjustOwnerCatalogStock:'catalog/stock',readOwnerBranchStock:'catalog/branch-stock',readOwnerBranchSchedule:'catalog/branch-schedule',setOwnerBranchSchedule:'catalog/branch-schedule/set',setOwnerBranchActive:'catalog/branch-active',readOwnerBranchClosures:'catalog/branch-closures',readOwnerProfile:'profile/owner',previewOwnerPublicCatalog:'profile/catalog-preview',updateOwnerProfile:'profile/owner/update',createOwnerBranchClosure:'catalog/branch-closures/create',cancelOwnerBranchClosure:'catalog/branch-closures/cancel',adjustOwnerBranchStock:'catalog/branch-stock/adjust',readOwnerBranchReport:'reports/branch',readOwnerBranchWallet:'wallet/branch',previewQuality:'advanced/quality',
  publishOwnerCatalog:'profile/catalog/publish',revokeOwnerCatalog:'profile/catalog/revoke',resolvePublishedCatalog:'profile/catalog/resolve',
  readCouponRules:'advanced/coupons',readCampaigns:'advanced/campaigns',readMyLoyalty:'advanced/loyalty',
