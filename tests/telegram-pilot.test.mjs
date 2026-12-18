@@ -2322,7 +2322,7 @@ test('Crece report screen validates daily totals, exact CSV and source status be
   assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);let result;
   if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
   else if(p.action==='list-assistance')result=[];
-  else if(p.action==='branch-overview')result={commercialReady:false,financialWrites:false,capacityConfirmed:false,sharedStockIsNotAdditive:true,nextCursor:null,branches:[{branchId,name:'Centro',city:'Tala',version:1,active:true,reason:'OPEN',open:true,pickupAvailable:true,deliveryAvailable:false,catalog:counts}]};
+  else if(p.action==='branch-overview')result={commercialReady:false,financialWrites:false,capacityConfirmed:false,sharedStockIsNotAdditive:true,reportAvailable:true,nextCursor:null,branches:[{branchId,name:'Centro',city:'Tala',version:1,active:true,reason:'OPEN',open:true,pickupAvailable:true,deliveryAvailable:false,catalog:counts}]};
   else if(p.action==='branch-report'){
    requests++;
    assert.deepEqual(p.body,{branchId,from:'2026-01-01',to:'2026-01-01'});
