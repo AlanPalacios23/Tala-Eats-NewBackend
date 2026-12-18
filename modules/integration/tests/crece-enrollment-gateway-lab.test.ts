@@ -1002,11 +1002,16 @@ test('RC22 quality reads signed immutable M10 evidence; no badge without timing 
    const range={branchId:b.id,from:at.slice(0,10),to:at.slice(0,10)};
    const reportBridge=createCreceOwnerBridgeLab(reportGate,async proof=>({role:'merchant',sessionToken:proof==='owner'?owner.session:stranger.session,storeId}),reportFlags);
    const report=await reportBridge.branchReport('owner',range);
-   assert.equal(report.source,'M10');assert.equal(report.derivedNotLedger,true);assert.equal(report.sourceCompletenessVerified,false);
+   assert.equal(report.source,'M10');assert.equal(report.derivedNotLedger,true);assert.equal(report.sourceCompletenessVerified,false);assert.equal(report.ingestedEventsMatch,true);
    assert.equal(report.totals.ordersCompleted,'11');assert.equal(report.totals.ordersCanceled,'1');assert.equal(report.totals.deliveriesCompleted,'10');assert.equal(report.totals.orderGmvCents,'110000');
    assert.equal(report.days.length,1);assert.equal(report.csv.split('\r\n').length,3);
    assert.ok(report.csv.includes(range.from+',11,1,10,0,0,110000,0,0,0'));
    assert.ok(!JSON.stringify(report).includes(merchantId));assert.ok(!report.csv.includes(owner.email));
+   // Synthetic corruption of a derived rollup only; never touch the signed event journal.
+   await analyticsPool.query('UPDATE tala_analytics_v2.daily_merchant_metrics SET orders_completed=orders_completed+1 WHERE merchant_id=$1 AND event_day=$2::date',[merchantId,range.from]);
+   try{await assert.rejects(reportBridge.branchReport('owner',range),isErr('M11_CRECE_REPORT_SOURCE_DRIFT'));}
+   finally{await analyticsPool.query('UPDATE tala_analytics_v2.daily_merchant_metrics SET orders_completed=orders_completed-1 WHERE merchant_id=$1 AND event_day=$2::date',[merchantId,range.from]);}
+   assert.equal((await reportBridge.branchReport('owner',range)).ingestedEventsMatch,true);
    await assert.rejects(reportBridge.branchReport('stranger',range),isErr('M11_CRECE_OWNER_REQUIRED'));
    await assert.rejects(reportBridge.branchReport('owner',{...range,branchId:uid()}),isErr('M11_CRECE_REPORT_BRANCH_NOT_LINKED'));
    await assert.rejects(reportBridge.branchReport('owner',{...range,from:'2026-02-30'}),isErr('M11_CRECE_REPORT_RANGE_INVALID'));
