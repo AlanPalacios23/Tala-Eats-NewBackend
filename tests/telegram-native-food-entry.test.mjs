@@ -354,7 +354,7 @@ test('Food delivery previews only owned versioned synthetic destinations and nev
  await entry.handle(update('pedir a domicilio'),port,session);assert.equal(session.nativeFoodMode,'delivery');
  const shown=await entry.handle(update('Mis domicilios'),port,session);
  assert.match(shown.text,/DEMO Centro/);assert.doesNotMatch(shown.text,/44444444|native-token/);
- const code=shown.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];
+ const code=session.nativeFoodBasket.deliveryPlaces.key;
  const cmd='cotizar domicilio 1 '+code;
  const before=structuredClone(session);
  const quoted=await entry.handle(update(cmd),port,session);
@@ -384,7 +384,7 @@ test('native Food confirms only a current signed delivery quote and discards it 
  const deliveryPreview={places:async token=>{assert.equal(token,'native-token');return [{...place,version}];},quote:async(token,input)=>{quotes++;return response(token,input);},confirm:async(token,input,r)=>{confirms++;assert.deepEqual(r,proof);return {...response(token,input),estimateConfirmed:true,...(mismatch?{review:{...proof,signature:'c'.repeat(64)}}:{})};}};
  const entry=createNativeFoodEntry({env,allowed,deliveryPreview,registration:{withCustomer:async(u,work)=>work('native-token')}});
  const session={role:'customer',onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'customer'},nativeFoodMode:'delivery',nativeFoodBasket:{catalogCart:[{...offer,quantity:2}]}};
- const select=async()=>{const shown=await entry.handle(update('Mis domicilios'),port,session);const code=shown.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];return entry.handle(update('cotizar domicilio 1 '+code),port,session);};
+ const select=async()=>{const shown=await entry.handle(update('Mis domicilios'),port,session);const code=session.nativeFoodBasket.deliveryPlaces.key;return entry.handle(update('cotizar domicilio 1 '+code),port,session);};
  assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/Primero cotiza/);assert.equal(confirms,0);
  const quote=await select();assert.match(quote.text,/Cotización firmada vigente/);assert.doesNotMatch(quote.text,/b{64}|native-token/);
  assert.equal(session.nativeFoodBasket.deliveryReview.status,'reviewed');
@@ -451,7 +451,7 @@ test('Food distance quote checks tariff arithmetic and version before signing co
  };
  const delivery={places:async()=>[place],quote:async()=>response(),confirm:async()=>({...response(),estimateConfirmed:true})};
  const shown=await nativeFoodDeliveryReply('Mis domicilios',basket,delivery);
- const code=shown.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1],cmd='cotizar domicilio 1 '+code;
+ const code=basket.deliveryPlaces.key,cmd='cotizar domicilio 1 '+code;
  const reviewed=await nativeFoodDeliveryReply(cmd,basket,delivery);
  assert.match(reviewed.text,/\$240\.25 MXN/);assert.match(reviewed.text,/1\.25 km/);assert.match(reviewed.text,/No es una ruta vial/);
  assert.equal(basket.deliveryReview.tariffVersion,version);
@@ -521,7 +521,7 @@ test('native Food delivery stages M12 options and signs the complete customized 
  assert.match((await entry.handle(update('guardar personalización 1 '+code+' cantidad 2 opciones 1'),port,session)).text,/Guardé 2/);
  assert.equal(session.nativeFoodBasket.catalogCustomBasket[0].quantity,2);
  const list=await entry.handle(update('Mis domicilios'),port,session);
- const placeCode=list.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];
+ const placeCode=session.nativeFoodBasket.deliveryPlaces.key;
  const cmd='cotizar domicilio 1 '+placeCode;
  const reviewed=await entry.handle(update(cmd),port,session);
  assert.match(reviewed.text,/\$274\.40 MXN/);assert.match(reviewed.text,/firmada vigente/);
@@ -572,7 +572,7 @@ test('native Food configured delivery checkout requires confirmed full basket an
  assert.match((await entry.handle(update('guardar personalización 1 '+code+' cantidad 2 opciones 1'),port,session)).text,/Guardé 2/);
  assert.equal(session.nativeFoodBasket.catalogCustomBasket[0].quantity,2);
  const list=await entry.handle(update('Mis domicilios'),port,session);
- const placeCode=list.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];
+ const placeCode=session.nativeFoodBasket.deliveryPlaces.key;
  const cmd='cotizar domicilio 1 '+placeCode;
  const reviewed=await entry.handle(update(cmd),port,session);
  assert.match(reviewed.text,/\$270\.40 MXN/);
@@ -654,7 +654,7 @@ test('native delivery chat requires confirmed distance quote and recovers one pe
  const entry=createNativeFoodEntry({env:config,allowed,registration,deliveryPreview,deliveryCheckout});
  assert.match((await entry.handle(update('Recuperar pago'),port,session)).text,/No encontré/);
  assert.match((await entry.handle(update('Pagar'),port,session)).text,/Primero cotiza/);
- const list=await entry.handle(update('Mis domicilios'),port,session),cmd='cotizar domicilio 1 '+list.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];
+ const list=await entry.handle(update('Mis domicilios'),port,session),cmd='cotizar domicilio 1 '+session.nativeFoodBasket.deliveryPlaces.key;
  await entry.handle(update(cmd),port,session);
  assert.match((await entry.handle(update('Pagar'),port,session)).text,/Primero cotiza/);
  assert.match((await entry.handle(update('confirmar envío'),port,session)).text,/Pagar/);
@@ -698,7 +698,7 @@ test('native delivery tip is explicit, changes invalidate review and full gratui
  assert.match((await entry.handle(update('Propina 10'),port,session)).text,/íntegra para tu repartidor/);
  assert.equal(session.nativeFoodBasket.deliveryTipMinor,'1000');
  assert.match((await entry.handle(update('Pagar'),port,session)).text,/Primero cotiza/);
- const list=await entry.handle(update('Mis domicilios'),port,session),cmd='cotizar domicilio 1 '+list.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];
+ const list=await entry.handle(update('Mis domicilios'),port,session),cmd='cotizar domicilio 1 '+session.nativeFoodBasket.deliveryPlaces.key;
  assert.match((await entry.handle(update(cmd),port,session)).text,/Propina al repartidor: \$10\.00/);
  assert.match((await entry.handle(update('Sin propina'),port,session)).text,/Quité/);
  assert.equal(session.nativeFoodBasket.deliveryReview,undefined);
@@ -769,7 +769,7 @@ test('native delivery coupon uses signed net amount, invalidates changed code an
  assert.throws(()=>createNativeFoodEntry({env:{...config,TALA_HOSTED_NATIVE_DELIVERY_COUPON_ISSUANCE_APPROVAL:undefined},allowed,registration,deliveryPreview,deliveryCheckout}),/DELIVERY_COUPON_CHAT_DISABLED/);
  const entry=createNativeFoodEntry({env:config,allowed,registration,deliveryPreview,deliveryCheckout});
  assert.match((await entry.handle(update('Aplicar cupón LAB10'),port,session)).text,/Anoté el cupón LAB10/);
- const list=await entry.handle(update('Mis domicilios'),port,session),cmd='cotizar domicilio 1 '+list.text.match(/cotizar domicilio 1 ([a-f0-9]{12})/)[1];
+ const list=await entry.handle(update('Mis domicilios'),port,session),cmd='cotizar domicilio 1 '+session.nativeFoodBasket.deliveryPlaces.key;
  tamper=true;assert.match((await entry.handle(update(cmd),port,session)).text,/No pude verificar/);
  assert.equal(session.nativeFoodBasket.deliveryReview,undefined);tamper=false;
  const reviewed=await entry.handle(update(cmd),port,session);assert.match(reviewed.text,/Descuento LAB10: -\$7\.00/);assert.match(reviewed.text,/\$102\.90/);
@@ -1014,3 +1014,4 @@ test('P6.5 exact SHA and distinct six CI workflows are mandatory; offline eviden
 
 // RC2: live pilot natural order wording and safe catalog selection regression.
 import './telegram-native-food-natural-selection.test.mjs';
+
