@@ -1815,8 +1815,10 @@ test('Crece owner HTTP is private, consent scoped, and rejects forged authority'
  const allowed=new Set([String(id)]),s={onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'}};
  const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL:'I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY',TALA_TELEGRAM_CRECE_OWNER_APPROVAL:'I_APPROVE_ISOLATED_TELEGRAM_CRECE_OWNER_ONLY'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
- let calls=0,authorized=true,role='merchant',revokeAtExecution=false;
- const port={authorize:async(_proof,r)=>authorized&&r==='merchant',run:async()=>({}),runCreceOwner:async(_proof,action,body)=>{calls++;return {action,body};}};
+ let calls=0,authorized=true,role='merchant',revokeAtExecution=false,walletAttached=false,revokeWalletOnRead=false;
+ const port={authorize:async(_proof,r)=>authorized&&r==='merchant',run:async()=>({}),
+  creceWalletEnabled:()=>walletAttached,
+  runCreceOwner:async(_proof,action,body)=>{calls++;if(action==='branch-wallet'&&revokeWalletOnRead)walletAttached=false;return {action,body,...(action==='branch-overview'&&walletAttached?{walletAvailable:true}:{})};}};
  const server=createMiniAppServer({token,allowed,state:{get:()=>({...s,onboarding:{...s.onboarding,role}})},serialize:async fn=>{if(revokeAtExecution)authorized=false;return fn();},independentOperator:{port,origin}});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  try{
@@ -1875,7 +1877,23 @@ test('Crece owner HTTP is private, consent scoped, and rejects forged authority'
    }
    assert.equal(calls,before+1,action+' exact dispatch only');
   }
-  const acceptedCalls=calls;assert.equal(acceptedCalls,24);
+  assert.equal(calls,24);
+  const walletInput={action:'branch-wallet',body:{branchId:resourceId}};
+  assert.equal((await send(p,walletInput)).status,403);assert.equal(calls,24);
+  walletAttached=true;
+  assert.deepEqual((await send(p,{action:'branch-overview',body:{afterBranchId:null}})).body.result.walletAvailable,true);
+  for(const extra of ['storeId','actorId','sessionToken','orderId','amount','availableMinor'])
+   assert.equal((await send(p,{...walletInput,body:{...walletInput.body,[extra]:'forged'}})).status,400);
+  assert.equal((await send(p,{...walletInput,body:{}})).status,400);
+  assert.equal((await send(p,walletInput,'https://wrong.example')).status,403);
+  assert.equal((await send(p,{...walletInput,initData:'forged'})).status,401);
+  role='driver';assert.equal((await send(p,walletInput)).status,403);role='merchant';
+  assert.equal(calls,25);
+  assert.deepEqual((await send(p,walletInput)).body,{result:walletInput,testOnly:true,commercialReady:false});
+  revokeWalletOnRead=true;assert.equal((await send(p,walletInput)).status,403);
+  assert.equal((await send(p,walletInput)).status,403);
+  assert.equal(calls,27);
+  const acceptedCalls=calls;
   revokeAtExecution=true;assert.equal((await send(p,input)).status,403);
   assert.equal(calls,acceptedCalls);revokeAtExecution=false;authorized=true;
   process.env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL='disabled';

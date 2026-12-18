@@ -5,6 +5,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,createHmac} from 'node:crypto';
 import {verifyInitData} from '../../../src/modules/telegram/miniapp-auth.mjs';
+import {inspectCreceWalletHost} from './crece-wallet-host-preflight.mjs';
 const deny=()=>{throw Error('TELEGRAM_INDEPENDENT_OPERATOR_DENIED');};
 const hex=/^[a-f0-9]{64}$/,uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export async function readReviewedOperatorManifest(env){
@@ -84,6 +85,12 @@ export async function createReviewedOperatorLoginPort(env,config,data){
  // Only short-lived credential-mode sessions may execute Crece owner operations.
  const creceApproval='I_APPROVE_ISOLATED_TELEGRAM_CRECE_OWNER_ONLY';
  let creceOwner;
+ // A host must have attached the already verified TEST M3 pool at startup.
+ // Recheck the flags on every action; approval alone cannot attach a pool.
+ const creceWalletEnabled=()=>{
+  try{guard();return config.creceWalletAttached===true&&Boolean(config.financePool&&config.creceOwnerGateway)&&inspectCreceWalletHost(env).configurationValid;}
+  catch{return false;}
+ };
  if(config.creceOwnerGateway!==undefined||env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==undefined){
   if(!config.creceOwnerGateway||env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL!==creceApproval)deny();
   const {createCreceOwnerBridgeLab}=await import('./crece-owner-bridge-lab.ts');
@@ -107,7 +114,16 @@ export async function createReviewedOperatorLoginPort(env,config,data){
     case 'assistance-timeline':return bridge.assistanceTimeline(initData,payload);
     case 'respond-assistance':return bridge.respondAssistance(initData,payload);
     case 'respond-remediation':return bridge.respondRemediation(initData,payload);
-    case 'branch-overview':return bridge.branchOverview(initData,payload);
+    case 'branch-overview':{
+     const result=await bridge.branchOverview(initData,payload);
+     return {...result,walletAvailable:creceWalletEnabled()};
+    }
+    case 'branch-wallet':{
+     if(!creceWalletEnabled())return deny();
+     const result=await bridge.branchWallet(initData,payload);
+     if(!creceWalletEnabled())return deny();
+     return result;
+    }
     case 'catalog-details':return bridge.catalogDetails(initData,payload);
     case 'catalog-price':return bridge.catalogPrice(initData,payload);
     case 'catalog-stock':return bridge.catalogStock(initData,payload);
@@ -127,7 +143,7 @@ export async function createReviewedOperatorLoginPort(env,config,data){
    }
   };
  }
- return Object.freeze({...(creceOwner?{runCreceOwner:creceOwner}:{}),photoEnabled:Boolean(c.photoRoot&&env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL==='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY'&&env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL==='I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY'&&env.TALA_TELEGRAM_MEDIA_APPROVAL==='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'),
+ return Object.freeze({...(creceOwner?{runCreceOwner:creceOwner,creceWalletEnabled}:{}),photoEnabled:Boolean(c.photoRoot&&env.TALA_TELEGRAM_MERCHANT_PHOTO_APPROVAL==='I_APPROVE_SYNTHETIC_MERCHANT_PHOTO_UI_ONLY'&&env.TALA_TELEGRAM_PHOTO_UPLOAD_APPROVAL==='I_APPROVE_SYNTHETIC_LOCAL_M6_PNG_UPLOAD_ONLY'&&env.TALA_TELEGRAM_MEDIA_APPROVAL==='I_APPROVE_VERIFIED_LOCAL_M6_PHOTOS_ONLY'),
   async canLogin(initData,role){try{subject(initData,role);await requireTelegramRoleConsentLab(c,initData,role);return true;}catch{return false;}},
   async canEnroll(initData,role){try{const {entry}=subject(initData,role);if(!enrollmentEnabled||entry.enrollmentAllowed!==true)return false;await requireTelegramRoleConsentLab(c,initData,role);return true;}catch{return false;}},
   async login(initData,role,input,enroll=false){
