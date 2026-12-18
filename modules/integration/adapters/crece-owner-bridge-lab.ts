@@ -106,7 +106,18 @@ export function createCreceOwnerBridgeLab(gate:Gate,resolve:Resolver,env:NodeJS.
    const scope=await owner(initData);
    const result=await gate.readOwnerProfile(scope);
    const editable=env.TALA_CRECE_PROFILE_WRITE_APPROVAL==='I_APPROVE_ISOLATED_CRECE_PROFILE_ONLY'&&(await gate.readMyStatus(scope)).status==='approved';
-   return {...result,editable};
+   const {isolatedPublication,...profile}=result;
+   return {...profile,editable,...(env.TALA_CRECE_PUBLICATION_APPROVAL==='I_APPROVE_ISOLATED_CRECE_PUBLICATION_ONLY'&&isolatedPublication?{isolatedPublication}:{})};
+  },
+  async publishCatalog(initData:unknown,payload:unknown){
+   if(env.TALA_CRECE_PUBLICATION_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_PUBLICATION_ONLY'||!exact(payload,['publicationId','expectedVersion'])||typeof payload.publicationId!=='string'||typeof payload.expectedVersion!=='number'||!Number.isSafeInteger(payload.expectedVersion)||payload.expectedVersion<1)return denied();
+   const scope=await owner(initData);
+   return gate.publishOwnerCatalog({...scope,publicationId:validUuid(payload.publicationId),expectedVersion:payload.expectedVersion});
+  },
+  async revokeCatalog(initData:unknown,payload:unknown){
+   if(env.TALA_CRECE_PUBLICATION_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_PUBLICATION_ONLY'||!exact(payload,['publicationId'])||typeof payload.publicationId!=='string')return denied();
+   const scope=await owner(initData);
+   return gate.revokeOwnerCatalog({...scope,publicationId:validUuid(payload.publicationId)});
   },
   async saveProfile(initData:unknown,payload:unknown){
    if(env.TALA_CRECE_PROFILE_WRITE_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_PROFILE_ONLY'||!exact(payload,['expectedVersion','name','description'])||typeof payload.expectedVersion!=='number'||!Number.isSafeInteger(payload.expectedVersion)||payload.expectedVersion<1||typeof payload.name!=='string'||typeof payload.description!=='string')return denied();

@@ -1813,7 +1813,7 @@ test('C1.5 merchant explores all three services conversationally before explicit
 test('Crece owner HTTP is private, consent scoped, and rejects forged authority',async()=>{
  const {request}=await import('node:http'),token='synthetic-token',id=123456789,origin='https://telegram.example.test';
  const allowed=new Set([String(id)]),s={onboarding:{version:POLICY_VERSION,acceptedAt:Date.now(),role:'merchant'}};
- const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL:'I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY',TALA_TELEGRAM_CRECE_OWNER_APPROVAL:'I_APPROVE_ISOLATED_TELEGRAM_CRECE_OWNER_ONLY'};
+ const flags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL:'I_APPROVE_ISOLATED_INDEPENDENT_FOOD_OPERATOR_ONLY',TALA_TELEGRAM_CRECE_OWNER_APPROVAL:'I_APPROVE_ISOLATED_TELEGRAM_CRECE_OWNER_ONLY',TALA_CRECE_PUBLICATION_APPROVAL:'disabled'};
  const prior=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  let calls=0,authorized=true,role='merchant',revokeAtExecution=false,walletAttached=false,revokeWalletOnRead=false;
  const port={authorize:async(_proof,r)=>authorized&&r==='merchant',run:async()=>({}),
@@ -1893,6 +1893,18 @@ test('Crece owner HTTP is private, consent scoped, and rejects forged authority'
   revokeWalletOnRead=true;assert.equal((await send(p,walletInput)).status,403);
   assert.equal((await send(p,walletInput)).status,403);
   assert.equal(calls,27);
+  const pub={action:'catalog-publish',body:{publicationId:resourceId,expectedVersion:1}},rev={action:'catalog-revoke',body:{publicationId:resourceId}};
+  const beforePublication=calls;
+  assert.equal((await send(p,pub)).status,403);
+  assert.equal(calls,beforePublication);
+  process.env.TALA_CRECE_PUBLICATION_APPROVAL='I_APPROVE_ISOLATED_CRECE_PUBLICATION_ONLY';
+  for(const command of [pub,rev]){
+   assert.equal((await send(p,{...command,body:{...command.body,storeId:resourceId}})).status,400);
+   assert.equal((await send(p,{...command,body:{}})).status,400);
+   role='driver';assert.equal((await send(p,command)).status,403);role='merchant';
+   assert.deepEqual((await send(p,command)).body.result,command);
+  }
+  assert.equal(calls,beforePublication+2);
   const acceptedCalls=calls;
   revokeAtExecution=true;assert.equal((await send(p,input)).status,403);
   assert.equal(calls,acceptedCalls);revokeAtExecution=false;authorized=true;
@@ -2284,7 +2296,7 @@ test('Crece closure editor converts local times, retries exact command and cance
 });
 
 
-test('Crece private profile editor requires confirmation and never offers publication',async()=>{
+test('Crece private profile editor requires confirmation and supports only approved isolated catalog publication',async()=>{
  const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
  const {runInNewContext}=await import('node:vm');
  class Element{
@@ -2293,21 +2305,27 @@ test('Crece private profile editor requires confirmation and never offers public
   replaceChildren(){this.children=[];}
   setAttribute(){}
  }
+ const publicationId='11111111-1111-4111-8111-111111111111';let publicationAllowed=false,activePublicationId=null;
  const requests=[];let confirmed=false,editable=true,name='Restaurante de prueba',description='Original',version=1;
  const fetch=async(path,options)=>{
   assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);requests.push(p);let result;
   if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
   else if(p.action==='list-assistance')result=[];
-  else if(p.action==='owner-profile')result={name,description,slug:'restaurante-prueba',kind:'restaurant',status:'draft',version,editable,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false};
+  else if(p.action==='owner-profile')result={name,description,slug:'restaurante-prueba',kind:'restaurant',status:publicationAllowed?'ready':'draft',version,editable,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false,...(publicationAllowed?{isolatedPublication:{activePublicationId,profileVersion:activePublicationId?version:null,current:!!activePublicationId}}:{})};
   else if(p.action==='public-catalog-preview')result={profileVersion:version,publicationPreflight:{blockers:['STORE_NOT_READY'],basicContentReady:false,publicationAuthorized:false,atomicSnapshotVerified:false},name,description,currency:'MXN',products:[{name:'Tacos',description:'Orden',category:'Comida',variants:[{name:'Individual',priceMinor:'4900'}],variantsTruncated:false}],nextCursor:null,sourceMayBeTruncated:false,availabilityConfirmed:false,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false};
   else if(p.action==='owner-profile-save'){
    assert.deepEqual(p.body,{expectedVersion:1,name:'Restaurante actualizado',description:'Nueva descripción'});name=p.body.name;description=p.body.description;version++;
    result={version,testOnly:true,commercialReady:false,publicPublished:false};
+  }else if(p.action==='catalog-publish'){
+   assert.deepEqual(p.body,{publicationId,expectedVersion:version});activePublicationId=publicationId;
+   throw Error('lost response after commit');
+  }else if(p.action==='catalog-revoke'){
+   assert.deepEqual(p.body,{publicationId});activePublicationId=null;result={revoked:true,publicPublished:false};
   }else throw Error('unexpected');
   return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
  };
  const window={},root=new Element('main');
- runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout,confirm:()=>confirmed});
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout,crypto:{randomUUID:()=>publicationId},confirm:()=>confirmed});
  window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
  await new Promise(resolve=>setImmediate(resolve));
  const detail=root.children[0].children[2],find=label=>detail.children.find(x=>x.textContent===label);
@@ -2322,6 +2340,11 @@ test('Crece private profile editor requires confirmation and never offers public
  await find('Vista previa para clientes').onclick();assert.ok(find(name));assert.equal(find('Publicar perfil'),undefined);
  assert.ok(find('Preparación del perfil comercial'));assert.ok(find('Completa la configuración operativa de tu restaurante.'));
  assert.ok(detail.children.find(x=>x.tag==='article').children.some(x=>x.textContent.includes('49.00')));
+ await find('Volver al perfil').onclick();assert.equal(find('Habilitar catálogo de prueba'),undefined);
+ publicationAllowed=true;await find('Volver a mis solicitudes').onclick();await find('Mi perfil comercial').onclick();
+ confirmed=false;await find('Habilitar catálogo de prueba').onclick();assert.equal(activePublicationId,null);
+ confirmed=true;await find('Habilitar catálogo de prueba').onclick();assert.equal(activePublicationId,publicationId);assert.ok(find('Revocar catálogo de prueba'));assert.equal(find('Habilitar catálogo de prueba'),undefined);
+ await find('Revocar catálogo de prueba').onclick();assert.equal(activePublicationId,null);assert.ok(find('Habilitar catálogo de prueba'));
 });
 
 test('Crece report screen validates daily totals, exact CSV and source status before exposing text',async()=>{
