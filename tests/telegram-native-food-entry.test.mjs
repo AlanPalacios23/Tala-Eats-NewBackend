@@ -1011,3 +1011,6 @@ test('P6.5 exact SHA and distinct six CI workflows are mandatory; offline eviden
  const failed=auditReleaseEvidence(sha,{...ci,runs:ci.runs.map((v,i)=>i===0?{...v,conclusion:'failure'}:v)},remote);
  assert.equal(failed.ciRecordedPass,5);assert.equal(failed.decision,'NO_GO');assert.equal(failed.reviewReady,false);
 });
+
+// RC2: live pilot natural order wording and safe catalog selection regression.
+import './telegram-native-food-natural-selection.test.mjs';
