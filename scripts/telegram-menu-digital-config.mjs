@@ -159,10 +159,11 @@ export const FOOD_MENU_FLAGS=Object.freeze({
 });
 export const FOOD_MENU_DATABASES=Object.freeze({TELEGRAM_NATIVE_FOOD_LOCATIONS_DB_URL:'tala_locations_v2_test',TELEGRAM_NATIVE_DELIVERY_NOTIFICATIONS_DB_URL:'tala_notifications_v2_test',TELEGRAM_NATIVE_DELIVERY_ANALYTICS_DB_URL:'tala_analytics_v2_test'});
 export const isFoodMenuProfile=env=>Boolean(env.TALA_TELEGRAM_INDEPENDENT_FOOD_OPERATOR_APPROVAL||env.TALA_TELEGRAM_INDEPENDENT_OPERATOR_LOGIN_APPROVAL||env.TALA_TELEGRAM_INDEPENDENT_OPERATOR_ENROLL_APPROVAL||env.TELEGRAM_INDEPENDENT_OPERATOR_TOTP_KEY||env.TELEGRAM_INDEPENDENT_OPERATOR_KEY||env.TELEGRAM_INDEPENDENT_OPERATOR_MANIFEST_SHA256)||Object.keys(env).some(k=>/^(?:TALA_TELEGRAM_NATIVE_FOOD_|TALA_NATIVE_FOOD_|TALA_NATIVE_DELIVERY_COUPON_|TALA_HOSTED_NATIVE_DELIVERY_)/.test(k)&&Boolean(env[k]));
-export const requiresReviewedPrivateStart=env=>Boolean(env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL||env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL||isFoodMenuProfile(env));
+export const requiresReviewedPrivateStart=env=>Boolean(env.TALA_TELEGRAM_PRIVATE_REAL_CONTACT_APPROVAL||env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL||env.TALA_DINE_IN_CONFIGURED_HOSTED_APPROVAL||isFoodMenuProfile(env));
 export function inspectMenuDigitalConfig(env){
  const food=isFoodMenuProfile(env),flags=food?{...MENU_DIGITAL_FLAGS,...FOOD_MENU_FLAGS}:MENU_DIGITAL_FLAGS;
  const checks=Object.entries(flags).map(([key,value])=>({key,status:env[key]===value?'MATCH':env[key]?'INVALID':'MISSING'}));
+ if(env.TALA_TELEGRAM_PRIVATE_REAL_CONTACT_APPROVAL!==undefined)checks.push({key:'TALA_TELEGRAM_PRIVATE_REAL_CONTACT_APPROVAL',status:env.TALA_TELEGRAM_PRIVATE_REAL_CONTACT_APPROVAL==='I_APPROVE_PRIVATE_TESTER_OWN_CONTACT_HMAC_ONLY'?'MATCH':'INVALID'});
  const check=(key,valid)=>{let ok=false;try{ok=Boolean(valid(env[key]));}catch{}checks.push({key,status:ok?'MATCH':env[key]?'INVALID':'MISSING'});};
  for(const [key,db] of Object.entries(food?{...MENU_DIGITAL_DATABASES,...FOOD_MENU_DATABASES}:MENU_DIGITAL_DATABASES))check(key,value=>{const u=new URL(value);return u.protocol==='postgresql:'&&u.hostname==='127.0.0.1'&&u.port==='15465'&&u.pathname==='/'+db&&u.username==='tala_telegram_lab'&&Boolean(u.password)&&!u.search&&!u.hash;});
  for(const key of ['TELEGRAM_NATIVE_PHONE_KEY','TELEGRAM_NATIVE_M4_PEPPER','TELEGRAM_DINE_IN_QR_KEY'])check(key,v=>/^[a-f0-9]{64}$/.test(v??''));
