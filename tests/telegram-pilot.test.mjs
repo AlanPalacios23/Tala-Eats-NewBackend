@@ -2387,7 +2387,7 @@ test('Crece wallet panel only displays verified internal amounts and clears stal
  await find('Consultar menú, stock y horarios').onclick();
  await find('Consultar Wallet',detail.children.find(x=>x.tag==='article')).onclick();
  assert.equal(reads,1);assert.ok(find('Saldo contable pendiente: $66.40 MXN'));assert.ok(find('Disponible para retirar: $0.00 MXN'));assert.equal(find('Retirar'),undefined);
- invalid=true;await find('Actualizar Wallet').onclick();assert.equal(reads,2);assert.equal(detail.children.length,0);
+ invalid=true;await find('Actualizar Wallet').onclick();assert.equal(reads,2);assert.equal(detail.children.length,1);assert.ok(find('Volver a sucursales'));assert.equal(find('Saldo contable pendiente: $66.40 MXN'),undefined);await find('Volver a sucursales').onclick();assert.ok(find('Consultar Wallet',detail.children.find(x=>x.tag==='article')));
 });
 
 test('Crece wallet runtime preflight refuses every missing or unsafe flag and never claims transport availability',async()=>{
