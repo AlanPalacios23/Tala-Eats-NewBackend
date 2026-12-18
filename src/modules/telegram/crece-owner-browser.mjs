@@ -403,6 +403,43 @@ function mountCreceOwner({root,tg}){
   await branches();
   if(feedback.textContent==='Disponibilidad verificada.')feedback.textContent=confirmed?'Cambio registrado. Consulta nuevamente el horario.':'Cambio no confirmado. Consulta el horario actualizado antes de volver a editar.';
  }
+ async function reportEditor(row,range=null){
+  if(busy||!panel.isConnected)return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();
+  const from=node('input'),to=node('input');from.type=to.type='date';
+  const today=new Date().toISOString().slice(0,10);
+  from.value=range?.from??today;to.value=range?.to??today;from.max=to.max=today;
+  from.setAttribute('aria-label','Desde UTC');to.setAttribute('aria-label','Hasta UTC');
+  const day=v=>typeof v==='string'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+  const query=()=>{
+   if(!day(from.value)||!day(to.value)||to.value>today||to.value<from.value||Date.parse(to.value)-Date.parse(from.value)>30*86400000){feedback.textContent='Selecciona hasta 31 días UTC válidos, sin fechas futuras.';return;}
+   return reportEditor(row,{from:from.value,to:to.value});
+  };
+  try{
+   detail.append(node('h3','Reportes · '+row.name),node('p','Periodo UTC. Máximo 31 días.'),from,to,button('Consultar reporte',query),button('Volver a sucursales',()=>branches()));
+   feedback.textContent='Selecciona el periodo.';
+   if(!range)return;
+   const data=await call('branch-report',{branchId:row.branchId,...range});
+   if(!panel.isConnected)return;
+   const fields=['ordersCompleted','ordersCanceled','deliveriesCompleted','paymentsConfirmed','refundsConfirmed','orderGmvCents','paymentsCents','refundsCents','netPaymentFlowCents'];
+   const valid=(v,k)=>typeof v==='string'&&(k==='netPaymentFlowCents'?/^-?[0-9]{1,30}$/:/^[0-9]{1,30}$/).test(v);
+   if(!data||data.branchId!==row.branchId||data.from!==range.from||data.to!==range.to||data.timeZone!=='UTC'||data.currency!=='MXN'||data.source!=='M10'||data.ingestedEventsMatch!==true||data.derivedNotLedger!==true||data.sourceCompletenessVerified!==false||data.commercialReady!==false||data.financialWrites!==false||!Array.isArray(data.days)||data.days.length>31||!data.totals)throw Error('CRECE_UNAVAILABLE');
+   const dates=new Set();
+   for(const d of data.days){
+    if(!d||!day(d.date)||d.date<range.from||d.date>range.to||dates.has(d.date)||fields.some(k=>!valid(d[k],k)))throw Error('CRECE_UNAVAILABLE');
+    dates.add(d.date);
+   }
+   if(fields.some(k=>!valid(data.totals[k],k)||data.days.reduce((n,d)=>n+BigInt(d[k]),0n)!==BigInt(data.totals[k])))throw Error('CRECE_UNAVAILABLE');
+   const csv=['date,'+fields.join(','),...data.days.map(d=>[d.date,...fields.map(k=>d[k])].join(','))].join('\r\n')+'\r\n';
+   if(data.csv!==csv)throw Error('CRECE_UNAVAILABLE');
+   const money=v=>{const n=BigInt(v),abs=n<0n?-n:n;return (n<0n?'-':'')+'$'+(abs/100n).toString()+'.'+(abs%100n).toString().padStart(2,'0')+' MXN';};
+   detail.append(node('p','Datos analíticos M10 consistentes con eventos registrados. No equivalen a saldo del comercio ni a conciliación Stripe. La integridad de eventos de origen no está confirmada.'));
+   detail.append(node('p','Pedidos completados: '+data.totals.ordersCompleted),node('p','Cancelados: '+data.totals.ordersCanceled),node('p','Entregas: '+data.totals.deliveriesCompleted),node('p','Importe de pedidos: '+money(data.totals.orderGmvCents)),node('p','Pagos registrados: '+money(data.totals.paymentsCents)),node('p','Reembolsos registrados: '+money(data.totals.refundsCents)));
+   const csvBox=node('textarea');csvBox.value=csv;csvBox.readOnly=true;csvBox.setAttribute('aria-label','CSV verificado para copiar');detail.append(node('p','CSV de este periodo (centavos MXN). Selecciona y copia el contenido.'),csvBox);
+   feedback.textContent='Reporte verificado.';
+  }catch{if(panel.isConnected)feedback.textContent='No pudimos verificar el reporte para este periodo.';}
+  finally{busy=false;refresh.disabled=false;}
+ }
  async function branches(afterBranchId=null){
   if(busy||!panel.isConnected)return;
   closureKey=null;
@@ -420,6 +457,7 @@ function mountCreceOwner({root,tg}){
     const card=node('article');card.append(node('h3',row.name+' · '+row.city),node('p',reasons[row.reason]),node('p','Recogida: '+(row.pickupAvailable?'Disponible por horario':'No disponible')+' · Entrega: '+(row.deliveryAvailable?'Disponible por horario':'No disponible')));
     for(const [key,label] of Object.entries(counts))card.append(node('p',label+': '+row.catalog[key]));
     if(typeof row.branchId==='string'&&/^[0-9a-f-]{36}$/i.test(row.branchId))card.append(button('Consultar inventario de sucursal',()=>physicalStock(row.branchId)),button('Consultar horarios de sucursal',()=>scheduleEditor(row)),button('Consultar cierres excepcionales',()=>closureEditor(row)));
+    if(data.reportAvailable===true&&typeof row.branchId==='string'&&/^[0-9a-f-]{36}$/i.test(row.branchId))card.append(button('Reportes y CSV',()=>reportEditor(row)));
     detail.append(card);
    }
    detail.append(node('p','El stock compartido no debe sumarse entre sucursales.'));
