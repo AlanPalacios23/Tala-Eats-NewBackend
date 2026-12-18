@@ -2304,6 +2304,8 @@ test('Crece private profile editor requires confirmation and supports only appro
   append(...children){this.children.push(...children);}
   replaceChildren(){this.children=[];}
   setAttribute(){}
+  getContext(kind){if(this.tag!=='canvas'||kind!=='2d')return null;const draws=[];this.draws=draws;return {fillStyle:'',fillRect(x,y,w,h){draws.push([this.fillStyle,x,y,w,h]);}};}
+  toDataURL(){if(this.tag!=='canvas')throw Error('not canvas');return 'data:image/png;base64,TEST';}
  }
  const publicationId='11111111-1111-4111-8111-111111111111';let publicationAllowed=false,activePublicationId=null;
  const requests=[];let confirmed=false,editable=true,name='Restaurante de prueba',description='Original',version=1;
@@ -2344,7 +2346,11 @@ test('Crece private profile editor requires confirmation and supports only appro
  publicationAllowed=true;await find('Volver a mis solicitudes').onclick();await find('Mi perfil comercial').onclick();
  confirmed=false;await find('Habilitar catálogo de prueba').onclick();assert.equal(activePublicationId,null);
  confirmed=true;await find('Habilitar catálogo de prueba').onclick();assert.equal(activePublicationId,publicationId);assert.ok(find('Revocar catálogo de prueba'));assert.equal(find('Habilitar catálogo de prueba'),undefined);assert.ok(detail.children.some(x=>x.tag==='input'&&x.value==='https://t.me/TalaEatsTestBot?start=c1_ERERERERQRGBEREREREREQ'&&x.readOnly===true));
- await find('Revocar catálogo de prueba').onclick();assert.equal(activePublicationId,null);assert.ok(find('Habilitar catálogo de prueba'));
+ const qr=detail.children.find(x=>x.tag==='canvas');assert.ok(qr);assert.equal(qr.width,270);assert.equal(qr.height,270);
+ assert.deepEqual(qr.draws[0],['#fff',0,0,270,270]);
+ assert.ok(qr.draws.slice(1).every(([color,x,y,w,h])=>color==='#000'&&x>=24&&y>=24&&x+w<=246&&y+h<=246));
+ assert.equal(find('Guardar QR PNG').download,'tala-eats-catalogo-test.png');
+ await find('Revocar catálogo de prueba').onclick();assert.equal(activePublicationId,null);assert.ok(find('Habilitar catálogo de prueba'));assert.equal(detail.children.find(x=>x.tag==='canvas'),undefined);
 });
 
 test('Crece report screen validates daily totals, exact CSV and source status before exposing text',async()=>{

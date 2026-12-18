@@ -1,3 +1,4 @@
+import {encodeCreceCatalogQr} from './crece-catalog-qr.mjs';
 // Private owner panel. Never renders unverified approval or stores credentials.
 function mountCreceOwner({root,tg}){
  const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
@@ -244,6 +245,20 @@ function mountCreceOwner({root,tg}){
       if(!p.current||typeof p.startUrl!=='string'||!/^https:\/\/t\.me\/[A-Za-z][A-Za-z0-9_]{4,31}\?start=c1_[A-Za-z0-9_-]{22}$/.test(p.startUrl))throw Error('CRECE_UNAVAILABLE');
       const link=node('input');link.readOnly=true;link.value=p.startUrl;link.setAttribute('aria-label','Enlace privado de catálogo de prueba');
       detail.append(node('p','Comparte este enlace solo con clientes autorizados del piloto.'),link);
+      // Render locally; the existing destination is the only QR payload.
+      const canvas=node('canvas'),ctx=typeof canvas.getContext==='function'?canvas.getContext('2d'):null;
+      if(ctx){
+       const matrix=encodeCreceCatalogQr(p.startUrl),unit=6,quiet=4;
+       canvas.width=canvas.height=(matrix.length+2*quiet)*unit;
+       if(canvas.style){canvas.style.maxWidth='100%';canvas.style.height='auto';}
+       canvas.setAttribute('role','img');canvas.setAttribute('aria-label','QR del catálogo privado de prueba');
+       ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#000';
+       for(let y=0;y<matrix.length;y++)for(let x=0;x<matrix.length;x++)if(matrix[y][x])ctx.fillRect((x+quiet)*unit,(y+quiet)*unit,unit,unit);
+       detail.append(node('h3','QR del catálogo de prueba'),canvas);
+       if(typeof canvas.toDataURL==='function'){
+        const download=node('a','Guardar QR PNG');download.href=canvas.toDataURL('image/png');download.download='tala-eats-catalogo-test.png';download.rel='noopener';detail.append(download);
+       }
+      }
       if(typeof globalThis.navigator?.clipboard?.writeText==='function')detail.append(button('Copiar enlace de prueba',async()=>{
        try{await globalThis.navigator.clipboard.writeText(p.startUrl);if(panel.isConnected)feedback.textContent='Enlace copiado.';}catch{if(panel.isConnected)feedback.textContent='Selecciona y copia el enlace manualmente.';}
       }));
@@ -618,4 +633,4 @@ function mountCreceOwner({root,tg}){
  }
  refresh.onclick=load;panel.append(node('h2','TALA EATS Crece'),feedback,detail,refresh);root.append(panel);void load();
 }
-export const creceOwnerBrowserScript='window.TalaCreceOwner={mount:'+mountCreceOwner.toString()+'};';
+export const creceOwnerBrowserScript='(()=>{const encodeCreceCatalogQr='+encodeCreceCatalogQr.toString()+';window.TalaCreceOwner={mount:'+mountCreceOwner.toString()+'};})();';
