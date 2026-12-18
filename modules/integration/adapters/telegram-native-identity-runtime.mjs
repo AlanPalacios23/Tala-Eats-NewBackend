@@ -1,5 +1,5 @@
 /** Private synthetic chat registration host. Optional loopback Stripe TEST receiver,
- * no real contact collection authorized. Enable only for controlled fixtures.
+ * non-fictional own contacts require a separate reviewed private tester approval.
  */
 import pg from 'pg';
 import {inspectCreceWalletHost} from './crece-wallet-host-preflight.mjs';
@@ -8,9 +8,11 @@ import {createNativeCreceCatalogChat,creceCatalogChatApproved} from '../../../sr
 import {createNativeFoodEntry} from '../../../src/modules/telegram/native-food-entry.mjs';
 import {createTelegramContactRegistrationLab} from './telegram-contact-registration-lab.mjs';
 import {readAuthenticatedProfile} from '../../users/src/auth.ts';
+import {isTypedPhone,privateOwnContactEnabled} from '../../../src/modules/telegram/customer-phone-proof.mjs';
 import {normalizeCustomerText,accountIntent} from '../../../src/modules/telegram/customer-intents.mjs';
 export function nativeIdentityAction(raw){
  if(typeof raw!=='string'||raw.length>500||/[\u0000-\u001f\u007f]/.test(raw))return null;
+ if(isTypedPhone(raw))return 'typed-phone';
  const t=normalizeCustomerText(raw);
  if(t==='cancelar registro')return 'Cancelar registro';
  if(t==='desvincular mi numero')return 'Desvincular mi número';
@@ -25,10 +27,11 @@ export function createNativeIdentityChatHandler(config,port=createTelegramContac
   const action=m.contact?null:nativeIdentityAction(m.text);
   const command=action?{...update,message:{...m,text:action}}:update;
   try{
+   if(action==='typed-phone')return {text:'Por seguridad no puedo vincular números escritos en el chat. Usa Registrar mi cuenta y comparte tu propio contacto desde el botón.',reply_markup:menu};
    if(m.contact){
     const registered=await port.register(update);
     if(!registered.registered)throw Error('TELEGRAM_NATIVE_ACCOUNT_DENIED');
-    return {text:'¡Listo! Tu cuenta de prueba está vinculada a Telegram. Ya puedes identificarte aquí sin contraseña ni correo. No se habilitan compras reales.',reply_markup:{remove_keyboard:true}};
+    return {text:'¡Listo! Tu cuenta de prueba está vinculada a Telegram. Ya puedes identificarte aquí sin contraseña ni correo. No se habilitan compras reales.',reply_markup:config.foodEnabled?{keyboard:[[{text:'Ver restaurantes para recoger'}],[{text:'Pedir a domicilio'}],[{text:'Ver menú'}]],resize_keyboard:true,one_time_keyboard:true}:{remove_keyboard:true}};
    }
    if(action==='Registrar mi cuenta')return (await port.begin(command)).prompt;
    if(action==='Cancelar registro'){await port.cancel(command);return {text:'Registro cancelado. No necesitas compartir tu número.',reply_markup:{remove_keyboard:true}};}
@@ -49,6 +52,7 @@ export function createNativeIdentityChatHandler(config,port=createTelegramContac
 }
 export async function openTelegramNativeIdentityLab(env,{token,allowed,botUsername}){
  if(env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.TALA_TELEGRAM_NATIVE_CHAT_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CHAT_ONLY'||env.TALA_TELEGRAM_CONTACT_REGISTRATION_APPROVAL!=='I_APPROVE_SYNTHETIC_NATIVE_CONTACT_REGISTRATION_ONLY'||env.TALA_TELEGRAM_NATIVE_IDENTITY_APPROVAL!=='I_APPROVE_SYNTHETIC_TELEGRAM_NATIVE_IDENTITY_ONLY'||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_PHONE_KEY??'')||!/^[a-f0-9]{64}$/.test(env.TELEGRAM_NATIVE_M4_PEPPER??''))throw Error('TELEGRAM_NATIVE_CHAT_DISABLED');
+ privateOwnContactEnabled(env);
  const walletPreflight=inspectCreceWalletHost(env);
  nativeDeliveryMaintenanceRequested(env,env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY'&&env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_CONFIGURED_CHECKOUT_ONLY');
  const deliveryRecoveryEnabled=nativeDeliveryRecoveryRequested(env,env.TALA_TELEGRAM_DINE_IN_MENU_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_DINE_IN_MENU_ONLY'&&env.TALA_TELEGRAM_CONFIGURED_CHECKOUT_APPROVAL==='I_APPROVE_ISOLATED_TELEGRAM_CONFIGURED_CHECKOUT_ONLY');
@@ -64,7 +68,7 @@ export async function openTelegramNativeIdentityLab(env,{token,allowed,botUserna
   if(d?.db!==name||d.local!==true)throw Error('TELEGRAM_NATIVE_CHAT_DB_ONLY');return p;
  }
  try{
-  const config={integrationPool:await connect(env.TELEGRAM_STATE_DB_URL,'tala_integration_v2_test'),usersPool:await connect(env.TELEGRAM_DEMO_USERS_DB_URL,'tala_users_v2_test'),ordersPool:await connect(env.TELEGRAM_ORDERS_QUOTE_DB_URL,'tala_core_v2_test'),botToken:token,allowed,phoneKey:Buffer.from(env.TELEGRAM_NATIVE_PHONE_KEY,'hex'),usersPasswordPepper:Buffer.from(env.TELEGRAM_NATIVE_M4_PEPPER,'hex')};
+  const config={integrationPool:await connect(env.TELEGRAM_STATE_DB_URL,'tala_integration_v2_test'),usersPool:await connect(env.TELEGRAM_DEMO_USERS_DB_URL,'tala_users_v2_test'),ordersPool:await connect(env.TELEGRAM_ORDERS_QUOTE_DB_URL,'tala_core_v2_test'),botToken:token,allowed,foodEnabled:Boolean(env.TALA_TELEGRAM_NATIVE_FOOD_APPROVAL),phoneKey:Buffer.from(env.TELEGRAM_NATIVE_PHONE_KEY,'hex'),usersPasswordPepper:Buffer.from(env.TELEGRAM_NATIVE_M4_PEPPER,'hex')};
   const registration=createTelegramContactRegistrationLab(config);
   let customReview;
   const durableCustom=Boolean(env.TALA_TELEGRAM_NATIVE_FOOD_CUSTOM_EVIDENCE_APPROVAL);
