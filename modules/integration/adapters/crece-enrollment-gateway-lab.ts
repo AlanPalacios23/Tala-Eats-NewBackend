@@ -27,6 +27,7 @@ import {recordCreceInterestLab} from './crece-founders-lab.js';
 import {previewCreceComboLab} from './crece-combo-preview-lab.js';
 import {previewCreceScheduledPickupLab} from './crece-scheduled-preview-lab.js';
 import {readCreceBranchOverviewLab} from './crece-branch-overview-lab.js';
+import {readCreceBranchReportLab} from './crece-branch-report-lab.js';
 import {previewCreceQualityLab} from './crece-quality-preview-lab.js';
 import {createCreceCorporateLab} from './crece-corporate-lab.js';
 import {createCreceLoyaltyLab} from './crece-loyalty-lab.js';
@@ -1082,6 +1083,16 @@ export function createCreceEnrollmentLab(config:Config){
    const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
    await grant(config,actor,'crece.draft.read',storeId);
    return readCreceBranchOverviewLab(config,input);
+  },
+  readOwnerBranchReport:async(input:{sessionToken:string;storeId:string;branchId:string;from:string;to:string})=>{
+   configCheck(config);
+   const storeId=validUuid(input.storeId),branchId=validUuid(input.branchId),actor=await authenticated(config,input.sessionToken,['merchant']);
+   if(!config.analyticsPool)throw new IntegrationError('M11_CRECE_REPORT_SOURCE_UNAVAILABLE');
+   await Promise.all([correctDb(config.usersPool,'tala_users_v2_test'),correctDb(config.restaurantsPool,'tala_restaurants_v2_test')]);
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   await grant(config,actor,'crece.draft.read',storeId);
+   return readCreceBranchReportLab({...config,analyticsPool:config.analyticsPool},{actorId:actor,storeId,branchId,from:input.from,to:input.to});
   },
   previewQuality:async(input:{sessionToken:string;storeId:string;branchId:string;draftId:string;revision:number})=>{
    configCheck(config);
