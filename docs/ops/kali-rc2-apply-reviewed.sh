@@ -67,7 +67,13 @@ try{
   ok(changes[domain]?hash(lines.join('\n')+'\n')===changes[domain]:diff==='','SCHEMA_DIFF_NOT_REVIEWED:'+g.db);
   const actual=readFileSync(join(report,g.db+'.actual.sql'),'utf8');
   const present=normalize(execFileSync('/usr/lib/postgresql/18/bin/pg_dump',['--schema-only','--no-owner','--no-privileges','--dbname',g.db],{env:pgEnv,encoding:'utf8',maxBuffer:16*1024*1024}));
-  ok(present===normalize(actual),'LIVE_SCHEMA_CHANGED:'+g.db);
+  const expected=readFileSync(join(report,g.db+'.expected.sql'),'utf8');
+  // pg_restore may flatten associative AND trees; the exact, reviewed diff above
+  // proves that both snapshots are accepted representations of the same schema.
+  if(present!==normalize(actual)&&present!==normalize(expected)){
+   writeFileSync(join(report,g.db+'.live-review.sql'),present,{mode:0o600});
+   throw Error('LIVE_SCHEMA_CHANGED:'+g.db);
+  }
   const evidence={db:g.db,baseline:old,sourceSchemaSha256:hash(actual),referenceSchemaSha256:hash(readFileSync(join(report,g.db+'.expected.sql'))),reviewedDiffSha256:hash(diff),basis:'historical deployed checkout and operator-reported 102 migration baseline; reproduced schema with only reviewed associative AND formatting differences; not an original historical journal',backupManifestSha256:manifestHash};
   g.state='REVIEWED_EXISTING';g.applied=previous.databases.find(x=>x.db===g.db).files;g.evidenceSha256=hash(JSON.stringify(evidence));
   console.log('REVIEWED_BASELINE='+g.db);
