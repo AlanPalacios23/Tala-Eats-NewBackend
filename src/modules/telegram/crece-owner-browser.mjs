@@ -419,10 +419,10 @@ function mountCreceOwner({root,tg}){
    const unsigned=v=>typeof v==='string'&&/^[0-9]{1,30}$/.test(v);
    const signed=v=>typeof v==='string'&&/^-?[0-9]{1,30}$/.test(v);
    const kinds={allocation_held:'Asignación contable',full_held_reversal:'Reversión contable',merchant_cash_remittance:'Remesa contabilizada'};
-   if(!data||data.branchId!==row.branchId||data.currency!=='MXN'||data.source!=='M3'||data.internalAccountingOnly!==true||data.singleSnapshotVerified!==false||data.stripeReconciled!==false||data.withdrawalsAuthorized!==false||data.financialWrites!==false||data.commercialReady!==false||data.availableMinor!=='0'||!unsigned(data.pendingMinor)||typeof data.hasMore!=='boolean'||!Array.isArray(data.entries)||data.entries.length>25)throw Error('CRECE_UNAVAILABLE');
+   if(!data||data.branchId!==row.branchId||data.currency!=='MXN'||data.source!=='M3'||data.internalAccountingOnly!==true||data.singleSnapshotVerified!==true||data.stripeReconciled!==false||data.withdrawalsAuthorized!==false||data.financialWrites!==false||data.commercialReady!==false||data.availableMinor!=='0'||!unsigned(data.pendingMinor)||typeof data.hasMore!=='boolean'||!Array.isArray(data.entries)||data.entries.length>25)throw Error('CRECE_UNAVAILABLE');
    if(data.entries.some(e=>!e||!Object.hasOwn(kinds,e.kind)||!signed(e.pendingDeltaMinor)||typeof e.recordedAt!=='string'||!Number.isFinite(Date.parse(e.recordedAt))))throw Error('CRECE_UNAVAILABLE');
    const money=v=>{const n=BigInt(v),abs=n<0n?-n:n;return (n<0n?'-':'')+'$'+(abs/100n).toString()+'.'+(abs%100n).toString().padStart(2,'0')+' MXN';};
-   detail.append(node('h3','Wallet · '+row.name),node('p','Saldo contable pendiente: '+money(data.pendingMinor)),node('p','Disponible para retirar: $0.00 MXN'),node('p','Prueba de contabilidad interna. No es dinero disponible ni conciliación Stripe. Saldo y movimientos no tienen una instantánea conjunta verificada.'));
+   detail.append(node('h3','Wallet · '+row.name),node('p','Saldo contable pendiente: '+money(data.pendingMinor)),node('p','Disponible para retirar: $0.00 MXN'),node('p','Prueba de contabilidad interna. No es dinero disponible ni conciliación Stripe. Saldo y movimientos consultados en una misma instantánea contable.'));
    detail.append(node('h3','Movimientos recientes'));
    if(!data.entries.length)detail.append(node('p','Sin movimientos registrados.'));
    for(const e of data.entries)detail.append(node('p',kinds[e.kind]+' · '+money(e.pendingDeltaMinor)+' · '+new Date(e.recordedAt).toISOString()));
