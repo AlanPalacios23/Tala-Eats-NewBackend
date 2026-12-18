@@ -2742,6 +2742,30 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
        assert.deepEqual(await physical(f.config,refundItem),{m6:3,m1:3});
        const cancelled=(await cfg.ordersPool.query<{status:string;payment_status:string;events:number}>("SELECT status,payment_status,(SELECT count(*)::int FROM tala_core_v2.outbox WHERE aggregate_id=o.id AND event_type='order.cancelled') AS events FROM tala_core_v2.orders o WHERE id=$1",[refundable.orderId])).rows[0];
        assert.deepEqual(cancelled,{status:'cancelled',payment_status:'refunded',events:1});
+       const {auditCompletedUnpostedRefundWalletLab}=await import('../adapters/crece-wallet-refund-audit-lab.js');
+       const {auditCreceBranchWalletLab}=await import('../adapters/crece-wallet-reconciliation-lab.js');
+       const refundScope={storeId:refundItem.storeId,branchId:refundItem.branchId};
+       const exact={...refundScope,orderId:refundable.orderId,restaurantId:refundItem.restaurantId};
+       const ro=(url:string)=>new pg.Pool({connectionString:url,options:'-c default_transaction_read_only=on',max:2});
+       const auditConfig={ordersPool:ro(urls.orders),restaurantsPool:ro(urls.restaurants),integrationPool:ro(urls.integration),paymentsPool:ro(process.env.PAYMENTS_CI_URL!),financePool:ro(process.env.FINANCE_CI_URL!)};
+       try{
+        const proof=await auditCompletedUnpostedRefundWalletLab(auditConfig,exact);
+        assert.equal(proof.status,'FULL_UNPOSTED_REFUND_INTERNAL_AUDIT_PASS');assert.equal(proof.source,'hosted_test');assert.equal(proof.remoteStripeTestCertified,false);
+        const sample=await auditCreceBranchWalletLab(auditConfig,{authenticated:true,canAuditHeldFinance:true},refundScope);
+        assert.equal(sample.state,'recent_refund_sample_matched');assert.equal(sample.sampledOrders,0);assert.equal(sample.refundSampledOrders,1);assert.equal(sample.refundSampleUnpostedMatched,1);assert.equal(sample.refundSampleNeedsReview,0);
+        assert.equal(sample.availableMinor,'0');assert.equal(sample.completeReconciliation,false);assert.equal(sample.financialWrites,false);
+        await assert.rejects(auditCompletedUnpostedRefundWalletLab(auditConfig,{...exact,restaurantId:id()}),/REFUND_AUDIT_DENIED/);
+        const missing=new Proxy(auditConfig.paymentsPool,{get(target,key){
+         if(key==='query')return async(...args:unknown[])=>{
+          if(typeof args[0]==='string'&&args[0].includes('hosted_test_terminal_evidence'))return {rows:[],rowCount:0};
+          return Reflect.apply(target.query,target,args);
+         };
+         const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
+        }});
+        const unresolved=await auditCreceBranchWalletLab({...auditConfig,paymentsPool:missing},{authenticated:true,canAuditHeldFinance:true},refundScope);
+        assert.equal(unresolved.state,'needs_review');assert.equal(unresolved.refundSampleUnpostedMatched,0);assert.equal(unresolved.refundSampleNeedsReview,1);
+        assert.equal((await auditConfig.financePool.query('SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1',[refundable.orderId])).rowCount,0);
+       }finally{await Promise.all(Object.values(auditConfig).map(p=>p.end()));}
        const {readNativeFoodOrderLab,NATIVE_FOOD_ORDER_READ_APPROVAL}=await import('../adapters/telegram-native-food-order-read-lab.js');
        const readFlag=process.env.TALA_TELEGRAM_NATIVE_FOOD_ORDER_READ_APPROVAL;
        try{

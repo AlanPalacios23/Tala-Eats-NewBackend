@@ -6,7 +6,7 @@ import {validUuid,IntegrationError} from '../src/events.js';
 import {isDeepStrictEqual} from 'node:util';
 import {auditCompletedNativeHostedFoodOrderLab,requireNativeHostedAuditLab,type NativeHostedAuditConfig} from './native-food-hosted-audit-lab.js';
 import {auditCompletedDineInWalletLab} from './dine-in-wallet-audit-lab.js';
-import {auditCompletedCouponRefundWalletLab} from './crece-wallet-refund-audit-lab.js';
+import {auditCompletedCouponRefundWalletLab,auditCompletedUnpostedRefundWalletLab} from './crece-wallet-refund-audit-lab.js';
 // @ts-expect-error M3 native ESM contract.
 import {readMerchantWalletSnapshot} from '../../finance/src/store.mjs';
 // @ts-expect-error M3 native ESM contract.
@@ -55,11 +55,16 @@ export async function auditCreceBranchWalletLab(c:Config,host:Host,input:{storeI
  const scopedOrders=async()=>ids.length?(await c.ordersPool.query<OrderRow>(
   'SELECT id,payment_method,fulfillment,status,payment_status,version::text FROM tala_core_v2.orders WHERE id=ANY($1::uuid[]) AND restaurant_id=$2 ORDER BY id',[ids,merchant])).rows:[];
  const orders=await scopedOrders();
+ // Refunds before held allocation never enter the M3 wallet. Inspect an
+ // independent, bounded branch sample, not a complete refund history.
+ const recentRefunds=async()=>(await c.ordersPool.query<OrderRow>("SELECT id,payment_method,fulfillment,status,payment_status,version::text FROM tala_core_v2.orders WHERE restaurant_id=$1 AND payment_method='stripe' AND status='cancelled' AND payment_status='refunded' ORDER BY updated_at DESC,id LIMIT 26",[merchant])).rows;
+ const refunds=await recentRefunds();
  if(orders.length!==ids.length)return deny();
  const m3=ids.length?await auditInternalLedger(c.financePool,{orderIds:ids,limit:25}) as Audit:null;
  if(m3&&(m3.examined!==ids.length||m3.withdrawalsAuthorized!==false||
     m3.entries.length!==ids.length||ids.some(id=>m3.entries.filter(x=>x.orderId===id).length!==1)||
     m3.entries.some(x=>x.availableMinor!=='0'||!['held_internally_consistent','fully_reversed','needs_review'].includes(x.state))))return deny();
+ const matchedPostedRefunds=new Set<string>();
  let matched=0,hostedFoodMatched=0,dineInMatched=0,refundMatched=0,hostedRefundMatched=0,offlineRefundMatched=0,needsReview=0,cashOutsideScope=0,dineInOutsideScope=0,otherOutsideScope=0;
  for(const order of orders){
   admitted(host);
@@ -70,7 +75,7 @@ export async function auditCreceBranchWalletLab(c:Config,host:Host,input:{storeI
    try{
     const evidence=await auditCompletedCouponRefundWalletLab(c,{orderId:order.id,restaurantId:merchant,storeId:store,branchId:branch});
     if(evidence.status!=='FULL_COUPON_REFUND_INTERNAL_AUDIT_PASS'||evidence.availableMinor!=='0'||evidence.remoteStripeTestCertified!==false)needsReview++;
-    else{matched++;refundMatched++;if(evidence.source==='hosted_test')hostedRefundMatched++;else offlineRefundMatched++;}
+    else{matched++;refundMatched++;matchedPostedRefunds.add(order.id);if(evidence.source==='hosted_test')hostedRefundMatched++;else offlineRefundMatched++;}
    }catch{needsReview++;}
    continue;
   }
@@ -92,15 +97,39 @@ export async function auditCreceBranchWalletLab(c:Config,host:Host,input:{storeI
    else{matched++;hostedFoodMatched++;}
   }catch{needsReview++;} // No source errors, identifiers or credentials returned.
  }
+ // Keep the independent refund sample separate from M3 movement counts.
+ let refundSamplePostedMatched=0,refundSampleUnpostedMatched=0,refundSampleNeedsReview=0;
+ for(const order of refunds.slice(0,25)){
+  admitted(host);
+  try{
+   const id=validUuid(order.id),scope={orderId:id,restaurantId:merchant,storeId:store,branchId:branch};
+   if(ids.includes(id)){
+    if(matchedPostedRefunds.has(id))refundSamplePostedMatched++;else refundSampleNeedsReview++;
+    continue; // Never certify/count the same posted order twice in this sample.
+   }
+   const journal=await c.financePool.query("SELECT 1 FROM tala_finance_v2.journals WHERE order_id=$1",[id]);
+   if(journal.rowCount===1){
+    const evidence=await auditCompletedCouponRefundWalletLab(c,scope);
+    if(evidence.status!=='FULL_COUPON_REFUND_INTERNAL_AUDIT_PASS'||evidence.availableMinor!=='0'||evidence.remoteStripeTestCertified!==false)refundSampleNeedsReview++;
+    else refundSamplePostedMatched++;
+   }else if(journal.rowCount===0){
+    const evidence=await auditCompletedUnpostedRefundWalletLab(c,scope);
+    if(evidence.status!=='FULL_UNPOSTED_REFUND_INTERNAL_AUDIT_PASS'||evidence.availableMinor!=='0'||evidence.remoteStripeTestCertified!==false)refundSampleNeedsReview++;
+    else refundSampleUnpostedMatched++;
+   }else refundSampleNeedsReview++;
+  }catch{refundSampleNeedsReview++;}
+ }
  // A stable before/after read is not an atomic cross-database snapshot.
- if(await link()!==merchant||!isDeepStrictEqual(await snapshot(),first)||!isDeepStrictEqual(await scopedOrders(),orders))
+ if(await link()!==merchant||!isDeepStrictEqual(await snapshot(),first)||!isDeepStrictEqual(await scopedOrders(),orders)||!isDeepStrictEqual(await recentRefunds(),refunds))
   throw new IntegrationError('M11_CRECE_WALLET_RECONCILIATION_CHANGED');
  admitted(host);
  const outsideScope=cashOutsideScope+dineInOutsideScope+otherOutsideScope;
  return Object.freeze({
-  state:needsReview?'needs_review':!ids.length?'no_recent_movements':outsideScope?'partial_scope':refundMatched?'recent_wallet_sample_matched':'recent_hosted_sample_matched',
+  state:needsReview||refundSampleNeedsReview?'needs_review':outsideScope?'partial_scope':!ids.length?(refunds.length?'recent_refund_sample_matched':'no_recent_movements'):refundMatched||refunds.length?'recent_wallet_sample_matched':'recent_hosted_sample_matched',
   sampledMovements:first.statement.entries.length,sampledOrders:ids.length,matched,hostedFoodMatched,dineInMatched,refundMatched,hostedRefundMatched,offlineRefundMatched,needsReview,
   cashOutsideScope,dineInOutsideScope,otherOutsideScope,hasMore:first.statement.hasMore,
+  refundSampledOrders:Math.min(refunds.length,25),refundSampleHasMore:refunds.length>25,refundSamplePostedMatched,refundSampleUnpostedMatched,refundSampleNeedsReview,
+  refundSampleLimit:25,
   sampleLimit:25,source:'M3_M8_LOCAL_TEST_EVIDENCE' as const,
   crossDatabaseAtomic:false as const,completeReconciliation:false as const,remoteStripeTestCertified:false as const,
   bankReconciled:false as const,availableMinor:'0' as const,withdrawalsAuthorized:false as const,
