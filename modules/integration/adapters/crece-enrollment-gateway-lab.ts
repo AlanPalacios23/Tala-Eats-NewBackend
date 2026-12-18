@@ -28,6 +28,7 @@ import {previewCreceComboLab} from './crece-combo-preview-lab.js';
 import {previewCreceScheduledPickupLab} from './crece-scheduled-preview-lab.js';
 import {readCreceBranchOverviewLab} from './crece-branch-overview-lab.js';
 import {readCreceBranchReportLab} from './crece-branch-report-lab.js';
+// @ts-expect-error M3 owns its native ESM implementation without TS declarations.
 import {readMerchantFinancialBalance,readMerchantLedgerStatement} from '../../finance/src/store.mjs';
 import {previewCreceQualityLab} from './crece-quality-preview-lab.js';
 import {createCreceCorporateLab} from './crece-corporate-lab.js';
@@ -1101,7 +1102,7 @@ export function createCreceEnrollmentLab(config:Config){
    if(!before)throw new IntegrationError('M11_CRECE_WALLET_BRANCH_NOT_LINKED');
    const merchantId=validUuid(before.m1_restaurant_id);
    const balance=await readMerchantFinancialBalance(config.financePool,merchantId);
-   const statement=await readMerchantLedgerStatement(config.financePool,merchantId,{limit:25});
+   const statement=await readMerchantLedgerStatement(config.financePool,merchantId,{limit:25}) as {restaurantId:string;currency:string;source:string;balanceAvailableMinor:string;withdrawalsAuthorized:boolean;hasMore:boolean;entries:Array<{kind:string;pendingDeltaMinor:string;recordedAt:string}>};
    const after=await readMerchantFinancialBalance(config.financePool,merchantId);
    if(balance.restaurantId!==merchantId||after.restaurantId!==merchantId||statement.restaurantId!==merchantId||balance.currency!=='MXN'||after.currency!=='MXN'||statement.currency!=='MXN'||balance.source!=='internal_accounting_only'||statement.source!=='internal_accounting_only'||balance.availableMinor!=='0'||after.availableMinor!=='0'||balance.withdrawable!==false||after.withdrawable!==false||statement.balanceAvailableMinor!=='0'||statement.withdrawalsAuthorized!==false||typeof balance.pendingMinor!=='string'||!/^[0-9]+$/.test(balance.pendingMinor)||balance.pendingMinor!==after.pendingMinor||!Array.isArray(statement.entries)||statement.entries.length>25)throw new IntegrationError('M11_CRECE_WALLET_SOURCE_INVALID');
    const entries=statement.entries.map(entry=>{
