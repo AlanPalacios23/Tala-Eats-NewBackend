@@ -5,7 +5,7 @@ umask 077
 [[ "${1:-}" == I_APPROVE_PRIVATE_TESTER_OWN_CONTACT_HMAC_ONLY ]] || { echo 'PRIVATE_CONTACT_APPROVAL_REQUIRED'; exit 1; }
 cd "$HOME/tala-telegram-pilot"
 BASE=f71a96abec7f6f78647c0dff4ab9cef8052c5a9e
-REF=3605263e2bef0fff02131facbfa27102a2bd0d2f
+REF=108badab955ca448262e1b7e419fd71ee9643cbf
 export PM2_HOME="$HOME/.pm2-tala-telegram"
 DIR="$HOME/.config/tala-telegram"
 CFG="$DIR/pilot.env"
@@ -22,7 +22,7 @@ diff -u <(printf '%s\n'   docs/ops/rc2-private-tester-registration-hotfix.md   d
 # Confirm live CI metadata for this exact commit BEFORE stopping anything.
 node --input-type=module - "$REF" <<'NODE'
 const sha=process.argv[2],repo='AlanPalacios23/Tala-Eats-NewBackend';
-const ids=[50353820573,50353820507,50353820840,50353820686,50353820575,50353820520];
+const ids=[50356317043,50356316973,50356316945,50356316981,50356316964,50356316951];
 try {
  const runs=await Promise.all(ids.map(async id=>{
   const r=await fetch('https://api.github.com/repos/'+repo+'/actions/runs/'+id,{headers:{Accept:'application/vnd.github+json','User-Agent':'tala-private-hotfix'},signal:AbortSignal.timeout(20000)});
@@ -124,7 +124,7 @@ const evidence=prior.evidence.map(e=>{
  if(hash(bytes)!==e.sha256)throw Error('OLD_EVIDENCE_CHANGED');
  const historical=JSON.parse(bytes.toString());
  const body={source:ref,commercialReady:false,priorSource:base,priorEvidenceSha256:e.sha256,priorEvidence:historical,scope:'registration-only update; historical evidence carried, not re-executed'};
- if(e.name==='ci')Object.assign(body,{conclusion:'success',verifiedFromGitHub:true,workflowRuns:[50353820573,50353820507,50353820840,50353820686,50353820575,50353820520]});
+ if(e.name==='ci')Object.assign(body,{conclusion:'success',verifiedFromGitHub:true,workflowRuns:[50356317043,50356316973,50356316945,50356316981,50356316964,50356316951]});
  if(e.name==='inventory')Object.assign(body,{databases:current.inventory,actualConfigReady:true});
  if(e.name==='migrations')Object.assign(body,{totalNew:0,remaining:0,existingJournalEntries:current.journalEntries,sqlDiff:0});
  if(e.name==='network-isolation')Object.assign(body,{dbListener:current.dbListener,publicCommercialHttp:false,livePayments:false,payouts:false,tunnelUnchanged:true});
