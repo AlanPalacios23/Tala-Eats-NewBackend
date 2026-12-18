@@ -2311,7 +2311,7 @@ test('Crece private profile editor requires confirmation and supports only appro
   assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);requests.push(p);let result;
   if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
   else if(p.action==='list-assistance')result=[];
-  else if(p.action==='owner-profile')result={name,description,slug:'restaurante-prueba',kind:'restaurant',status:publicationAllowed?'ready':'draft',version,editable,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false,...(publicationAllowed?{isolatedPublication:{activePublicationId,profileVersion:activePublicationId?version:null,current:!!activePublicationId}}:{})};
+  else if(p.action==='owner-profile')result={name,description,slug:'restaurante-prueba',kind:'restaurant',status:publicationAllowed?'ready':'draft',version,editable,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false,...(publicationAllowed?{isolatedPublication:{activePublicationId,profileVersion:activePublicationId?version:null,current:!!activePublicationId,...(activePublicationId?{startUrl:'https://t.me/TalaEatsTestBot?start=c1_ERERERERQRGBEREREREREQ'}:{})}}:{})};
   else if(p.action==='public-catalog-preview')result={profileVersion:version,publicationPreflight:{blockers:['STORE_NOT_READY'],basicContentReady:false,publicationAuthorized:false,atomicSnapshotVerified:false},name,description,currency:'MXN',products:[{name:'Tacos',description:'Orden',category:'Comida',variants:[{name:'Individual',priceMinor:'4900'}],variantsTruncated:false}],nextCursor:null,sourceMayBeTruncated:false,availabilityConfirmed:false,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false};
   else if(p.action==='owner-profile-save'){
    assert.deepEqual(p.body,{expectedVersion:1,name:'Restaurante actualizado',description:'Nueva descripción'});name=p.body.name;description=p.body.description;version++;
@@ -2343,7 +2343,7 @@ test('Crece private profile editor requires confirmation and supports only appro
  await find('Volver al perfil').onclick();assert.equal(find('Habilitar catálogo de prueba'),undefined);
  publicationAllowed=true;await find('Volver a mis solicitudes').onclick();await find('Mi perfil comercial').onclick();
  confirmed=false;await find('Habilitar catálogo de prueba').onclick();assert.equal(activePublicationId,null);
- confirmed=true;await find('Habilitar catálogo de prueba').onclick();assert.equal(activePublicationId,publicationId);assert.ok(find('Revocar catálogo de prueba'));assert.equal(find('Habilitar catálogo de prueba'),undefined);
+ confirmed=true;await find('Habilitar catálogo de prueba').onclick();assert.equal(activePublicationId,publicationId);assert.ok(find('Revocar catálogo de prueba'));assert.equal(find('Habilitar catálogo de prueba'),undefined);assert.ok(detail.children.some(x=>x.tag==='input'&&x.value==='https://t.me/TalaEatsTestBot?start=c1_ERERERERQRGBEREREREREQ'&&x.readOnly===true));
  await find('Revocar catálogo de prueba').onclick();assert.equal(activePublicationId,null);assert.ok(find('Habilitar catálogo de prueba'));
 });
 

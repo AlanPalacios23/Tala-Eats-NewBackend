@@ -5,6 +5,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,createHmac} from 'node:crypto';
 import {verifyInitData} from '../../../src/modules/telegram/miniapp-auth.mjs';
+import {creceCatalogChatApproved,creceCatalogStartUrl} from '../../../src/modules/telegram/native-crece-catalog-chat.mjs';
 import {inspectCreceWalletHost} from './crece-wallet-host-preflight.mjs';
 const deny=()=>{throw Error('TELEGRAM_INDEPENDENT_OPERATOR_DENIED');};
 const hex=/^[a-f0-9]{64}$/,uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -135,7 +136,12 @@ export async function createReviewedOperatorLoginPort(env,config,data){
     case 'branch-closures':return bridge.branchClosures(initData,payload);
     case 'branch-closure-create':return bridge.createBranchClosure(initData,payload);
     case 'branch-closure-cancel':return bridge.cancelBranchClosure(initData,payload);
-    case 'owner-profile':return bridge.profile(initData,payload);
+    case 'owner-profile':{
+     const result=await bridge.profile(initData,payload);
+     const publication=result.isolatedPublication;
+     if(!publication?.current||!publication.activePublicationId||!config.creceCatalogBotUsername||!creceCatalogChatApproved(env))return result;
+     return {...result,isolatedPublication:{...publication,startUrl:creceCatalogStartUrl(config.creceCatalogBotUsername,publication.activePublicationId)}};
+    }
     case 'public-catalog-preview':return bridge.publicCatalogPreview(initData,payload);
     case 'branch-report':return bridge.branchReport(initData,payload);
     case 'owner-profile-save':return bridge.saveProfile(initData,payload);
