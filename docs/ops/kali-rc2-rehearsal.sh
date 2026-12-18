@@ -14,11 +14,19 @@ for DIR in "$HOME"/tala-rc2-review.*; do
 done
 [[ -n "$REVIEW" ]]; cd "$REVIEW"
 node scripts/telegram-kali-backup-verify.mjs "$BACKUP" "$REF" "$HASH"
+# No new rehearsal while an earlier disposable instance is still stopping.
+for PREV in "$HOME"/tala-rc2-rehearsal.*; do
+  [[ -d "$PREV/data" && ! -L "$PREV" && ! -L "$PREV/data" ]] || continue
+  if "$BIN/pg_ctl" -D "$PREV/data" status >/dev/null 2>&1; then
+    "$BIN/pg_ctl" -D "$PREV/data" -m fast -w -t 300 stop || { echo PRIOR_REHEARSAL_STILL_STOPPING; exit 1; }
+  fi
+done
+if ss -H -ltn 'sport = :15467' | grep -q .; then echo REHEARSAL_PORT_BUSY; exit 1; fi
 TMP=$(mktemp -d "$HOME/tala-rc2-rehearsal.XXXXXX")
 cleanup(){
   local rc=$?
   if "$BIN/pg_ctl" -D "$TMP/data" status >/dev/null 2>&1; then
-    "$BIN/pg_ctl" -D "$TMP/data" -m fast -w stop || return 1
+    "$BIN/pg_ctl" -D "$TMP/data" -m fast -w -t 300 stop || echo REHEARSAL_STOP_PENDING
   fi
   printf 'REHEARSAL_REPORT_DIR=%s\nREHEARSAL_EXIT=%s\n' "$TMP" "$rc"
 }
@@ -37,12 +45,17 @@ writeFileSync(tmp+'/pending.tsv',lines(b,f=>!previous.has(f.path)));
 writeFileSync(tmp+'/dbs.txt',b.databases.map(g=>g.db).join('\n')+'\n');
 NODE
 mkdir -m 700 "$TMP/socket"
-"$BIN/initdb" -D "$TMP/data" --username=tala_telegram_lab --auth-local=trust --auth-host=scram-sha-256 > "$TMP/init.log"
-"$BIN/pg_ctl" -D "$TMP/data" -l "$TMP/postgres.log" -o "-p 15467 -c listen_addresses='' -c unix_socket_directories=$TMP/socket" -w start
-unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS PGPASSWORD
-export PGHOST="$TMP/socket" PGPORT=15467 PGUSER=tala_telegram_lab PGDATABASE=postgres
+PASSWORD="$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))')"
+printf '%s\n' "$PASSWORD" > "$TMP/init.pw"
+"$BIN/initdb" -D "$TMP/data" --username=tala_telegram_lab --auth-local=scram-sha-256 --auth-host=scram-sha-256 --pwfile="$TMP/init.pw" > "$TMP/init.log"
+rm "$TMP/init.pw"
+# fsync disabled ONLY on this throwaway reference cluster; production unchanged.
+"$BIN/pg_ctl" -D "$TMP/data" -l "$TMP/postgres.log" -o "-p 15467 -c listen_addresses=127.0.0.1 -c unix_socket_directories=$TMP/socket -c fsync=off" -w -t 300 start
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
+export PGHOST=127.0.0.1 PGPORT=15467 PGUSER=tala_telegram_lab PGDATABASE=postgres PGPASSWORD="$PASSWORD"
+unset PASSWORD
 psql="$BIN/psql"
-[[ "$("$psql" -XqAt -v ON_ERROR_STOP=1 -c "SELECT (inet_server_addr() IS NULL)::text")" == true ]]
+[[ "$("$psql" -XqAt -v ON_ERROR_STOP=1 -c "SELECT (inet_server_addr()=inet '127.0.0.1' AND inet_server_port()=15467)::text")" == true ]]
 # Replay the exact old version first using genuine database names (SQL guards).
 [[ "$("$psql" -XqAt -v ON_ERROR_STOP=1 -c 'SHOW data_directory')" == "$TMP/data" ]]
 while IFS= read -r DB; do
@@ -50,7 +63,7 @@ while IFS= read -r DB; do
   "$BIN/createdb" "$DB"
 done < "$TMP/dbs.txt"
 while IFS=$'\t' read -r DB FILE; do
-  git show "$OLD:$FILE" | "$psql" -Xq -v ON_ERROR_STOP=1 -d "$DB" >>"$TMP/baseline.log" 2>&1 || { echo "BASELINE_FAILED=$FILE"; exit 2; }
+  git show "$OLD:$FILE" | "$psql" -Xq -v ON_ERROR_STOP=1 -d "$DB" >>"$TMP/baseline.log" 2>&1 || { echo "BASELINE_FAILED=$FILE"; tail -n 4 "$TMP/baseline.log"; exit 2; }
 done < "$TMP/baseline.tsv"
 dump_schema(){
   "$BIN/pg_dump" --schema-only --no-owner --no-privileges --dbname="$1" | sed -E '/^\\(un)?restrict /d; /^--/d; /^[[:space:]]*$/d'
@@ -74,7 +87,7 @@ while IFS= read -r DB; do
 done < "$TMP/dbs.txt"
 COUNT=0
 while IFS=$'\t' read -r DB FILE; do
-  git show "$REF:$FILE" | "$psql" -Xq -v ON_ERROR_STOP=1 -d "$DB" >>"$TMP/forward.log" 2>&1 || { echo "REHEARSAL_FAILED=$FILE"; exit 2; }
+  git show "$REF:$FILE" | "$psql" -Xq -v ON_ERROR_STOP=1 -d "$DB" >>"$TMP/forward.log" 2>&1 || { echo "REHEARSAL_FAILED=$FILE"; tail -n 4 "$TMP/forward.log"; exit 2; }
   COUNT=$((COUNT+1))
   echo "REHEARSAL_PASS=$FILE"
 done < "$TMP/pending.tsv"
@@ -84,5 +97,5 @@ echo "BASELINE_SCHEMA_REVIEW_COUNT=$MISMATCH"
 echo "PERSISTENT_PILOT_WRITES=0"
 echo "HISTORY_APPROVAL_REQUIRED=true"
 # Retain private comparison evidence; stop cluster (trap) and remove only its disposable data after clean shutdown.
-"$BIN/pg_ctl" -D "$TMP/data" -m fast -w stop
+"$BIN/pg_ctl" -D "$TMP/data" -m fast -w -t 300 stop
 rm -rf -- "$TMP/data"
