@@ -961,7 +961,14 @@ export function createCreceEnrollmentLab(config:Config){
    const cursor=input.afterProductId===undefined?null:validUuid(input.afterProductId);
    if(cursor&&!products.some(p=>p.id===cursor))throw new IntegrationError('M11_CRECE_CATALOG_CURSOR_INVALID');
    const remaining=products.filter(p=>cursor===null||p.id.localeCompare(cursor)>0),page=remaining.slice(0,10);
-   return {name:owned.store.display_name,description:owned.store.description,currency:'MXN' as const,products:page.map(p=>{
+   const latest=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(latest?.store.owner_id!==actor||latest.store.version!==owned.store.version||await authenticated(config,input.sessionToken,['merchant'])!==actor)throw new IntegrationError('M11_CRECE_PROFILE_SCOPE_CHANGED');
+   const blockers:string[]=[];
+   if(owned.store.status!=='ready')blockers.push('STORE_NOT_READY');
+   if(!owned.store.description?.trim())blockers.push('DESCRIPTION_MISSING');
+   if(!products.length)blockers.push('ACTIVE_CATALOG_MISSING');
+   if(catalog.products.length===500||catalog.variants.length===2000)blockers.push('CATALOG_MAY_BE_TRUNCATED');
+   return {profileVersion:owned.store.version,publicationPreflight:{blockers,basicContentReady:blockers.length===0,publicationAuthorized:false as const,atomicSnapshotVerified:false as const},name:owned.store.display_name,description:owned.store.description,currency:'MXN' as const,products:page.map(p=>{
     const rows=variants.filter(v=>v.product_id===p.id).sort((a,b)=>a.id.localeCompare(b.id));
     return {name:p.name,description:p.description,category:p.category,variants:rows.slice(0,20).map(v=>({name:v.label,priceMinor:String(v.price_cents)})),variantsTruncated:rows.length>20};
    }),nextCursor:remaining.length>10?page.at(-1)!.id:null,sourceMayBeTruncated:catalog.products.length===500||catalog.variants.length===2000,availabilityConfirmed:false as const,publicPublished:false as const,shareUrl:null,commercialReady:false as const,financialWrites:false as const};

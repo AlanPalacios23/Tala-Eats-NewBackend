@@ -190,6 +190,13 @@ function mountCreceOwner({root,tg}){
    if(!panel.isConnected)return;
    if(!data||typeof data.name!=='string'||typeof data.description!=='string'||data.currency!=='MXN'||data.publicPublished!==false||data.shareUrl!==null||data.availabilityConfirmed!==false||data.commercialReady!==false||data.financialWrites!==false||typeof data.sourceMayBeTruncated!=='boolean'||!Array.isArray(data.products)||data.products.length>10)throw Error('CRECE_UNAVAILABLE');
    detail.append(node('h3',data.name),node('p',data.description),node('p','Vista previa privada del catálogo para clientes. No publicada. Precios informativos; no confirma disponibilidad, pedidos ni cobros.'));
+   if(data.publicationPreflight!==undefined){
+    const p=data.publicationPreflight,labels={STORE_NOT_READY:'Completa la configuración operativa de tu restaurante.',DESCRIPTION_MISSING:'Agrega una descripción comercial.',ACTIVE_CATALOG_MISSING:'Agrega productos y variantes activos.',CATALOG_MAY_BE_TRUNCATED:'Revisa el catálogo completo antes de publicar.'};
+    if(!p||!Number.isSafeInteger(data.profileVersion)||data.profileVersion<1||!Array.isArray(p.blockers)||p.blockers.length>4||p.blockers.some(k=>typeof k!=='string'||!Object.hasOwn(labels,k))||new Set(p.blockers).size!==p.blockers.length||p.basicContentReady!==(p.blockers.length===0)||p.publicationAuthorized!==false||p.atomicSnapshotVerified!==false)throw Error('CRECE_UNAVAILABLE');
+    detail.append(node('h3','Preparación del perfil comercial'));
+    if(p.basicContentReady)detail.append(node('p','Contenido básico preparado. Falta autorización y validación integral antes de publicar.'));
+    else for(const k of p.blockers)detail.append(node('p',labels[k]));
+   }
    if(data.sourceMayBeTruncated)detail.append(node('p','La fuente alcanzó su límite; la vista puede estar incompleta.'));
    if(!data.products.length)detail.append(node('p','No hay productos activos en esta página.'));
    const money=new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'});
@@ -403,6 +410,27 @@ function mountCreceOwner({root,tg}){
   await branches();
   if(feedback.textContent==='Disponibilidad verificada.')feedback.textContent=confirmed?'Cambio registrado. Consulta nuevamente el horario.':'Cambio no confirmado. Consulta el horario actualizado antes de volver a editar.';
  }
+ async function wallet(row){
+  if(busy||!panel.isConnected)return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Consultando movimientos contables…';
+  try{
+   const data=await call('branch-wallet',{branchId:row.branchId});
+   if(!panel.isConnected)return;
+   const unsigned=v=>typeof v==='string'&&/^[0-9]{1,30}$/.test(v);
+   const signed=v=>typeof v==='string'&&/^-?[0-9]{1,30}$/.test(v);
+   const kinds={allocation_held:'Asignación contable',full_held_reversal:'Reversión contable',merchant_cash_remittance:'Remesa contabilizada'};
+   if(!data||data.branchId!==row.branchId||data.currency!=='MXN'||data.source!=='M3'||data.internalAccountingOnly!==true||data.singleSnapshotVerified!==false||data.stripeReconciled!==false||data.withdrawalsAuthorized!==false||data.financialWrites!==false||data.commercialReady!==false||data.availableMinor!=='0'||!unsigned(data.pendingMinor)||typeof data.hasMore!=='boolean'||!Array.isArray(data.entries)||data.entries.length>25)throw Error('CRECE_UNAVAILABLE');
+   if(data.entries.some(e=>!e||!Object.hasOwn(kinds,e.kind)||!signed(e.pendingDeltaMinor)||typeof e.recordedAt!=='string'||!Number.isFinite(Date.parse(e.recordedAt))))throw Error('CRECE_UNAVAILABLE');
+   const money=v=>{const n=BigInt(v),abs=n<0n?-n:n;return (n<0n?'-':'')+'$'+(abs/100n).toString()+'.'+(abs%100n).toString().padStart(2,'0')+' MXN';};
+   detail.append(node('h3','Wallet · '+row.name),node('p','Saldo contable pendiente: '+money(data.pendingMinor)),node('p','Disponible para retirar: $0.00 MXN'),node('p','Prueba de contabilidad interna. No es dinero disponible ni conciliación Stripe. Saldo y movimientos no tienen una instantánea conjunta verificada.'));
+   detail.append(node('h3','Movimientos recientes'));
+   if(!data.entries.length)detail.append(node('p','Sin movimientos registrados.'));
+   for(const e of data.entries)detail.append(node('p',kinds[e.kind]+' · '+money(e.pendingDeltaMinor)+' · '+new Date(e.recordedAt).toISOString()));
+   if(data.hasMore)detail.append(node('p','Se muestran hasta 25 movimientos; no es el historial completo.'));
+   detail.append(button('Actualizar Wallet',()=>wallet(row)),button('Volver a sucursales',()=>branches()));feedback.textContent='Consulta contable verificada.';
+  }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar el Wallet.';}}
+  finally{busy=false;refresh.disabled=false;}
+ }
  async function reportEditor(row,range=null){
   if(busy||!panel.isConnected)return;
   busy=true;refresh.disabled=true;detail.replaceChildren();
@@ -476,6 +504,7 @@ function mountCreceOwner({root,tg}){
     for(const [key,label] of Object.entries(counts))card.append(node('p',label+': '+row.catalog[key]));
     if(typeof row.branchId==='string'&&/^[0-9a-f-]{36}$/i.test(row.branchId))card.append(button('Consultar inventario de sucursal',()=>physicalStock(row.branchId)),button('Consultar horarios de sucursal',()=>scheduleEditor(row)),button('Consultar cierres excepcionales',()=>closureEditor(row)));
     if(data.reportAvailable===true&&typeof row.branchId==='string'&&/^[0-9a-f-]{36}$/i.test(row.branchId))card.append(button('Reportes y CSV',()=>reportEditor(row)));
+    if(data.walletAvailable===true&&typeof row.branchId==='string'&&/^[0-9a-f-]{36}$/i.test(row.branchId))card.append(button('Consultar Wallet',()=>wallet(row)));
     detail.append(card);
    }
    detail.append(node('p','El stock compartido no debe sumarse entre sucursales.'));
