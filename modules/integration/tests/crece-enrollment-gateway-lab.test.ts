@@ -786,6 +786,43 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    await assert.rejects(approvedBridge.publicCatalogPreview('approved-owner',{afterProductId:uid()}),isErr('M11_CRECE_CATALOG_CURSOR_INVALID'));
    await assert.rejects(approvedBridge.publicCatalogPreview('approved-owner',{afterProductId:null,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
 
+   // A private TEST catalog destination must require explicit publication,
+   // not merely a preview or possession of an identifier.
+   const publicationId=uid();
+   const publication={sessionToken:ownerOfWin.session,storeId:approvedStore,publicationId,expectedVersion:updatedProfile.version};
+   const viewer={sessionToken:stranger.session,publicationId};
+   await assert.rejects(gate.publishOwnerCatalog(publication),isErr('M11_CRECE_PUBLICATION_DISABLED'));
+   process.env.TALA_CRECE_PUBLICATION_APPROVAL='I_APPROVE_ISOLATED_CRECE_PUBLICATION_ONLY';
+   try{
+    await assert.rejects(gate.resolvePublishedCatalog(viewer),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
+    await assert.rejects(gate.publishOwnerCatalog(publication),isErr('M11_CRECE_PUBLICATION_NOT_READY'));
+    const northSchedule=await approvedBridge.branchSchedule('approved-owner',{branchId:north.id});
+    await approvedBridge.saveBranchSchedule('approved-owner',{branchId:north.id,expectedVersion:northSchedule.version,days:week});
+    const ready=await changeStoreStatus(restaurantsPool,approvedActor,{storeId:approvedStore,expectedVersion:updatedProfile.version,status:'ready'});
+    const command={...publication,expectedVersion:ready.version};
+    await assert.rejects(gate.publishOwnerCatalog({...command,sessionToken:([one,two,three].find(m=>m.id!==ownerOfWin.id))!.session}),isErr('M11_CRECE_OWNER_REQUIRED'));
+    await assert.rejects(gate.publishOwnerCatalog(publication),isErr('M11_CRECE_PUBLICATION_NOT_READY'));
+    const opened=await gate.publishOwnerCatalog(command);
+    assert.equal(opened.isolatedPublished,true);assert.equal(opened.publicPublished,false);
+    assert.equal((await gate.publishOwnerCatalog(command)).replayed,true);
+    await assert.rejects(gate.publishOwnerCatalog({...command,publicationId:uid()}),isErr('M11_CRECE_PUBLICATION_ALREADY_ACTIVE'));
+    const resolved=await gate.resolvePublishedCatalog(viewer);
+    assert.equal(resolved.name,profileCommand.name);assert.equal(resolved.commercialReady,false);
+    assert.ok(resolved.products.some(p=>p.name==='Certificación de catálogo'&&p.variants.some(v=>v.priceMinor==='4900')));
+    assert.ok(!JSON.stringify(resolved).includes(approvedStore));
+    await assert.rejects(gate.resolvePublishedCatalog({...viewer,sessionToken:ownerOfWin.session}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
+    assert.equal((await gate.revokeOwnerCatalog(command)).replayed,false);
+    assert.equal((await gate.revokeOwnerCatalog(command)).replayed,true);
+    await assert.rejects(gate.resolvePublishedCatalog(viewer),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
+    await assert.rejects(gate.publishOwnerCatalog(command),isErr('M11_CRECE_PUBLICATION_CONFLICT'));
+    const next={...command,publicationId:uid()};
+    await gate.publishOwnerCatalog(next);
+    await assert.rejects(gate.resolvePublishedCatalog(viewer),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
+    await changeStoreStatus(restaurantsPool,approvedActor,{storeId:approvedStore,expectedVersion:ready.version,status:'paused'});
+    await assert.rejects(gate.resolvePublishedCatalog({...viewer,publicationId:next.publicationId}),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
+    await gate.revokeOwnerCatalog(next);
+   }finally{delete process.env.TALA_CRECE_PUBLICATION_APPROVAL;}
+
    await assert.rejects(approvedBridge.catalogPrice('foreign-owner',{variantId:shared.id,expectedVersion:3,priceCents:5100}),isErr('M11_CRECE_OWNER_REQUIRED'));
    await assert.rejects(approvedBridge.adjustBranchStock('approved-owner',{...localCommand,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
   }finally{for(const [k,v] of Object.entries(previousCertEnv)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}

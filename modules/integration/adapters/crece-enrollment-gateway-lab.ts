@@ -219,6 +219,47 @@ async function assertAssistedOperationUnused(c:PoolClient,op:string){
  const used=await c.query('SELECT operation_id FROM tala_integration_v2.crece_assisted_events WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_owner_responses WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_remediations WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_remediation_responses WHERE operation_id=$1',[op]);
  if(used.rowCount)throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
 }
+function publicationLab(config:Config){
+ configCheck(config);
+ if(process.env.NODE_ENV!=='test'||process.env.TALA_CRECE_PUBLICATION_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_PUBLICATION_ONLY'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')
+  throw new IntegrationError('M11_CRECE_PUBLICATION_DISABLED');
+}
+async function catalogProjection(config:Config,storeId:string,actor:string,afterProductId?:string){
+   const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+   const catalog=await readCatalog(config.restaurantsPool,{actorId:actor},storeId);
+   const variants=catalog.variants.filter(v=>v.is_active);
+   const products=catalog.products.filter(p=>p.archived_at===null&&p.is_active&&variants.some(v=>v.product_id===p.id)).sort((a,b)=>a.id.localeCompare(b.id));
+   const cursor=afterProductId===undefined?null:validUuid(afterProductId);
+   if(cursor&&!products.some(p=>p.id===cursor))throw new IntegrationError('M11_CRECE_CATALOG_CURSOR_INVALID');
+   const remaining=products.filter(p=>cursor===null||p.id.localeCompare(cursor)>0),page=remaining.slice(0,10);
+   const latest=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+   if(latest?.store.owner_id!==actor||latest.store.version!==owned.store.version)throw new IntegrationError('M11_CRECE_PROFILE_SCOPE_CHANGED');
+   const blockers:string[]=[];
+   if(owned.store.status!=='ready')blockers.push('STORE_NOT_READY');
+   if(!owned.store.description?.trim())blockers.push('DESCRIPTION_MISSING');
+   if(!products.length)blockers.push('ACTIVE_CATALOG_MISSING');
+   if(catalog.products.length===500||catalog.variants.length===2000||products.some(p=>variants.filter(v=>v.product_id===p.id).length>20))blockers.push('CATALOG_MAY_BE_TRUNCATED');
+   return {profileVersion:owned.store.version,publicationPreflight:{blockers,basicContentReady:blockers.length===0,publicationAuthorized:false as const,atomicSnapshotVerified:false as const},name:owned.store.display_name,description:owned.store.description,currency:'MXN' as const,products:page.map(p=>{
+    const rows=variants.filter(v=>v.product_id===p.id).sort((a,b)=>a.id.localeCompare(b.id));
+    return {name:p.name,description:p.description,category:p.category,variants:rows.slice(0,20).map(v=>({name:v.label,priceMinor:String(v.price_cents)})),variantsTruncated:rows.length>20};
+   }),nextCursor:remaining.length>10?page.at(-1)!.id:null,sourceMayBeTruncated:catalog.products.length===500||catalog.variants.length===2000,availabilityConfirmed:false as const,publicPublished:false as const,shareUrl:null,commercialReady:false as const,financialWrites:false as const};
+}
+async function publicationOwner(config:Config,input:{sessionToken:string;storeId:string}){
+ publicationLab(config);
+ await Promise.all([correctDb(config.usersPool,'tala_users_v2_test'),correctDb(config.restaurantsPool,'tala_restaurants_v2_test')]);
+ const storeId=validUuid(input.storeId),actor=await authenticated(config,input.sessionToken,['merchant']);
+ const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+ if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
+ await grant(config,actor,'crece.draft.write',storeId);
+ return {storeId,actor};
+}
+async function lockApprovedPublication(c:PoolClient,storeId:string){
+ const row=await c.query<{application_id:string}>(
+  "SELECT i.application_id FROM tala_integration_v2.crece_founder_interest i JOIN tala_integration_v2.crece_founder_reviews r USING(application_id) JOIN tala_integration_v2.crece_founder_consents x USING(application_id) WHERE i.m6_store_id=$1 AND r.decision='approved' FOR UPDATE OF i",[storeId]);
+ if(row.rowCount!==1)throw new IntegrationError('M11_CRECE_PUBLICATION_NOT_APPROVED');
+ return row.rows[0]!.application_id;
+}
 export function createCreceEnrollmentLab(config:Config){
  configCheck(config);
  return Object.freeze({
@@ -955,23 +996,55 @@ export function createCreceEnrollmentLab(config:Config){
    const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
    if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
    await grant(config,actor,'crece.draft.read',storeId);
-   const catalog=await readCatalog(config.restaurantsPool,{actorId:actor},storeId);
-   const variants=catalog.variants.filter(v=>v.is_active);
-   const products=catalog.products.filter(p=>p.archived_at===null&&p.is_active&&variants.some(v=>v.product_id===p.id)).sort((a,b)=>a.id.localeCompare(b.id));
-   const cursor=input.afterProductId===undefined?null:validUuid(input.afterProductId);
-   if(cursor&&!products.some(p=>p.id===cursor))throw new IntegrationError('M11_CRECE_CATALOG_CURSOR_INVALID');
-   const remaining=products.filter(p=>cursor===null||p.id.localeCompare(cursor)>0),page=remaining.slice(0,10);
-   const latest=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
-   if(latest?.store.owner_id!==actor||latest.store.version!==owned.store.version||await authenticated(config,input.sessionToken,['merchant'])!==actor)throw new IntegrationError('M11_CRECE_PROFILE_SCOPE_CHANGED');
-   const blockers:string[]=[];
-   if(owned.store.status!=='ready')blockers.push('STORE_NOT_READY');
-   if(!owned.store.description?.trim())blockers.push('DESCRIPTION_MISSING');
-   if(!products.length)blockers.push('ACTIVE_CATALOG_MISSING');
-   if(catalog.products.length===500||catalog.variants.length===2000)blockers.push('CATALOG_MAY_BE_TRUNCATED');
-   return {profileVersion:owned.store.version,publicationPreflight:{blockers,basicContentReady:blockers.length===0,publicationAuthorized:false as const,atomicSnapshotVerified:false as const},name:owned.store.display_name,description:owned.store.description,currency:'MXN' as const,products:page.map(p=>{
-    const rows=variants.filter(v=>v.product_id===p.id).sort((a,b)=>a.id.localeCompare(b.id));
-    return {name:p.name,description:p.description,category:p.category,variants:rows.slice(0,20).map(v=>({name:v.label,priceMinor:String(v.price_cents)})),variantsTruncated:rows.length>20};
-   }),nextCursor:remaining.length>10?page.at(-1)!.id:null,sourceMayBeTruncated:catalog.products.length===500||catalog.variants.length===2000,availabilityConfirmed:false as const,publicPublished:false as const,shareUrl:null,commercialReady:false as const,financialWrites:false as const};
+   const result=await catalogProjection(config,storeId,actor,input.afterProductId);
+   if(await authenticated(config,input.sessionToken,['merchant'])!==actor)throw new IntegrationError('M11_CRECE_PROFILE_SCOPE_CHANGED');
+   return result;
+  },
+  /** Private TEST publication only. UUID is a destination identifier, not authentication. */
+  publishOwnerCatalog:async(input:{sessionToken:string;storeId:string;publicationId:string;expectedVersion:number})=>{
+   const {storeId,actor}=await publicationOwner(config,input),publicationId=validUuid(input.publicationId);
+   if(!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<1)throw new IntegrationError('M11_CRECE_PUBLICATION_VERSION_INVALID');
+   return tx(config.integrationPool,async c=>{
+    const applicationId=await lockApprovedPublication(c,storeId);
+    const view=await catalogProjection(config,storeId,actor);
+    if(view.profileVersion!==input.expectedVersion||!view.publicationPreflight.basicContentReady)throw new IntegrationError('M11_CRECE_PUBLICATION_NOT_READY');
+    const existing=await c.query<{publication_id:string;owner_id:string;profile_version:number;revoked:boolean}>(
+     'SELECT p.publication_id,p.owner_id,p.profile_version,EXISTS(SELECT 1 FROM tala_integration_v2.crece_catalog_revocations r WHERE r.publication_id=p.publication_id) AS revoked FROM tala_integration_v2.crece_catalog_publications p WHERE p.store_id=$1 AND (p.publication_id=$2 OR NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_catalog_revocations r WHERE r.publication_id=p.publication_id))',[storeId,publicationId]);
+    const replay=existing.rows.find(p=>p.publication_id===publicationId);
+    if(replay&&(replay.revoked||replay.owner_id!==actor||replay.profile_version!==input.expectedVersion))throw new IntegrationError('M11_CRECE_PUBLICATION_CONFLICT');
+    if(existing.rows.some(p=>!p.revoked&&p.publication_id!==publicationId))throw new IntegrationError('M11_CRECE_PUBLICATION_ALREADY_ACTIVE');
+    if(await authenticated(config,input.sessionToken,['merchant'])!==actor)throw new IntegrationError('M11_CRECE_PROFILE_SCOPE_CHANGED');
+    publicationLab(config);
+    if(!replay)await c.query('INSERT INTO tala_integration_v2.crece_catalog_publications(publication_id,application_id,store_id,owner_id,profile_version) VALUES($1,$2,$3,$4,$5)',[publicationId,applicationId,storeId,actor,input.expectedVersion]);
+    return {publicationId,isolatedPublished:true as const,replayed:!!replay,publicPublished:false as const,commercialReady:false as const};
+   });
+  },
+  revokeOwnerCatalog:async(input:{sessionToken:string;storeId:string;publicationId:string})=>{
+   const {storeId,actor}=await publicationOwner(config,input),publicationId=validUuid(input.publicationId);
+   return tx(config.integrationPool,async c=>{
+    await lockApprovedPublication(c,storeId);
+    const row=await c.query('SELECT 1 FROM tala_integration_v2.crece_catalog_publications WHERE publication_id=$1 AND store_id=$2 AND owner_id=$3',[publicationId,storeId,actor]);
+    if(row.rowCount!==1)throw new IntegrationError('M11_CRECE_PUBLICATION_NOT_FOUND');
+    if(await authenticated(config,input.sessionToken,['merchant'])!==actor)throw new IntegrationError('M11_CRECE_PROFILE_SCOPE_CHANGED');
+    publicationLab(config);
+    const result=await c.query('INSERT INTO tala_integration_v2.crece_catalog_revocations(publication_id) VALUES($1) ON CONFLICT(publication_id) DO NOTHING',[publicationId]);
+    return {revoked:true as const,replayed:result.rowCount===0,publicPublished:false as const};
+   });
+  },
+  resolvePublishedCatalog:async(input:{sessionToken:string;publicationId:string;afterProductId?:string})=>{
+   publicationLab(config);
+   await Promise.all([correctDb(config.usersPool,'tala_users_v2_test'),correctDb(config.restaurantsPool,'tala_restaurants_v2_test')]);
+   const actor=await authenticated(config,input.sessionToken,['customer']),publicationId=validUuid(input.publicationId);
+   return tx(config.integrationPool,async c=>{
+    const read=()=>c.query<{store_id:string;owner_id:string;profile_version:number}>(
+     "SELECT p.store_id,p.owner_id,p.profile_version FROM tala_integration_v2.crece_catalog_publications p JOIN tala_integration_v2.crece_founder_reviews r USING(application_id) WHERE p.publication_id=$1 AND r.decision='approved' AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_catalog_revocations x WHERE x.publication_id=p.publication_id)",[publicationId]);
+    const found=(await read()).rows[0];
+    if(!found)throw new IntegrationError('M11_CRECE_PUBLICATION_NOT_FOUND');
+    const view=await catalogProjection(config,found.store_id,found.owner_id,input.afterProductId);
+    if(view.profileVersion!==found.profile_version||!view.publicationPreflight.basicContentReady||!(await read()).rowCount||await authenticated(config,input.sessionToken,['customer'])!==actor)throw new IntegrationError('M11_CRECE_PUBLICATION_NOT_FOUND');
+    publicationLab(config);
+    return {name:view.name,description:view.description,currency:view.currency,products:view.products,nextCursor:view.nextCursor,availabilityConfirmed:false as const,isolatedPublished:true as const,commercialReady:false as const};
+   },true);
   },
   readOwnerProfile:async(input:{sessionToken:string;storeId:string})=>{
    configCheck(config);
