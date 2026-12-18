@@ -993,6 +993,26 @@ test('RC22 quality reads signed immutable M10 evidence; no badge without timing 
   await emit(uid(),'order.completed','orders'); // pickup or no delivery evidence: not delivered
   await emit(uid(),'order.canceled','orders');
   await emit(uid(),'order.canceled','orders',uid()); // unrelated merchant
+  const reportSecurityPool=new pg.Pool({connectionString:URLs.security});
+  const reportFlags={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false'};
+  const reportPrior=Object.fromEntries(Object.keys(reportFlags).map(k=>[k,process.env[k]]));
+  try{
+   Object.assign(process.env,reportFlags);
+   const reportGate=createCreceEnrollmentLab({...config,security:{pool:reportSecurityPool,keyring:{report01:randomBytes(32)},pseudonymKey:randomBytes(32)},grantKeyId:'report01'});
+   const range={branchId:b.id,from:at.slice(0,10),to:at.slice(0,10)};
+   const reportBridge=createCreceOwnerBridgeLab(reportGate,async proof=>({role:'merchant',sessionToken:proof==='owner'?owner.session:stranger.session,storeId}),reportFlags);
+   const report=await reportBridge.branchReport('owner',range);
+   assert.equal(report.source,'M10');assert.equal(report.derivedNotLedger,true);assert.equal(report.sourceCompletenessVerified,false);
+   assert.equal(report.totals.ordersCompleted,'11');assert.equal(report.totals.ordersCanceled,'1');assert.equal(report.totals.deliveriesCompleted,'10');assert.equal(report.totals.orderGmvCents,'110000');
+   assert.equal(report.days.length,1);assert.equal(report.csv.split('\r\n').length,3);
+   assert.ok(report.csv.includes(range.from+',11,1,10,0,0,110000,0,0,0'));
+   assert.ok(!JSON.stringify(report).includes(merchantId));assert.ok(!report.csv.includes(owner.email));
+   await assert.rejects(reportBridge.branchReport('stranger',range),isErr('M11_CRECE_OWNER_REQUIRED'));
+   await assert.rejects(reportBridge.branchReport('owner',{...range,branchId:uid()}),isErr('M11_CRECE_REPORT_BRANCH_NOT_LINKED'));
+   await assert.rejects(reportBridge.branchReport('owner',{...range,from:'2026-02-30'}),isErr('M11_CRECE_REPORT_RANGE_INVALID'));
+   await assert.rejects(reportBridge.branchReport('owner',{...range,storeId}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+   await assert.rejects(reportBridge.branchReport('owner',{...range,from:new Date(Date.now()-3*86400000).toISOString().slice(0,10)}),isErr('M11_CRECE_REPORT_BEFORE_LINK'));
+  }finally{for(const [k,v] of Object.entries(reportPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}await reportSecurityPool.end();}
   const preview=await previewCreceQualityLab(config,input);
   assert.equal(preview.completed,'11');assert.equal(preview.delivered,'10');assert.equal(preview.cancelled,'1');
   assert.equal(preview.minimumSampleMet,true);assert.equal(preview.cancellationThresholdMet,true);
