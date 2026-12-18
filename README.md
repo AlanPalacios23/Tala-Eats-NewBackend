@@ -35,3 +35,7 @@ compatibilidad y ejecutar una migración segura por versiones.
 
 El [checklist #206](https://github.com/AlanPalacios23/AlanPalacios23-tala-eats-backend/issues/206)
 sigue siendo una referencia obligatoria de seguridad financiera y comercial.
+
+## Despliegue privado en Kali
+
+**Referencia operativa permanente:** [Inventario y ruta oficial de despliegue](docs/KALI-DEPLOYMENT-CONTEXT.md). El piloto Telegram vive en `~/tala-telegram-pilot`; `~/tala-core-v2-stage` es únicamente staging histórico. Consultar el documento antes de cualquier actualización. El código candidato se mantiene separado de `main` y no implica GO comercial.
