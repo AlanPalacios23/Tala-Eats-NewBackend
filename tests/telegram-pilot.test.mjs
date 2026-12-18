@@ -2281,7 +2281,7 @@ test('Crece private profile editor requires confirmation and never offers public
   if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
   else if(p.action==='list-assistance')result=[];
   else if(p.action==='owner-profile')result={name,description,slug:'restaurante-prueba',kind:'restaurant',status:'draft',version,editable,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false};
-  else if(p.action==='public-catalog-preview')result={name,description,currency:'MXN',products:[{name:'Tacos',description:'Orden',category:'Comida',variants:[{name:'Individual',priceMinor:'4900'}],variantsTruncated:false}],nextCursor:null,sourceMayBeTruncated:false,availabilityConfirmed:false,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false};
+  else if(p.action==='public-catalog-preview')result={profileVersion:version,publicationPreflight:{blockers:['STORE_NOT_READY'],basicContentReady:false,publicationAuthorized:false,atomicSnapshotVerified:false},name,description,currency:'MXN',products:[{name:'Tacos',description:'Orden',category:'Comida',variants:[{name:'Individual',priceMinor:'4900'}],variantsTruncated:false}],nextCursor:null,sourceMayBeTruncated:false,availabilityConfirmed:false,publicPublished:false,shareUrl:null,commercialReady:false,financialWrites:false};
   else if(p.action==='owner-profile-save'){
    assert.deepEqual(p.body,{expectedVersion:1,name:'Restaurante actualizado',description:'Nueva descripción'});name=p.body.name;description=p.body.description;version++;
    result={version,testOnly:true,commercialReady:false,publicPublished:false};
@@ -2302,6 +2302,7 @@ test('Crece private profile editor requires confirmation and never offers public
  editable=false;await find('Volver a mis solicitudes').onclick();await find('Mi perfil comercial').onclick();
  assert.equal(find('Guardar perfil'),undefined);assert.ok(find(name));
  await find('Vista previa para clientes').onclick();assert.ok(find(name));assert.equal(find('Publicar perfil'),undefined);
+ assert.ok(find('Preparación del perfil comercial'));assert.ok(find('Completa la configuración operativa de tu restaurante.'));
  assert.ok(detail.children.find(x=>x.tag==='article').children.some(x=>x.textContent.includes('49.00')));
 });
 
