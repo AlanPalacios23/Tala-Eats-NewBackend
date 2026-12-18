@@ -1,11 +1,25 @@
 /** P0.1: native Telegram contact evidence, NOT account creation or SMS proof.
  * Host-only helper. Never pass arbitrary HTTP/client JSON as a trusted update.
- * Not wired into the private synthetic bot; no real phone collection yet.
+ * Private polling only; an explicit scoped tester approval is required for non-fictional contacts.
  * The future M4/M11 adapter must atomically consume the pending request,
  * bind the immutable account, and enforce unique phone/subject constraints.
  */
 import {createHmac} from 'node:crypto';
 const TTL=300000;
+export const PRIVATE_OWN_CONTACT_APPROVAL='I_APPROVE_PRIVATE_TESTER_OWN_CONTACT_HMAC_ONLY';
+export const PRIVATE_OWN_CONTACT_NOTICE='Para vincular tu cuenta de prueba, puedes compartir voluntariamente tu propio número mediante el botón. Esta es una excepción limitada al piloto privado: conservamos una huella seudonimizada (HMAC) y la evidencia de vinculación en el laboratorio, no el número en claro. No es una verificación por SMS ni activa compras reales. Puedes cancelar o desvincular tu número; la eliminación definitiva requiere el procedimiento de privacidad.';
+export function privateOwnContactEnabled(env){
+ const approval=env.TALA_TELEGRAM_PRIVATE_REAL_CONTACT_APPROVAL;
+ if(approval===undefined)return false;
+ if(approval!==PRIVATE_OWN_CONTACT_APPROVAL||env.NODE_ENV!=='test'||env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw Error('TELEGRAM_PRIVATE_OWN_CONTACT_DISABLED');
+ return true;
+}
+export function enforceContactScope(raw,privateOwnContact=false){
+ const phone=canonicalTelegramPhone(raw);
+ if(privateOwnContact!==true&&!/^\+1[2-9]\d{2}55501\d{2}$/.test(phone))throw Error('TELEGRAM_CONTACT_SYNTHETIC_ONLY');
+}
+export function isTypedPhone(raw){return typeof raw==='string'&&/^\+?[0-9][0-9 ()-]{7,39}$/.test(raw.trim())&&raw.replace(/\D/g,'').length>=8;}
+
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const revision=v=>typeof v==='string'&&/^[1-9]\d{0,18}$/.test(v);
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);

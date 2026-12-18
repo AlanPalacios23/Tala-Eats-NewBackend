@@ -120,12 +120,12 @@
       "mode": "dir",
       "commit": "none",
       "path": "modules/integration/adapters/telegram-native-identity-runtime.mjs",
-      "line": 202,
+      "line": 206,
       "startColumn": 12,
       "endColumn": 58,
-      "endLine": 202,
+      "endLine": 206,
       "rule": "generic-api-key",
-      "blob": "81bd798967ec61b34b96c7e0a6e191817653476b",
+      "blob": "be7768f82bfd7234e188ce59a1ac99e8d58ab650",
       "kind": "environment-reference"
     },
     {
@@ -332,12 +332,12 @@
       "mode": "dir",
       "commit": "none",
       "path": "modules/integration/adapters/telegram-native-identity-runtime.mjs",
-      "line": 187,
+      "line": 191,
       "startColumn": 55,
       "endColumn": 134,
-      "endLine": 187,
+      "endLine": 191,
       "rule": "generic-api-key",
-      "blob": "81bd798967ec61b34b96c7e0a6e191817653476b",
+      "blob": "be7768f82bfd7234e188ce59a1ac99e8d58ab650",
       "kind": "crece-m9-env-reference"
     },
     {

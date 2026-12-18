@@ -1,4 +1,4 @@
-/** Trusted private polling host only. Synthetic NANP reserved numbers only.
+/** Trusted private polling host only. Fictional numbers by default; scoped own contacts by explicit approval.
  * No public route, no email verification, no account/session issuance.
  * The durable receipt is evidence for the future M4 registration port.
  */
@@ -7,7 +7,7 @@ import {provisionNativeM4CustomerLab,withNativeM4SessionLab,internalNativeAlias}
 import {hashPassword} from '../../../src/modules/orders/lab-auth.ts';
 import {randomBytes} from 'node:crypto';
 import {POLICY_MANIFEST} from '../../../src/modules/telegram/onboarding.mjs';
-import {createCustomerContactRequest,proveCustomerContact,decideCustomerContactBinding,canonicalTelegramPhone} from '../../../src/modules/telegram/customer-phone-proof.mjs';
+import {createCustomerContactRequest,proveCustomerContact,decideCustomerContactBinding,privateOwnContactEnabled,enforceContactScope,PRIVATE_OWN_CONTACT_NOTICE} from '../../../src/modules/telegram/customer-phone-proof.mjs';
 const deny=code=>{throw Error(code);};
 const sha=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const hash=(key,domain,value)=>createHmac('sha256',key).update(domain+'\0'+value).digest('hex');
@@ -17,6 +17,7 @@ function guard(){
 export function createTelegramContactRegistrationLab(config){
  const {integrationPool:pool,botToken,allowed,phoneKey}=config;
  guard();
+ const realContacts=privateOwnContactEnabled(process.env);
  if(!/^[1-9]\d{4,15}:[A-Za-z0-9_-]{20,100}$/.test(botToken)||!(allowed instanceof Set)||allowed.size<1||allowed.size>20||!Buffer.isBuffer(phoneKey)||phoneKey.length!==32)deny('TELEGRAM_CONTACT_REGISTRATION_CONFIG');
  const botId=Number(botToken.split(':')[0]);
  if(!Number.isSafeInteger(botId))deny('TELEGRAM_CONTACT_REGISTRATION_CONFIG');
@@ -49,7 +50,7 @@ export function createTelegramContactRegistrationLab(config){
    if(!event||event.kind!=='accepted'||event.policy_version!==POLICY_MANIFEST.version||event.terms_hash!==POLICY_MANIFEST.termsHash||event.privacy_hash!==POLICY_MANIFEST.privacyHash||onboarding?.role!=='customer'||onboarding.version!==event.policy_version||onboarding.acceptedAt!==new Date(event.accepted_at).getTime()||!Number.isSafeInteger(record.at)||record.at>now||now-record.at>=604800000)deny('TELEGRAM_CURRENT_CONSENT_REQUIRED');
    const consent={role:'customer',accepted:true,version:event.policy_version,revision:event.revision,acceptedAt:onboarding.acceptedAt,termsHash:event.terms_hash,privacyHash:event.privacy_hash};
    const host={botId,userId,allowed:admitted,phoneKey:key,consent};
-   const result=await work(c,host,subjectHash,sha(consent),now);
+   const result=await work(c,host,subjectHash,sha(realContacts?{consent,notice:PRIVATE_OWN_CONTACT_NOTICE}:consent),now);
    await c.query('COMMIT');return result;
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }
@@ -94,6 +95,7 @@ export function createTelegramContactRegistrationLab(config){
    return tx(update,async(c,host,subject,consentDigest,now)=>{
     const previous=(await c.query('SELECT request_id,consent_digest,issued_at_ms,expires_at_ms FROM tala_integration_v2.telegram_contact_requests WHERE bot_id=$1 AND subject_hash=$2',[botId,subject])).rows[0];
     const request=createCustomerContactRequest(host,now);
+    if(realContacts)request.prompt.text=PRIVATE_OWN_CONTACT_NOTICE;
     if(previous&&previous.consent_digest===consentDigest&&Number(previous.expires_at_ms)>now)return {requestId:previous.request_id,prompt:request.prompt,testOnly:true};
     const id=randomUUID();
     await c.query(`INSERT INTO tala_integration_v2.telegram_contact_requests(bot_id,subject_hash,request_id,consent_revision,consent_digest,issued_at_ms,expires_at_ms)
@@ -102,8 +104,10 @@ export function createTelegramContactRegistrationLab(config){
    });
   },
   async consume(update){
-   // Keep real personal contact data outside this synthetic-only boundary.
-   if(!/^\+1[2-9]\d{2}55501\d{2}$/.test(canonicalTelegramPhone(update?.message?.contact?.phone_number)))deny('TELEGRAM_CONTACT_SYNTHETIC_ONLY');
+   // Default synthetic pilot rejects non-fixture contacts even without a pending request.
+   // Validate the private allowlisted sender first; the opted-in path still requires the
+   // current consent-bound request and self-contact proof before any binding.
+   if(!realContacts){sender(update);enforceContactScope(update?.message?.contact?.phone_number);}
    return tx(update,async(c,host,subject,consentDigest,now)=>{
     const prior=(await c.query('SELECT * FROM tala_integration_v2.telegram_contact_receipts WHERE bot_id=$1 AND update_id=$2',[botId,update.update_id])).rows[0];
     const pending=(await c.query('SELECT * FROM tala_integration_v2.telegram_contact_requests WHERE bot_id=$1 AND subject_hash=$2',[botId,subject])).rows[0];
@@ -111,6 +115,7 @@ export function createTelegramContactRegistrationLab(config){
     if(!r||r.subject_hash!==subject||r.consent_digest!==consentDigest||String(r.consent_revision)!==host.consent.revision)deny('TELEGRAM_CONTACT_REQUEST_REQUIRED');
     const intent={botId,userId:host.userId,issuedAt:Number(r.issued_at_ms),expiresAt:Number(r.issued_at_ms)+300000,consent:host.consent};
     const proof=proveCustomerContact(update,host,intent,now);
+    enforceContactScope(update.message.contact.phone_number,realContacts);
     const by=async(column,value)=>{
      const b=(await c.query(`SELECT b.registration_id AS "accountId",b.subject_hash AS "subjectHash",b.phone_hash AS "phoneHash",EXISTS(SELECT 1 FROM tala_integration_v2.telegram_contact_revocations v WHERE v.bot_id=b.bot_id AND v.subject_hash=b.subject_hash) AS revoked FROM tala_integration_v2.telegram_contact_bindings b WHERE b.bot_id=$1 AND b.${column}=$2`,[botId,value])).rows[0];
      return b;
