@@ -2627,6 +2627,36 @@ test('Telegram LAB: owned encrypted destination, coverage, delivery quote, tip a
         const proof=await auditCompletedNativeHostedFoodLab(downstream,purchase.orderId.slice(0,8));
         assert.equal(proof.status,'HOSTED_FOOD_INTERNAL_AUDIT_PASS');assert.equal(proof.totalMinor,'8780');assert.equal(proof.driverMinor,'4500');assert.equal(proof.remoteStripeTestCertified,false);
         await assert.rejects(auditCompletedNativeHostedFoodLab(downstream,'bad'),/AUDIT_DENIED/);
+        const {auditCreceBranchWalletLab}=await import('../adapters/crece-wallet-reconciliation-lab.js');
+        const walletScope={storeId:item.storeId,branchId:item.branchId};
+        const walletAudit=await auditCreceBranchWalletLab(downstream,auditHost,walletScope);
+        assert.equal(walletAudit.state,'recent_hosted_sample_matched');assert.equal(walletAudit.matched,1);
+        assert.equal(walletAudit.sampledOrders,1);assert.equal(walletAudit.needsReview,0);
+        assert.equal(walletAudit.completeReconciliation,false);assert.equal(walletAudit.remoteStripeTestCertified,false);
+        assert.equal(walletAudit.availableMinor,'0');assert.equal(walletAudit.financialWrites,false);
+        assert.ok(!JSON.stringify(walletAudit).includes(purchase.orderId));
+        const unavailableEvidence=new Proxy(downstream.paymentsPool,{get(target,key){
+         if(key==='query')return async(...args:unknown[])=>{
+          if(typeof args[0]==='string'&&args[0].includes('hosted_test_terminal_evidence'))throw Error('CI_M8_EVIDENCE_UNAVAILABLE');
+          return Reflect.apply(target.query,target,args);
+         };
+         const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
+        }});
+        const unresolved=await auditCreceBranchWalletLab({...downstream,paymentsPool:unavailableEvidence},auditHost,walletScope);
+        assert.equal(unresolved.state,'needs_review');assert.equal(unresolved.matched,0);assert.equal(unresolved.needsReview,1);
+        assert.equal(unresolved.availableMinor,'0');assert.equal(unresolved.completeReconciliation,false);
+        await assert.rejects(auditCreceBranchWalletLab(downstream,{authenticated:true},walletScope),/RECONCILIATION_DENIED/);
+        await assert.rejects(auditCreceBranchWalletLab(downstream,auditHost,{...walletScope,branchId:id()}),/RECONCILIATION_DENIED/);
+        await assert.rejects(auditCreceBranchWalletLab(downstream,auditHost,{...walletScope,orderId:purchase.orderId} as typeof walletScope),/RECONCILIATION_DENIED/);
+        const noOrders=await setup(f.config,1,'Wallet sin pedidos '+id().slice(0,8));
+        const emptyWallet=await auditCreceBranchWalletLab(downstream,auditHost,{storeId:noOrders.storeId,branchId:noOrders.branchId});
+        assert.equal(emptyWallet.state,'no_recent_movements');assert.equal(emptyWallet.sampledOrders,0);
+        assert.equal(emptyWallet.completeReconciliation,false);
+        const livePrior=process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED;
+        try{process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED='true';await assert.rejects(auditCreceBranchWalletLab(downstream,auditHost,walletScope),/RECONCILIATION_DENIED/);}
+        finally{if(livePrior===undefined)delete process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED;else process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED=livePrior;}
+        const exact=await import('../adapters/native-food-hosted-audit-lab.js');
+        await assert.rejects(exact.auditCompletedNativeHostedFoodOrderLab(downstream,purchase.orderId,noOrders.restaurantId),/AUDIT_DENIED/);
         assert.deepEqual(await physical(f.config,item),{m6:2,m1:2});
        }finally{await Promise.all([financePool.end(),notificationPool.end(),analyticsPool.end()]);}
       }finally{for(const [k,v] of Object.entries(operationalPrior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
@@ -4727,6 +4757,10 @@ test('Native Food pickup prepares one owned pending TEST order and durable windo
    assert.equal(journal.snapshot.totalMinor,'3745');assert.equal(journal.snapshot.merchantPayableMinor,'2905');assert.equal(journal.snapshot.platformGrossMinor,'840');
    const {auditCompletedNativeHostedFoodLab}=await import('../adapters/native-food-hosted-audit-lab.js');
    const audited=await auditCompletedNativeHostedFoodLab(opConfig,pending.orderId.slice(0,8));assert.equal(audited.status,'HOSTED_FOOD_INTERNAL_AUDIT_PASS');assert.equal(audited.driverMinor,'0');assert.equal(audited.totalMinor,'3745');
+   const {auditCreceBranchWalletLab}=await import('../adapters/crece-wallet-reconciliation-lab.js');
+   const branchAudit=await auditCreceBranchWalletLab(opConfig,{authenticated:true,canAuditHeldFinance:true},{storeId:s.storeId,branchId:s.branchId});
+   assert.equal(branchAudit.state,'recent_hosted_sample_matched');assert.equal(branchAudit.matched,1);
+   assert.equal(branchAudit.sampledOrders,1);assert.equal(branchAudit.needsReview,0);assert.equal(branchAudit.remoteStripeTestCertified,false);assert.equal(branchAudit.crossDatabaseAtomic,false);
    const balance=await runTelegramIndependentFoodOperatorLab(opConfig,independent,{action:'balance'});
    assert.ok('pendingMinor' in balance&&'stores' in balance&&'withdrawable' in balance);assert.equal(balance.pendingMinor,'2905');assert.equal(balance.stores?.length,1);assert.equal(balance.withdrawable,false);
    assert.equal(journal.lines.filter(l=>l.side==='debit').reduce((n,l)=>n+BigInt(l.amountMinor),0n),3745n);
