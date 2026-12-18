@@ -17,7 +17,7 @@ import {advanceDelivery,finishVerifiedStripeTestDelivery} from '../../../src/mod
 import {getDriverLogistics,changeDriverPresence,heartbeatDriver,recordDriverLocation} from '../../../src/modules/logistics/driver-operations.ts';
 import {finishLabDigitalPickup} from '../m1-extension/digital-pickup.js';
 import {advanceMerchantOrder} from '../../../src/modules/orders/merchant-orders.ts';
-import {inspectM6StockHold} from '../m6-extension/reservations.js';
+import {inspectM6StockHold,inspectM6StockHoldReadOnlyLab} from '../m6-extension/reservations.js';
 import {readM8TestPayment} from './m8-test-boundary.js';
 import {validUuid} from '../src/events.js';
 import {requireLabAccountRole} from '../../users/src/auth.js';
@@ -121,18 +121,18 @@ async function nativeFoodOrderInScope(c:MerchantConfig,orderId:string,scope:Nati
  AND ($2::uuid IS NULL OR (i.store_id=$2 AND i.branch_id=$3))`,[validUuid(orderId),scope.storeId??null,scope.branchId??null]);
  return row.rowCount===1;
 }
-export async function requireVerifiedOrder(c:Pick<MerchantConfig,'ordersPool'|'restaurantsPool'|'paymentsPool'|'integrationPool'>,orderId:string){
+export async function requireVerifiedOrder(c:Pick<MerchantConfig,'ordersPool'|'restaurantsPool'|'paymentsPool'|'integrationPool'>,orderId:string,mode:'operational'|'audit_read_only'='operational'){
  await Promise.all([check(c.restaurantsPool,'tala_restaurants_v2_test'),check(c.paymentsPool,'tala_payments_v2_test')]);
  const o=(await c.ordersPool.query<{buyer_id:string;restaurant_id:string;total_minor:string;payment_status:string;payment_method:string}>('SELECT buyer_id,restaurant_id,total_minor::text,payment_status,payment_method FROM tala_core_v2.orders WHERE id=$1::uuid',[orderId])).rows[0];
  if(!o||o.payment_method!=='stripe'||o.payment_status!=='paid')throw Error('TELEGRAM_VERIFIED_TEST_PAYMENT_REQUIRED');
  const i=(await c.integrationPool.query<{intent_id:string;m4_customer_id:string;m8_payment_id:string}>("SELECT i.intent_id,i.m4_customer_id,i.m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents i JOIN tala_integration_v2.branch_catalog_links b ON b.m6_store_id=i.store_id AND b.m6_branch_id=i.branch_id WHERE i.m1_order_id=$1::uuid AND i.m1_buyer_id=$2::uuid AND b.m1_restaurant_id=$3::uuid AND i.state='verified'",[orderId,o.buyer_id,o.restaurant_id])).rows[0];
  if(!i)throw Error('TELEGRAM_VERIFIED_TEST_PAYMENT_REQUIRED');
- const hold=await inspectM6StockHold(c.restaurantsPool,i.intent_id);
+ const hold=await (mode==='audit_read_only'?inspectM6StockHoldReadOnlyLab:inspectM6StockHold)(c.restaurantsPool,i.intent_id);
  if(hold?.state!=='confirmed'||hold.orderId!==orderId)throw Error('TELEGRAM_CONFIRMED_HOLD_REQUIRED');
  const payment=await readM8TestPayment(c.paymentsPool,{actorId:i.m4_customer_id,canReadPayments:true},i.m8_payment_id);
  if(payment.provider!=='stripe_test'||payment.state!=='succeeded'||payment.orderRef!==orderId||payment.customerRef!==i.m4_customer_id||payment.currency!=='MXN'||String(payment.amountCents)!==o.total_minor||!payment.stripeTestFacts.some(x=>x.type==='FundsConfirmed.v1'&&x.source==='stripe_test'&&x.refundId===null&&x.amountCents===payment.amountCents)||payment.stripeTestFacts.some(x=>x.refundId!==null)||payment.refunds.some(x=>x.state==='requested'||x.state==='succeeded'))throw Error('TELEGRAM_VERIFIED_TEST_PAYMENT_REQUIRED');
  const {requireCommittedNativeCustomDeliveryLab}=await import('./native-custom-delivery-evidence-lab.js');
- await requireCommittedNativeCustomDeliveryLab(c,orderId,i.intent_id);
+ await requireCommittedNativeCustomDeliveryLab(c,orderId,i.intent_id,mode);
 }
 export async function readTelegramOperatorOrderLab(c:MerchantConfig,p:Proof&{orderId:string}){
  const s=await association(c,p,'read');

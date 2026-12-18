@@ -316,3 +316,20 @@ export async function inspectM6StockHold(pool:Pool,holdId:string){
    lines:await readHoldLines(c,id)});
  });
 }
+
+/** A diagnostic is not a stock operation. Read the hold and its lines in
+ * one consistent local TEST snapshot without a row lock or any writes. */
+export async function inspectM6StockHoldReadOnlyLab(pool:Pool,holdId:string){
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')throw new IntegrationError('M11_M6_LAB_ONLY');
+ const id=validUuid(holdId),c=await pool.connect();
+ try{
+  await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  await c.query("SET LOCAL statement_timeout='10000ms'");
+  const target=(await c.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
+  if(target?.name!=='tala_restaurants_v2_test'||target.local!==true)throw new IntegrationError('M11_M6_LAB_ONLY');
+  const hold=(await c.query<{state:HoldState;m1_order_id:string|null;expires_at:Date}>('SELECT state,m1_order_id,expires_at FROM tala_restaurants_v2.order_stock_holds WHERE hold_id=$1::uuid',[id])).rows[0];
+  const result=hold?Object.freeze({holdId:id,state:hold.state,orderId:hold.m1_order_id,expiresAt:hold.expires_at.toISOString(),lines:await readHoldLines(c,id)}):null;
+  await c.query('COMMIT');return result;
+ }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}
+ finally{c.release();}
+}

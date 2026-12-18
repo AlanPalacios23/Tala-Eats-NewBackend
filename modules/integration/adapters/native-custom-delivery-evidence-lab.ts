@@ -233,7 +233,7 @@ export async function verifyBoundNativeCustomDeliveryLab(db:PoolClient|import('p
 /** Downstream guard for a committed native delivery. Re-use the immutable
  * proof rather than re-price ingredients. Legacy/plain orders are unchanged.
  * Called after the caller has verified payment and inventory/role scope. */
-export async function requireCommittedNativeCustomDeliveryLab(c:Pick<Config,'integrationPool'|'ordersPool'|'restaurantsPool'>,orderId:string,intentId:string){
+export async function requireCommittedNativeCustomDeliveryLab(c:Pick<Config,'integrationPool'|'ordersPool'|'restaurantsPool'>,orderId:string,intentId:string,mode:'operational'|'audit_read_only'='operational'){
  const i=(await c.integrationPool.query<{intent_id:string;idempotency_key:string;m4_customer_id:string;m1_buyer_id:string;store_id:string;branch_id:string;request_hash:string;m8_payment_id:string|null}>( "SELECT intent_id,idempotency_key,m4_customer_id,m1_buyer_id,store_id,branch_id,request_hash,m8_payment_id FROM tala_integration_v2.stripe_test_checkout_intents WHERE intent_id=$1 AND m1_order_id=$2 AND state='verified'",[validUuid(intentId),validUuid(orderId)])).rows[0];
  if(!i)throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
  if(!i.idempotency_key.startsWith('native-food-delivery-'))return;
@@ -243,8 +243,8 @@ export async function requireCommittedNativeCustomDeliveryLab(c:Pick<Config,'int
  const exists=await c.integrationPool.query('SELECT 1 FROM tala_integration_v2.native_food_custom_delivery_evidence WHERE operation_id=$1',[operationId]);
  if(!exists.rowCount&&o.price_snapshot.customizationEvidenceId===undefined)return;
  if(exists.rowCount!==1||o.price_snapshot.customizationEvidenceId!==operationId)throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
- const {inspectM6StockHold}=await import('../m6-extension/reservations.js');
- const hold=await inspectM6StockHold(c.restaurantsPool,intentId);
+ const {inspectM6StockHold,inspectM6StockHoldReadOnlyLab}=await import('../m6-extension/reservations.js');
+ const hold=await (mode==='audit_read_only'?inspectM6StockHoldReadOnlyLab:inspectM6StockHold)(c.restaurantsPool,intentId);
  if(!hold||(hold.state==='confirmed'?hold.orderId!==orderId:hold.state!=='released'||hold.orderId!==null))throw Error('NATIVE_CUSTOM_DELIVERY_BOUND_MISMATCH');
  if(hold.state==='released'){
   const original=await c.restaurantsPool.query("SELECT 1 FROM tala_restaurants_v2.order_stock_hold_events WHERE hold_id=$1 AND order_id=$2 AND event_type='inventory.confirmed'",[intentId,orderId]);
