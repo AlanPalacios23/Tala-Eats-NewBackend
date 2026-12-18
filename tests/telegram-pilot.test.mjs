@@ -1860,7 +1860,8 @@ test('Crece owner HTTP is private, consent scoped, and rejects forged authority'
    ['branch-closure-cancel',{branchId:resourceId,closureId:resourceId}],
    ['owner-profile',{}],
    ['owner-profile-save',{expectedVersion:1,name:'Perfil de prueba',description:''}],
-   ['public-catalog-preview',{afterProductId:null}]
+   ['public-catalog-preview',{afterProductId:null}],
+   ['branch-report',{branchId:resourceId,from:'2026-01-01',to:'2026-01-01'}]
   ];
   for(const [action,body] of contracts){
    const before=calls;
@@ -1874,7 +1875,7 @@ test('Crece owner HTTP is private, consent scoped, and rejects forged authority'
    }
    assert.equal(calls,before+1,action+' exact dispatch only');
   }
-  const acceptedCalls=calls;assert.equal(acceptedCalls,23);
+  const acceptedCalls=calls;assert.equal(acceptedCalls,24);
   revokeAtExecution=true;assert.equal((await send(p,input)).status,403);
   assert.equal(calls,acceptedCalls);revokeAtExecution=false;authorized=true;
   process.env.TALA_TELEGRAM_CRECE_OWNER_APPROVAL='disabled';
