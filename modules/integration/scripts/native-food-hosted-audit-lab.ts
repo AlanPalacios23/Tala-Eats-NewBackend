@@ -19,6 +19,6 @@ async function main(){
  const result=scope?await auditCreceBranchWalletLab(config,{authenticated:true,canAuditHeldFinance:true},scope):await auditCompletedNativeHostedFoodLab(config,reference);
  console.log(JSON.stringify(result));
  // A limited or empty branch sample is not a successful full reconciliation.
- if(scope&&'state' in result&&(result.state!=='recent_hosted_sample_matched'||result.hasMore))process.exitCode=1;
+ if(scope&&'state' in result&&(!['recent_hosted_sample_matched','recent_wallet_sample_matched'].includes(result.state)||result.hasMore))process.exitCode=1;
 }
 main().catch(()=>{console.error('NATIVE_FOOD_HOSTED_AUDIT=FAILED_OR_INCOMPLETE');process.exitCode=1;}).finally(async()=>{await Promise.allSettled(pools.map(p=>p.end()));console.log('COMMERCIAL_READY=false');});

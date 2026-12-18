@@ -20,6 +20,9 @@ export function deliveryCouponSettlementGuard(){
 }
 export async function checkCouponApplicationLab(c:PoolClient,i:Intent,row:Order,fulfillment:'pickup'|'delivery'='pickup'){
  if(fulfillment==='delivery')deliveryCouponSettlementGuard();
+ return readCouponApplicationProof(c,i,row,fulfillment);
+}
+async function readCouponApplicationProof(c:PoolClient,i:Intent,row:Order,fulfillment:'pickup'|'delivery'){
  const q=requireCouponOrderSnapshot(row.price_snapshot,row.total_minor,fulfillment),a=q.application;
  const b=(await c.query<{hold_id:string;rule_id:string;actor_id:string;evidence_id:string;delivery_evidence_id:string|null;original_total_minor:string;discount_minor:string;customer_total_minor:string;platform_net_minor:string}>('SELECT hold_id,rule_id,actor_id,evidence_id,delivery_evidence_id,original_total_minor::text,discount_minor::text,customer_total_minor::text,platform_net_minor::text FROM tala_integration_v2.crece_coupon_lab_applications WHERE intent_id=$1',[i.intent_id])).rows[0];
  if(!b||b.hold_id!==a.holdId||b.rule_id!==a.ruleId||b.actor_id!==i.m4_customer_id||b.evidence_id!==row.price_snapshot.customizationEvidenceId||(fulfillment==='delivery'?b.delivery_evidence_id!==b.evidence_id:b.delivery_evidence_id!==null)||b.original_total_minor!==a.originalTotalMinor||b.discount_minor!==a.discountMinor||b.customer_total_minor!==a.customerTotalMinor||b.platform_net_minor!==a.platformNetMinor||i.m1_buyer_id!==row.buyer_id||i.m1_order_id!==row.id)throw Error('M11_CRECE_COUPON_APPLICATION_MISMATCH');
@@ -52,7 +55,17 @@ export async function checkCouponRefundLab(c:PoolClient,financePool:Pool,i:Inten
  couponSettlementGuard();
  if(fulfillment==='delivery'){deliveryCouponSettlementGuard();if(process.env.TALA_NATIVE_DELIVERY_COUPON_REFUND_APPROVAL!=='I_APPROVE_ISOLATED_NATIVE_DELIVERY_COUPON_REFUND_ONLY')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');}
  if(process.env.TALA_TELEGRAM_CUSTOM_COUPON_REFUND_APPROVAL!=='I_APPROVE_SYNTHETIC_FULL_COUPON_REFUND_ONLY')throw Error('M11_CRECE_COUPON_REFUND_DISABLED');
- const q=await checkCouponApplicationLab(c,i,row,fulfillment);
+ return readCouponRefundProof(c,financePool,i,row,p,allowReversed,fulfillment);
+}
+/** Diagnostic proof only: no operation approval, writer or refund request.
+ * Requires an isolated TEST connection in a read-only transaction. */
+export async function readCouponRefundAuditProofLab(c:PoolClient,financePool:Pool,i:Intent,row:Order,p:M8ReadPayment,fulfillment:'pickup'|'delivery'){
+ const target=(await c.query<{name:string;local:boolean;ro:string}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local,current_setting('transaction_read_only') AS ro")).rows[0];
+ if(process.env.NODE_ENV!=='test'||process.env.CORE_V2_INTEGRATION_RUNTIME!=='isolated-lab'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false'||target?.name!=='tala_integration_v2_test'||target.local!==true||target.ro!=='on')throw Error('M11_CRECE_COUPON_REFUND_AUDIT_DENIED');
+ return readCouponRefundProof(c,financePool,i,row,p,true,fulfillment);
+}
+async function readCouponRefundProof(c:PoolClient,financePool:Pool,i:Intent,row:Order,p:M8ReadPayment,allowReversed:boolean,fulfillment:'pickup'|'delivery'){
+ const q=await readCouponApplicationProof(c,i,row,fulfillment);
  const db=(await financePool.query<{name:string;local:boolean}>("SELECT current_database() AS name,inet_server_addr()=inet '127.0.0.1' AS local")).rows[0];
  if(db?.name!=='tala_finance_v2_test'||db.local!==true)throw Error('M11_CRECE_COUPON_FINANCE_DB_ONLY');
  const consumed=(await c.query<{order_id:string;payment_id:string;journal_id:string;event_id:string}>('SELECT order_id,payment_id,journal_id,event_id FROM tala_integration_v2.crece_coupon_lab_consumptions WHERE hold_id=$1',[q.application.holdId])).rows[0];
