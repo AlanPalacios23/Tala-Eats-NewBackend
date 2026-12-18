@@ -2303,3 +2303,44 @@ test('Crece private profile editor requires confirmation and never offers public
  await find('Vista previa para clientes').onclick();assert.ok(find(name));assert.equal(find('Publicar perfil'),undefined);
  assert.ok(detail.children.find(x=>x.tag==='article').children.some(x=>x.textContent.includes('49.00')));
 });
+
+test('Crece report screen validates daily totals, exact CSV and source status before exposing text',async()=>{
+ const {creceOwnerBrowserScript}=await import('../src/modules/telegram/crece-owner-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.isConnected=true;}
+  append(...children){this.children.push(...children);}
+  replaceChildren(){this.children=[];}
+  setAttribute(){}
+ }
+ const branchId='11111111-1111-4111-8111-111111111111';
+ const counts={enabledVariants:0,disabledVariants:0,physicalInStock:0,physicalSoldOut:0,physicalLowStock:0,sharedTracked:0,sharedSoldOut:0,untracked:0};
+ const fields=['ordersCompleted','ordersCanceled','deliveriesCompleted','paymentsConfirmed','refundsConfirmed','orderGmvCents','paymentsCents','refundsCents','netPaymentFlowCents'];
+ const totals=Object.fromEntries(fields.map((k,i)=>[k,['2','1','1','2','1','10000','10000','500','9500'][i]]));
+ let corrupt=false,requests=0;
+ const fetch=async(path,options)=>{
+  assert.equal(path,'/telegram/api/crece-owner');const p=JSON.parse(options.body);let result;
+  if(p.action==='status')result={status:'approved',founderSeatGranted:true,marketingOptIn:false};
+  else if(p.action==='list-assistance')result=[];
+  else if(p.action==='branch-overview')result={commercialReady:false,financialWrites:false,capacityConfirmed:false,sharedStockIsNotAdditive:true,nextCursor:null,branches:[{branchId,name:'Centro',city:'Tala',version:1,active:true,reason:'OPEN',open:true,pickupAvailable:true,deliveryAvailable:false,catalog:counts}]};
+  else if(p.action==='branch-report'){
+   requests++;
+   assert.deepEqual(p.body,{branchId,from:'2026-01-01',to:'2026-01-01'});
+   const csv=['date,'+fields.join(','),'2026-01-01,'+fields.map(k=>totals[k]).join(',')].join('\r\n')+'\r\n';
+   result={...p.body,timeZone:'UTC',currency:'MXN',source:'M10',ingestedEventsMatch:true,derivedNotLedger:true,sourceCompletenessVerified:false,commercialReady:false,financialWrites:false,days:[{date:'2026-01-01',...totals}],totals,csv:corrupt?csv+'=1+1':csv};
+  }else throw Error('unexpected');
+  return {ok:true,json:async()=>({testOnly:true,commercialReady:false,result})};
+ };
+ const window={},root=new Element('main');
+ runInNewContext(creceOwnerBrowserScript,{window,document:{createElement:tag=>new Element(tag)},fetch,AbortController,setTimeout,clearTimeout});
+ window.TalaCreceOwner.mount({root,tg:{initData:'synthetic-proof'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const detail=root.children[0].children[2],find=(label,parent=detail)=>parent.children.find(x=>x.textContent===label);
+ await find('Consultar menú, stock y horarios').onclick();
+ await find('Reportes y CSV',detail.children.find(x=>x.tag==='article')).onclick();
+ const setRange=(a,b)=>{const inputs=detail.children.filter(x=>x.tag==='input');inputs[0].value=a;inputs[1].value=b;};
+ setRange('2026-01-01','2026-03-01');await find('Consultar reporte').onclick();assert.equal(requests,0);
+ setRange('2026-01-01','2026-01-01');await find('Consultar reporte').onclick();assert.equal(requests,1);
+ assert.ok(find('Importe de pedidos: $100.00 MXN'));assert.equal(detail.children.find(x=>x.tag==='textarea').readOnly,true);
+ corrupt=true;await find('Consultar reporte').onclick();assert.equal(requests,2);assert.equal(detail.children.find(x=>x.tag==='textarea'),undefined);
+});
