@@ -788,10 +788,17 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
 
    // A private TEST catalog destination must require explicit publication,
    // not merely a preview or possession of an identifier.
+   const publicationHttp=createIntegrationLabHttpServer({env:{NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_CRECE_PRIVATE_HTTP_ENABLED:'true'},dbUrls,crece:gate});
+   await new Promise<void>(resolve=>publicationHttp.listen(0,'127.0.0.1',resolve));
+   const publicationBase='http://127.0.0.1:'+(publicationHttp.address() as AddressInfo).port;
+   const publicationClient=createCreceLabClient(publicationBase);
+   const publicationPrevious=process.env.TALA_CRECE_PUBLICATION_APPROVAL;
+   try{
    const publicationId=uid();
    const publication={sessionToken:ownerOfWin.session,storeId:approvedStore,publicationId,expectedVersion:updatedProfile.version};
    const viewer={sessionToken:stranger.session,publicationId};
-   await assert.rejects(gate.publishOwnerCatalog(publication),isErr('M11_CRECE_PUBLICATION_DISABLED'));
+   delete process.env.TALA_CRECE_PUBLICATION_APPROVAL;
+   await assert.rejects(publicationClient.call('publishOwnerCatalog',ownerOfWin.session,{storeId:approvedStore,publicationId,expectedVersion:updatedProfile.version}),isErr('M11_CRECE_PUBLICATION_DISABLED'));
    process.env.TALA_CRECE_PUBLICATION_APPROVAL='I_APPROVE_ISOLATED_CRECE_PUBLICATION_ONLY';
    try{
     await assert.rejects(gate.resolvePublishedCatalog(viewer),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
@@ -802,16 +809,22 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
     const command={...publication,expectedVersion:ready.version};
     await assert.rejects(gate.publishOwnerCatalog({...command,sessionToken:([one,two,three].find(m=>m.id!==ownerOfWin.id))!.session}),isErr('M11_CRECE_OWNER_REQUIRED'));
     await assert.rejects(gate.publishOwnerCatalog(publication),isErr('M11_CRECE_PUBLICATION_NOT_READY'));
-    const opened=await gate.publishOwnerCatalog(command);
+    const {sessionToken:merchantSession,...publishBody}=command;
+    const opened=await publicationClient.call('publishOwnerCatalog',merchantSession,publishBody);
     assert.equal(opened.isolatedPublished,true);assert.equal(opened.publicPublished,false);
     assert.equal((await gate.publishOwnerCatalog(command)).replayed,true);
     await assert.rejects(gate.publishOwnerCatalog({...command,publicationId:uid()}),isErr('M11_CRECE_PUBLICATION_ALREADY_ACTIVE'));
-    const resolved=await gate.resolvePublishedCatalog(viewer);
+    const resolved=await publicationClient.call('resolvePublishedCatalog',stranger.session,{publicationId});
+    const injected=await fetch(publicationBase+'/v1/integration/crece/profile/catalog/resolve',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+stranger.session},body:JSON.stringify({publicationId,storeId:approvedStore})});
+    assert.equal(injected.status,400);
+    const wrongRole=await fetch(publicationBase+'/v1/integration/crece/profile/catalog/resolve',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+merchantSession},body:JSON.stringify({publicationId})});
+    assert.equal(wrongRole.status,403);
     assert.equal(resolved.name,profileCommand.name);assert.equal(resolved.commercialReady,false);
     assert.ok(resolved.products.some(p=>p.name==='Certificación de catálogo'&&p.variants.some(v=>v.priceMinor==='4900')));
     assert.ok(!JSON.stringify(resolved).includes(approvedStore));
     await assert.rejects(gate.resolvePublishedCatalog({...viewer,sessionToken:ownerOfWin.session}),isErr('M11_CRECE_SESSION_OR_ROLE_DENIED'));
-    assert.equal((await gate.revokeOwnerCatalog(command)).replayed,false);
+    assert.equal((await publicationClient.call('revokeOwnerCatalog',merchantSession,{storeId:approvedStore,publicationId})).replayed,false);
+    await assert.rejects(publicationClient.call('resolvePublishedCatalog',stranger.session,{publicationId}),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
     assert.equal((await gate.revokeOwnerCatalog(command)).replayed,true);
     await assert.rejects(gate.resolvePublishedCatalog(viewer),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
     await assert.rejects(gate.publishOwnerCatalog(command),isErr('M11_CRECE_PUBLICATION_CONFLICT'));
@@ -822,6 +835,10 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
     await assert.rejects(gate.resolvePublishedCatalog({...viewer,publicationId:next.publicationId}),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
     await gate.revokeOwnerCatalog(next);
    }finally{delete process.env.TALA_CRECE_PUBLICATION_APPROVAL;}
+   }finally{
+    if(publicationPrevious===undefined)delete process.env.TALA_CRECE_PUBLICATION_APPROVAL;else process.env.TALA_CRECE_PUBLICATION_APPROVAL=publicationPrevious;
+    await new Promise<void>((resolve,reject)=>publicationHttp.close(error=>error?reject(error):resolve()));
+   }
 
    await assert.rejects(approvedBridge.catalogPrice('foreign-owner',{variantId:shared.id,expectedVersion:3,priceCents:5100}),isErr('M11_CRECE_OWNER_REQUIRED'));
    await assert.rejects(approvedBridge.adjustBranchStock('approved-owner',{...localCommand,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
