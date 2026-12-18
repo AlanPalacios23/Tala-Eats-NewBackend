@@ -7,16 +7,20 @@ export function foodOrderIntent(raw){
  const t=normalizeCustomerText(raw);
  // No negative requests, questions, multi-item changes or unsupported customizations.
  if(/\b(?:no|sin|con|pero|y|o|domicilio|direccion|alergia|cancelar|cancela|quita|paga|pagar|confirma|confirmar)\b/.test(t))return null;
- const m=t.match(/^(?:quiero|me gustaria|dame|ponme|agrega(?:me)?|me llevo|elijo) (.+)$/);
+ const m=t.match(/^(?:quiero|me gustaria|quisiera|me das|me puedes dar|dame|ponme|agrega(?:me)?|me llevo|elijo) (.+)$/);
  if(!m)return null;
  let rest=m[1],qty=1;
  const n=rest.match(/^(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,3})\s+(.+)$/);
  if(n){qty=numbers[n[1]]??Number(n[1]);rest=n[2];}
  rest=rest.replace(/^(?:orden(?:es)?|porciones?|unidades?|piezas?)\s+de\s+/,'').trim();
+ // Explicit numbered references only; a bare number is never a product ID.
+ const numbered=rest.match(/^(?:(.*?)\s+(?:de (?:la|el)|del)\s+|(?:(?:de )?(?:la|el) |del )|(?:opcion|numero) )([1-8])$/);
+ if(numbered)return {kind:'option',qty,index:Number(numbered[2]),food:numbered[1]||null};
+ if(n)rest=rest.replace(/^de\s+/,'');
  const option=rest.match(/^(?:(.*?)\s+(?:de (?:la|el)|del)\s+)?(?:(?:la|el)\s+)?(?:(primero|primera|segundo|segunda|tercero|tercera|cuarto|cuarta|quinto|quinta|sexto|sexta|septimo|septima|octavo|octava)(?:\s+opcion)?|(?:opcion|numero)\s+([1-8]))$/);
  if(option)return {kind:'option',qty,index:ord[option[2]]??Number(option[3]),food:option[1]||null};
  // Require an explicit quantity or explicit add/select verb. Plain "quiero tacos" stays discovery.
- if(!n&&!/^(?:agrega(?:me)?|ponme|dame|me llevo|elijo) /.test(t))return null;
+ if(!n&&!/^(?:agrega(?:me)?|ponme|dame|me das|me puedes dar|me llevo|elijo) /.test(t))return null;
  if(!/^[a-z ]{2,65}$/.test(rest)||!/\b(?:tacos?|pastor|asada|birria|hamburguesas?|quesadillas?|tortas?|pizza|pozole|burritos?|pollo|ensaladas?|enchiladas?|tamales?|sushi)\b/.test(rest))return null;
  return {kind:'named',qty,food:rest};
 }

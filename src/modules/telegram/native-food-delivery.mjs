@@ -29,23 +29,41 @@ export function cleanNativeDeliveryReview(basket,now=Date.now()){
  if(!digest||!proof||proof.expires<=now||proof.expires>now+300000||r.digest!==digest||typeof r.placeId!=='string'||!uuid.test(r.placeId)||!Number.isSafeInteger(r.placeVersion)||r.placeVersion<1||!validVersion(r.tariffVersion)||typeof r.totalMinor!=='string'||!/^[1-9][0-9]{0,11}$/.test(r.totalMinor)||!['reviewed','confirmed'].includes(r.status))return null;
  return {digest,placeId:r.placeId,placeVersion:r.placeVersion,tariffVersion:r.tariffVersion,totalMinor:r.totalMinor,proof,status:r.status};
 }
-export async function nativeFoodDeliveryReply(raw,basket,delivery,port){
- const t=normalizeCustomerText(raw);
- const show=/^(?:mis domicilios|ver domicilios|elegir domicilio|cotizar envio)$/.test(t);
- const selected=t.match(/^cotizar domicilio ([1-9]|1[0-5]) ([a-f0-9]{12})$/);
+export function cleanNativeDeliveryPlaces(v,now=Date.now()){
+ if(!v||typeof v.key!=='string'||!/^[a-f0-9]{12}$/.test(v.key)||!Number.isSafeInteger(v.expires)||v.expires<=now||v.expires>now+300000)return null;
+ return {key:v.key,expires:v.expires};
+}
+// Natural navigation is read-only; only explicit confirmation of a signed quote can approve its amount.
+export function nativeDeliveryNavigation(raw){
+ const t=normalizeCustomerText(raw).replace(/^si,? +(?=(?:puedes |continua|continuar|sigue))/,'');
+ const show=/^(?:mis domicilios|ver domicilios|elegir domicilio|cotizar envio|ver mi direccion)$/.test(t);
+ const advance=/^(?:(?:puedes |quiero )?continuar(?: con)? (?:mi |el )?pedido|continua(?: con)? (?:mi |el )?pedido|sigue con (?:mi |el )?pedido|(?:confirmo|confirmar) (?:mi |el )?carrito|confirmar pedido|listo para continuar)$/.test(t);
+ const selected=t.match(/^(?:cotizar domicilio|domicilio|elegir domicilio|quiero el domicilio) ([1-9]|1[0-5])(?: ([a-f0-9]{12}))?$/);
  const confirm=/^(?:confirmar envio|confirmo|si,? confirmo)$/.test(t);
+ return {show,advance,selected,confirm};
+}
+export async function nativeFoodDeliveryReply(raw,basket,delivery,port){
+ const {show,advance,selected,confirm}=nativeDeliveryNavigation(raw);
+ if(advance&&!cleanFoodCombinedLines(basket?.catalogCart??[],basket?.catalogCustomBasket??[])?.length)return say('Tu carrito está vacío. ¿Qué se te antoja pedir?');
  const prior=cleanNativeDeliveryReview(basket);
  if(confirm&&(!prior||typeof delivery.confirm!=='function')){if(basket)delete basket.deliveryReview;return say('Primero cotiza un domicilio y revisa el importe vigente. No se solicitó un pago.');}
- if(!show&&!selected&&!confirm)return say('Estás en Food · Domicilio de prueba. Busca un platillo, agrega productos y escribe «Mis domicilios». Todavía no hay pedidos ni pagos.');
+ if(!show&&!advance&&!selected&&!confirm&&/^(?:pagar|quiero pagar|finalizar pedido)$/.test(normalizeCustomerText(raw)))return say('El pago no está disponible en este recorrido. Tu carrito sigue guardado.');
+ if(!show&&!advance&&!selected&&!confirm)return say('No entendí bien. '+(basket?.catalogCart?.length||basket?.catalogCustomBasket?.length?'Tienes productos en tu carrito. ¿Quieres cambiar la cantidad, revisar el carrito o continuar con tu pedido?':'¿Qué platillo quieres pedir?'));
+ const visible=cleanNativeDeliveryPlaces(basket?.deliveryPlaces);
+ if(selected&&!visible)return say('Primero consulta «Mis domicilios» para elegir un destino vigente.');
+ if((show||advance)&&basket)delete basket.deliveryPlaces;
  if(basket)delete basket.deliveryReview;
  try{
   const places=await delivery.places();
   if(!Array.isArray(places)||places.length>15||places.some(p=>!uuid.test(p.id??'')||!Number.isSafeInteger(p.version)||p.version<1||!/^DEMO [a-zA-Z0-9 _-]{1,45}$/.test(p.label??''))||new Set(places.map(p=>p.id)).size!==places.length)throw Error('INVALID_PLACES');
   if(!places.length)return say('No tienes domicilios ficticios autorizados. El administrador debe preparar un destino de prueba. No compartas tu dirección real.');
   const key=createHash('sha256').update(JSON.stringify(places.map(p=>[p.id,p.version,p.label]))).digest('hex').slice(0,12);
-  if(show)return say('Tus domicilios de prueba:\n'+places.map((p,i)=>(i+1)+'. '+p.label).join('\n')+'\nElige un destino escribiendo «cotizar domicilio 1 '+key+'» (cambia el número según tu elección).');
+  if(show||advance){
+   if(basket)basket.deliveryPlaces={key,expires:Date.now()+300000};
+   return {text:'¿A dónde enviamos tu pedido?\n'+places.map((p,i)=>(i+1)+'. '+p.label).join('\n')+'\nElige el domicilio con un botón o dime «Domicilio 1».',reply_markup:{keyboard:[...places.map((_,i)=>[{text:'Domicilio '+(i+1)}]),[{text:'Mi carrito'}],[{text:'Ver restaurantes'}]],resize_keyboard:true,one_time_keyboard:true}};
+  }
   const p=confirm?places.find(x=>x.id===prior.placeId&&x.version===prior.placeVersion):places[Number(selected[1])-1];
-  if(!p||(!confirm&&selected[2]!==key))return say('La lista de domicilios cambió. Consulta Mis domicilios nuevamente.');
+  if(!p||(!confirm&&(visible?.key!==key||selected[2]&&selected[2]!==key)))return say('La lista de domicilios cambió. Consulta Mis domicilios nuevamente.');
   const custom=cleanCustomBasket(basket?.catalogCustomBasket??[]);
   const cart=cleanFoodCombinedLines(basket?.catalogCart,custom);
   if(custom?.length&&(!port?.modifierPreview||typeof delivery.confirm!=='function'))return say('No pude verificar los productos personalizados a domicilio. No voy a omitir tus ingredientes ni calcular un total parcial.');
@@ -101,6 +119,11 @@ export async function nativeFoodDeliveryReply(raw,basket,delivery,port){
   }
   return say('Envío de prueba a '+p.label+' · Cobertura verificada\nProductos: '+money(expected.itemsMinor)+'\nServicio: '+money(expected.serviceFeeMinor)+'\nEnvío LAB: '+money(expected.deliveryFeeMinor)+(expected.tipMinor? '\nPropina al repartidor: '+money(expected.tipMinor):'')+'\nImporte de prueba: '+money(expected.totalMinor)+' MXN. Tarifa fija de laboratorio; no es una tarifa comercial ni una estimación de distancia. No hay pedido, reserva ni pago.');
  }catch(e){
+  if(show||advance){
+   // Only allowlisted diagnostics, no underlying error text, user IDs, addresses or keys.
+   const reason=e?.message==='M7_DECRYPT_FAILED'?'LOCATION_DECRYPT':e?.message==='INVALID_PLACES'?'LOCATION_RESPONSE':['TELEGRAM_NATIVE_DELIVERY_DB_ONLY','M7_LAB_ONLY'].includes(e?.message)?'LOCATION_DATABASE':['42P01','42703'].includes(e?.code)?'LOCATION_SCHEMA':e?.code==='42501'?'LOCATION_PERMISSION':'LOCATION_UNAVAILABLE';
+   return say('No pude consultar tus domicilios de prueba. Tu carrito sigue guardado. El administrador debe revisar el servicio de domicilios (referencia '+reason+'). No se creó ningún pedido.');
+  }
   if(['M11_DELIVERY_OUTSIDE_COVERAGE','M11_DELIVERY_CITY_MISMATCH'].includes(e?.message))return say('Ese destino no está dentro de la cobertura de prueba de esta sucursal. No se creó ningún pedido.');
   return say('No pude verificar el destino o el importe completo. Consulta tus domicilios y el carrito nuevamente. No hay cotización confirmada ni pago.');
  }

@@ -17,8 +17,8 @@ import {nativeFoodDiscoveryReply} from './native-food-discovery.mjs';
 import {visualFoodChoices} from './native-food-visual-catalog.mjs';
 import {catalogCartReply,cleanCatalogCart,cleanCatalogChoices,cleanCheckoutReview,cleanCustomBasket,linkedPickupCart} from './catalog-cart.mjs';
 import {nativeFoodModifierReply,nativeFoodCombinedCartReply,cleanFoodCombinedLines,cleanNativeFoodCustomReview,cleanNativeFoodCoupon} from './native-food-modifiers.mjs';
-import {nativeDeliveryCartReply} from './native-food-delivery-cart.mjs';
-import {nativeFoodDeliveryReply,cleanNativeDeliveryReview,cleanNativeDeliveryTip} from './native-food-delivery.mjs';
+import {nativeDeliveryCartReply,cleanDeliveryCartFocus} from './native-food-delivery-cart.mjs';
+import {nativeFoodDeliveryReply,cleanNativeDeliveryReview,cleanNativeDeliveryTip,cleanNativeDeliveryPlaces,nativeDeliveryNavigation} from './native-food-delivery.mjs';
 import {isWithdrawal} from './onboarding.mjs';
 export const NATIVE_FOOD_APPROVAL='I_APPROVE_SYNTHETIC_NATIVE_FOOD_ENTRY_ONLY';
 export const cleanNativeFoodMode=v=>v==='pickup'||v==='delivery'?v:null;
@@ -41,6 +41,8 @@ export function cleanNativeFoodBasket(value,restore=false,delivery=false){
  if(!restore&&delivery){
   const choices=cleanCatalogChoices(value.catalogChoices);if(choices)out.catalogChoices=choices;
   const review=cleanNativeDeliveryReview({...out,deliveryReview:value.deliveryReview});if(review)out.deliveryReview=review;
+  const places=cleanNativeDeliveryPlaces(value.deliveryPlaces);if(places)out.deliveryPlaces=places;
+  const focus=cleanDeliveryCartFocus(value.deliveryCartFocus,out);if(focus)out.deliveryCartFocus=focus;
  }else if(!restore){
   const choices=cleanCatalogChoices(value.catalogChoices);if(choices)out.catalogChoices=choices;
   const coupon=cleanNativeFoodCoupon(value.couponCode);if(coupon&&cart.length+custom.length)out.couponCode=coupon;
@@ -268,12 +270,13 @@ export function createNativeFoodEntry({env,registration,allowed,customReview,del
         const reply=await deliveryPaymentReply(token,basket,t.startsWith('recuperar'));
         return {next:current,basket:cleanNativeFoodBasket(basket,false,true),reply};
        }
-       const locationIntent=/^(?:mis domicilios|ver domicilios|elegir domicilio|cotizar envio|confirmar envio|confirmo|si,? confirmo|confirmar pedido)$/.test(t)||/^cotizar domicilio(?: |$)/.test(t);
+       const nav=nativeDeliveryNavigation(raw);
+       const locationIntent=nav.show||nav.advance||nav.selected||nav.confirm||/^cotizar domicilio(?: |$)/.test(t);
        const edit=locationIntent?null:await nativeDeliveryCartReply(raw,basket,port);
        const reply=edit??await nativeFoodDeliveryReply(raw,basket,{places:()=>deliveryPreview.places(token),quote:input=>deliveryPreview.quote(token,input),...(typeof deliveryPreview.confirm==='function'?{confirm:(input,review)=>deliveryPreview.confirm(token,input,review)}:{})},port);
        const confirmed=cleanNativeDeliveryReview(basket);
        if(deliveryCheckout&&confirmed?.status==='confirmed'&&(!basket.catalogCustomBasket?.length||customDeliveryEnabled)&&confirmed.tariffVersion.startsWith('distance-lab-')&&/^(?:confirmar envio|confirmo|si,? confirmo)$/.test(t))reply.text+=' Escribe «Pagar» para reservar y abrir Stripe Checkout TEST.';
-       return {next:current,basket:cleanNativeFoodBasket(basket,false,true),reply:{...reply,reply_markup:{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}}};
+       return {next:current,basket:cleanNativeFoodBasket(basket,false,true),reply:{...reply,reply_markup:reply.reply_markup??{keyboard:[[{text:'Ver restaurantes'},{text:'Mi carrito'}],[{text:'Continuar pedido'},{text:'Mis domicilios'}],[{text:'Ver restaurantes para recoger'}],[{text:'Volver al menú de mesa'}]],resize_keyboard:true,one_time_keyboard:true}}};
       }
       if(current==='pickup'&&typeof port.read==='function'&&typeof port.search==='function'){
        const raw=update.message.text,t=normalizeCustomerText(raw);

@@ -1,6 +1,6 @@
 // P5.2: deterministic presentation from verified discovery results, not free-text AI rewriting.
 const money=n=>'$'+BigInt(n)/100n+'.'+String(BigInt(n)%100n).padStart(2,'0');
-export const choiceHint=quantity=>'Dime «agrega '+quantity+' opción 1» (o el número que prefieras).';
+export const choiceHint=quantity=>'Dime «agrega '+quantity+' opción 1» o «Quiero '+quantity+' órdenes de la 1» (cambia cantidad y opción).';
 export const catalogChoiceMessage=quantity=>'¡Mira estas opciones del catálogo! '+(quantity>1?'Busqué '+quantity+' unidades. ':'')+choiceHint(quantity)+' Los precios se verifican nuevamente al elegir. No agregué productos.';
 export function foodDiscoveryMessage(visual,original,intent,mode){
  const count=Array.isArray(visual.menuCards)?visual.menuCards.length:0;
