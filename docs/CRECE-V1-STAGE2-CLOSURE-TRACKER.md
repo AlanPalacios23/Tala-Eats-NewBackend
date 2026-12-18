@@ -1,14 +1,14 @@
 # Crece v1.0 — Stage 2 closure tracker
 
-As-of review: PR200–234 210/210 SUCCESS on respective reviewed heads; PR235 5/6 SUCCESS, M11 50197228908 in progress. 215/216 historical workflow controls, not commercial acceptance. Baseline PR232 198/198. New CSV download increment pending CI. Original commercial manifest remains authoritative, 0/27 commercial PASS. No production or LIVE.
+As-of review: PR200–235 216/216 SUCCESS on respective reviewed heads; PR236 5/6 SUCCESS, M11 50198186849 in progress. 221/222 historical workflow controls, not commercial acceptance. Baseline PR232 198/198. New reporting runtime increment pending CI. Original commercial manifest remains authoritative, 0/27 commercial PASS. No production or LIVE.
 
 | Priority | Implementation state | Remaining closure gate |
 |---|---|---|
 | E2.01 Profile | Private owner edit and customer-style preview LAB certified | Durable publication/revocation, authorized customer resolution |
 | E2.02 QR | Not verified for commercial profiles | Generate scoped revocable catalog QR; scan actual devices; no table QR reuse |
 | E2.03 Sharing | Pending verified destination | User-initiated sharing/copy, expiry/revocation; no WhatsApp order channel |
-| E2.04 Reports | PR233/234 backend PASS, PR235 panel 5/6 | Real private Telegram route, analytics pool, reportAvailable gate, acceptance; upstream completeness |
-| E2.05 CSV | Verified fixed columns and totals backend PASS; browser and local export implemented | New CI, transport integration, actual mobile save/open and fallback |
+| E2.04 Reports | PR233–235 backend and panel PASS; runtime, M10 pool opt-in and reportAvailable implemented | CI and actual host acceptance; upstream completeness |
+| E2.05 CSV | Verified backend/panel PASS; local export PR236 5/6; runtime implemented | CI, host acceptance, actual mobile save/open and fallback |
 | E2.06 Wallet | Existing M3 internal balance primitives | Owner/branch scope, read-only reconciliation against M3/M8, no withdrawable funds claim |
 | E2.07 Scheduled | Existing preview | Durable capacity/stock hold, payment, expiry, cancellation and execution |
 | E2.08 Combos | Existing preview | Atomic variant reservation, subsidy, checkout and refund |
