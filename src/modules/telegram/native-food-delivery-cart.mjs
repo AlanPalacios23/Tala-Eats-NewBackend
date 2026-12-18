@@ -34,7 +34,11 @@ export async function nativeDeliveryCartReply(raw,basket,port){
  // No preview supplied: no pickup review can be issued by this path.
  const guarded={read:ref=>port.read(ref),search:q=>port.search(q),modifierPreview:port.modifierPreview??{describe:async()=>{throw Error('TELEGRAM_FOOD_MODIFIER_VERIFICATION_REQUIRED');}}};
  let answer=mutation?await catalogCartReply(raw,working,guarded):await catalogReply(t==='ver menu'||t==='ver catalogo'?'ver restaurantes':raw,working,{discover:()=>port.discover(),search:q=>port.search(q)});
- if(!answer)return null;
+ if(!answer){
+  // Unrecognized order-like follow-up: ask, never guess a product or mutate the cart.
+  if(/^(?:qu )?(?:quiero|quisiera|me das|me puedes dar|dame|ponme|agrega(?:me)?) (?:un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,3})\b/.test(t))return say('No entendí bien qué producto quieres. Dime la cantidad y el número de la ficha, por ejemplo «Quiero 4 órdenes de la 5». Tu carrito sigue igual.');
+  return null;
+ }
  answer=await visualFoodChoices(answer,working,port);
  // Conservatively invalidate approval on every recognized search or edit.
  delete basket.deliveryReview;
