@@ -681,7 +681,7 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
   // Certification: exercise the actual approved owner's bridge with real
   // M4/M6/M9/M11, not a mocked browser result or an eleventh founder seat.
   const approvedStore=storeIds[firstWin.storeIndex]!,approvedActor={actorId:ownerOfWin.id};
-  const certEnv={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_CRECE_CATALOG_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY',TALA_CRECE_SCHEDULE_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY',TALA_CRECE_PROFILE_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_PROFILE_ONLY'};
+  const certEnv={NODE_ENV:'test',CORE_V2_INTEGRATION_RUNTIME:'isolated-lab',CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED:'false',CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED:'false',CORE_V2_INTEGRATION_PAYOUTS_ENABLED:'false',TALA_CRECE_CATALOG_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_CATALOG_ONLY',TALA_CRECE_SCHEDULE_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_SCHEDULE_ONLY',TALA_CRECE_PROFILE_WRITE_APPROVAL:'I_APPROVE_ISOLATED_CRECE_PROFILE_ONLY',TALA_CRECE_PUBLICATION_APPROVAL:'disabled'};
   const previousCertEnv=Object.fromEntries(Object.keys(certEnv).map(k=>[k,process.env[k]]));
   try{
    Object.assign(process.env,certEnv);
@@ -800,6 +800,7 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
    delete process.env.TALA_CRECE_PUBLICATION_APPROVAL;
    await assert.rejects(publicationClient.call('publishOwnerCatalog',ownerOfWin.session,{storeId:approvedStore,publicationId,expectedVersion:updatedProfile.version}),isErr('M11_CRECE_PUBLICATION_DISABLED'));
    process.env.TALA_CRECE_PUBLICATION_APPROVAL='I_APPROVE_ISOLATED_CRECE_PUBLICATION_ONLY';
+   certEnv.TALA_CRECE_PUBLICATION_APPROVAL='I_APPROVE_ISOLATED_CRECE_PUBLICATION_ONLY';
    try{
     await assert.rejects(gate.resolvePublishedCatalog(viewer),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
     await assert.rejects(gate.publishOwnerCatalog(publication),isErr('M11_CRECE_PUBLICATION_NOT_READY'));
@@ -812,6 +813,10 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
     const {sessionToken:merchantSession,...publishBody}=command;
     const opened=await publicationClient.call('publishOwnerCatalog',merchantSession,publishBody);
     assert.equal(opened.isolatedPublished,true);assert.equal(opened.publicPublished,false);
+    assert.deepEqual((await approvedBridge.profile('approved-owner',{})).isolatedPublication,{activePublicationId:publicationId,profileVersion:ready.version,current:true});
+    await assert.rejects(approvedBridge.publishCatalog('foreign-owner',publishBody),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
+    await assert.rejects(approvedBridge.publishCatalog('foreign-owner',{publicationId,expectedVersion:ready.version}),isErr('M11_CRECE_OWNER_REQUIRED'));
+    await assert.rejects(approvedBridge.revokeCatalog('approved-owner',{publicationId,storeId:approvedStore}),isErr('M11_CRECE_OWNER_BRIDGE_DENIED'));
     assert.equal((await gate.publishOwnerCatalog(command)).replayed,true);
     await assert.rejects(gate.publishOwnerCatalog({...command,publicationId:uid()}),isErr('M11_CRECE_PUBLICATION_ALREADY_ACTIVE'));
     const resolved=await publicationClient.call('resolvePublishedCatalog',stranger.session,{publicationId});
@@ -829,12 +834,15 @@ test('Crece M4+M6+M9+M11: explicit consent, admin queue, quota=10 and isolation'
     await assert.rejects(gate.resolvePublishedCatalog(viewer),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
     await assert.rejects(gate.publishOwnerCatalog(command),isErr('M11_CRECE_PUBLICATION_CONFLICT'));
     const next={...command,publicationId:uid()};
-    await gate.publishOwnerCatalog(next);
+    await approvedBridge.publishCatalog('approved-owner',{publicationId:next.publicationId,expectedVersion:next.expectedVersion});
+    assert.equal((await approvedBridge.profile('approved-owner',{})).isolatedPublication?.activePublicationId,next.publicationId);
     await assert.rejects(gate.resolvePublishedCatalog(viewer),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
     await changeStoreStatus(restaurantsPool,approvedActor,{storeId:approvedStore,expectedVersion:ready.version,status:'paused'});
     await assert.rejects(gate.resolvePublishedCatalog({...viewer,publicationId:next.publicationId}),isErr('M11_CRECE_PUBLICATION_NOT_FOUND'));
-    await gate.revokeOwnerCatalog(next);
-   }finally{delete process.env.TALA_CRECE_PUBLICATION_APPROVAL;}
+    assert.equal((await approvedBridge.profile('approved-owner',{})).isolatedPublication?.current,false);
+    await approvedBridge.revokeCatalog('approved-owner',{publicationId:next.publicationId});
+    assert.deepEqual((await approvedBridge.profile('approved-owner',{})).isolatedPublication,{activePublicationId:null,profileVersion:null,current:false});
+   }finally{certEnv.TALA_CRECE_PUBLICATION_APPROVAL='disabled';delete process.env.TALA_CRECE_PUBLICATION_APPROVAL;}
    }finally{
     if(publicationPrevious===undefined)delete process.env.TALA_CRECE_PUBLICATION_APPROVAL;else process.env.TALA_CRECE_PUBLICATION_APPROVAL=publicationPrevious;
     await new Promise<void>((resolve,reject)=>publicationHttp.close(error=>error?reject(error):resolve()));

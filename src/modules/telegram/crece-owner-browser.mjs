@@ -234,9 +234,33 @@ function mountCreceOwner({root,tg}){
      return saveProfile({expectedVersion:data.version,name:nextName,description:nextDescription});
     }));
    }else detail.append(node('h3',data.name),node('p',data.description));
+   if(data.isolatedPublication!==undefined){
+    const p=data.isolatedPublication,uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if(!p||typeof p.current!=='boolean'||(p.activePublicationId===null?(p.profileVersion!==null||p.current):(typeof p.activePublicationId!=='string'||!uuid.test(p.activePublicationId)||!Number.isSafeInteger(p.profileVersion)||p.profileVersion<1))||(p.current&&(p.profileVersion!==data.version||data.status!=='ready')))throw Error('CRECE_UNAVAILABLE');
+    detail.append(node('h3','Catálogo privado TEST'));
+    if(p.activePublicationId!==null){
+     detail.append(node('p',p.current?'Destino de prueba habilitado. No es un enlace público ni permite pagos.':'La versión cambió o el comercio está pausado. Revoca el destino anterior para continuar.'),button('Revocar catálogo de prueba',()=>changePublication('catalog-revoke',{publicationId:p.activePublicationId})));
+    }else if(data.status==='ready'&&typeof globalThis.crypto?.randomUUID==='function'){
+     detail.append(button('Habilitar catálogo de prueba',()=>changePublication('catalog-publish',{publicationId:globalThis.crypto.randomUUID(),expectedVersion:data.version})));
+    }
+   }
    detail.append(button('Vista previa para clientes',()=>publicCatalogPreview()),button('Volver a mis solicitudes',load));feedback.textContent='Perfil verificado.';
   }catch{if(panel.isConnected){detail.replaceChildren();feedback.textContent='No pudimos verificar el perfil.';}}
   finally{busy=false;refresh.disabled=false;}
+ }
+ async function changePublication(action,body){
+  if(busy||!panel.isConnected)return;
+  const publish=action==='catalog-publish';
+  if(!globalThis.confirm(publish?'¿Habilitar el catálogo exclusivamente en el entorno de prueba?':'¿Revocar este catálogo de prueba?'))return;
+  busy=true;refresh.disabled=true;detail.replaceChildren();feedback.textContent='Verificando catálogo…';
+  let confirmed=false;
+  try{
+   const result=await call(action,body);
+   confirmed=publish?result?.publicationId===body.publicationId&&result?.isolatedPublished===true&&result?.publicPublished===false&&result?.commercialReady===false:result?.revoked===true&&result?.publicPublished===false;
+  }catch{}finally{busy=false;refresh.disabled=false;}
+  if(!panel.isConnected)return;
+  await profile();
+  if(feedback.textContent==='Perfil verificado.')feedback.textContent=confirmed?'Estado del catálogo actualizado en prueba.':'Respuesta no confirmada. Revisa el estado actual antes de volver a intentar.';
  }
  async function saveProfile(body){
   if(busy||!panel.isConnected)return;

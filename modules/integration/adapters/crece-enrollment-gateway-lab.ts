@@ -219,10 +219,12 @@ async function assertAssistedOperationUnused(c:PoolClient,op:string){
  const used=await c.query('SELECT operation_id FROM tala_integration_v2.crece_assisted_events WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_owner_responses WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_remediations WHERE operation_id=$1 UNION ALL SELECT operation_id FROM tala_integration_v2.crece_assisted_remediation_responses WHERE operation_id=$1',[op]);
  if(used.rowCount)throw new IntegrationError('M11_CRECE_BENEFIT_OPERATION_CONFLICT');
 }
+function publicationEnabled(){
+ return process.env.NODE_ENV==='test'&&process.env.TALA_CRECE_PUBLICATION_APPROVAL==='I_APPROVE_ISOLATED_CRECE_PUBLICATION_ONLY'&&process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED==='false'&&process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED==='false'&&process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED==='false'&&process.env.CORE_V2_INTEGRATION_RUNTIME==='isolated-lab';
+}
 function publicationLab(config:Config){
  configCheck(config);
- if(process.env.NODE_ENV!=='test'||process.env.TALA_CRECE_PUBLICATION_APPROVAL!=='I_APPROVE_ISOLATED_CRECE_PUBLICATION_ONLY'||process.env.CORE_V2_INTEGRATION_PUBLIC_HTTP_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_LIVE_PAYMENTS_ENABLED!=='false'||process.env.CORE_V2_INTEGRATION_PAYOUTS_ENABLED!=='false')
-  throw new IntegrationError('M11_CRECE_PUBLICATION_DISABLED');
+ if(!publicationEnabled())throw new IntegrationError('M11_CRECE_PUBLICATION_DISABLED');
 }
 async function catalogProjection(config:Config,storeId:string,actor:string,afterProductId?:string){
    const owned=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
@@ -1054,7 +1056,20 @@ export function createCreceEnrollmentLab(config:Config){
    if(owned?.store.owner_id!==actor)throw new IntegrationError('M11_CRECE_OWNER_REQUIRED');
    await grant(config,actor,'crece.draft.read',storeId);
    const store=owned.store;
-   return {name:store.display_name,description:store.description,slug:store.slug,kind:store.kind,status:store.status,version:store.version,publicPublished:false as const,shareUrl:null,commercialReady:false as const,financialWrites:false as const};
+   let isolatedPublication:{activePublicationId:string|null;profileVersion:number|null;current:boolean}|undefined;
+   if(publicationEnabled()){
+    isolatedPublication=await tx(config.integrationPool,async c=>{
+     const q=await c.query<{publication_id:string|null;profile_version:number|null}>(
+      "SELECT p.publication_id,p.profile_version FROM tala_integration_v2.crece_founder_interest i JOIN tala_integration_v2.crece_founder_reviews r USING(application_id) JOIN tala_integration_v2.crece_founder_consents x USING(application_id) LEFT JOIN tala_integration_v2.crece_catalog_publications p ON p.application_id=i.application_id AND p.store_id=i.m6_store_id AND p.owner_id=$2 AND NOT EXISTS(SELECT 1 FROM tala_integration_v2.crece_catalog_revocations v WHERE v.publication_id=p.publication_id) WHERE i.m6_store_id=$1 AND r.decision='approved'",[storeId,actor]);
+     if(q.rows.length>1)throw new IntegrationError('M11_CRECE_PUBLICATION_CONFLICT');
+     const row=q.rows[0];
+     return row?{activePublicationId:row.publication_id,profileVersion:row.profile_version,current:row.publication_id!==null&&row.profile_version===store.version&&store.status==='ready'}:undefined;
+    },true);
+    const latest=await readStore(config.restaurantsPool,{actorId:actor},storeId).catch(()=>null);
+    if(latest?.store.owner_id!==actor||latest.store.version!==store.version||await authenticated(config,input.sessionToken,['merchant'])!==actor)throw new IntegrationError('M11_CRECE_PROFILE_SCOPE_CHANGED');
+    if(!publicationEnabled())isolatedPublication=undefined;
+   }
+   return {name:store.display_name,description:store.description,slug:store.slug,kind:store.kind,status:store.status,version:store.version,publicPublished:false as const,shareUrl:null,commercialReady:false as const,financialWrites:false as const,...(isolatedPublication?{isolatedPublication}:{})};
   },
   updateOwnerProfile:async(input:{sessionToken:string;storeId:string;expectedVersion:number;name:string;description:string})=>{
    configCheck(config);
